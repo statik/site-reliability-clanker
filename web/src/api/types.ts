@@ -169,6 +169,34 @@ export interface PullRequest {
   merged_at: string;
 }
 
+/** One resource block that the configuration of a layer declares. */
+export interface PreviewResource {
+  /** The address with the module calls that lead to it and without instance keys. */
+  address: string;
+  type: string;
+  /** How many instances count or for_each makes, or what the number depends on. */
+  note?: string;
+  /** What AWS bills for all instances of the block, such as "2 × t4g.medium". Set only
+   *  with a price. */
+  size?: string;
+  /** The estimated price of one week. Set only when the core has a price. */
+  weekly_usd?: number;
+}
+
+/** What the configuration of a layer that is planned at apply time declares. The core
+ *  reads it from the configuration; it is not a plan. */
+export interface LayerPreview {
+  layer: string;
+  resources: PreviewResource[] | null;
+  /** The sum of the priced resources. A resource without a price is not in it. */
+  weekly_usd: number;
+  /** The region and the date of the list prices of the estimate. */
+  price_region: string;
+  prices_checked: string;
+  /** Set when the core could not read the configuration. */
+  error?: string;
+}
+
 export interface WorkItemDetail {
   work_item: WorkItem;
   plans: Plan[] | null;
@@ -177,6 +205,8 @@ export interface WorkItemDetail {
   events: AuditEvent[] | null;
   approvers_required: number;
   deferred_layers: string[] | null;
+  /** What the configuration of each layer in deferred_layers declares. */
+  layer_previews: LayerPreview[] | null;
   pull?: PullRequest;
   diff?: string;
   grants: Grant[] | null;

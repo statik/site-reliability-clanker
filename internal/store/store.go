@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS plans (
   plan_json BYTEA NOT NULL, facts TEXT NOT NULL DEFAULT '{}', policy TEXT NOT NULL DEFAULT '{}',
   superseded BIGINT NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
 
+CREATE TABLE IF NOT EXISTS layer_previews (
+  work_item TEXT NOT NULL, layer TEXT NOT NULL, preview TEXT NOT NULL,
+  PRIMARY KEY (work_item, layer));
+
 CREATE TABLE IF NOT EXISTS approvals (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, work_item TEXT NOT NULL, approver TEXT NOT NULL,
   decision TEXT NOT NULL, comment TEXT NOT NULL DEFAULT '', commit_sha TEXT NOT NULL,

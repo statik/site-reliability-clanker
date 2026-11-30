@@ -15,6 +15,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/broker"
 	"github.com/statik/site-reliability-clanker/internal/forge"
+	"github.com/statik/site-reliability-clanker/internal/layerpreview"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/runbook"
 	"github.com/statik/site-reliability-clanker/internal/store"
@@ -91,41 +92,12 @@ func (s *Server) getWorkItem(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, notFound(err)
 	}
-	plans, err := s.Orch.Plans(id, true)
+	detail, err := s.workItemRecords(wi)
 	if err != nil {
 		return nil, err
 	}
-	approvals, err := s.Orch.Approvals(id)
-	if err != nil {
+	if err := s.addPull(detail, wi); err != nil {
 		return nil, err
-	}
-	jobs, err := s.Orch.Jobs(id)
-	if err != nil {
-		return nil, err
-	}
-	events, err := s.Audit.Query(audit.Filter{WorkItem: id})
-	if err != nil {
-		return nil, err
-	}
-	valid, required, err := s.approvalProgress(wi)
-	if err != nil {
-		return nil, err
-	}
-	detail := map[string]any{"work_item": wi, "plans": plans, "approvals": approvals,
-		"valid_approvers": valid,
-		"jobs":            jobs, "events": events,
-		"approvers_required": required,
-		"deferred_layers":    deferredLayers(wi, plans)}
-	if wi.PRID != 0 {
-		pr, err := s.Forge.Pull(wi.PRID)
-		if err != nil {
-			return nil, err
-		}
-		diff, err := s.Forge.Diff(pr.Repo, pr.BaseCommit, pr.HeadCommit)
-		if err != nil {
-			return nil, err
-		}
-		detail["pull"], detail["diff"] = pr, diff
 	}
 	grants, err := s.Broker.List(false)
 	if err != nil {
@@ -133,6 +105,59 @@ func (s *Server) getWorkItem(r *http.Request) (any, error) {
 	}
 	detail["grants"] = filterGrants(grants, id)
 	return detail, nil
+}
+
+// workItemRecords returns the records of a work item for its page: the plans, the
+// approvals, the jobs, the events, the progress of the approvals, and the layers that are
+// planned at apply time with their previews.
+func (s *Server) workItemRecords(wi orchestrator.WorkItem) (map[string]any, error) {
+	plans, err := s.Orch.Plans(wi.ID, true)
+	if err != nil {
+		return nil, err
+	}
+	approvals, err := s.Orch.Approvals(wi.ID)
+	if err != nil {
+		return nil, err
+	}
+	jobs, err := s.Orch.Jobs(wi.ID)
+	if err != nil {
+		return nil, err
+	}
+	events, err := s.Audit.Query(audit.Filter{WorkItem: wi.ID})
+	if err != nil {
+		return nil, err
+	}
+	valid, required, err := s.approvalProgress(wi)
+	if err != nil {
+		return nil, err
+	}
+	previews, err := s.Orch.Previews(wi.ID)
+	if err != nil {
+		return nil, err
+	}
+	deferred := deferredLayers(wi, plans)
+	return map[string]any{"work_item": wi, "plans": plans, "approvals": approvals,
+		"valid_approvers": valid, "jobs": jobs, "events": events,
+		"approvers_required": required, "deferred_layers": deferred,
+		"layer_previews": deferredPreviews(previews, deferred)}, nil
+}
+
+// addPull adds the pull request of a work item and its diff to the detail. A work item
+// without a pull request adds nothing.
+func (s *Server) addPull(detail map[string]any, wi orchestrator.WorkItem) error {
+	if wi.PRID == 0 {
+		return nil
+	}
+	pr, err := s.Forge.Pull(wi.PRID)
+	if err != nil {
+		return err
+	}
+	diff, err := s.Forge.Diff(pr.Repo, pr.BaseCommit, pr.HeadCommit)
+	if err != nil {
+		return err
+	}
+	detail["pull"], detail["diff"] = pr, diff
+	return nil
 }
 
 func deferredLayers(wi orchestrator.WorkItem, plans []orchestrator.Plan) []string {
@@ -147,6 +172,18 @@ func deferredLayers(wi orchestrator.WorkItem, plans []orchestrator.Plan) []strin
 		}
 	}
 	return deferred
+}
+
+// deferredPreviews returns the previews of the layers that are still planned at apply
+// time. A layer that has a plan now shows the plan instead.
+func deferredPreviews(previews []layerpreview.Preview, deferred []string) []layerpreview.Preview {
+	kept := []layerpreview.Preview{}
+	for _, preview := range previews {
+		if slices.Contains(deferred, preview.Layer) {
+			kept = append(kept, preview)
+		}
+	}
+	return kept
 }
 
 func filterGrants(grants []broker.Grant, id string) []broker.Grant {
