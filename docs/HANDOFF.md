@@ -29,10 +29,10 @@ now:
   and the setting for the number of T3 approvers. It ran only against stand-ins on one
   machine. **No installer, home stack or layer was ever applied in a real AWS account.**
   See "The AWS installer and the live run".
-- A check against AWS Emulator is in progress (not merged).
+- A check against AWS Emulator is in progress: pull request #208, not merged.
 - The owner set a spend cap of 300 USD for the AWS test, and everything must be removed by
   Friday 2026-12-04 (#133, 2026-11-25).
-- Open pull requests: #205 (a second removal passes when the layers are gone, closes #204).
+- Open pull request: #208 (the AWS Emulator check).
 - The release v0.4.0 (2026-11-20) is older than the AWS installer, the home stack and the
   packs. Build from the main branch.
 
@@ -146,13 +146,14 @@ Everything in this table ran on one Mac. The control plane ran on the local targ
 
 ### The AWS Emulator check (in progress)
 
-The agent `aws-emulator-harness` works on the branch of the same name. It runs AWS Emulator
-1.0.918 in Docker with telemetry off and probes it service by service. Its script
-`scripts/verify/aws-emulator-check.sh` (only on that branch) runs `clanker install --cloud aws`, the bootstrap,
-the core in AWS mode, the Paperboat layers 10 to 50 and `clanker uninstall --cloud aws`
-against the emulator, with a local PostgreSQL, Docker and kind for the data planes. Two
-defects of the removal came from it: #202 (fixed in #203) and #204 (fix in #205, open).
-Nothing of it is merged yet.
+The agent `aws-emulator-harness` works on the branch of the same name, pull request #208. It
+runs AWS Emulator 1.0.918 in Docker with telemetry off and probes it service by service. Its
+script `scripts/verify/aws-emulator-check.sh` (only on that branch) runs the home stack,
+`clanker bootstrap --cloud aws`, the core in AWS mode and the blank-slate work item with the
+real stacks of `platform/stacks/aws`, then `clanker uninstall --cloud aws` twice. Its
+description says that `10-network` and `20-cluster` apply and that the apply of `30-data`
+fails on gaps of the emulator, as the check expects. Two defects of the removal came from
+it: #202 (fixed in #203) and #204 (fixed in #205). The check itself is not merged yet.
 
 ### Before the first live apply
 
@@ -253,7 +254,6 @@ These are from 2026-11-25 to 2026-11-30. The earlier decisions are in section 12
 | #182 | Bind the first fetch of a job to the runner task. A gate before an apply on AWS |
 | #134 | The planner could read the secrets of the core. Done except #182 |
 | #162 | Retry the discovery document of the identity provider at start |
-| #204 | A second removal fails at the layers. Fix in #205 |
 | #206 | `TestTheNumberOfT3ApproversIsOneUnlessThePersonChoosesTwo` depends on map order (flaky in CI) |
 | #179 | `TestTheNotifierGivesARequestForApprovalToTheApp` writes after the database closed (flaky in CI) |
 | #148 | The pack design. Only Open OnDemand is left |
@@ -271,7 +271,7 @@ owner. Several are settled by later decisions; the owner closes them.
 ## How to continue
 
 1. Read this file, section 12 of `docs/PLAN.md`, #133 and #148 with their comments.
-2. Merge #205 when its checks pass. Then the AWS Emulator check, when it passes.
+2. Merge the AWS Emulator check (#208) when its checks pass and it ran.
 3. Fix #182 before the first live apply. Fix #162 if time allows.
 4. The owner runs the live AWS test. Help with the inputs, read the logs, and prove the
    removal. Do not create or change anything in an AWS account yourself.
