@@ -282,8 +282,11 @@ core_role="$(output core_role_arn)"
 key="$(output parameter_key_arn)"
 path="$(output parameter_path)"
 echo "phase 1: $(grep -c 'Creation complete' "${work}/home-1.log") resources, the role ${core_role}"
-[ "$(q acm list-certificates --query 'CertificateSummaryList[].Status' | tr '\t' ' ')" = \
-  "ISSUED ISSUED" ] || fail "the two certificates are not issued after their DNS validation"
+count="$(q acm list-certificates --query 'length(CertificateSummaryList)')"
+pending="$(q acm list-certificates --query "length(CertificateSummaryList[?Status!='ISSUED'])")"
+if [ "${count}" = 0 ] || [ "${pending}" != 0 ]; then
+  fail "a certificate is not issued after its DNS validation"
+fi
 
 echo "== clanker bootstrap --cloud aws"
 if ! with_s3_control "${work}/bin/clanker" bootstrap --cloud aws --env "${env_name}" \
@@ -353,6 +356,9 @@ echo "== IAM: the agent roles of 00-bootstrap, as the emulator evaluates their p
 as_core aws ssm get-parameters-by-path --path "${path}" --with-decryption \
   --query 'length(Parameters)' --output text >/dev/null ||
   fail "the role of the core cannot read its settings"
+# A ciphertext of the key of the settings, which the planner must not decrypt.
+aws kms encrypt --key-id "${key}" --plaintext fileb://"${work}/trust.json" \
+  --query CiphertextBlob --output text | base64 --decode >"${work}/settings.bin"
 planner="$(as_core aws sts assume-role \
   --role-arn "arn:aws:iam::${account}:role/clanker/clanker-${env_name}-planner" \
   --role-session-name check-planner --tags "Key=clanker_env,Value=${env_name}" \
@@ -362,9 +368,11 @@ as_planner() {
     AWS_SECRET_ACCESS_KEY="$(jq -r .SecretAccessKey <<<"${planner}")" \
     AWS_SESSION_TOKEN="$(jq -r .SessionToken <<<"${planner}")" "$@"
 }
+# The ECS of the emulator does not evaluate IAM, so the denial of ecs:DescribeTasks, which
+# shows the job tokens of the runner tasks, cannot be checked here.
 for call in "ssm get-parameter --name ${path}/CLANKER_SIGNING_KEY --with-decryption" \
   "ssm get-parameters-by-path --path ${path}" \
-  "ecs describe-tasks --cluster clanker-${env_name} --tasks check"; do
+  "kms decrypt --key-id ${key} --ciphertext-blob fileb://${work}/settings.bin"; do
   # shellcheck disable=SC2086 # Each call is a list of words.
   if as_planner aws ${call} >/dev/null 2>"${work}/denied.txt" ||
     ! grep -q AccessDenied "${work}/denied.txt"; then
@@ -525,6 +533,13 @@ if grep -qF -- "${team_tag}" "${work}/up.log"; then fail "a value of the account
 
 echo "== clanker uninstall --cloud aws, and a second run"
 for run in 1 2; do
+  if [ "${run}" = 2 ]; then
+    # As after a first run that stopped at its last step: the record names the role of the
+    # core, and the layers are gone (#204).
+    jq --arg role "${core_role}" '.outputs.core_role_arn = $role' "${dir}/install.json" \
+      >"${work}/install.json"
+    cp "${work}/install.json" "${dir}/install.json"
+  fi
   if ! with_s3_control "${work}/bin/clanker" uninstall --cloud aws --env "${env_name}" \
     --profile emulator --region "${region}" --source "${repo}" >"${work}/uninstall-${run}.log" 2>&1; then
     tail -20 "${work}/uninstall-${run}.log"
@@ -533,6 +548,8 @@ for run in 1 2; do
   grep -q "The environment ${env_name} is removed" "${work}/uninstall-${run}.log" ||
     fail "removal ${run} did not report the removal"
 done
+grep -q "No layer exists: the state bucket ${bucket} does not exist" "${work}/uninstall-2.log" ||
+  fail "the second removal did not find that no layer exists"
 
 echo "== what the emulator holds after the removal, besides the account before the installation"
 # list prints what one call finds, one item to a line, or the call when it fails.
