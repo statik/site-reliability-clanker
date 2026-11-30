@@ -613,6 +613,13 @@ function portalChoice() {
         "its token into ~/.aws/sso/cache. Without it, the sign-in stays in the memory of the wizard."));
 }
 
+// portalButton is the button that starts a sign-in on the portal. Typing changes only the
+// button, so that the field keeps the focus.
+let portalButton = null;
+const portalReady = () => !jobRunning() && view.portal?.status !== "waiting" && form.startURL.trim() !== "" &&
+  form.portalRegion.trim() !== "";
+const followPortalFields = () => { if (portalButton) portalButton.disabled = !portalReady(); };
+
 function portalBlock() {
   const portal = view.portal;
   const waiting = portal?.status === "waiting";
@@ -623,15 +630,22 @@ function portalBlock() {
         placeholder: "https://example.awsapps.com/start", disabled: waiting, oninput: (event) => {
           form.startURL = event.target.value;
           const found = form.portals.find((one) => one.start_url === form.startURL);
-          if (found) form.portalRegion = found.region;
+          if (found) {
+            form.portalRegion = found.region;
+            event.target.closest("main").querySelector("#portal-region").value = found.region;
+          }
+          followPortalFields();
         } }),
       el("datalist", { id: "portals" }, known),
       el("span", { class: "help" }, form.portals.length > 0
         ? "The portal of your organization. The wizard found it in ~/.aws/config."
         : "The address where you sign in to AWS at your organization, such as https://example.awsapps.com/start.")),
     el("label", { class: "field" }, "Region of IAM Identity Center",
-      el("input", { type: "text", value: form.portalRegion, autocomplete: "off", spellcheck: "false",
-        placeholder: "us-east-1", disabled: waiting, oninput: (event) => { form.portalRegion = event.target.value; } })),
+      el("input", { id: "portal-region", type: "text", value: form.portalRegion, autocomplete: "off",
+        spellcheck: "false", placeholder: "us-east-1", disabled: waiting, oninput: (event) => {
+          form.portalRegion = event.target.value;
+          followPortalFields();
+        } })),
     waiting ? portalCode(portal) : null,
     portal?.status === "failed" ? el("div", { class: "notice notice-error", role: "alert" }, portal.error) : null,
     portal?.status === "approved" && form.accounts !== undefined ? portalChoice() : null,
@@ -668,9 +682,9 @@ function signInButton() {
     return button("Use this role", "primary", () => chooseRole(form.account, form.role, form.cache),
       jobRunning() || !form.role);
   }
-  return button(view.signed_in && view.state.sign_in === WAYS.portal ? "Sign in again" : "Sign in on the portal",
-    "primary", () => startPortal(form.startURL, form.portalRegion),
-    jobRunning() || view.portal?.status === "waiting" || form.startURL.trim() === "" || form.portalRegion.trim() === "");
+  portalButton = button(view.signed_in && view.state.sign_in === WAYS.portal ? "Sign in again" : "Sign in on the portal",
+    "primary", () => startPortal(form.startURL, form.portalRegion), !portalReady());
+  return portalButton;
 }
 
 function drawSignIn() {
@@ -1494,6 +1508,8 @@ async function start() {
     step = { deploy: "create", model: "key", install: "create", remove: "remove" }[view.job.name] ?? step;
     watchJob(view.job.name === "install" ? async () => go("done") : undefined);
   }
+  // A sign-in on the portal that waits for its approval goes on after a reload.
+  if (view.portal?.status === "waiting") watchPortal();
   draw();
 }
 

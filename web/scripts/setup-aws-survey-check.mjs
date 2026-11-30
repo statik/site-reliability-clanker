@@ -1,11 +1,13 @@
-// Walk through the setup wizard for AWS in a real browser: the sign-in with the region of the command, the survey of a
+// Walk through the setup wizard for AWS in a real browser: the sign-in with a profile and the region of the command,
+// the sign-in with IAM Identity Center on the access portal with the code of the page, the survey of a
 // network that another account shares and that no router of this account serves, the test of the path from this
 // machine, an access range, Amazon Bedrock as the
 // language model, the names and tags, the review with the preflight of the account (Create blocked by a small subnet,
 // then Check again), a Create that fails at the image of the core, Create again, a reload, and Remove with the
-// summaries of the plans of the home stack. The walk runs against the stand-ins of scripts/fixtures/aws-account for aws, tofu,
-// docker, ops, make and pnpm, never against an account. It serves /healthz for the stand-in
-// of the load balancer.
+// summaries of the plans of the home stack. During Create again the sign-in ends: the step waits, the person signs in
+// again on the portal, and the step goes on. The walk runs against the stand-ins of scripts/fixtures/aws-account for aws,
+// tofu, docker, ops, make and pnpm, never against an account. It serves /healthz for the stand-in of the load balancer,
+// and a stand-in of IAM Identity Center at 127.0.0.1:7183.
 // Usage: node scripts/setup-aws-survey-check.mjs <wizard address with token> <fixture log> [screenshot directory]
 // Start the wizard first, from the root of the repository, with an empty home and data
 // directory and no AWS variables:
@@ -13,6 +15,7 @@
 //     SRC_FIXTURE_LOG=<fixture log> SRC_FIXTURE_STATE=<empty directory> \
 //     SRC_FIXTURE_CORE_URL=http://127.0.0.1:7182 SRC_FIXTURE_FAIL="ops image create" \
 //     SRC_FIXTURE_SMALL_SUBNET=subnet-0b SRC_FIXTURE_SHARED=1 SRC_FIXTURE_IDP_URL=http://127.0.0.1:7182 \
+//     AWS_ENDPOINT_URL_SSO_OIDC=http://127.0.0.1:7183 AWS_ENDPOINT_URL_SSO=http://127.0.0.1:7183 \
 //     clanker setup --no-browser --region us-west-2 --data <empty directory> --source "$PWD"
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -29,6 +32,9 @@ if (shots !== undefined) await mkdir(shots, { recursive: true });
 // The private values of the walk. No page, log line or state may show them.
 const tagValue = "owner@example.com";
 const modelKey = "sk-or-v1-0000000000000000000000-walk";
+const portalSecrets = ["walk-portal-access-token", "walk-portal-refresh-token", "walk-client-secret",
+  "walk-device-code", "walk-role-secret-key", "walk-role-session-token", "ASIAWALKROLE00000001",
+  "aws-walk@example.com"];
 
 // The wizard must use the stand-ins. With a real program, the walk stops here.
 const token = new URL(address).searchParams.get("token");
@@ -56,6 +62,84 @@ const health = createServer((request, response) => {
 });
 await new Promise((resolve) => health.listen(7182, "127.0.0.1", resolve));
 
+// The stand-in of IAM Identity Center: the OIDC API and the access portal, in the wire format of the AWS SDK. The
+// person approves the code when the page /device is requested. The role credentials last 40 minutes, so the wizard
+// gets new ones for each program. After the call of the credentials number revokeAt, the portal refuses the token and
+// its refresh, as when the session of the person ends, until a new sign-in.
+const portalURL = "http://127.0.0.1:7183";
+const sso = { approved: false, revoked: false, credentials: 0, revokeAt: Infinity, signIns: 0 };
+const ssoAnswer = (response, status, value, kind) => {
+  const headers = { "Content-Type": "application/json" };
+  if (kind) headers["X-Amzn-ErrorType"] = kind;
+  response.writeHead(status, headers).end(JSON.stringify(kind ? { __type: kind, message: kind } : value));
+};
+const ssoToken = (response, body) => {
+  if (body.grantType === "refresh_token") {
+    if (sso.revoked) return ssoAnswer(response, 400, null, "InvalidGrantException");
+  } else if (!sso.approved) {
+    return ssoAnswer(response, 400, null, "AuthorizationPendingException");
+  } else {
+    sso.signIns += 1;
+    sso.revoked = false;
+  }
+  return ssoAnswer(response, 200, { accessToken: portalSecrets[0], expiresIn: 28800, refreshToken: portalSecrets[1],
+    tokenType: "Bearer" });
+};
+const ssoPortal = (response, url, bearer) => {
+  if (url.pathname === "/federation/credentials" && !sso.revoked) {
+    sso.credentials += 1;
+    if (sso.credentials >= sso.revokeAt) {
+      sso.revoked = true;
+      sso.revokeAt = Infinity;
+    }
+  }
+  if (sso.revoked || bearer !== portalSecrets[0]) return ssoAnswer(response, 401, null, "UnauthorizedException");
+  const account = url.searchParams.get("account_id");
+  const answers = {
+    "/assignment/accounts": { accountList: [{ accountId: "111122223333", accountName: "Walk",
+      emailAddress: portalSecrets[7] }] },
+    "/assignment/roles": { roleList: [{ roleName: "Operator", accountId: account },
+      { roleName: "ReadOnly", accountId: account }] },
+    "/federation/credentials": { roleCredentials: { accessKeyId: portalSecrets[6], secretAccessKey: portalSecrets[4],
+      sessionToken: portalSecrets[5], expiration: Date.now() + 40 * 60 * 1000 } },
+  };
+  return answers[url.pathname] ? ssoAnswer(response, 200, answers[url.pathname])
+    : response.writeHead(404).end();
+};
+const identityCenter = createServer((request, response) => {
+  let data = "";
+  request.on("data", (chunk) => { data += chunk; });
+  request.on("end", () => {
+    const url = new URL(request.url, portalURL);
+    const body = data ? JSON.parse(data) : {};
+    if (url.pathname === "/client/register") {
+      return ssoAnswer(response, 200, { clientId: "walk-client", clientSecret: portalSecrets[2],
+        clientIdIssuedAt: Math.floor(Date.now() / 1000), clientSecretExpiresAt: Math.floor(Date.now() / 1000) + 86400 });
+    }
+    if (url.pathname === "/device_authorization") {
+      if (body.startUrl !== "https://example.awsapps.com/start") problems.push(`a sign-in at ${body.startUrl}`);
+      sso.approved = false;
+      return ssoAnswer(response, 200, { deviceCode: portalSecrets[3], userCode: "WALK-CODE", expiresIn: 600,
+        interval: 1, verificationUri: `${portalURL}/device`,
+        verificationUriComplete: `${portalURL}/device?user_code=WALK-CODE` });
+    }
+    if (url.pathname === "/device") {
+      sso.approved = true;
+      return response.writeHead(200).end("approved");
+    }
+    if (url.pathname === "/token") return ssoToken(response, body);
+    return ssoPortal(response, url, request.headers["x-amz-sso_bearer_token"]);
+  });
+});
+await new Promise((resolve) => identityCenter.listen(7183, "127.0.0.1", resolve));
+// approveCode does what the person does in the browser: it opens the page of the code that the wizard shows.
+const approveCode = async () => {
+  const link = page.getByRole("link", { name: "Open the page again" });
+  await link.waitFor({ timeout: 30000 });
+  if ((await page.getByLabel("Code").textContent()) !== "WALK-CODE") problems.push("the wizard does not show the code");
+  await fetch(await link.getAttribute("href"));
+};
+
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
 const problems = [];
@@ -79,7 +163,7 @@ const shoot = async (name) => {
 const heading = (text, timeout = 15000) => page.getByRole("heading", { level: 1, name: text }).waitFor({ timeout });
 const press = (name) => page.getByRole("button", { name, exact: true }).click();
 const checkPrivate = (where, text) => {
-  for (const value of [tagValue, modelKey, "fixture-admin-password", "fixture-registry-token"]) {
+  for (const value of [tagValue, modelKey, "fixture-admin-password", "fixture-registry-token", ...portalSecrets]) {
     if (text.includes(value)) problems.push(`${where} shows a private value`);
   }
 };
@@ -109,9 +193,9 @@ if (steps.indexOf("Language model") !== steps.indexOf("Network") + 1) {
 await press("Continue");
 
 await heading("Sign in to your AWS account.");
-await page.getByLabel("Profile").selectOption("fixture-operator");
+await page.getByLabel(/^Profile/).selectOption("fixture-operator");
 // The region of --region is the default of the sign-in (#218).
-if (await page.getByLabel("Region").inputValue() !== "us-west-2") {
+if (await page.getByLabel(/^Region(?! of)/).inputValue() !== "us-west-2") {
   problems.push("the sign-in does not show the region of --region: start the wizard with --region us-west-2");
 }
 await press("Sign in");
@@ -122,6 +206,29 @@ if ((await signedIn.count()) !== 1) problems.push("the sign-in does not say when
 await press("Sign in again");
 await page.getByRole("alert").filter({ hasText: /^Signed in again at \d\d:\d\d as Operator/ }).waitFor({ timeout: 30000 });
 await shoot("signed-in");
+
+// The sign-in with IAM Identity Center: the start URL, the code on the page, the approval, the account and the role.
+await page.getByRole("radio", { name: /^IAM Identity Center/ }).check({ force: true });
+await page.getByLabel("Start URL of the access portal").fill("https://example.awsapps.com/start");
+await page.getByLabel("Region of IAM Identity Center").fill("us-east-1");
+await press("Sign in on the portal");
+await approveCode();
+await shoot("portal-code");
+await page.getByLabel(/^Role/).waitFor({ timeout: 30000 });
+if (await page.getByLabel(/^Account/).inputValue() !== "111122223333") problems.push("the account of the portal is not offered");
+await page.getByLabel(/^Role/).selectOption("Operator");
+const cache = page.getByRole("checkbox", { name: /Also keep this sign-in/ });
+if (await cache.isChecked()) problems.push("the wizard keeps the sign-in for the AWS command line without being asked");
+if ((await page.locator("main").textContent()).includes(portalSecrets[7])) problems.push("the page shows the address of the account");
+await press("Use this role");
+await page.getByRole("alert").filter({ hasText: /^Signed in at \d\d:\d\d as Operator in the account 111122223333\.$/ })
+  .waitFor({ timeout: 30000 });
+const signedInState = (await api("/api/state")).state;
+if (signedInState.sign_in !== "portal" || signedInState.profile !== "" || signedInState.role !== "Operator") {
+  problems.push(`the state after the sign-in on the portal is ${JSON.stringify(signedInState)}`);
+}
+const callsBeforePortal = (await readFile(fixtureLog, "utf8")).trim().split("\n").length;
+await shoot("portal-signed-in");
 await press("Continue");
 
 await heading("Choose the network of the control plane.", 120000);
@@ -129,7 +236,7 @@ const networks = await page.getByRole("radio").count();
 const proposed = await page.locator(".choice", { has: page.locator(".tag", { hasText: "proposed" }) }).count();
 if (networks !== 2) problems.push(`the page lists ${networks} choices, want the network of the fixture and a new network`);
 if (proposed !== 1) problems.push(`${proposed} choices are marked as proposed, want 1`);
-const regionField = page.getByLabel("Region");
+const regionField = page.getByLabel(/^Region(?! of)/);
 if ((await regionField.locator("option").count()) !== 2) problems.push("the page does not list the 2 regions of the fixture");
 if (await regionField.inputValue() !== "us-west-2" || surveyed[0] !== "us-west-2") {
   problems.push(`the survey does not preselect the region of the sign-in: it asked for ${JSON.stringify(surveyed)}`);
@@ -261,7 +368,13 @@ if (await finished.isVisible()) {
   if (!(await page.getByRole("button", { name: "Remove clanker" }).isDisabled())) {
     problems.push("Remove after a failed Create is possible without the name of the environment");
   }
+  // The sign-in ends during Create again: the portal refuses its token after a few more credentials.
+  sso.revokeAt = sso.credentials + 4;
   await press("Create again");
+  await page.getByText("The AWS sign-in ended. The step waits.").waitFor({ timeout: 120000 });
+  await shoot("sign-in-ended");
+  await press("Sign in again");
+  await approveCode();
 }
 await heading("S.R.C. runs in your AWS account.", 300000);
 await shoot("done");
@@ -329,9 +442,14 @@ checkPrivate("the log of Remove", removed.job.lines.join("\n"));
 
 await browser.close();
 health.close();
+identityCenter.close();
+if (sso.signIns !== 2) problems.push(`the person signed in ${sso.signIns} times on the portal, want 2`);
 
 // No launch: every call of ec2 run-instances is a dry run.
 const calls = (await readFile(fixtureLog, "utf8")).trim().split("\n");
+if (calls.slice(callsBeforePortal).some((call) => call.includes("--profile"))) {
+  problems.push("a call after the sign-in on the portal names a profile");
+}
 for (const call of calls) {
   if (call.startsWith("ec2 run-instances") && !call.includes("--dry-run")) problems.push(`a launch: aws ${call}`);
   // A participant of a shared network cannot use the default group of its owner.
@@ -346,6 +464,8 @@ if (problems.length > 0) {
   process.exit(1);
 }
 console.log("RESULT: the wizard signed in with the region of --region and showed the result of Sign in again, " +
+  "signed in with IAM Identity Center on the portal with the code that the page showed, without the profile, " +
+  "waited in Create again when the sign-in ended and went on after a new sign-in, " +
   `surveyed the fixture account with ${beforeCreate.length} calls that read, offered the network that another account ` +
   "shares with no router of this account, warned that this machine does not reach it and let the person go on with " +
   "an access range, checked the required tags without the default group of the owner, chose " +

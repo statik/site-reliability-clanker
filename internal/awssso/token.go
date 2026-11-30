@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sso"
 	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
 	"github.com/aws/aws-sdk-go-v2/service/ssooidc"
+	oidctypes "github.com/aws/aws-sdk-go-v2/service/ssooidc/types"
 )
 
 // renewBefore is how long before its end a token is renewed.
@@ -78,11 +79,15 @@ func (t *Token) renew(ctx context.Context) error {
 	created, err := t.clients.OIDC.CreateToken(ctx, &ssooidc.CreateTokenInput{
 		ClientId: aws.String(t.client.id), ClientSecret: aws.String(t.client.secret),
 		GrantType: aws.String("refresh_token"), RefreshToken: aws.String(t.refresh)})
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("%w (%v)", ErrSignInEnded, err)
+	var refused *oidctypes.InvalidGrantException
+	var expired *oidctypes.ExpiredTokenException
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.As(err, &refused) || errors.As(err, &expired):
+		return ErrSignInEnded
+	case err != nil:
+		return fmt.Errorf("%w: the refresh failed: %v", ErrSignInEnded, err)
 	}
 	t.take(created)
 	return nil

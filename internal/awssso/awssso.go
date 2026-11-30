@@ -104,5 +104,5 @@ var (
 		"sign in again for a new code")
 	// ErrSignInEnded means that the sign-in has ended and cannot be renewed without the
 	// person: the portal must approve a new one.
-	ErrSignInEnded = errors.New("the IAM Identity Center sign-in has ended: sign in again")
+	ErrSignInEnded = errors.New("the IAM Identity Center sign-in has ended")
 )

@@ -40,7 +40,8 @@ var localTools = []tool{
 }
 
 var awsTools = []tool{
-	{"aws", "signs in to your AWS account and reads it", "brew install awscli"},
+	{"aws", "makes the calls of the survey and of the installer in your AWS account",
+		"brew install awscli"},
 	{"tofu", "applies layer 00-bootstrap from this machine", "brew install opentofu"},
 }
 

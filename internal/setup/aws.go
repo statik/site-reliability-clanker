@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// ErrNeedsLogin means that the profile has no valid session.
-var ErrNeedsLogin = errors.New("the AWS profile has no valid session")
+// ErrNeedsLogin means that the sign-in has no valid session: the person must sign in again.
+var ErrNeedsLogin = errors.New("the AWS sign-in has no valid session")
 
 var (
 	envNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,22}[a-z0-9]$`)

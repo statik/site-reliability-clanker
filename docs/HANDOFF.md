@@ -109,6 +109,13 @@ ran on the local target.
 - **Wizard.** The AWS path of `clanker setup` has the steps Where to run, Check this
   machine, Sign in, Network, Language model, Names and tags, Review, Create and Done, with
   Remove after Done or after a failure (#177, #198). The macOS app shows the same wizard.
+- **AWS sign-in.** The wizard and `clanker install` sign in with IAM Identity Center through
+  the device code flow of the AWS SDK, with a profile, or with the AWS keys of the
+  environment. The token and the role credentials stay in memory; the cache of the AWS
+  command line gets the token only when the person asks. Each program gets the keys in its
+  environment. Before each step the installer renews the keys or checks the profile; a
+  sign-in that ends makes the step wait for a new one and then go on (#220). The other AWS
+  calls of the installer still use the AWS command line.
 - **Amazon Bedrock.** The core calls the Converse API with the role of its instance (#195).
   The home stack gives that role `bedrock:InvokeModel` on the chosen inference profiles, and
   the installer and the wizard check each model with one call before anything is created
@@ -134,7 +141,8 @@ ran on the local target.
   - `tofu test` of the home stack: 19 runs (#201).
   - `web/scripts/setup-aws-survey-check.mjs`: the AWS wizard in a real browser against the
     stand-ins of `web/scripts/fixtures/aws-account`, with Create, Create again after a
-    failure, Done and Remove (#177, #198, #201).
+    failure, Done and Remove (#177, #198, #201), and a sign-in with a stand-in of IAM
+    Identity Center that ends during Create again and goes on after a new sign-in (#220).
   - `scripts/verify/aws-emulator-check.sh` on 2026-11-30 (#208), 0 failed checks. See the
     next section.
 - Ran against the real account, read calls only: the survey of the step Network
