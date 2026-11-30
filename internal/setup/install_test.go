@@ -22,7 +22,9 @@ const (
 )
 
 // fakeLayers stands in for bootstrap and destroy of the layers. It records what the
-// installer asked, and which markers of the stand-ins existed at that time.
+// installer asked, and which markers of the stand-ins existed at that time. Like layer
+// 00-bootstrap, the bootstrap makes the state bucket of the stand-in for aws, and the
+// destroy removes it.
 type fakeLayers struct {
 	state     string
 	boots     []LayerRequest
@@ -37,7 +39,7 @@ func (f *fakeLayers) Bootstrap(_ context.Context, request LayerRequest) error {
 		f.failBoot = false
 		return errors.New("the fake bootstrap fails once")
 	}
-	return nil
+	return os.WriteFile(filepath.Join(f.state, "buckets"), nil, 0o600)
 }
 
 func (f *fakeLayers) Destroy(_ context.Context, request LayerRequest) error {
@@ -47,7 +49,7 @@ func (f *fakeLayers) Destroy(_ context.Context, request LayerRequest) error {
 			f.atDestroy = append(f.atDestroy, marker)
 		}
 	}
-	return nil
+	return os.RemoveAll(filepath.Join(f.state, "buckets"))
 }
 
 // installStage is a machine with the stand-ins of web/scripts/fixtures/aws-account first in
@@ -500,6 +502,40 @@ func TestUninstallRemovesEverythingInTheOrderOfTheTeardown(t *testing.T) {
 		t.Errorf("record after the removal = %+v, %v", record, err)
 	}
 	s.checkPrivate(nil)
+}
+
+func TestASecondRemovalPassesWhenTheFirstDestroyedTheLayers(t *testing.T) {
+	s := newInstallStage(t)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.uninstall(); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	// A record that still names the role of the core, as after a run that stopped at its
+	// last step.
+	record, err := readRecord(filepath.Join(s.dir(), "install.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Outputs.CoreRole = "arn:aws:iam::111122223333:role/clanker-fixture-core"
+	if err := writeRecord(filepath.Join(s.dir(), "install.json"), record); err != nil {
+		t.Fatal(err)
+	}
+	s.lines = nil
+	if err := s.uninstall(); err != nil {
+		t.Fatalf("the second removal: %v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	if len(s.layers.destroys) != 1 {
+		t.Errorf("the layers were destroyed %d times, want once", len(s.layers.destroys))
+	}
+	if !slices.ContainsFunc(s.lines, func(line string) bool {
+		return strings.Contains(line, "No layer exists: the state bucket "+
+			"clanker-fixture-state-")
+	}) {
+		t.Errorf("the second removal did not say that no layer exists:\n%s",
+			strings.Join(s.lines, "\n"))
+	}
 }
 
 func TestUninstallReportsWhatIsLeft(t *testing.T) {
