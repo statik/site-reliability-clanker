@@ -25,7 +25,7 @@ func (s *Server) localCreates() []Change {
 
 func (s *Server) getState(r *http.Request) (any, error) {
 	s.mu.Lock()
-	state, review, current := s.state, s.review, s.job
+	state, review, current, preflight := s.state, s.review, s.job, s.preflight
 	keyHeld := s.key != ""
 	s.mu.Unlock()
 	return map[string]any{
@@ -37,6 +37,7 @@ func (s *Server) getState(r *http.Request) (any, error) {
 		"dashboard_url": s.cfg.DashboardURL,
 		"dashboard_up":  s.dashboardUp(r.Context()),
 		"aws_plan":      awsPlan(state),
+		"preflight":     preflight,
 		"install_steps": InstallSteps,
 		"in_app":        s.cfg.InApp,
 	}, nil
@@ -233,27 +234,20 @@ func (s *Server) postLogin(r *http.Request) (any, error) {
 
 // postReview makes the list of the review. For this machine it is the list of the parts
 // that the control plane plans. For AWS the plan is a part of the state, and the review
-// needs only the sign-in and the network.
+// checks the account: its free addresses, its quotas and the names of the run.
 func (s *Server) postReview(r *http.Request) (any, error) {
 	s.mu.Lock()
+	state := s.state
+	s.mu.Unlock()
+	if state.Target == TargetAWS {
+		return s.reviewAWS(r.Context(), state)
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
-	switch s.state.Target {
-	case TargetLocal:
-		s.review = s.localCreates()
-	case TargetAWS:
-		if s.state.Account == "" {
-			return nil, invalid("sign in to AWS before the review")
-		}
-		if s.state.PlaceMode == "" {
-			return nil, invalid("choose the network of the control plane before the review")
-		}
-		s.review = []Change{}
-		for _, item := range awsPlan(s.state).Creates {
-			s.review = append(s.review, Change{"Add", item.What, TargetAWS})
-		}
-	default:
+	if state.Target != TargetLocal {
 		return nil, invalid("choose where to run before the review")
 	}
+	s.review = s.localCreates()
 	return map[string]bool{"started": false}, nil
 }
 

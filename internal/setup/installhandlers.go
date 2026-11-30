@@ -162,6 +162,44 @@ func (s *Server) installInput() InstallInput {
 	return in
 }
 
+// reviewAWS makes the review of AWS: the list of what the installer creates and, once the
+// choices are complete, the preflight of the account. It reads the account without the
+// lock, so that the page can poll meanwhile.
+func (s *Server) reviewAWS(ctx context.Context, state State) (any, error) {
+	if state.Account == "" {
+		return nil, invalid("sign in to AWS before the review")
+	}
+	plan := awsPlan(state)
+	if plan == nil {
+		return nil, invalid("choose the network of the control plane before the review")
+	}
+	var preflight *Preflight
+	if len(plan.Blocked) == 0 {
+		home, err := s.installer.home(state.Env)
+		if err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		account := s.aws()
+		s.mu.Unlock()
+		found, err := account.preflight(ctx, preflightInput{env: state.Env,
+			account: state.Account, subnets: state.Subnets, zoneID: state.ZoneID,
+			zoneName: state.ZoneName, state: home.state()})
+		if err != nil {
+			return nil, err
+		}
+		preflight = &found
+	}
+	review := []Change{}
+	for _, item := range plan.Creates {
+		review = append(review, Change{"Add", item.What, TargetAWS})
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.review, s.preflight = review, preflight
+	return map[string]bool{"started": false}, nil
+}
+
 // deployAWS starts the installer. The person pressed Create on the review.
 func (s *Server) deployAWS(state State, reviewed bool) error {
 	if !reviewed {
@@ -173,6 +211,16 @@ func (s *Server) deployAWS(state State, reviewed bool) error {
 	}
 	if blocked := plan.Blocked; len(blocked) > 0 {
 		return invalid("%s", strings.Join(blocked, "; "))
+	}
+	s.mu.Lock()
+	preflight := s.preflight
+	s.mu.Unlock()
+	if preflight == nil {
+		return invalid("review again: the review has not checked the account")
+	}
+	if blocked := preflight.Blocked; len(blocked) > 0 {
+		return invalid("the account has no room for the run: %s. Fix it, then check again "+
+			"on the review", strings.Join(blocked, "; "))
 	}
 	if err := s.checkAWSModel(state); err != nil {
 		return err

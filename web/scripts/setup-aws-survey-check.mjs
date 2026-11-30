@@ -1,6 +1,7 @@
 // Walk through the setup wizard for AWS in a real browser: the survey, Amazon Bedrock as the
-// language model, the names and tags, the review, a Create that fails at the image of the core, Create again, a reload, and
-// Remove. The walk runs against the stand-ins of scripts/fixtures/aws-account for aws, tofu,
+// language model, the names and tags, the review with the preflight of the account (Create blocked by a small subnet,
+// then Check again), a Create that fails at the image of the core, Create again, a reload, and Remove with the
+// summaries of the plans of the home stack. The walk runs against the stand-ins of scripts/fixtures/aws-account for aws, tofu,
 // docker, ops, make and pnpm, never against an account. It serves /healthz for the stand-in
 // of the load balancer.
 // Usage: node scripts/setup-aws-survey-check.mjs <wizard address with token> <fixture log> [screenshot directory]
@@ -9,6 +10,7 @@
 //   env -i HOME=<empty directory> PATH="$PWD/web/scripts/fixtures/aws-account:/usr/bin:/bin" \
 //     SRC_FIXTURE_LOG=<fixture log> SRC_FIXTURE_STATE=<empty directory> \
 //     SRC_FIXTURE_CORE_URL=http://127.0.0.1:7182 SRC_FIXTURE_FAIL="ops image create" \
+//     SRC_FIXTURE_SMALL_SUBNET=subnet-0b \
 //     clanker setup --no-browser --data <empty directory> --source "$PWD"
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -155,7 +157,25 @@ await page.getByLabel("example:owner").fill(tagValue);
 await press("Continue");
 
 await heading("This is what S.R.C. creates in your AWS account.");
+// The first count of the stand-in gives subnet-0b 10 free addresses: the review blocks Create.
+const create = page.getByRole("button", { name: "Create", exact: true });
+await page.getByRole("heading", { level: 2, name: "Free addresses" }).waitFor({ timeout: 30000 });
+const blocked = await page.locator("main").textContent();
+for (const want of ["The account has no room for the run. Create cannot start.",
+  "the subnet subnet-0b has 10 free addresses, and each chosen subnet needs 16"]) {
+  if (!blocked.includes(want)) problems.push(`the blocked review lacks "${want}": start the wizard with SRC_FIXTURE_SMALL_SUBNET=subnet-0b`);
+}
+if (!(await create.isDisabled())) problems.push("Create is possible while a subnet is too small");
+await shoot("review-blocked");
+await press("Check again");
+await page.getByText("The account has no room for the run.").waitFor({ state: "detached", timeout: 30000 });
+if (await create.isDisabled()) problems.push("Create stays disabled after the subnet has room");
 const state = await api("/api/state");
+const preflight = state.preflight;
+if (preflight?.need_each !== 16 || preflight.need_total !== 76 || preflight.free_total !== 380 ||
+  preflight.quotas.length !== 5 || preflight.blocked.length !== 0) {
+  problems.push(`the preflight is ${JSON.stringify(preflight)}`);
+}
 const weekly = state.aws_plan.weekly_usd.toFixed(2);
 const review = await page.locator("main").textContent();
 for (const want of ["t4g.small", "auto scaling group of one", "db.t4g.micro", "machine image and its snapshot",
@@ -166,7 +186,11 @@ for (const want of ["t4g.small", "auto scaling group of one", "db.t4g.micro", "m
   "us.anthropic.claude-haiku-5-5 for Triage and the Explainer", "Bedrock bills each token to this account",
   "Access to Amazon Bedrock", "Amazon Bedrock bills to this account for each token",
   "S.R.C. stops the model calls of a day at 5 USD at list price.",
-  "People who must approve a high-risk (T3) change2 people"]) {
+  "People who must approve a high-risk (T3) change2 people", "Free addresses", "subnet-0b", "Together",
+  "76 in all", "Quotas of the region", "Application Load Balancers per Region", "Fargate On-Demand vCPUs",
+  "VPC security groups per Region", "src-clanker.example.com", "clanker-clanker-state-111122223333",
+  "15 names that start with clanker-clanker-", "The run uses no Elastic IP address",
+  "Create shows each plan of the home stack before it applies it"]) {
   if (!review.includes(want)) problems.push(`the review lacks "${want}"`);
 }
 checkPrivate("the review", review);
@@ -175,7 +199,7 @@ await shoot("review");
 // Until Create, every call reads, or makes a dry run.
 const beforeCreate = (await readFile(fixtureLog, "utf8")).trim().split("\n");
 // The one small call of each Bedrock model changes nothing either.
-const reads = /^(configure list-profiles|sts (get-caller-identity|decode-authorization-message)|(ec2|ecs) (describe|list)-[a-z-]+|iam (get-role|simulate-principal-policy)|route53 (list-hosted-zones|get-hosted-zone)|ssm get-parameter|ec2 run-instances .*--dry-run|bedrock (list|get)-inference-profiles?|bedrock-runtime converse) /;
+const reads = /^(configure list-profiles|sts (get-caller-identity|decode-authorization-message)|(ec2|ecs) (describe|list)-[a-z-]+|iam (get-role|simulate-principal-policy|list-roles|list-role-tags)|route53 (list-hosted-zones|get-hosted-zone|list-resource-record-sets)|ssm get-parameter|ec2 run-instances .*--dry-run|bedrock (list|get)-inference-profiles?|bedrock-runtime converse|service-quotas get-service-quota|elbv2 describe-load-balancers|eks list-clusters|cloudwatch get-metric-statistics|s3api (head-bucket|get-bucket-tagging)) /;
 const converse = beforeCreate.filter((call) => call.startsWith("bedrock-runtime converse")).length;
 if (converse !== 2) problems.push(`the wizard called Converse ${converse} times, want once for each of the 2 models`);
 for (const call of beforeCreate) {
@@ -221,6 +245,9 @@ if (!installed.job.lines.includes("The image of the core is ami-0f1c7e00000001, 
   installed.job.lines.some((line) => line.startsWith("$ make bundle"))) {
   problems.push("Create again did not go on from the image of the core");
 }
+// The second Create plans phase 1 again, which changes nothing, and then phase 2.
+const planned = installed.job.plans.map((plan) => `${plan.title}: ${plan.add}/${plan.change}/${plan.destroy}`);
+if (planned.join(", ") !== "phase 1: 0/0/0, phase 2: 1/0/0") problems.push(`the plans of Create again are ${planned.join(", ")}`);
 if (installed.job.steps.length !== 9 || installed.job.status !== "done") {
   problems.push(`the installation ended ${installed.job.status} with ${installed.job.steps.length} steps`);
 }
@@ -245,6 +272,11 @@ if (removed.job.steps.length !== 7 || removed.state.installed) {
   problems.push(`the removal ended with ${removed.job.steps.length} steps and installed=${removed.state.installed}`);
 }
 if (!removed.job.lines.some((line) => line.startsWith("Nothing is left"))) problems.push("the removal did not check what is left");
+const removal = removed.job.plans.map((plan) => `${plan.title}: ${plan.add}/${plan.change}/${plan.destroy}`);
+if (removal.join(", ") !== "removal: 0/0/1") problems.push(`the plans of Remove are ${removal.join(", ")}`);
+if (!(await page.locator("main").textContent()).includes("Plans of the home stack")) {
+  problems.push("the page of the removal does not show the plan of the home stack");
+}
 checkPrivate("the log of Remove", removed.job.lines.join("\n"));
 
 await browser.close();
@@ -262,6 +294,7 @@ if (problems.length > 0) {
   process.exit(1);
 }
 console.log(`RESULT: the wizard surveyed the fixture account with ${beforeCreate.length} calls that read, chose ` +
-  "Amazon Bedrock after one call of each model, stopped " +
+  "Amazon Bedrock after one call of each model, blocked Create while a subnet had too few free addresses and " +
+  "allowed it after Check again, stopped " +
   "Create at the image of the core, went on from there, created the control plane with the stand-ins in 9 steps, " +
   "kept Done after a reload, removed it in 7 steps, and showed no private value");

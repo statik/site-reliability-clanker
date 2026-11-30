@@ -57,6 +57,22 @@ refuse() {
   exit 254
 }
 
+# free_of prints the free addresses of a subnet. SRC_FIXTURE_SMALL_SUBNET names a subnet
+# that has 10 at the first count, so that a walk sees Create blocked, and then 180.
+free_of() {
+  local marker="${state:-/nonexistent}/small-subnet-counted"
+  if [ "$1" = "${SRC_FIXTURE_SMALL_SUBNET:-}" ] && [ -n "${state}" ] && [ ! -f "${marker}" ]; then
+    case "$*" in
+    *AvailableIpAddressCount*)
+      touch "${marker}"
+      echo 10
+      return
+      ;;
+    esac
+  fi
+  echo 180
+}
+
 reads() {
   case "${call}" in
   "configure list-profiles")
@@ -119,13 +135,37 @@ reads() {
     echo '{"stopReason":"end_turn","usage":{"inputTokens":12,"outputTokens":3,"totalTokens":15},
       "output":{"message":{"role":"assistant","content":[{"text":"ready"}]}}}'
     ;;
+  "service-quotas get-service-quota")
+    case "$(arg --quota-code "$@")" in
+    L-53DA6B97 | L-69A177A2) echo 50 ;;
+    L-1194D53C) echo 100 ;;
+    L-3032A538) echo 6 ;;
+    L-E79EC296) echo 2500 ;;
+    *) refuse "An error occurred (NoSuchResourceException) when calling the GetServiceQuota operation" ;;
+    esac
+    ;;
+  "elbv2 describe-load-balancers")
+    echo '["application","network"]'
+    ;;
+  "eks list-clusters")
+    echo 0
+    ;;
+  "cloudwatch get-metric-statistics")
+    echo 1.0
+    ;;
+  "ec2 describe-security-groups")
+    case "$*" in
+    *"length(SecurityGroups)"*) echo 12 ;;
+    *) return 1 ;;
+    esac
+    ;;
   "iam simulate-principal-policy")
     echo '[{"action":"iam:CreateRole","decision":"allowed"},{"action":"ec2:RunInstances","decision":"allowed"}]'
     ;;
   "ec2 describe-subnets")
     if [ -n "$(arg --subnet-ids "$@")" ]; then
-      echo '[{"id":"subnet-0a","vpc":"vpc-0f1c7e01","zone":"us-west-2a"},
-        {"id":"subnet-0b","vpc":"vpc-0f1c7e01","zone":"us-west-2b"}]'
+      echo "[{\"id\":\"subnet-0a\",\"vpc\":\"vpc-0f1c7e01\",\"zone\":\"us-west-2a\",\"free\":200},
+        {\"id\":\"subnet-0b\",\"vpc\":\"vpc-0f1c7e01\",\"zone\":\"us-west-2b\",\"free\":$(free_of subnet-0b "$@")}]"
     else
       echo '[{"id":"subnet-0a","vpc":"vpc-0f1c7e01","cidr":"10.2.0.0/24","zone":"us-west-2a","tags":null},
         {"id":"subnet-0b","vpc":"vpc-0f1c7e01","cidr":"10.2.1.0/24","zone":"us-west-2b","tags":null},

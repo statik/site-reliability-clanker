@@ -116,7 +116,31 @@ ignores.
 this from a checkout, with the working copy in `~/.clanker/aws/<env>/stack`, the state in
 `home.tfstate` and the working data of OpenTofu in `tfdata` (`TF_DATA_DIR`) next to it. Their
 record `install.json` lets a run continue after a failed step and lets `clanker uninstall
---cloud aws` (or Remove in the wizard) find what is outside the state. By hand:
+--cloud aws` (or Remove in the wizard) find what is outside the state.
+
+The person's own session applies this stack, and no permission boundary of S.R.C. limits
+it. The installer therefore keeps itself to what this environment created:
+
+- **Preflight.** Before the first apply, the review of the wizard and step 2 of
+  `clanker install` read the free addresses of the chosen subnets
+  (`AvailableIpAddressCount`), the quotas of the region that the run uses with their usage
+  (Application and Network Load Balancers, EKS clusters, Fargate On-Demand vCPUs, VPC
+  security groups of the region), and the names that the run creates (the two DNS names,
+  the IAM roles `clanker-<env>-*`, the two buckets). Each subnet needs 16 free addresses (8
+  for the load balancer, 6 for EKS, one each for the NLB and the mount target of the file
+  system), and the subnets together need 44 more (the core, two databases, Keycloak, 4
+  runner tasks at a time and two EKS nodes with the VPC CNI). Create does not start when
+  something does not fit. A name that this environment made (its tag, or a record in the
+  state of this stack) counts as its own, so a run after a failure goes on. After the first
+  apply only the names are checked.
+- **Plan guard.** Each apply of phase 1 and phase 2 and the removal run `tofu plan -out`,
+  read the plan with `tofu show -json`, print its summary (to add, to change, to destroy),
+  and apply that plan file only. The installer refuses a plan that imports a resource, or
+  that updates, replaces or deletes a resource whose state does not carry
+  `clanker_env = <env>`. The plan file holds the values in clear; it is readable only by its
+  owner and removed after the apply.
+
+By hand:
 
 1. **Phase 1.** Apply without `runner_image_digest` and `core_image_id`. This creates
    everything except the runner task definition and the core. The apply waits until Keycloak
@@ -187,7 +211,8 @@ hand:
    --broker-principal <core_role_arn>` removes the layers above `00-bootstrap` that have
    resources, then `00-bootstrap`. Its agent roles trust the role of the core, so they go
    before this stack.
-3. `tofu destroy` here, with the same inputs. It terminates the instance, stops Keycloak,
+3. `tofu destroy` here, with the same inputs (the installer plans the destroy and applies
+   the plan after the guard). It terminates the instance, stops Keycloak,
    deletes the database without a final snapshot and with its automatic backups, deletes the
    two repositories with their images, the parameters (with `CLANKER_AWS_BOOTSTRAP`), the
    log groups, the certificate, its validation records and the alias records, and schedules
@@ -197,9 +222,16 @@ hand:
    task definition, which stays `INACTIVE`:
    `aws ecs delete-task-definitions --task-definitions <ARN of each revision>`.
 5. Prove that nothing is left: the tagging API with the tag `clanker_env = <env>`, and lists
-   of the IAM roles `clanker-<env>-*`, the task definitions `clanker-<env>-*`, the log groups
-   `/clanker/<env>/`, the parameters below `/src/<env>`, the alias `alias/clanker-<env>-settings`
-   (its key waits for deletion), and the records `src-<env>*` in the zone.
+   of what it does not find: the IAM roles, policies and instance profiles
+   `clanker-<env>-*`, and the roles and policies under `/clanker/` and
+   `/clanker-workload/` with the tag of the environment; the task definitions
+   `clanker-<env>-*`; the images and snapshots by the tag and by the name
+   `clanker-<env>-*`; the log groups `/clanker/<env>/` and `/aws/eks/clanker-<env>/`; the
+   parameters below `/src/<env>`; the repositories; the alias `alias/clanker-<env>-settings`
+   (its key waits for deletion); the records `src-<env>*` in the zone; the buckets; and in the
+   VPC the security groups and network interfaces that EKS, its VPC CNI and the service
+   controller leave for the cluster `clanker-<env>`. `clanker uninstall` prints each part that
+   is left and exits with an error.
 
 ## What is validated and what is not
 

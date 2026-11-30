@@ -29,6 +29,10 @@ func (h awsHome) record() string { return filepath.Join(h.dir, "install.json") }
 func (h awsHome) layers() string { return filepath.Join(h.dir, "layers") }
 func (h awsHome) build() string  { return filepath.Join(h.dir, "build") }
 
+// plan holds a plan of the home stack from its check until its apply. It holds the values
+// of the plan in clear, passwords too, so only its owner reads it, and it is removed after.
+func (h awsHome) plan() string { return filepath.Join(h.dir, "home.tfplan") }
+
 // HomeOutputs are the outputs of the home stack that are not secret.
 type HomeOutputs struct {
 	CoreURL          string            `json:"core_url"`
@@ -50,11 +54,14 @@ type HomeOutputs struct {
 // and the session of the profile.
 type homeStack struct {
 	home    awsHome
+	env     string
 	profile string
 	region  string
 	// out gets the output of OpenTofu, line by line and redacted. errors are redacted too.
 	out    io.Writer
 	redact redactor
+	// planned gets the summary of each plan before the guard decides on it.
+	planned func(PlanSummary)
 }
 
 // phaseVars are the inputs of phase 2: the digest of the runner image and the image of the
@@ -167,25 +174,59 @@ func (s homeStack) protect() error {
 	return nil
 }
 
-func (s homeStack) apply(ctx context.Context, phase phaseVars) error {
-	args := append([]string{"apply", "-no-color", "-input=false", "-auto-approve",
-		"-var-file=" + s.home.vars()}, phase.args()...)
-	err := s.tofu(ctx, nil, args...)
+// apply plans the stack, checks the plan with guardPlan and applies that plan. title names
+// the plan in the summary: the phase, or the removal.
+func (s homeStack) apply(ctx context.Context, title string, phase phaseVars) error {
+	return s.guarded(ctx, title, phase.args())
+}
+
+// guarded writes a plan to a file, refuses it when guardPlan does, and applies the plan of
+// the file, so that what runs is what the guard read.
+func (s homeStack) guarded(ctx context.Context, title string, options []string) error {
+	file := s.home.plan()
+	defer func() {
+		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			fmt.Fprintf(s.out, "Remove %s by hand: it holds the passwords of the home "+
+				"stack, and its removal failed: %v\n", file, err)
+		}
+	}()
+	args := append([]string{"plan", "-no-color", "-input=false", "-out=" + file,
+		"-var-file=" + s.home.vars()}, options...)
+	if err := s.tofu(ctx, nil, args...); err != nil {
+		return err
+	}
+	if err := s.check(ctx, title, file); err != nil {
+		return err
+	}
+	err := s.tofu(ctx, nil, "apply", "-no-color", "-input=false", file)
 	if protectErr := s.protect(); protectErr != nil {
 		return errors.Join(err, protectErr)
 	}
 	return err
 }
 
-// destroy destroys the stack and checks that its state holds no resource.
-func (s homeStack) destroy(ctx context.Context, phase phaseVars) error {
-	args := append([]string{"destroy", "-no-color", "-input=false", "-auto-approve",
-		"-var-file=" + s.home.vars()}, phase.args()...)
-	err := s.tofu(ctx, nil, args...)
-	if protectErr := s.protect(); protectErr != nil {
-		return errors.Join(err, protectErr)
+// check reads the plan of a file with `tofu show -json`, which prints its values in clear,
+// so the JSON goes to no log. It reports the summary and refuses what guardPlan refuses.
+func (s homeStack) check(ctx context.Context, title, file string) error {
+	if err := os.Chmod(file, 0o600); err != nil {
+		return fmt.Errorf("make the plan %s readable only by you: %w", file, err)
 	}
-	if err != nil {
+	var shown bytes.Buffer
+	if err := s.tofu(ctx, &shown, "show", "-json", "-no-color", file); err != nil {
+		return err
+	}
+	summary, err := guardPlan(shown.Bytes(), s.env, title)
+	fmt.Fprintln(s.out, summary.String())
+	if s.planned != nil {
+		s.planned(summary)
+	}
+	return s.redact.err(err)
+}
+
+// destroy destroys the stack through a guarded plan and checks that its state holds no
+// resource.
+func (s homeStack) destroy(ctx context.Context, phase phaseVars) error {
+	if err := s.guarded(ctx, "removal", append([]string{"-destroy"}, phase.args()...)); err != nil {
 		return err
 	}
 	left, err := s.resources(ctx)

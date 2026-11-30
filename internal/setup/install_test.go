@@ -150,6 +150,19 @@ func (s *installStage) calls(text string) []string {
 	return found
 }
 
+// plans returns the plans of the home stack that are not a removal, as the stand-in of tofu
+// recorded them.
+func (s *installStage) plans() []string {
+	s.t.Helper()
+	found := []string{}
+	for _, call := range s.calls("tofu stack plan") {
+		if !strings.Contains(call, " -destroy") {
+			found = append(found, call)
+		}
+	}
+	return found
+}
+
 func (s *installStage) file(path string) string {
 	s.t.Helper()
 	data, err := os.ReadFile(path)
@@ -214,7 +227,7 @@ func TestInstallRunsEveryStepAndShowsNoPrivateValue(t *testing.T) {
 // checkPhases checks the two applies of the home stack and the bootstrap between them.
 func checkPhases(t *testing.T, s *installStage) {
 	t.Helper()
-	applies := s.calls("tofu stack apply")
+	applies := s.plans()
 	if len(applies) != 2 || strings.Contains(applies[0], "-var=") ||
 		!strings.Contains(applies[1], "-var=runner_image_digest=sha256:") ||
 		!strings.Contains(applies[1], "-var=core_image_id=ami-0f1c7e") {
@@ -278,7 +291,7 @@ func TestInstallGoesOnFromTheStepThatFailed(t *testing.T) {
 	if images := s.calls("ops image create"); len(images) != 2 {
 		t.Errorf("ops ran %d times, want the failed run and one more", len(images))
 	}
-	for _, apply := range s.calls("tofu stack apply")[:3] {
+	for _, apply := range s.plans()[:3] {
 		if strings.Contains(apply, "-var=") {
 			t.Errorf("an apply of phase 1 before phase 2 had inputs of phase 2: %s", apply)
 		}
@@ -287,7 +300,7 @@ func TestInstallGoesOnFromTheStepThatFailed(t *testing.T) {
 
 func TestInstallAfterAFailedPhaseTwoRemovesItsCoreFirst(t *testing.T) {
 	s := newInstallStage(t)
-	t.Setenv("SRC_FIXTURE_FAIL", "tofu stack apply -no-color -input=false -auto-approve "+
+	t.Setenv("SRC_FIXTURE_FAIL", "tofu stack apply -no-color -input=false "+
 		"-var-file="+filepath.Join(s.dir(), "home.tfvars")+" -var=runner_image_digest=")
 	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 8") {
 		t.Fatalf("the first run ended with %v, want a failure of phase 2", err)
@@ -295,7 +308,7 @@ func TestInstallAfterAFailedPhaseTwoRemovesItsCoreFirst(t *testing.T) {
 	if _, err := s.install(s.input()); err != nil {
 		t.Fatal(err)
 	}
-	applies := s.calls("tofu stack apply")
+	applies := s.plans()
 	if len(applies) != 4 || strings.Contains(applies[2], "-var=") ||
 		!strings.Contains(applies[3], "-var=core_image_id=") {
 		t.Errorf("after a failed phase 2 the run must apply phase 1 without the core, then "+
@@ -311,7 +324,7 @@ func TestInstallAgainKeepsPhaseTwo(t *testing.T) {
 	if _, err := s.install(s.input()); err != nil {
 		t.Fatal(err)
 	}
-	applies := s.calls("tofu stack apply")
+	applies := s.plans()
 	if len(applies) != 4 || !strings.Contains(applies[2], "-var=core_image_id=") {
 		t.Errorf("a run after an installation must apply phase 1 with the image: %q", applies)
 	}
@@ -446,8 +459,8 @@ func TestInstallRefusesABedrockModelThatTheRegionDoesNotHave(t *testing.T) {
 		!strings.Contains(err.Error(), "bedrock:GetInferenceProfile") {
 		t.Fatalf("err = %v, want the profile at step 2", err)
 	}
-	if applies := s.calls("tofu stack apply"); len(applies) != 0 {
-		t.Errorf("the home stack was applied: %q", applies)
+	if applies := s.calls("tofu stack"); len(applies) != 0 {
+		t.Errorf("the home stack was planned or applied: %q", applies)
 	}
 	in.BedrockModels = map[string]string{"writer": "us.anthropic.claude-sonnet-5-5"}
 	if _, err := s.install(in); err == nil || !strings.Contains(err.Error(), `no role "writer"`) {
@@ -549,13 +562,17 @@ func TestUninstallReportsWhatIsLeft(t *testing.T) {
 	}
 	err := s.uninstall()
 	if err == nil || !strings.Contains(err.Error(), "step 7 of 7") ||
-		!strings.Contains(err.Error(), "these are left") {
+		!strings.Contains(err.Error(), "parts are left: IAM policies: clanker-fixture-boundary") {
 		t.Fatalf("err = %v, want the check of step 7 to find what is left", err)
 	}
 	if slices.ContainsFunc(s.lines, func(line string) bool {
 		return strings.Contains(line, "is removed")
 	}) {
 		t.Error("the removal reported success")
+	}
+	if !slices.Contains(s.lines, "Left: tagged: arn:aws:rds:us-west-2:111122223333:db:clanker") {
+		t.Errorf("the removal did not print each part that is left:\n%s",
+			strings.Join(s.lines, "\n"))
 	}
 }
 
