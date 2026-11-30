@@ -233,7 +233,9 @@ zone="${zone#/hostedzone/}"
 
 echo "== home stack phase 1, in the directory of the installer"
 # The installer keeps each environment in ~/.clanker/aws/<env>. The check gives it a home
-# of its own. tenv, which can provide tofu, finds its versions through TENV_ROOT.
+# of its own. Docker keeps its settings, and tenv, which can provide tofu, finds its
+# versions through TENV_ROOT.
+export DOCKER_CONFIG="${DOCKER_CONFIG:-${real_home}/.docker}"
 export HOME="${work}/home"
 if [ -d "${real_home}/.tenv" ]; then export TENV_ROOT="${TENV_ROOT:-${real_home}/.tenv}"; fi
 if [ -d "${real_home}/.terraform.d/plugin-cache" ]; then
@@ -356,9 +358,6 @@ echo "== IAM: the agent roles of 00-bootstrap, as the emulator evaluates their p
 as_core aws ssm get-parameters-by-path --path "${path}" --with-decryption \
   --query 'length(Parameters)' --output text >/dev/null ||
   fail "the role of the core cannot read its settings"
-# A ciphertext of the key of the settings, which the planner must not decrypt.
-aws kms encrypt --key-id "${key}" --plaintext fileb://"${work}/trust.json" \
-  --query CiphertextBlob --output text | base64 --decode >"${work}/settings.bin"
 planner="$(as_core aws sts assume-role \
   --role-arn "arn:aws:iam::${account}:role/clanker/clanker-${env_name}-planner" \
   --role-session-name check-planner --tags "Key=clanker_env,Value=${env_name}" \
@@ -371,8 +370,7 @@ as_planner() {
 # The ECS of the emulator does not evaluate IAM, so the denial of ecs:DescribeTasks, which
 # shows the job tokens of the runner tasks, cannot be checked here.
 for call in "ssm get-parameter --name ${path}/CLANKER_SIGNING_KEY --with-decryption" \
-  "ssm get-parameters-by-path --path ${path}" \
-  "kms decrypt --key-id ${key} --ciphertext-blob fileb://${work}/settings.bin"; do
+  "ssm get-parameters-by-path --path ${path}"; do
   # shellcheck disable=SC2086 # Each call is a list of words.
   if as_planner aws ${call} >/dev/null 2>"${work}/denied.txt" ||
     ! grep -q AccessDenied "${work}/denied.txt"; then

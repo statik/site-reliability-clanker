@@ -119,34 +119,39 @@ Probed with the AWS CLI and with OpenTofu (AWS provider 6.73.0) against 1.0.918.
 means that the call does what the product needs. "Control plane" means that the API keeps
 the resource and answers as AWS, but nothing runs behind it.
 
-| Service | Result |
-|---|---|
-| STS | Works. `AssumeRole` with session tags, `TagSession` in the trust policy, and `aws:RequestTag` and `aws:PrincipalTag` conditions. The session keys start with `EMULATOR`, not `ASIA` |
-| IAM | Works, and the emulator evaluates the policies: an implicit deny, an explicit deny, AWS managed policies such as `ReadOnlyAccess`, permission boundaries and trust policies. Gap: `iam:PermissionsBoundary` is empty for `AttachRolePolicy`, `PutRolePolicy` and the other calls that change a role, so a boundary that requires itself denies them |
-| KMS | Works. The key policy is evaluated: a SecureString cannot be decrypted without `kms:Decrypt` in the key policy |
-| SSM Parameter Store | Works, with SecureString parameters and a customer key |
-| S3 | Works: versioning, encryption, `If-None-Match` for `use_lockfile`. Only path-style addresses, so the endpoint must be an IP address. S3 Control cannot be reached: the AWS SDK puts the account in its host name. The AWS provider tags a bucket with S3 Control, so the check answers S3 Control with `MethodNotAllowed` through `HTTP_PROXY`, and the provider then uses the tagging calls of S3 |
-| EC2 | Control plane: VPC, subnets, NAT gateways, security groups, launch templates, `RunInstances`, volumes, snapshots, `RegisterImage`. An instance boots nothing |
-| Auto Scaling | Control plane. The group starts an instance from the launch template |
-| ELBv2 | Control plane. A target in the group of the core is reported `healthy` although nothing answers `/healthz` |
-| ACM | Works: a DNS-validated certificate is `ISSUED` when its CNAME record is in the Route 53 zone |
-| Route 53 | Control plane: zones and records. The name servers of a zone are invented, so the delegation check of the installer cannot pass |
-| ECS | Control plane, with no evaluation of IAM: the planner can call `ecs:DescribeTasks`, which the boundary of the agent roles denies. A task has a stand-in for its container: a task runs its command in a shell of the emulator that knows a short list of programs, so the runner cannot run. A task in a subnet without a route to the registry fails with `CannotPullContainerError`, as on AWS |
-| ECR | `docker pull` works. `docker push` does not: the registry answers 405. A push through the ECR API (`InitiateLayerUpload`, `UploadLayerPart`, `PutImage`) works, but a layer cannot be larger than 128 MiB, and the runner image has a larger layer |
-| RDS PostgreSQL | A PostgreSQL endpoint on a port of the range that needs TLS (`sslmode=require`), as RDS does. The SQL behind it is not PostgreSQL: `CREATE TABLE` with `'{}'::jsonb` and `pg_advisory_xact_lock` fail. The version list ends at 17.9 and 18.3: 30-data asks for 17.10. The instance reports the port of its local endpoint, so each apply changes the port back to 5432 |
-| EKS | Control plane, and a Kubernetes API that takes `aws eks get-token` tokens. It has no node, a pod stays `ContainerCreating`, and `storage.k8s.io` is not served |
-| CloudWatch Logs | Works |
-| Bedrock Runtime | `Converse` answers every prompt with the fixed text "No language model runs in this emulator", and only for the models of its list, which has no Claude 5.5 profile |
+| Service | Result | Probe |
+|---|---|---|
+| STS | Works. Session tags, `TagSession` in the trust policy, and `aws:RequestTag` and `aws:PrincipalTag` conditions. The session keys start with `EMULATOR`, not `ASIA` | `aws sts assume-role --role-arn ROLE --role-session-name s --tags Key=clanker_env,Value=emu`, with and without `sts:TagSession` in the trust policy |
+| IAM | Works, and the emulator evaluates the policies: an implicit deny, an explicit deny, AWS managed policies such as `ReadOnlyAccess`, permission boundaries and trust policies. Gap: `iam:PermissionsBoundary` is empty for `AttachRolePolicy`, `PutRolePolicy` and the other calls that change a role (the Service Authorization Reference lists the key for them), so a boundary that requires itself denies them | `aws iam attach-role-policy` in a session of a role whose boundary denies it when `iam:PermissionsBoundary` is not that boundary, on a role that carries the boundary: `AccessDenied` |
+| KMS | Works. The key policy is evaluated | `aws ssm get-parameter --with-decryption` in a session of a role that the key policy does not name: `AccessDenied` |
+| SSM Parameter Store | Works, with SecureString parameters and a customer key | `aws ssm get-parameters-by-path --path /src/emu --with-decryption` |
+| S3 | Works: versioning, encryption, `If-None-Match` for `use_lockfile`. Only path-style addresses, so the endpoint must be an IP address. S3 Control cannot be reached: the AWS SDK puts the account in its host name. The AWS provider tags a bucket with S3 Control, so the check answers S3 Control with `MethodNotAllowed` through `HTTP_PROXY`, and the provider then uses the tagging calls of S3 | `aws s3api put-object --if-none-match '*'` twice: `PreconditionFailed`. Without the answer, `tofu apply` of `00-bootstrap` fails with `lookup 000000000000.127.0.0.1: no such host` |
+| EC2 | Control plane: VPC, subnets, NAT gateways, security groups, launch templates, `RunInstances`, volumes, snapshots, `RegisterImage`. An instance boots nothing | `aws ec2 run-instances --launch-template LaunchTemplateId=LT --subnet-id SUBNET` |
+| Auto Scaling | Control plane. The group starts an instance from the launch template | `aws autoscaling create-auto-scaling-group --launch-template ... --min-size 1 --max-size 1` |
+| ELBv2 | Control plane. A target in the group of the core is reported `healthy` although nothing answers `/healthz` | `aws elbv2 describe-target-health --target-group-arn TG` after phase 2 |
+| ACM | Works: a DNS-validated certificate is `ISSUED` when its CNAME record is in the Route 53 zone | `aws acm request-certificate --validation-method DNS`, then `aws route53 change-resource-record-sets` with its record |
+| Route 53 | Control plane: zones and records. The name servers of a zone are invented | `aws route53 get-hosted-zone --id ZONE --query DelegationSet.NameServers` |
+| ECS | Control plane, with no evaluation of IAM: the planner can call `ecs:DescribeTasks`, which the boundary of the agent roles denies. A task has a stand-in for its container: it runs its command in a shell of the emulator that knows a short list of programs, so the runner cannot run. A task in a subnet without a route to the registry fails with `CannotPullContainerError`, as on AWS | `aws ecs run-task --launch-type FARGATE ...`, then `aws ecs describe-tasks` and `aws logs get-log-events` |
+| ECR | `docker pull` works. `docker push` does not: the registry answers 405. A push through the ECR API (`InitiateLayerUpload`, `UploadLayerPart`, `PutImage`) works, but a layer cannot be larger than 128 MiB, and the runner image has a larger layer | `docker push 127.0.0.1:9297/REPO:TAG`: `the operation is unsupported`. `aws ecr upload-layer-part` past 128 MiB: `LimitExceededException` |
+| RDS PostgreSQL | A PostgreSQL endpoint on a port of the range that needs TLS (`sslmode=require`), as RDS does. The SQL behind it is not PostgreSQL. The version list ends at 17.9 and 18.3: 30-data asks for 17.10. The instance reports the port of its local endpoint, so each apply changes the port back to 5432 | `aws rds create-db-instance --engine postgres --engine-version 18.3 ...`, then `psql "sslmode=require"`: `CREATE TABLE` with `'{}'::jsonb` and `pg_advisory_xact_lock` fail |
+| EKS | Control plane, and a Kubernetes API that takes `aws eks get-token` tokens. It has no node, a pod stays `ContainerCreating`, and `storage.k8s.io` is not served | `aws eks update-kubeconfig`, then `kubectl run` and `kubectl get pod` |
+| CloudWatch Logs | Works | `aws logs put-log-events`, then `aws logs get-log-events` |
+| Bedrock Runtime | `Converse` answers every prompt with the fixed text "No language model runs in this emulator", and only for the models of its list, which has no Claude 5.5 profile | `aws bedrock-runtime converse --model-id us.amazon.nova-lite-v1:0 ...` |
+
+No call on the path of S.R.C. answered 501.
 
 ### How far the check gets, and what stands in
 
 - The home stack applies in both phases, also Keycloak as an ECS service and the auto
   scaling group of the core. `ops` cannot make an image in the emulator: the check registers
   an image from a snapshot and tags both as the installer does.
-- `clanker install --cloud aws` itself stops in the emulator: the zone delegation check asks
-  the internet, `docker push` gets 405, `ops` cannot reach the emulator, and `/healthz` behind
-  the load balancer has no name that resolves. The check runs the same files and commands in
-  the directory of the installer instead, and `clanker uninstall --cloud aws` runs as it is.
+- The check does not run `clanker install --cloud aws`. On the machine of the first run it
+  stopped at step 1, because `ops` was not installed. From the code, the later steps also
+  need what the emulator does not give: step 2 checks the delegation of the zone with public
+  DNS, step 4 uses `docker push` (405 above), step 6 runs `ops`, which has no setting for an
+  endpoint, and step 9 needs the name of the core in public DNS. The check runs the same
+  files and commands in the directory of the installer instead, and
+  `clanker uninstall --cloud aws` runs as it is.
 - The core runs on this machine with the session of the role of the core, which the check
   gets by adding the user of the emulator to the trust policy of that role (there is no
   metadata service). The emulator then evaluates the policy of the role of the core, the key
@@ -158,9 +163,9 @@ the resource and answers as AWS, but nothing runs behind it.
 - The blank-slate work item plans and applies `10-network` and `20-cluster` with the real
   stacks, after the boundary workaround above. The apply of `30-data` fails: the EKS API has
   no storage classes, and RDS has no PostgreSQL 17.10. Layers 40 and 50 need a cluster that
-  runs pods; kind could be that cluster, but its API server would need a webhook that takes
-  the tokens of `aws eks get-token`, and the database job of 40-platform would need a real
-  PostgreSQL behind the address of RDS. Paperboat does not run.
+  runs pods. kind as that cluster was not tried: its API server would need a webhook that
+  takes the tokens of `aws eks get-token`, and the database job of 40-platform would need a
+  real PostgreSQL behind the address of RDS. Paperboat does not run.
 - The removal found two defects, now fixed: a deleted ECS cluster counted as left (#202),
   and a second run of the removal failed when the first had destroyed the layers (#204).
 
