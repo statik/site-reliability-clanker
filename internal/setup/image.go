@@ -223,7 +223,9 @@ func (a AWS) BuildImage(ctx context.Context, build ImageBuild) (Image, error) {
 }
 
 // runOps writes the configuration of ops into the directory of the build and runs ops
-// image create with it. It returns the end of the output of ops.
+// image create with it. It returns the end of the output of ops. ops 0.1.47 ignores the
+// ImageName of the configuration and names the image after the program, so the flag -i
+// gives the name.
 func (a AWS) runOps(ctx context.Context, program string, build ImageBuild) (string, error) {
 	name := a.imageName(build.Release)
 	config, err := json.MarshalIndent(a.opsConfig(build), "", "  ")
@@ -235,7 +237,7 @@ func (a AWS) runOps(ctx context.Context, program string, build ImageBuild) (stri
 		return "", fmt.Errorf("write the configuration of ops: %w", err)
 	}
 	args := []string{"image", "create", build.Binary, "-t", "aws", "-c", configPath,
-		"--arch", "arm64", "--nanos-version", build.Nanos}
+		"-i", name, "--arch", "arm64", "--nanos-version", build.Nanos}
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Env = profileEnvironment(os.Environ(), a.Profile, a.Region)
 	var output bytes.Buffer
