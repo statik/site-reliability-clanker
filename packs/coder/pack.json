@@ -1,0 +1,52 @@
+{
+  "schema": 2,
+  "name": "coder",
+  "title": "Coder",
+  "version": "0.1.0",
+  "description": "Self-hosted cloud development environments: the coderd control plane from the published Coder chart and image, with the workspaces that its templates start in a namespace of their own.",
+  "layer": "50-app",
+  "version_variable": "coder_version",
+  "url_output": "app_url",
+  "releases": {
+    "repository": "coder",
+    "directory": "releases",
+    "first": "2.38.10"
+  },
+  "deploy": {
+    "kind": "helm",
+    "values": "values",
+    "extras": "extras",
+    "secrets": ["first-user-password"],
+    "route": {
+      "service": "coder",
+      "port": 80,
+      "hostname": true,
+      "wildcard": true,
+      "timeout_seconds": 0
+    },
+    "timeout_seconds": 900,
+    "workloads_namespace": true
+  },
+  "runbooks": "runbooks",
+  "evals": "evals",
+  "components": [
+    {"name": "coderd", "runtime": "kubernetes", "workload": "coder", "required": true}
+  ],
+  "incident": {"runbook": "restart-component", "component": "coderd"},
+  "diagnostics": [
+    {"read": "logs", "component": "coderd", "lines": 120},
+    {"read": "events"}
+  ],
+  "checks": [
+    {"name": "ready", "kind": "http", "path": "/healthz"},
+    {"name": "users", "kind": "http", "path": "/api/v2/users/first", "primary": true}
+  ],
+  "app_version": {"source": "http-json", "path": "/api/v2/buildinfo"},
+  "topology": {
+    "extra": ["workspaces"],
+    "edges": [
+      ["lb", "coderd"], ["coderd", "postgres"], ["coderd", "secrets"],
+      ["coderd", "workspaces"], ["workspaces", "lb"]
+    ]
+  }
+}

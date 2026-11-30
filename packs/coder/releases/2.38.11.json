@@ -1,0 +1,14 @@
+{
+  "chart_repository": "oci://ghcr.io/coder/chart",
+  "chart_name": "coder",
+  "chart_version": "2.38.11",
+  "chart_digest": "sha256:4bee953c5a0dd18589cd5a79b98d1f83a6ea04e70322104ef4c5af85d7e50fab",
+  "values": {
+    "coder": {
+      "image": {
+        "tag": "v2.38.11@sha256:ffb902233b5a69d6cb6bb5d8e480940201fa607046fa4207bdb9165616722907"
+      }
+    }
+  },
+  "schema_change": true
+}
