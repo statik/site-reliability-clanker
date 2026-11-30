@@ -13,7 +13,7 @@ import {
   UnorderedList,
 } from "@carbon/react";
 import { Add, Edit, Renew, TrashCan, View } from "@carbon/icons-react";
-import type { Plan, ResourceChange } from "@/api/types";
+import type { LayerPreview, Plan, PreviewResource, ResourceChange } from "@/api/types";
 import { IconTag } from "@/components/status";
 import { ScrollRegion } from "@/components/common";
 
@@ -41,6 +41,44 @@ function ActionTag({ action }: { action: string }) {
 function countsText(plan: Plan): string {
   const { add, change, destroy, replace } = plan.facts;
   return `${add} to create, ${change} to change, ${destroy} to destroy, ${replace} to replace`;
+}
+
+/** A plan that changes outputs and no resource, as layer 10-network on a network that
+ *  exists: it records outputs that the layers above read. */
+function isOutputOnly(plan: Plan): boolean {
+  const { add, change, destroy, replace } = plan.facts;
+  return add + change + destroy + replace === 0 && (plan.facts.outputs ?? []).length > 0;
+}
+
+function planTitle(plan: Plan): string {
+  if (isOutputOnly(plan)) {
+    return `Layer ${plan.layer}: No resource changes. Records outputs for the layers above`;
+  }
+  return `Layer ${plan.layer}: ${countsText(plan)}`;
+}
+
+function PlanBody({ plan }: { plan: Plan }) {
+  const outputs = plan.facts.outputs ?? [];
+  if (isOutputOnly(plan)) {
+    return (
+      <>
+        <p>The outputs that it records:</p>
+        <UnorderedList>
+          {outputs.map((output) => (
+            <ListItem key={output}><span className="app-mono">{output}</span></ListItem>
+          ))}
+        </UnorderedList>
+      </>
+    );
+  }
+  return (
+    <>
+      <ResourceList resources={plan.facts.resources ?? []} />
+      {outputs.length > 0 && (
+        <p className="app-label">Outputs that change: {outputs.join(", ")}</p>
+      )}
+    </>
+  );
 }
 
 function ResourceList({ resources }: { resources: ResourceChange[] }) {
@@ -144,8 +182,100 @@ function RefusalsCallout({ plans }: { plans: Plan[] }) {
   );
 }
 
+function money(usd: number): string {
+  return usd.toFixed(2);
+}
+
+function deferredTitle(layer: string, preview: LayerPreview | undefined): string {
+  const title = `Layer ${layer}: planned at apply time`;
+  if (preview === undefined || preview.weekly_usd <= 0) {
+    return title;
+  }
+  return `${title}. Priced resources: about ${money(preview.weekly_usd)} USD a week`;
+}
+
+function priceText(resource: PreviewResource): string {
+  if (resource.weekly_usd === undefined || resource.size === undefined) {
+    return "No price";
+  }
+  return `About ${money(resource.weekly_usd)} USD for ${resource.size}`;
+}
+
+function estimateText(preview: LayerPreview): string {
+  if (preview.weekly_usd <= 0) {
+    return "No resource of this layer has a known price, so there is no estimate.";
+  }
+  return `The priced resources cost about ${money(preview.weekly_usd)} USD a week, at the ` +
+    `list prices of ${preview.price_region}, read on ${preview.prices_checked}, with no tax ` +
+    "and no data transfer. A resource without a price is not in the estimate.";
+}
+
+function PreviewList({ resources }: { resources: PreviewResource[] }) {
+  return (
+    <ScrollRegion label="Resources that the configuration declares">
+      <StructuredListWrapper isCondensed aria-label="Resources that the configuration declares">
+        <StructuredListHead>
+          <StructuredListRow head>
+            <StructuredListCell head>Type</StructuredListCell>
+            <StructuredListCell head>Resource</StructuredListCell>
+            <StructuredListCell head>Instances</StructuredListCell>
+            <StructuredListCell head>Price of one week</StructuredListCell>
+          </StructuredListRow>
+        </StructuredListHead>
+        <StructuredListBody>
+          {resources.map((resource) => (
+            <StructuredListRow key={resource.address}>
+              <StructuredListCell>
+                <span className="app-mono">{resource.type}</span>
+              </StructuredListCell>
+              <StructuredListCell>
+                <span className="app-mono">{resource.address}</span>
+              </StructuredListCell>
+              <StructuredListCell>{resource.note ?? "1"}</StructuredListCell>
+              <StructuredListCell>{priceText(resource)}</StructuredListCell>
+            </StructuredListRow>
+          ))}
+        </StructuredListBody>
+      </StructuredListWrapper>
+    </ScrollRegion>
+  );
+}
+
+/** What the configuration of a layer that is planned at apply time declares, with the
+ *  estimated price. A work item from before the previews has none. */
+function PreviewBody({ preview }: { preview: LayerPreview | undefined }) {
+  if (preview === undefined) {
+    return null;
+  }
+  if (preview.error !== undefined && preview.error !== "") {
+    return (
+      <InlineNotification kind="warning" lowContrast hideCloseButton className="app-note"
+        title="No preview of this layer."
+        subtitle={`The core could not read its configuration: ${preview.error}`} />
+    );
+  }
+  const resources = preview.resources ?? [];
+  if (resources.length === 0) {
+    return <p>Its configuration declares no resource.</p>;
+  }
+  return (
+    <>
+      <p className="app-label">
+        The resources that its configuration declares. This list comes from the code, not
+        from a plan.
+      </p>
+      <PreviewList resources={resources} />
+      <p className="app-secondary">{estimateText(preview)}</p>
+    </>
+  );
+}
+
 /** Section 4 of the approval page: what changes, per layer, from the plan itself. */
-export function Changes({ plans, deferred }: { plans: Plan[]; deferred: string[] }) {
+export function Changes({ plans, deferred, previews }: {
+  plans: Plan[];
+  deferred: string[];
+  previews: LayerPreview[];
+}) {
   const current = plans.filter((plan) => !plan.superseded);
   if (current.length === 0 && deferred.length === 0) {
     return <Tile>No plan is saved for this work item, so it changes no managed resource.</Tile>;
@@ -157,25 +287,23 @@ export function Changes({ plans, deferred }: { plans: Plan[]; deferred: string[]
       <DestructiveCallout plans={current} />
       <Accordion align="start">
         {current.map((plan) => (
-          <AccordionItem key={plan.id} open={current.length === 1}
-            title={`Layer ${plan.layer}: ${countsText(plan)}`}>
-            <ResourceList resources={plan.facts.resources ?? []} />
-            {(plan.facts.outputs ?? []).length > 0 && (
-              <p className="app-label">
-                Outputs that change: {(plan.facts.outputs ?? []).join(", ")}
+          <AccordionItem key={plan.id} open={current.length === 1} title={planTitle(plan)}>
+            <PlanBody plan={plan} />
+          </AccordionItem>
+        ))}
+        {deferred.map((layer) => {
+          const preview = previews.find((candidate) => candidate.layer === layer);
+          return (
+            <AccordionItem key={layer} title={deferredTitle(layer, preview)}>
+              <p>
+                This layer depends on outputs of an earlier layer, so it is planned at apply
+                time. Its plan must only create resources. If it would change, replace or
+                destroy anything, policy refuses it and the apply stops.
               </p>
-            )}
-          </AccordionItem>
-        ))}
-        {deferred.map((layer) => (
-          <AccordionItem key={layer} title={`Layer ${layer}: planned at apply time`}>
-            <p>
-              This layer depends on outputs of an earlier layer, so it is planned at apply
-              time. Its plan must only create resources. If it would change, replace or
-              destroy anything, policy refuses it and the apply stops.
-            </p>
-          </AccordionItem>
-        ))}
+              <PreviewBody preview={preview} />
+            </AccordionItem>
+          );
+        })}
       </Accordion>
     </div>
   );

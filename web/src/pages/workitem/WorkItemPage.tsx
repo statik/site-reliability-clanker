@@ -235,7 +235,8 @@ function Detail({ detail, reload }: { detail: WorkItemDetail; reload: () => void
         <AdversarialReview events={detail.events ?? []} />
       </Section>
       <Section title="4. What changes">
-        <Changes plans={detail.plans ?? []} deferred={detail.deferred_layers ?? []} />
+        <Changes plans={detail.plans ?? []} deferred={detail.deferred_layers ?? []}
+          previews={detail.layer_previews ?? []} />
       </Section>
       <Section title="5. Safety" aside={mark}><Safety item={item} /></Section>
       <Section title="6. Permissions requested"><Permissions item={item} /></Section>

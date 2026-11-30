@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
-import type { Plan, PlanFacts } from "@/api/types";
+import type { LayerPreview, Plan, PlanFacts } from "@/api/types";
 import { Changes } from "@/pages/workitem/Changes";
 
 function plan(facts: Partial<PlanFacts>): Plan {
@@ -14,10 +14,11 @@ function plan(facts: Partial<PlanFacts>): Plan {
   };
 }
 
-function textOf(plans: Plan[]): string {
+function textOf(plans: Plan[], deferred: string[] = [], previews: LayerPreview[] = []): string {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const host = document.createElement("div");
-  act(() => createRoot(host).render(<Changes plans={plans} deferred={[]} />));
+  act(() => createRoot(host).render(
+    <Changes plans={plans} deferred={deferred} previews={previews} />));
   return host.textContent ?? "";
 }
 
@@ -44,4 +45,75 @@ it("shows the refusals of the plan guard first", () => {
 
 it("shows no refusal for a plan that the plan guard accepts", () => {
   expect(textOf([plan({})])).not.toContain("The plan guard refused");
+});
+
+it("names a plan that records outputs and changes no resource", () => {
+  const network = plan({ change: 0, outputs: ["network_id", "private_subnet_ids"] });
+  network.layer = "10-network";
+  const text = textOf([network]);
+  expect(text).toContain(
+    "Layer 10-network: No resource changes. Records outputs for the layers above");
+  expect(text).toContain("network_id");
+  expect(text).toContain("private_subnet_ids");
+  expect(text).not.toContain("0 to create");
+});
+
+it("keeps the counts of a plan that changes a resource and an output", () => {
+  const text = textOf([plan({ add: 2, change: 0, outputs: ["cluster_name"] })]);
+  expect(text).toContain("Layer 50-app: 2 to create, 0 to change, 0 to destroy, 0 to replace");
+  expect(text).toContain("Outputs that change: cluster_name");
+  expect(text).not.toContain("No resource changes");
+});
+
+const clusterPreview: LayerPreview = {
+  layer: "20-cluster",
+  resources: [
+    { address: "module.cluster.aws_eks_cluster.this", type: "aws_eks_cluster",
+      size: "EKS cluster, standard support", weekly_usd: 16.8 },
+    { address: "module.cluster.aws_eks_node_group.default", type: "aws_eks_node_group",
+      size: "2 × t4g.medium", weekly_usd: 11.2896 },
+    { address: "module.cluster.aws_eks_access_entry.this", type: "aws_eks_access_entry",
+      note: "The number of instances depends on for_each = var.access_entries" },
+  ],
+  weekly_usd: 28.0896,
+  price_region: "US West (Oregon)",
+  prices_checked: "2026-11-18",
+};
+
+it("shows the resources and the price of a layer planned at apply time", () => {
+  const text = textOf([], ["20-cluster"], [clusterPreview]);
+  expect(text).toContain(
+    "Layer 20-cluster: planned at apply time. Priced resources: about 28.09 USD a week");
+  expect(text).toContain("Its plan must only create resources.");
+  expect(text).toContain("module.cluster.aws_eks_node_group.default");
+  expect(text).toContain("aws_eks_access_entry");
+  expect(text).toContain("About 11.29 USD for 2 × t4g.medium");
+  expect(text).toContain("The number of instances depends on for_each = var.access_entries");
+  expect(text).toContain("No price");
+  expect(text).toContain("list prices of US West (Oregon), read on 2026-11-18");
+  expect(text).toContain("A resource without a price is not in the estimate.");
+});
+
+it("gives no estimate for a layer without a priced resource", () => {
+  const unpriced: LayerPreview = { ...clusterPreview, layer: "40-platform", weekly_usd: 0,
+    resources: [{ address: "module.platform.helm_release.gateway", type: "helm_release" }] };
+  const text = textOf([], ["40-platform"], [unpriced]);
+  expect(text).toContain("Layer 40-platform: planned at apply time");
+  expect(text).not.toContain("Priced resources");
+  expect(text).toContain("there is no estimate");
+});
+
+it("says why a layer planned at apply time has no preview", () => {
+  const failed: LayerPreview = { ...clusterPreview, resources: [], weekly_usd: 0,
+    error: "parse platform/stacks/aws/20-cluster/main.tf: Unclosed configuration block" };
+  const text = textOf([], ["20-cluster"], [failed]);
+  expect(text).toContain("No preview of this layer.");
+  expect(text).toContain("Unclosed configuration block");
+  expect(text).toContain("Its plan must only create resources.");
+});
+
+it("keeps the create-only explanation for a layer without a preview", () => {
+  const text = textOf([], ["30-data"], []);
+  expect(text).toContain("Layer 30-data: planned at apply time");
+  expect(text).toContain("Its plan must only create resources.");
 });
