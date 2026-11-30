@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/awsparams"
@@ -39,11 +40,13 @@ func loadParameters(ctx context.Context, o options,
 	if err != nil {
 		return err
 	}
-	if _, found := settings[testEndpointEnv]; found {
-		return fmt.Errorf("the parameter %s/%s is for the checks only, and Parameter Store "+
-			"cannot give it: remove the parameter", path, testEndpointEnv)
-	}
 	names := make([]string, 0, len(settings))
+	for name := range settings {
+		if strings.HasPrefix(name, testSettingPrefix) {
+			return fmt.Errorf("the parameter %s/%s is for the checks only, and Parameter "+
+				"Store cannot give it: remove the parameter", path, name)
+		}
+	}
 	for name, value := range settings {
 		if err := os.Setenv(name, value); err != nil {
 			return fmt.Errorf("set %s from Parameter Store: %w", name, err)

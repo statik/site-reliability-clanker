@@ -2,12 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
+	"os"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
@@ -22,12 +27,25 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/dispatch"
 )
 
-// testEndpointEnv is for scripts/verify/aws-core-check.sh only. It sends every call of
-// the core to Parameter Store, STS, ECS and Bedrock to a stand-in for AWS on this machine, with
-// fixed keys instead of the role of the instance. The core uses it only when it starts
-// with the flag --fake-aws, and only an address on the loopback interface. Parameter Store
-// cannot give it.
-const testEndpointEnv = "CLANKER_TEST_AWS_ENDPOINT"
+// The settings of the checks in scripts/verify that run the core against a stand-in for AWS
+// on this machine: fakeaws (aws-core-check.sh) or AWS Emulator (aws-emulator-check.sh). The
+// core uses them only when it starts with the flag --fake-aws, and only addresses on the
+// loopback interface. Parameter Store cannot give them.
+const (
+	// testEndpointEnv sends every call of the core to Parameter Store, STS, ECS and Bedrock
+	// to the stand-in at this address, http or https.
+	testEndpointEnv = "CLANKER_TEST_AWS_ENDPOINT"
+	// testCAEnv names a PEM file with the certificate of a stand-in that serves https. The
+	// core then trusts only that certificate.
+	testCAEnv = "CLANKER_TEST_AWS_CA_BUNDLE"
+	// testSettingPrefix starts the name of each setting of the checks.
+	testSettingPrefix = "CLANKER_TEST_"
+)
+
+// testServices are the services that a setting CLANKER_TEST_AWS_ENDPOINT_<SERVICE> sends to
+// another stand-in than the one of testEndpointEnv, for example ECS to the stand-in that runs
+// the runner tasks with Docker.
+var testServices = []string{"SSM", "STS", "ECS", "BEDROCK"}
 
 // awsAPIs make the clients of the AWS services that the core calls.
 type awsAPIs struct {
@@ -43,32 +61,59 @@ var realAWS = awsAPIs{parameters: awsparams.NewStore, sts: awstarget.NewSTS,
 	ecs: awsrunner.NewECS, metadata: awsrunner.NewMetadata, bedrock: agent.NewBedrockRuntime}
 
 // chooseAWSAPIs returns the clients of AWS, or with --fake-aws the clients of the
-// stand-in at the address of CLANKER_TEST_AWS_ENDPOINT. Each of the two without the
-// other stops the start, so that a setting of a check cannot reach a real account.
+// stand-ins that the settings of the checks name. A setting of the checks without the flag,
+// or the flag without CLANKER_TEST_AWS_ENDPOINT, stops the start, so that a setting of a
+// check cannot reach a real account.
 func chooseAWSAPIs(fakeAWS bool, getenv func(string) string) (awsAPIs, error) {
-	endpoint := getenv(testEndpointEnv)
+	set := testSettingsSet(getenv)
 	switch {
-	case !fakeAWS && endpoint == "":
+	case !fakeAWS && set == "":
 		return realAWS, nil
 	case !fakeAWS:
 		return awsAPIs{}, fmt.Errorf("%s is set, and it is for the checks only: unset it. A "+
-			"check that uses a stand-in for AWS also starts the core with --fake-aws",
-			testEndpointEnv)
-	case endpoint == "":
+			"check that uses a stand-in for AWS also starts the core with --fake-aws", set)
+	case getenv(testEndpointEnv) == "":
 		return awsAPIs{}, fmt.Errorf("--fake-aws is for the checks only and needs %s, the "+
 			"address of the stand-in for AWS on this machine", testEndpointEnv)
 	}
-	if err := checkLoopback(endpoint); err != nil {
-		return awsAPIs{}, fmt.Errorf("%s: %w", testEndpointEnv, err)
+	endpoints := map[string]string{}
+	for _, service := range testServices {
+		name := testEndpointEnv + "_" + service
+		endpoint := getenv(name)
+		if endpoint == "" {
+			name, endpoint = testEndpointEnv, getenv(testEndpointEnv)
+		}
+		if err := checkLoopback(endpoint); err != nil {
+			return awsAPIs{}, fmt.Errorf("%s: %w", name, err)
+		}
+		endpoints[service] = endpoint
 	}
-	return fakeAWSAPIs(endpoint), nil
+	client, err := testHTTPClient(getenv(testCAEnv))
+	if err != nil {
+		return awsAPIs{}, fmt.Errorf("%s: %w", testCAEnv, err)
+	}
+	return fakeAWSAPIs(endpoints, testKeys(getenv), client), nil
 }
 
-// checkLoopback refuses an address that is not http on the loopback interface.
+// testSettingsSet returns the name of a setting of the checks that is set, or "".
+func testSettingsSet(getenv func(string) string) string {
+	names := []string{testEndpointEnv, testCAEnv}
+	for _, service := range testServices {
+		names = append(names, testEndpointEnv+"_"+service)
+	}
+	for _, name := range names {
+		if getenv(name) != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// checkLoopback refuses an address that is not http or https on the loopback interface.
 func checkLoopback(endpoint string) error {
 	address, err := url.Parse(endpoint)
-	if err != nil || address.Scheme != "http" {
-		return fmt.Errorf("%q is not an http URL", endpoint)
+	if err != nil || (address.Scheme != "http" && address.Scheme != "https") {
+		return fmt.Errorf("%q is not an http or https URL", endpoint)
 	}
 	host := address.Hostname()
 	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
@@ -78,28 +123,60 @@ func checkLoopback(endpoint string) error {
 	return nil
 }
 
-// fakeAWSAPIs returns clients that send each call to the stand-in at endpoint, signed with
-// fixed keys. The metadata service of an instance has no stand-in: the check sets
-// CLANKER_CORE_URL, so the core does not ask it.
-func fakeAWSAPIs(endpoint string) awsAPIs {
-	keys := credentials.NewStaticCredentialsProvider("fake-aws", "fake-aws", "")
+// testHTTPClient returns the HTTP client of the calls to the stand-ins. With a CA file, it
+// trusts only the certificates of that file.
+func testHTTPClient(caFile string) (aws.HTTPClient, error) {
+	client := awshttp.NewBuildableClient()
+	if caFile == "" {
+		return client, nil
+	}
+	pem, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("%s holds no PEM certificate", caFile)
+	}
+	return client.WithTransportOptions(func(transport *http.Transport) {
+		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	}), nil
+}
+
+// testKeys returns the keys that sign the calls to the stand-ins: the keys in the
+// environment of the core, such as a session of the role of the core in AWS Emulator, or
+// fixed keys, which fakeaws takes.
+func testKeys(getenv func(string) string) aws.CredentialsProvider {
+	if id := getenv("AWS_ACCESS_KEY_ID"); id != "" {
+		return credentials.NewStaticCredentialsProvider(id, getenv("AWS_SECRET_ACCESS_KEY"),
+			getenv("AWS_SESSION_TOKEN"))
+	}
+	return credentials.NewStaticCredentialsProvider("fake-aws", "fake-aws", "")
+}
+
+// fakeAWSAPIs returns clients that send the calls of each service to its stand-in. The
+// metadata service of an instance has no stand-in: the check sets CLANKER_CORE_URL, so the
+// core does not ask it.
+func fakeAWSAPIs(endpoints map[string]string, keys aws.CredentialsProvider,
+	client aws.HTTPClient) awsAPIs {
 	return awsAPIs{
 		parameters: func(region string) awsparams.Store {
-			return ssm.New(ssm.Options{Region: region, BaseEndpoint: aws.String(endpoint),
-				Credentials: keys})
+			return ssm.New(ssm.Options{Region: region, BaseEndpoint: aws.String(endpoints["SSM"]),
+				Credentials: keys, HTTPClient: client})
 		},
 		sts: func(region string) awstarget.STS {
-			return sts.New(sts.Options{Region: region, BaseEndpoint: aws.String(endpoint),
-				Credentials: keys})
+			return sts.New(sts.Options{Region: region, BaseEndpoint: aws.String(endpoints["STS"]),
+				Credentials: keys, HTTPClient: client})
 		},
 		ecs: func(region string) awsrunner.ECS {
-			return ecs.New(ecs.Options{Region: region, BaseEndpoint: aws.String(endpoint),
-				Credentials: keys})
+			return ecs.New(ecs.Options{Region: region, BaseEndpoint: aws.String(endpoints["ECS"]),
+				Credentials: keys, HTTPClient: client})
 		},
 		metadata: func() awsrunner.Metadata { return noMetadata{} },
 		bedrock: func(region string) agent.ConverseAPI {
 			return bedrockruntime.New(bedrockruntime.Options{Region: region,
-				BaseEndpoint: aws.String(endpoint), Credentials: keys})
+				BaseEndpoint: aws.String(endpoints["BEDROCK"]), Credentials: keys,
+				HTTPClient: client})
 		},
 	}
 }

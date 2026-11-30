@@ -2,14 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/aws-sdk-go-v2/service/ssm/types"
 )
@@ -30,10 +35,10 @@ func TestTheTestEndpointNeedsTheFlagAndTheFlagNeedsTheEndpoint(t *testing.T) {
 	}{
 		{false, "http://127.0.0.1:7290", testEndpointEnv + " is set, and it is for the checks"},
 		{true, "", "--fake-aws is for the checks only and needs " + testEndpointEnv},
-		{true, "https://127.0.0.1:7290", "is not an http URL"},
+		{true, "ftp://127.0.0.1:7290", "is not an http or https URL"},
 		{true, "http://10.0.1.5:7290", "is not on the loopback interface"},
-		{true, "http://ssm.eu-west-1.amazonaws.com", "is not on the loopback interface"},
-		{true, "127.0.0.1:7290", "is not an http URL"},
+		{true, "https://ssm.eu-west-1.amazonaws.com", "is not on the loopback interface"},
+		{true, "127.0.0.1:7290", "is not an http or https URL"},
 	}
 	for _, c := range cases {
 		getenv := environment(map[string]string{testEndpointEnv: c.endpoint})
@@ -84,16 +89,131 @@ func TestTheFlagSendsTheCallsToTheStandIn(t *testing.T) {
 	}
 }
 
-func TestParameterStoreCannotGiveTheTestEndpoint(t *testing.T) {
+func TestEachSettingOfTheChecksNeedsTheFlag(t *testing.T) {
+	for _, name := range []string{testCAEnv, testEndpointEnv + "_ECS",
+		testEndpointEnv + "_BEDROCK", testEndpointEnv + "_SSM", testEndpointEnv + "_STS"} {
+		getenv := environment(map[string]string{name: "http://127.0.0.1:7290"})
+		if _, err := chooseAWSAPIs(false, getenv); err == nil ||
+			!strings.Contains(err.Error(), name+" is set, and it is for the checks only") {
+			t.Errorf("%s without --fake-aws: error %v, want a refusal", name, err)
+		}
+	}
+}
+
+func TestAServiceEndpointMustBeOnTheLoopbackInterface(t *testing.T) {
+	getenv := environment(map[string]string{testEndpointEnv: "http://127.0.0.1:7290",
+		testEndpointEnv + "_ECS": "https://ecs.eu-west-1.amazonaws.com"})
+	if _, err := chooseAWSAPIs(true, getenv); err == nil ||
+		!strings.Contains(err.Error(), testEndpointEnv+"_ECS: ") ||
+		!strings.Contains(err.Error(), "is not on the loopback interface") {
+		t.Errorf("error %v, want a refusal of the endpoint of ECS", err)
+	}
+}
+
+func TestTheCABundleMustHoldACertificate(t *testing.T) {
+	empty := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(empty, []byte("no certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{empty: "holds no PEM certificate",
+		filepath.Join(t.TempDir(), "missing.pem"): "no such file"} {
+		getenv := environment(map[string]string{testEndpointEnv: "https://127.0.0.1:9297",
+			testCAEnv: file})
+		if _, err := chooseAWSAPIs(true, getenv); err == nil ||
+			!strings.Contains(err.Error(), testCAEnv+": ") ||
+			!strings.Contains(err.Error(), want) {
+			t.Errorf("CA file %s: error %v, want %q", file, err, want)
+		}
+	}
+}
+
+// signedBy returns the access key ID in the Authorization header of a signed request.
+func signedBy(r *http.Request) string {
+	_, credential, _ := strings.Cut(r.Header.Get("Authorization"), "Credential=")
+	key, _, _ := strings.Cut(credential, "/")
+	return key
+}
+
+func TestAnHTTPSStandInGetsTheCallsOfItsServiceWithTheKeysOfTheEnvironment(t *testing.T) {
+	type call struct{ target, key, token string }
+	var mu sync.Mutex
+	calls := map[string][]call{}
+	record := func(name string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			mu.Lock()
+			calls[name] = append(calls[name], call{r.Header.Get("X-Amz-Target"), signedBy(r),
+				r.Header.Get("X-Amz-Security-Token")})
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+			_, _ = w.Write([]byte(`{"Parameters": [], "tasks": [], "failures": []}`))
+		})
+	}
+	emulator := httptest.NewTLSServer(record("emulator"))
+	defer emulator.Close()
+	docker := httptest.NewServer(record("docker"))
+	defer docker.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	pemBlock := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE",
+		Bytes: emulator.Certificate().Raw})
+	if err := os.WriteFile(ca, pemBlock, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	getenv := environment(map[string]string{testEndpointEnv: emulator.URL, testCAEnv: ca,
+		testEndpointEnv + "_ECS": docker.URL, "AWS_ACCESS_KEY_ID": "EMULATORSESSION",
+		"AWS_SECRET_ACCESS_KEY": "secret", "AWS_SESSION_TOKEN": "session-token"})
+	apis, err := chooseAWSAPIs(true, getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := apis.parameters("us-east-1").GetParametersByPath(ctx,
+		&ssm.GetParametersByPathInput{Path: aws.String("/src/check")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := apis.ecs("us-east-1").DescribeTasks(ctx,
+		&ecs.DescribeTasksInput{Tasks: []string{"task"}}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]call{
+		"emulator": {{"AmazonSSM.GetParametersByPath", "EMULATORSESSION", "session-token"}},
+		"docker": {{"AmazonEC2ContainerServiceV20141113.DescribeTasks", "EMULATORSESSION",
+			"session-token"}},
+	}
+	if !reflect.DeepEqual(calls, want) {
+		t.Errorf("calls %+v, want %+v", calls, want)
+	}
+}
+
+func TestAnHTTPSStandInNeedsItsCertificate(t *testing.T) {
+	emulator := httptest.NewTLSServer(&awsStandIn{})
+	defer emulator.Close()
+	apis, err := chooseAWSAPIs(true, environment(map[string]string{
+		testEndpointEnv: emulator.URL}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = apis.parameters("us-east-1").GetParametersByPath(context.Background(),
+		&ssm.GetParametersByPathInput{Path: aws.String("/src/check")})
+	if err == nil || !strings.Contains(err.Error(), "certificate") {
+		t.Errorf("error %v, want a refusal of the certificate of the stand-in", err)
+	}
+}
+
+func TestParameterStoreCannotGiveASettingOfTheChecks(t *testing.T) {
 	t.Setenv(parameterPathEnv, "/src/prod")
 	t.Setenv(regionEnv, "eu-west-1")
-	store := &oneStore{parameters: []types.Parameter{
-		{Name: aws.String("/src/prod/" + testEndpointEnv),
-			Value: aws.String("http://127.0.0.1:1")},
-	}}
-	err := loadParameters(context.Background(), options{cloud: "aws"}, store.open)
-	if err == nil || !strings.Contains(err.Error(), "is for the checks only, and Parameter "+
-		"Store cannot give it") {
-		t.Fatalf("error = %v, want a refusal of the parameter", err)
+	for _, name := range []string{testEndpointEnv, testEndpointEnv + "_ECS", testCAEnv} {
+		store := &oneStore{parameters: []types.Parameter{
+			{Name: aws.String("/src/prod/" + name), Value: aws.String("http://127.0.0.1:1")},
+		}}
+		err := loadParameters(context.Background(), options{cloud: "aws"}, store.open)
+		if err == nil || !strings.Contains(err.Error(), "/src/prod/"+name+" is for the "+
+			"checks only, and Parameter Store cannot give it") {
+			t.Errorf("%s: error = %v, want a refusal of the parameter", name, err)
+		}
+		if value, set := os.LookupEnv(name); set {
+			t.Errorf("%s is in the environment: %q", name, value)
+		}
 	}
 }
