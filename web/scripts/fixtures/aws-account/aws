@@ -12,9 +12,13 @@
 # installer and of the removal, and keeps what they made in that directory, together with
 # the stand-ins tofu, docker, ops and make of this directory.
 #
+# Each call needs one sign-in: --profile, or the keys of the wizard in the environment
+# without a profile.
+#
 # Usage: put the directory of this file first in PATH, then start `clanker setup`.
 # With SRC_FIXTURE_LOG set, it appends each call to that file. SRC_FIXTURE_FAIL makes the
-# first call that starts with its text fail once, for example "aws ecr get-login-password".
+# first call that starts with its text fail once, for example "aws ecr get-login-password",
+# and SRC_FIXTURE_EXPIRE makes it fail once as for credentials that have ended.
 set -euo pipefail
 
 if [ -n "${SRC_FIXTURE_LOG:-}" ]; then
@@ -26,9 +30,21 @@ if [ -n "${state}" ]; then
   # shellcheck source=fixture-lib.sh
   . "${here}/fixture-lib.sh"
   fail_once "aws $*"
+  expire_once "aws $*"
 fi
 
 call="${1:-} ${2:-}"
+case " $* " in
+*" --profile "* | " configure list-profiles ") ;;
+*)
+  if [ -n "${AWS_PROFILE:-}" ] || [ -z "${AWS_ACCESS_KEY_ID:-}" ] ||
+    [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+    echo "Unable to locate credentials: the stand-in needs --profile, or keys without a" \
+      "profile" >&2
+    exit 253
+  fi
+  ;;
+esac
 shared=false
 owner="111122223333"
 if [ "${SRC_FIXTURE_SHARED:-}" = 1 ]; then

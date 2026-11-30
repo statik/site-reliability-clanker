@@ -79,14 +79,16 @@ type State struct {
 	// SignIn is how the person signed in to AWS: SignInProfile with Profile, SignInPortal
 	// with the role Role of Portal, or SignInEnvironment. Empty is a profile, from before
 	// the other ways. The keys of the last two stay in memory.
-	SignIn    string         `json:"sign_in,omitempty"`
-	Profile   string         `json:"profile"`
-	Portal    *awssso.Portal `json:"portal,omitempty"`
-	Role      string         `json:"role,omitempty"`
-	Region    string         `json:"region"`
-	Account   string         `json:"account"`
-	Principal string         `json:"principal"`
-	KeyChoice string         `json:"key_choice"`
+	SignIn  string         `json:"sign_in,omitempty"`
+	Profile string         `json:"profile"`
+	Portal  *awssso.Portal `json:"portal,omitempty"`
+	Role    string         `json:"role,omitempty"`
+	Region  string         `json:"region"`
+	Account string         `json:"account"`
+	// Principal is the role or the user of the sign-in, without the session name of an
+	// assumed role, which can name the person.
+	Principal string `json:"principal"`
+	KeyChoice string `json:"key_choice"`
 	// BedrockModels is the inference profile of each role when KeyChoice is ModelBedrock.
 	BedrockModels map[string]string `json:"bedrock_models,omitempty"`
 	Deployed      bool              `json:"deployed"`

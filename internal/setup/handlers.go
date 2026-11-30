@@ -227,7 +227,7 @@ func (s *Server) postSignIn(r *http.Request) (any, error) {
 	s.keys = nil
 	s.state.SignIn, s.state.Portal, s.state.Role = SignInProfile, nil, ""
 	s.state.Profile, s.state.Region = body.Profile, body.Region
-	s.state.Account, s.state.Principal = identity.Account, identity.Arn
+	s.state.Account, s.state.Principal = identity.Account, RoleOf(identity.Arn)
 	s.review, s.found = nil, nil
 	s.clearPlacement()
 	s.clearBedrock()

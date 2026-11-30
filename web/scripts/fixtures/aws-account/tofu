@@ -184,8 +184,9 @@ home() {
     vars="$(option_value -var-file= "$@")"
     plan="$(option_value -out= "$@")"
     if [ ! -f "${vars}" ] || [ -z "${plan}" ] || [ -z "${TF_VAR_keycloak_realm:-}" ] ||
-      [ -z "${AWS_PROFILE:-}" ] || [ -n "${AWS_ACCESS_KEY_ID:-}" ]; then
-      echo "Error: the stand-in needs -out, -var-file, the realm and the profile, and no keys" >&2
+      ! signed_in; then
+      echo "Error: the stand-in needs -out, -var-file, the realm and one sign-in: a profile" \
+        "or keys" >&2
       exit 1
     fi
     cp "${vars}" "${state}/home.tfvars"

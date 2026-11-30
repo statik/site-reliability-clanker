@@ -245,7 +245,7 @@ func (s *Server) postPortalRole(r *http.Request) (any, error) {
 	if s.busy() {
 		return nil, errBusy
 	}
-	candidate := AWS{Keys: role, Region: cmpRegion(body.Region), Run: s.cfg.CLI}
+	candidate := s.candidate(role, body.Region)
 	if err := candidate.Validate(); err != nil {
 		return nil, invalid("%v", err)
 	}
@@ -325,7 +325,7 @@ func (s *Server) signedInWith(chosen signIn, identity Identity) (any, error) {
 	s.keys = chosen.keys
 	s.state.SignIn, s.state.Profile, s.state.Region = chosen.kind, "", chosen.region
 	s.state.Portal, s.state.Role = chosen.portal, chosen.role
-	s.state.Account, s.state.Principal = identity.Account, identity.Arn
+	s.state.Account, s.state.Principal = identity.Account, RoleOf(identity.Arn)
 	s.review, s.found = nil, nil
 	s.clearPlacement()
 	s.clearBedrock()
@@ -339,7 +339,7 @@ func (s *Server) signInWithEnvironment(ctx context.Context, region string) (any,
 		return nil, invalid("the environment of the wizard has no AWS keys: start it with " +
 			"AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or choose another way to sign in")
 	}
-	candidate := AWS{Keys: keys, Region: cmpRegion(region), Run: s.cfg.CLI}
+	candidate := s.candidate(keys, region)
 	if err := candidate.Validate(); err != nil {
 		return nil, invalid("%v", err)
 	}
@@ -348,6 +348,14 @@ func (s *Server) signInWithEnvironment(ctx context.Context, region string) (any,
 		return nil, err
 	}
 	return s.signedInWith(signIn{kind: SignInEnvironment, keys: keys, region: region}, identity)
+}
+
+// candidate returns the session of a sign-in with keys that the wizard checks before it
+// keeps it.
+func (s *Server) candidate(keys Keys, region string) AWS {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return AWS{Keys: keys, Region: cmpRegion(region), Env: s.state.Env, Run: s.cfg.CLI}
 }
 
 // waiting reports whether a job waits for a new sign-in.

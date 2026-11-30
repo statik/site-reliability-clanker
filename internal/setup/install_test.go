@@ -83,7 +83,8 @@ func newInstallStage(t *testing.T) *installStage {
 	t.Setenv("HOME", t.TempDir())
 	for _, name := range []string{"AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
 		"AWS_SESSION_TOKEN", "AWS_REGION", "AWS_DEFAULT_REGION", "TF_DATA_DIR",
-		"SRC_FIXTURE_FAIL", "SRC_FIXTURE_SHARED"} {
+		"SRC_FIXTURE_FAIL", "SRC_FIXTURE_EXPIRE", "SRC_FIXTURE_SHARED", "AWS_ENDPOINT_URL_SSO",
+		"AWS_ENDPOINT_URL_SSO_OIDC"} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
 	}

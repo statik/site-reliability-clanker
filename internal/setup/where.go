@@ -37,6 +37,8 @@ func (s *Server) postDiscover(r *http.Request) (any, error) {
 	s.mu.Lock()
 	s.found, s.probes = &found, nil
 	s.mu.Unlock()
+	// The page needs the account, and the role at most: the session name can name the person.
+	found.Identity.Arn = RoleOf(found.Identity.Arn)
 	return found, nil
 }
 
