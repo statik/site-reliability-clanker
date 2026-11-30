@@ -1,9 +1,11 @@
 package main
 
 import (
+	"flag"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -58,6 +60,30 @@ func TestInstallFlagsChooseTheModel(t *testing.T) {
 	var models roleModels
 	if err := models.Set("author"); err == nil || !strings.Contains(err.Error(), "ROLE=ID") {
 		t.Errorf("a model without = gave %v", err)
+	}
+}
+
+func TestTheAccessCIDRFlagRepeatsAndRefusesWhatIsNotARange(t *testing.T) {
+	o := options{cloud: setup.TargetAWS, env: "prod-1", profile: "team/operator"}
+	set := flag.NewFlagSet("install", flag.ContinueOnError)
+	set.Var(&o.install.accessCIDRs, "access-cidr", "")
+	if err := set.Parse([]string{"--access-cidr", "10.8.0.0/16", "--access-cidr",
+		"192.168.40.0/24"}); err != nil {
+		t.Fatal(err)
+	}
+	in, err := installInput(o)
+	if err != nil || !slices.Equal(in.AccessCIDRs, []string{"10.8.0.0/16", "192.168.40.0/24"}) {
+		t.Fatalf("input = %+v, %v", in, err)
+	}
+	o.install.accessCIDRs = nil
+	if in, err = installInput(o); err != nil || in.AccessCIDRs != nil {
+		t.Fatalf("without the flag the input keeps home.tfvars: %#v, %v", in.AccessCIDRs, err)
+	}
+	for _, bad := range []string{"10.8.0.1/16", "fd00::/56", "ten", "10.8.0.0"} {
+		var ranges cidrFlags
+		if err := ranges.Set(bad); err == nil || !strings.Contains(err.Error(), "IPv4 address range") {
+			t.Errorf("--access-cidr %q: error %v", bad, err)
+		}
 	}
 }
 

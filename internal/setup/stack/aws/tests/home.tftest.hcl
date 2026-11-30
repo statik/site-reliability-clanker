@@ -18,7 +18,14 @@ mock_provider "aws" {
   }
 
   mock_data "aws_vpc" {
-    defaults = { cidr_block = "10.20.0.0/16" }
+    defaults = {
+      cidr_block = "10.20.0.0/16"
+      cidr_block_associations = [
+        { association_id = "vpc-cidr-assoc-1", cidr_block = "10.20.0.0/16", state = "associated" },
+        { association_id = "vpc-cidr-assoc-2", cidr_block = "100.64.0.0/16", state = "associated" },
+        { association_id = "vpc-cidr-assoc-3", cidr_block = "10.99.0.0/16", state = "disassociated" },
+      ]
+    }
   }
 
   mock_data "aws_route53_zone" {
@@ -271,14 +278,83 @@ run "load_balancer_is_internal_with_tls" {
         rule.referenced_security_group_id
       ]) == toset([var.router_security_group_id]) &&
       toset([
-        for rule in aws_vpc_security_group_ingress_rule.load_balancer_from_vpc : rule.cidr_ipv4
-      ]) == toset(["10.20.0.0/16"]) &&
-      toset([
         for rule in aws_vpc_security_group_ingress_rule.load_balancer_from_router : rule.from_port
       ]) == toset([80, 443])
     )
-    error_message = "The load balancer must admit 443 and 80 only from the router and the VPC."
+    error_message = "With a router group, the load balancer must admit 443 and 80 from it."
   }
+
+  assert {
+    condition = (
+      toset([
+        for rule in aws_vpc_security_group_ingress_rule.load_balancer_from_cidr :
+        "${rule.cidr_ipv4} ${rule.from_port}-${rule.to_port}"
+      ]) ==
+      toset([
+        "10.20.0.0/16 443-443", "10.20.0.0/16 80-80", "100.64.0.0/16 443-443", "100.64.0.0/16 80-80",
+      ])
+    )
+    error_message = "The load balancer must admit 443 and 80 from each associated range of the VPC, and from no other range."
+  }
+}
+
+run "load_balancer_without_a_router_admits_the_vpc_and_the_access_ranges" {
+  command = apply
+
+  variables {
+    router_security_group_id = null
+    access_cidrs             = ["10.8.0.0/16", "192.168.40.0/24", "10.20.0.0/16", "10.8.0.0/16"]
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.load_balancer_from_router) == 0
+    error_message = "Without a router group, the load balancer must have no rule for a router."
+  }
+
+  assert {
+    condition = (
+      toset([
+        for rule in aws_vpc_security_group_ingress_rule.load_balancer_from_cidr :
+        "${rule.cidr_ipv4} ${rule.from_port}"
+      ]) ==
+      toset([
+        "10.20.0.0/16 443", "10.20.0.0/16 80", "100.64.0.0/16 443", "100.64.0.0/16 80",
+        "10.8.0.0/16 443", "10.8.0.0/16 80", "192.168.40.0/24 443", "192.168.40.0/24 80",
+      ]) &&
+      length(aws_vpc_security_group_ingress_rule.load_balancer_from_cidr) == 8
+    )
+    error_message = "The load balancer must admit the ranges of the VPC and each access range once."
+  }
+
+  assert {
+    condition = alltrue([
+      for rule in aws_vpc_security_group_ingress_rule.load_balancer_from_cidr :
+      rule.description == (contains(["10.8.0.0/16", "192.168.40.0/24"], rule.cidr_ipv4)
+        ? "${upper(rule.from_port == 443 ? "https" : "http")} from an access range"
+      : "${upper(rule.from_port == 443 ? "https" : "http")} from the VPC")
+    ])
+    error_message = "Each rule must say whether it admits the VPC or an access range."
+  }
+}
+
+run "an_access_range_must_be_an_ipv4_range" {
+  command = plan
+
+  variables {
+    access_cidrs = ["10.8.0.1/16"]
+  }
+
+  expect_failures = [var.access_cidrs]
+}
+
+run "a_router_group_must_be_a_security_group" {
+  command = plan
+
+  variables {
+    router_security_group_id = "router"
+  }
+
+  expect_failures = [var.router_security_group_id]
 }
 
 run "no_value_holds_an_instance_address" {

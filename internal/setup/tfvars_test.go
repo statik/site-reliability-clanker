@@ -16,8 +16,8 @@ func TestReadHomeVarsReadsTheExampleOfTheStack(t *testing.T) {
 		t.Fatalf("found %v, %v", found, err)
 	}
 	want := HomeVars{Env: "prod", Region: "us-west-2", Network: "vpc-0123456789abcdef0",
-		Subnets:     []string{"subnet-0123456789abcdef0", "subnet-0123456789abcdef1"},
-		RouterGroup: "sg-0123456789abcdef0", ZoneID: "Z0EXAMPLE", T3Approvers: 1,
+		Subnets: []string{"subnet-0123456789abcdef0", "subnet-0123456789abcdef1"},
+		ZoneID:  "Z0EXAMPLE", T3Approvers: 1,
 		Tags: map[string]string{"example:project": "example", "example:owner": "owner@example.com"}}
 	if !reflect.DeepEqual(vars, want) {
 		t.Errorf("vars = %+v, want %+v", vars, want)

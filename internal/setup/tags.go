@@ -8,6 +8,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 )
 
@@ -31,19 +32,23 @@ type LaunchCheck struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// CheckLaunch makes a dry run of a launch of the instance type of the core in the subnet,
-// with the tags on the instance and its volume. A refusal of the organization comes as an
-// encoded message; its decoded text names the tags that a rule requires. No error and no
-// result holds a value of the tags.
-func (a AWS) CheckLaunch(ctx context.Context, subnet string, tags map[string]string) (
-	LaunchCheck, error) {
+// CheckLaunch makes a dry run of a launch of the instance type of the core, with the tags
+// on the instance and its volume, in the subnet with a security group that the account
+// owns. A refusal of the organization comes as an encoded message; its decoded text names
+// the tags that a rule requires. No error and no result holds a value of the tags.
+func (a AWS) CheckLaunch(ctx context.Context, account, subnet string,
+	tags map[string]string) (LaunchCheck, error) {
 	var image string
 	if err := a.query(ctx, a.Region, &image, "ssm", "get-parameter", "--name", dryRunImage,
 		"--query", "Parameter.Value"); err != nil {
 		return LaunchCheck{}, fmt.Errorf("find a public image for the dry run: %w", err)
 	}
-	args := []string{"ec2", "run-instances", "--dry-run", "--image-id", image,
-		"--instance-type", coreFlavor, "--subnet-id", subnet}
+	placement, err := a.launchPlacement(ctx, account, subnet)
+	if err != nil {
+		return LaunchCheck{}, err
+	}
+	args := append([]string{"ec2", "run-instances", "--dry-run", "--image-id", image,
+		"--instance-type", coreFlavor}, placement...)
 	if len(tags) > 0 {
 		specification, err := tagSpecifications(tags)
 		if err != nil {
@@ -51,10 +56,17 @@ func (a AWS) CheckLaunch(ctx context.Context, subnet string, tags map[string]str
 		}
 		args = append(args, "--tag-specifications", specification)
 	}
-	_, err := a.cli(ctx, args...)
+	_, err = a.cli(ctx, args...)
+	return a.launchAnswer(ctx, err, len(placement) > 0, subnet)
+}
+
+// launchAnswer reads the answer of a dry run. placed says that the dry run named the
+// subnet.
+func (a AWS) launchAnswer(ctx context.Context, err error, placed bool, subnet string) (
+	LaunchCheck, error) {
 	if err == nil {
 		return LaunchCheck{}, errors.New("the dry run of ec2 run-instances started an " +
-			"instance or gave no answer: look for an instance in " + subnet)
+			"instance or gave no answer: look for an instance in " + a.Region)
 	}
 	answer := stderrOf(err)
 	switch {
@@ -62,9 +74,52 @@ func (a AWS) CheckLaunch(ctx context.Context, subnet string, tags map[string]str
 		return LaunchCheck{Allowed: true}, nil
 	case strings.Contains(answer, "UnauthorizedOperation"):
 		return a.refusal(ctx, answer)
+	case !placed && strings.Contains(answer, "VPCIdNotSpecified"):
+		return LaunchCheck{}, fmt.Errorf("this account owns no security group in the network "+
+			"of %s and has no default network in %s, so the dry run has nowhere to place "+
+			"the instance: %w", subnet, a.Region, err)
 	default:
 		return LaunchCheck{}, fmt.Errorf("the dry run of a launch failed: %w", err)
 	}
+}
+
+// launchPlacement returns where the dry run places the instance. A launch in a subnet
+// without a security group uses the default group of the network, which an account cannot
+// use in a network that another account shares with it. So the dry run names a group that
+// this account owns in the network, the default group first. Without one it names no
+// subnet and runs in the default network: a rule that names tags applies to the instance
+// and its volume wherever they start.
+func (a AWS) launchPlacement(ctx context.Context, account, subnet string) ([]string, error) {
+	var networks []struct {
+		VPC string `json:"vpc"`
+	}
+	if err := a.query(ctx, a.Region, &networks, "ec2", "describe-subnets", "--subnet-ids",
+		subnet, "--query", "Subnets[].{vpc:VpcId}"); err != nil {
+		return nil, fmt.Errorf("read the network of the subnet %s: %w", subnet, err)
+	}
+	if len(networks) == 0 || networks[0].VPC == "" {
+		return nil, fmt.Errorf("the subnet %s is not in a network that this account sees", subnet)
+	}
+	var groups []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := a.query(ctx, a.Region, &groups, "ec2", "describe-security-groups", "--filters",
+		"Name=vpc-id,Values="+networks[0].VPC, "Name=owner-id,Values="+account, "--query",
+		"SecurityGroups[].{id:GroupId,name:GroupName}"); err != nil {
+		return nil, fmt.Errorf("find a security group of this account in %s: %w",
+			networks[0].VPC, err)
+	}
+	if len(groups) == 0 {
+		return nil, nil
+	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		if (groups[i].Name == "default") != (groups[j].Name == "default") {
+			return groups[i].Name == "default"
+		}
+		return groups[i].ID < groups[j].ID
+	})
+	return []string{"--subnet-id", subnet, "--security-group-ids", groups[0].ID}, nil
 }
 
 // refusal decodes the authorization message of a refused dry run and finds the tag keys

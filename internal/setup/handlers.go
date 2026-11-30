@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -29,17 +30,18 @@ func (s *Server) getState(r *http.Request) (any, error) {
 	keyHeld := s.key != ""
 	s.mu.Unlock()
 	return map[string]any{
-		"version":       s.cfg.Version,
-		"state":         state,
-		"review":        review,
-		"job":           current.view(),
-		"key_held":      keyHeld,
-		"dashboard_url": s.cfg.DashboardURL,
-		"dashboard_up":  s.dashboardUp(r.Context()),
-		"aws_plan":      awsPlan(state),
-		"preflight":     preflight,
-		"install_steps": InstallSteps,
-		"in_app":        s.cfg.InApp,
+		"version":        s.cfg.Version,
+		"state":          state,
+		"review":         review,
+		"job":            current.view(),
+		"key_held":       keyHeld,
+		"dashboard_url":  s.cfg.DashboardURL,
+		"dashboard_up":   s.dashboardUp(r.Context()),
+		"aws_plan":       awsPlan(state),
+		"preflight":      preflight,
+		"install_steps":  InstallSteps,
+		"in_app":         s.cfg.InApp,
+		"default_region": cmp.Or(s.cfg.Region, state.Region),
 	}, nil
 }
 

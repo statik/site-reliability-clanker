@@ -31,9 +31,9 @@ let step = "target";
 let message = null;
 let timer = null;
 const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, key: "", model: "", local: null,
-  bedrock: null, heavy: "", light: "", profile: "", profiles: null,
-  checks: null, found: null, surveying: false, place: "", details: null, zone: "", tags: [], newTag: "",
-  checkout: "", nanos: "", confirm: "" };
+  bedrock: null, heavy: "", light: "", profile: "", profiles: null, region: null,
+  checks: null, found: null, surveying: false, place: "", reach: {}, access: null, newAccess: "",
+  details: null, zone: "", tags: [], newTag: "", checkout: "", nanos: "", confirm: "" };
 
 async function call(method, path, body) {
   const response = await fetch(path, {
@@ -459,13 +459,24 @@ async function loadProfiles() {
   draw();
 }
 
+// The role of an assumed-role ARN is its middle part; a user ARN ends with the user.
+function roleOf(principal) {
+  const parts = principal.split("/");
+  return principal.includes(":assumed-role/") && parts.length >= 3 ? parts[parts.length - 2] : parts[parts.length - 1];
+}
+
+const clock = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
 async function signIn() {
-  const body = { profile: form.profile, region: "" };
+  const again = Boolean(view.state.account) && view.state.profile === form.profile;
+  const body = { profile: form.profile, region: form.region.trim() };
   try {
     await call("POST", "/api/aws/signin", body);
     await refresh();
     form.found = null;
-    message = null;
+    form.reach = {};
+    message = { kind: "success", text: `${again ? "Signed in again" : "Signed in"} at ${clock()} as ` +
+      `${roleOf(view.state.principal)} in the account ${view.state.account}.` };
     draw();
   } catch (error) {
     if (error.status !== 409) { fail(error); return; }
@@ -484,6 +495,7 @@ function drawSignIn() {
     return [el("h1", {}, "Sign in to AWS"), el("p", {}, el("span", { class: "spinner" }), "Reading your profiles…")];
   }
   const state = view.state;
+  if (form.region === null) form.region = view.default_region ?? "";
   const signedIn = Boolean(state.account) && state.profile === form.profile;
   return [
     el("h1", {}, "Sign in to your AWS account."),
@@ -496,9 +508,15 @@ function drawSignIn() {
     el("label", { class: "field" }, "Profile",
       el("select", { onchange: (event) => { form.profile = event.target.value; draw(); } },
         form.profiles.map((name) => el("option", { value: name, selected: name === form.profile }, name)))),
+    el("label", { class: "field" }, "Region",
+      el("input", { type: "text", value: form.region, autocomplete: "off", spellcheck: "false",
+        placeholder: "the region that is used most", oninput: (event) => { form.region = event.target.value; } }),
+      el("span", { class: "help" }, "The region of the control plane, such as us-west-2. The next step surveys it " +
+        "and can change it. Empty: the region where your account runs the most.")),
     signedIn ? el("dl", { class: "facts" },
       el("div", {}, el("dt", {}, "Account"), el("dd", {}, state.account)),
-      el("div", {}, el("dt", {}, "Signed in as"), el("dd", {}, state.principal.split("/").slice(-1)[0]))) : null,
+      el("div", {}, el("dt", {}, "Signed in as"), el("dd", {}, roleOf(state.principal))),
+      el("div", {}, el("dt", {}, "Region"), el("dd", {}, state.region || "the region that is used most"))) : null,
     view.job?.name === "login" ? jobBlock() : null,
     notice(),
     buttons(
@@ -519,6 +537,7 @@ async function survey(region) {
   draw();
   try {
     form.found = await call("POST", "/api/aws/discover", { profile: view.state.profile, region });
+    form.reach = {};
     const proposal = form.found.placement;
     form.place = proposal.mode === "existing" ? proposal.network_id : NEW_NETWORK;
   } catch (error) {
@@ -529,8 +548,28 @@ async function survey(region) {
   draw();
 }
 
+// probe tests the path from this machine to a network: a short connection to port 443 of
+// an address that exists in it. The result is a fact for the person, never a block.
+async function probe(network) {
+  form.reach[network] = { status: "testing" };
+  draw();
+  try {
+    form.reach[network] = await call("POST", "/api/aws/probe", { network });
+  } catch (error) {
+    form.reach[network] = { status: "nothing", text: `the test did not run: ${error.message}` };
+  }
+  draw();
+}
+
+function choosePlace(place) {
+  form.place = place;
+  if (place !== NEW_NETWORK && !form.reach[place]) probe(place);
+  draw();
+}
+
 async function savePlace() {
-  const body = form.place === NEW_NETWORK ? { mode: "new" } : { mode: "existing", network: form.place };
+  const body = form.place === NEW_NETWORK ? { mode: "new" }
+    : { mode: "existing", network: form.place, access_cidrs: form.access ?? [] };
   try {
     await call("POST", "/api/aws/place", body);
     await refresh();
@@ -541,15 +580,33 @@ async function savePlace() {
   } catch (error) { fail(error); }
 }
 
+const PRIVATE_OUTBOUND = new Set(["nat", "routed", "unknown"]);
+
 function zonesOf(network) {
-  return new Set(network.subnets.filter((subnet) => subnet.outbound === "nat").map((subnet) => subnet.zone)).size;
+  return new Set(network.subnets.filter((subnet) => PRIVATE_OUTBOUND.has(subnet.outbound))
+    .map((subnet) => subnet.zone)).size;
 }
 
-function accessOf(network) {
-  if (!network.router) return "No Tailscale subnet router";
+// outboundOf says where the default routes of the private subnets go.
+function outboundOf(network) {
+  const kinds = new Set(network.subnets.filter((subnet) => PRIVATE_OUTBOUND.has(subnet.outbound))
+    .map((subnet) => subnet.outbound));
+  if (kinds.size === 1 && kinds.has("unknown")) {
+    return "This account cannot see its route tables, so the wizard cannot see their outbound route";
+  }
+  const parts = [];
+  if (kinds.has("nat")) parts.push("a NAT gateway");
+  if (kinds.has("routed")) parts.push("an equivalent, such as a transit gateway");
+  if (kinds.has("unknown")) parts.push("a route that this account cannot see");
+  return parts.length === 0 ? "No private subnet has outbound access" : `Their default route goes to ${parts.join(" or ")}`;
+}
+
+// routerOf names the router that the survey found. It is a hint, never a requirement.
+function routerOf(network) {
+  if (!network.router) return "The survey found no router in it; a path that this account cannot see can reach it";
   return network.router.covers
-    ? `Tailscale subnet router ${network.router.service}`
-    : `Tailscale subnet router ${network.router.service}, which serves only a part of it`;
+    ? `The survey found the Tailscale subnet router ${network.router.service}, which the load balancer admits`
+    : `The survey found the Tailscale subnet router ${network.router.service}, which serves a part of it`;
 }
 
 function networkChoice(network, found) {
@@ -559,14 +616,60 @@ function networkChoice(network, found) {
   const tag = rejected ? "does not fit" : proposed ? "proposed" : null;
   const tags = Object.entries(network.tags ?? {}).filter(([key]) => key !== "Name" && !key.startsWith("aws:"))
     .map(([key, value]) => `${key}: ${value}`).join(", ");
-  const facts = `${network.cidr}. ${network.instances} running instances. Private subnets with a NAT ` +
-    `gateway in ${zonesOf(network)} availability zones. ${accessOf(network)}.` +
-    (tags === "" ? "" : ` Tags: ${tags}.`);
+  const facts = `${(network.cidrs ?? [network.cidr]).join(", ")}.` +
+    (network.shared ? " Shared from another account." : "") +
+    ` ${network.instances} running instances. Private subnets with outbound access in ${zonesOf(network)} ` +
+    `availability zones. ${outboundOf(network)}. ${routerOf(network)}.` + (tags === "" ? "" : ` Tags: ${tags}.`);
   return el("label", { class: `choice${selected ? " is-selected" : ""}${rejected ? " is-disabled" : ""}` },
     el("input", { type: "radio", name: "network", value: network.id, checked: selected,
-      disabled: Boolean(rejected), onchange: () => { form.place = network.id; draw(); } }),
-    el("span", { class: "choice-title" }, network.name || network.id, tag ? el("span", { class: "tag" }, tag) : null),
+      disabled: Boolean(rejected), onchange: () => choosePlace(network.id) }),
+    el("span", { class: "choice-title" }, network.name || network.id,
+      network.shared ? el("span", { class: "tag" }, "shared from another account") : null,
+      tag ? el("span", { class: "tag" }, tag) : null),
     el("span", { class: "choice-text" }, facts, rejected ? ` It does not fit because ${rejected.reason}.` : ""));
+}
+
+// reachBlock shows the test from this machine to the chosen network.
+function reachBlock() {
+  if (form.place === NEW_NETWORK || form.place === "") return null;
+  const reach = form.reach[form.place];
+  if (!reach || reach.status === "testing") {
+    return el("p", {}, el("span", { class: "spinner" }), "Testing the path from this machine to the network…");
+  }
+  const kind = reach.status === "reachable" ? "success" : "warning";
+  return el("div", { class: `notice notice-${kind}`, role: "status" },
+    el("strong", {}, `Path from this machine: ${reach.text}`),
+    (reach.tried ?? []).length > 0 ? el("ul", {}, reach.tried.map((line) => el("li", {}, line))) : null,
+    reach.route ? el("p", { class: "help" }, `The route: ${reach.route}.`) : null,
+    reach.status === "reachable" ? null : el("p", {}, "You can use the network anyway. The installer tests the path " +
+      "again after it creates the load balancer, and stops before it builds anything when this machine cannot " +
+      "reach it. Connect this machine to the network, or add the address range that it comes from below."),
+    button("Test again", "secondary", () => probe(form.place)));
+}
+
+// accessBlock lists the address ranges outside the network that the load balancer admits.
+function accessBlock() {
+  if (form.place === NEW_NETWORK || form.place === "") return null;
+  if (form.access === null) form.access = [...(view.state.access_cidrs ?? [])];
+  const add = () => {
+    const range = form.newAccess.trim();
+    if (range !== "" && !form.access.includes(range)) form.access.push(range);
+    form.newAccess = "";
+    draw();
+  };
+  return [
+    el("h2", {}, "Who reaches the load balancer"),
+    el("p", { class: "help" }, "The load balancer is internal. It admits the address ranges of the network" +
+      (form.access.length > 0 ? ` and ${form.access.join(", ")}` : "") + ". Add the range of a VPN or of another " +
+      "network that people come from, when it is not one of the network."),
+    ...form.access.map((range, index) => el("div", { class: "tag-row" }, el("code", {}, range),
+      button(`Remove ${range}`, "secondary", () => { form.access.splice(index, 1); draw(); }))),
+    el("div", { class: "tag-row" },
+      el("label", { class: "field" }, "Another address range",
+        el("input", { type: "text", value: form.newAccess, autocomplete: "off", spellcheck: "false",
+          placeholder: "10.8.0.0/16", oninput: (event) => { form.newAccess = event.target.value; } })),
+      button("Add the range", "secondary", add)),
+  ];
 }
 
 function newNetworkChoice(found) {
@@ -576,7 +679,7 @@ function newNetworkChoice(found) {
   const tag = !free ? "no free range" : proposed ? "proposed" : null;
   return el("label", { class: `choice choice-wide${selected ? " is-selected" : ""}${free ? "" : " is-disabled"}` },
     el("input", { type: "radio", name: "network", value: NEW_NETWORK, checked: selected, disabled: !free,
-      onchange: () => { form.place = NEW_NETWORK; draw(); } }),
+      onchange: () => choosePlace(NEW_NETWORK) }),
     el("span", { class: "choice-title" }, "A new network", tag ? el("span", { class: "tag" }, tag) : null),
     el("span", { class: "choice-text" }, free
       ? `${found.new_network_cidr}, which overlaps no network of ${found.region}. It has private subnets ` +
@@ -612,7 +715,7 @@ function regionField(found) {
 
 function drawWhere() {
   if (form.found === null) {
-    if (!form.surveying) survey("");
+    if (!form.surveying) survey((form.region ?? view.default_region ?? "").trim());
     return [el("h1", {}, "Looking at your AWS account"),
       el("p", {}, el("span", { class: "spinner" }), "Reading the regions, the networks and your permissions. " +
         "This takes about half a minute. It changes nothing.")];
@@ -623,24 +726,30 @@ function drawWhere() {
       buttons(button("Back", "secondary", () => go("signin")),
         button("Try again", "primary", () => { form.found = null; draw(); }))];
   }
+  if (form.place !== "" && form.place !== NEW_NETWORK && !form.reach[form.place]) probe(form.place);
+  const reach = form.reach[form.place];
+  const anyway = reach && reach.status !== "reachable" && reach.status !== "testing";
   return [
     el("h1", {}, "Choose the network of the control plane."),
-    el("p", { class: "lead" }, "The control plane has no public address. It needs private subnets with a " +
-      "NAT gateway in two availability zones, and a private path for you to reach it. The wizard read " +
-      "your account and proposes a network. It changed nothing."),
+    el("p", { class: "lead" }, "The control plane has no public address. It needs private subnets with outbound " +
+      "access in two availability zones, in a network of this account or one that another account shares with " +
+      "it, and a private path for you to reach it. The wizard read your account and proposes a network. It " +
+      "changed nothing."),
     regionField(found),
     form.surveying ? el("p", {}, el("span", { class: "spinner" }), "Reading the region…") : null,
     el("div", { class: "choices", role: "radiogroup", "aria-label": "Network" },
       found.networks.map((network) => networkChoice(network, found)), newNetworkChoice(found)),
     el("h2", {}, "Why the wizard proposes this"),
     el("ul", {}, found.placement.reasons.map((reason) => el("li", {}, reason))),
+    reachBlock(),
+    accessBlock(),
     rightsBlock(found),
     notice(),
     buttons(
       button("Back", "secondary", () => go("signin")),
       button("Read the account again", "secondary", () => survey(found.region), form.surveying),
-      button(form.place === NEW_NETWORK ? "Use a new network" : "Use this network", "primary", savePlace,
-        form.surveying || form.place === "")),
+      button(form.place === NEW_NETWORK ? "Use a new network" : anyway ? "Use this network anyway" : "Use this network",
+        "primary", savePlace, form.surveying || form.place === "")),
   ];
 }
 
@@ -654,7 +763,7 @@ async function loadDetails() {
     form.zone = [state.zone_id, details.saved_zone].find((id) => delegated.some((zone) => zone.id === id)) ??
       delegated[0]?.id ?? "";
     const keys = new Set([...(details.launch.required_tags ?? []), ...details.saved_tag_keys, ...(state.tag_keys ?? [])]);
-    form.tags = [...keys].sort().map((key) => ({ key, value: "" }));
+    form.tags = [...keys].toSorted().map((key) => ({ key, value: "" }));
     form.checkout = details.checkout;
     form.nanos = details.nanos;
     form.details = details;
@@ -983,7 +1092,7 @@ function drawDone() {
   return [
     el("h1", {}, "S.R.C. runs in your AWS account."),
     el("p", { class: "lead" }, "The control plane plans the first deployment and waits for your approval. You reach it " +
-      "through the Tailscale subnet router of the network."),
+      "through the private path from this machine into the network, which the installer tested."),
     el("dl", { class: "facts" },
       el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, el("a", { href: result.dashboard_url, target: "_blank",
         rel: "noopener" }, result.dashboard_url))),

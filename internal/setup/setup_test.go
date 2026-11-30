@@ -135,17 +135,21 @@ func TestTargetIsValidated(t *testing.T) {
 
 func TestTheNumberOfT3ApproversIsOneUnlessThePersonChoosesTwo(t *testing.T) {
 	server, handler := newServer(t, &fakeCLI{})
-	for body, want := range map[string]int{
-		`{"target":"aws","env":"prod-1"}`:                          1,
-		`{"target":"aws","env":"prod-1","t3_approvers":2}`:         2,
-		`{"target":"local","operator":"Sam Lee","t3_approvers":1}`: 1,
+	// In this order the last choice is 1, which the deployed environment must keep.
+	for _, step := range []struct {
+		body string
+		want int
+	}{
+		{`{"target":"aws","env":"prod-1"}`, 1},
+		{`{"target":"aws","env":"prod-1","t3_approvers":2}`, 2},
+		{`{"target":"local","operator":"Sam Lee","t3_approvers":1}`, 1},
 	} {
-		if status, _ := post(t, server, handler, "/api/target", body); status != 200 {
-			t.Fatalf("%s: status %d", body, status)
+		if status, _ := post(t, server, handler, "/api/target", step.body); status != 200 {
+			t.Fatalf("%s: status %d", step.body, status)
 		}
 		_, view := request(t, handler, server.Token(), http.MethodGet, "/api/state", "")
-		if got := view["state"].(map[string]any)["t3_approvers"]; got != float64(want) {
-			t.Errorf("%s: t3_approvers = %v, want %d", body, got, want)
+		if got := view["state"].(map[string]any)["t3_approvers"]; got != float64(step.want) {
+			t.Errorf("%s: t3_approvers = %v, want %d", step.body, got, step.want)
 		}
 	}
 	// The runbooks repository of an environment that exists holds the number already.

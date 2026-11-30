@@ -41,12 +41,38 @@ variable "private_subnet_ids" {
 }
 
 variable "router_security_group_id" {
-  description = "Security group of the Tailscale subnet router. The load balancer admits it."
+  description = <<-EOT
+    Optional. The security group of a router in the VPC, such as a Tailscale subnet router,
+    that people come through. The load balancer then admits it. Default null: no such rule.
+  EOT
   type        = string
+  default     = null
 
   validation {
-    condition     = can(regex("^sg-[0-9a-f]+$", var.router_security_group_id))
-    error_message = "router_security_group_id must be the ID of a security group."
+    condition = (
+      var.router_security_group_id == null ||
+      can(regex("^sg-[0-9a-f]+$", var.router_security_group_id))
+    )
+    error_message = "router_security_group_id must be the ID of a security group, or null."
+  }
+}
+
+variable "access_cidrs" {
+  description = <<-EOT
+    Optional. IPv4 address ranges outside the VPC that people reach the load balancer from,
+    for example the range of a VPN or of a peered network. The load balancer always admits
+    the address ranges of the VPC.
+  EOT
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for cidr in var.access_cidrs :
+      can(cidrhost(cidr, 0)) && !strcontains(cidr, ":") && cidrsubnet(cidr, 0, 0) == cidr
+    ])
+    error_message = "Each item of access_cidrs must be an IPv4 address range such as 10.8.0.0/16, with no host bits."
   }
 }
 

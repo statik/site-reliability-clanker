@@ -3,6 +3,10 @@
 # A stand-in for the AWS command line. It answers the read calls of the setup wizard as
 # one account with one network that a Tailscale subnet router serves. It calls nothing.
 #
+# With SRC_FIXTURE_SHARED=1 another account owns the network and shares its subnets: this
+# account sees no route table and no router of it, and one interface endpoint at 192.0.2.10,
+# an address of the documentation range that answers nothing.
+#
 # Without SRC_FIXTURE_STATE it fails for every other call, so a walk of the survey cannot
 # change an account. With SRC_FIXTURE_STATE (a directory) it also answers the calls of the
 # installer and of the removal, and keeps what they made in that directory, together with
@@ -25,6 +29,12 @@ if [ -n "${state}" ]; then
 fi
 
 call="${1:-} ${2:-}"
+shared=false
+owner="111122223333"
+if [ "${SRC_FIXTURE_SHARED:-}" = 1 ]; then
+  shared=true
+  owner="444455556666"
+fi
 # A query with length() counts what runs in a region. Only us-west-2 holds something.
 counts=false
 case "$*" in
@@ -91,16 +101,37 @@ reads() {
     if "${counts}"; then
       echo 1
     else
-      echo '[{"id":"vpc-0f1c7e01","cidr":"10.2.0.0/16","default":false,
-        "tags":[{"Key":"Name","Value":"apps"}]}]'
+      echo "[{\"id\":\"vpc-0f1c7e01\",\"cidr\":\"10.2.0.0/16\",\"cidrs\":[\"10.2.0.0/16\"],
+        \"default\":false,\"owner\":\"${owner}\",\"tags\":[{\"Key\":\"Name\",\"Value\":\"apps\"}]}]"
     fi
     ;;
   "ec2 describe-route-tables")
-    echo '[{"vpc":"vpc-0f1c7e01","main":true,"subnets":[null],"nat":null,"gateway":"igw-1"},
-      {"vpc":"vpc-0f1c7e01","main":false,"subnets":["subnet-0a","subnet-0b"],"nat":"nat-1","gateway":null}]'
+    if "${shared}"; then
+      echo '[]'
+    else
+      echo '[{"vpc":"vpc-0f1c7e01","main":true,"subnets":[null],"nat":null,"gateway":"igw-1"},
+        {"vpc":"vpc-0f1c7e01","main":false,"subnets":["subnet-0a","subnet-0b"],"nat":"nat-1","gateway":null}]'
+    fi
+    ;;
+  "ec2 describe-network-interfaces")
+    # Only the probe of the wizard asks for the interfaces in use; the removal asks for others.
+    case "$*" in
+    *"Name=status,Values=in-use"*)
+      if "${shared}"; then
+        echo '[{"ip":"192.0.2.10","type":"vpc_endpoint","description":"VPC Endpoint Interface","subnet":"subnet-0a"}]'
+      else
+        echo '[]'
+      fi
+      ;;
+    *) return 1 ;;
+    esac
     ;;
   "ecs list-clusters")
-    echo '["arn:aws:ecs:us-west-2:111122223333:cluster/routers"]'
+    if "${shared}"; then
+      echo '[]'
+    else
+      echo '["arn:aws:ecs:us-west-2:111122223333:cluster/routers"]'
+    fi
     ;;
   "ecs list-services")
     echo '["arn:router"]'
@@ -156,6 +187,10 @@ reads() {
   "ec2 describe-security-groups")
     case "$*" in
     *"length(SecurityGroups)"*) echo 12 ;;
+    # The groups that this account owns in the network, for the dry run of a launch.
+    *"Name=owner-id"*)
+      if "${shared}"; then echo '[]'; else echo '[{"id":"sg-0f1c7e0d","name":"default"}]'; fi
+      ;;
     *) return 1 ;;
     esac
     ;;

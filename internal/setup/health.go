@@ -10,7 +10,7 @@ import (
 
 // checkHealth asks the load balancer for the health of the core, then calls /healthz
 // from this machine. The two are separate: this machine reaches the internal load balancer
-// only through the Tailscale subnet router.
+// only through a private path into the network.
 func (r *installRun) checkHealth(ctx context.Context) error {
 	group := r.record.Outputs.TargetGroup
 	var states []string
@@ -42,9 +42,8 @@ func (r *installRun) checkHealth(ctx context.Context) error {
 	}
 	if !reached {
 		return fmt.Errorf("the load balancer reports the core healthy, but this machine "+
-			"cannot reach %s: %v. Connect this machine to the tailnet of the Tailscale "+
-			"subnet router, then run the installation again: it goes on from this check",
-			url, last)
+			"cannot reach %s: %v. %s, then run the installation again: it goes on from "+
+			"this check", url, last, pathAdvice)
 	}
 	r.log("%s answers from this machine.", url)
 	return nil

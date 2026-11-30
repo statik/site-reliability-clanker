@@ -11,7 +11,8 @@ import (
 const (
 	PlaceExisting = "existing"
 	PlaceNew      = "new"
-	// Access through a Tailscale subnet router that is there, or no private path yet.
+	// Access says whether the survey found a Tailscale subnet router that serves the whole
+	// network. It is a hint: a path that the survey cannot see can reach the network too.
 	AccessTailscale = "tailscale"
 	AccessNone      = "none"
 )
@@ -39,38 +40,86 @@ type Placement struct {
 	Rejected []Rejection `json:"rejected,omitempty"`
 }
 
-// unfit returns why the control plane cannot go into the network, or "" when it can.
+// unfit returns why the control plane cannot go into the network, or "" when it can. The
+// reason names the default route of each subnet, so a person sees what the survey saw.
 func unfit(n Network) string {
 	if n.Default {
 		return "it is the default network of the region, where every subnet is public"
 	}
 	if zones := n.privateZones(); len(zones) < zonesNeeded {
-		return fmt.Sprintf("it has private subnets with a NAT gateway in %d availability "+
-			"zones, and the database needs %d", len(zones), zonesNeeded)
+		seen := make([]string, 0, len(n.Subnets))
+		for _, subnet := range n.Subnets {
+			seen = append(seen, subnet.ID+": "+routeText(subnet))
+		}
+		text := "it has no subnet"
+		if len(seen) > 0 {
+			text = "the default routes of its subnets are " + strings.Join(seen, ", ")
+		}
+		return fmt.Sprintf("it has private subnets with outbound access (a default route to "+
+			"a NAT gateway or an equivalent) in %d availability zones, and the database "+
+			"needs %d; %s", len(zones), zonesNeeded, text)
 	}
 	return ""
 }
 
+// routeText says where the default route of a subnet goes.
+func routeText(s Subnet) string {
+	switch s.Outbound {
+	case outboundNAT:
+		return "the NAT gateway " + s.Route
+	case outboundRouted:
+		return s.Route
+	case outboundInternet:
+		return "the internet gateway " + s.Route + " (public)"
+	case outboundUnknown:
+		return "not visible to this account"
+	}
+	if s.Route != "" {
+		return s.Route + " (a blackhole)"
+	}
+	return "none"
+}
+
 func covered(n Network) bool { return n.Router != nil && n.Router.Covers }
 
-// subnetsFor picks one private subnet in each of the first two availability zones.
+// outboundRank orders the private subnets: a NAT gateway, then an equivalent, then a
+// route that the survey cannot see.
+var outboundRank = map[string]int{outboundNAT: 0, outboundRouted: 1, outboundUnknown: 2}
+
+// subnetsFor picks one private subnet in each of the first two availability zones, the one
+// whose outbound route the survey knows best.
 func subnetsFor(n Network) []string {
 	picked := []string{}
 	for _, zone := range n.privateZones()[:zonesNeeded] {
+		best := Subnet{}
 		for _, subnet := range n.Subnets {
-			if subnet.Zone == zone && subnet.Outbound == outboundNAT {
-				picked = append(picked, subnet.ID)
-				break
+			if subnet.Zone == zone && subnet.private() &&
+				(best.ID == "" || outboundRank[subnet.Outbound] < outboundRank[best.Outbound]) {
+				best = subnet
 			}
 		}
+		picked = append(picked, best.ID)
 	}
 	return picked
 }
 
-// Place proposes where the control plane goes. It prefers a network that fits and that a
-// Tailscale subnet router already serves, then the network that the fewest instances
-// share. When no network fits, it proposes a new one with an address range that is free
-// in the region.
+// routesUnknown reports whether the survey cannot see the outbound route of the subnets
+// that it would pick.
+func routesUnknown(n Network) bool {
+	for _, id := range subnetsFor(n) {
+		for _, subnet := range n.Subnets {
+			if subnet.ID == id && subnet.Outbound == outboundUnknown {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Place proposes where the control plane goes. It offers each network that fits, and
+// proposes one in this order: a Tailscale subnet router that the survey found serves it,
+// the survey sees the outbound route of its subnets, the fewest instances share it. When
+// no network fits, it proposes a new one with an address range that is free in the region.
 func Place(networks []Network) Placement {
 	fit := []Network{}
 	rejected := []Rejection{}
@@ -89,24 +138,46 @@ func Place(networks []Network) Placement {
 		if covered(fit[i]) != covered(fit[j]) {
 			return covered(fit[i])
 		}
+		if routesUnknown(fit[i]) != routesUnknown(fit[j]) {
+			return routesUnknown(fit[j])
+		}
 		return fit[i].Instances < fit[j].Instances
 	})
 	best := fit[0]
 	placement := Placement{Mode: PlaceExisting, NetworkID: best.ID, Subnets: subnetsFor(best),
 		Access: AccessNone, Rejected: rejected}
-	placement.Reasons = append(placement.Reasons, fmt.Sprintf("%s has private subnets with a "+
-		"NAT gateway in %d availability zones", label(best), len(best.privateZones())))
+	placement.Reasons = placeReasons(best)
 	if covered(best) {
 		placement.Access = AccessTailscale
-		placement.Reasons = append(placement.Reasons, fmt.Sprintf("the Tailscale subnet "+
-			"router %s serves its whole address range", best.Router.Service))
-	} else {
-		placement.Reasons = append(placement.Reasons, "no Tailscale subnet router serves it: "+
-			"the control plane has no public address, so a private path is necessary")
 	}
-	placement.Reasons = append(placement.Reasons, fmt.Sprintf("%d instances run in it now",
-		best.Instances))
 	return placement
+}
+
+// placeReasons says why the network fits, and what the survey found about the path to it.
+func placeReasons(n Network) []string {
+	reasons := []string{fmt.Sprintf("%s has private subnets with outbound access in %d "+
+		"availability zones", label(n), len(n.privateZones()))}
+	if n.Shared {
+		reasons = append(reasons, "another account owns it and shares its subnets with this account")
+	}
+	if routesUnknown(n) {
+		reasons = append(reasons, "this account cannot see its route tables, so the wizard "+
+			"cannot see whether its subnets reach the internet; the control plane needs that "+
+			"to reach AWS and the language model")
+	}
+	switch {
+	case covered(n):
+		reasons = append(reasons, fmt.Sprintf("the Tailscale subnet router %s serves its "+
+			"whole address range, and the load balancer admits it", n.Router.Service))
+	case n.Router != nil:
+		reasons = append(reasons, fmt.Sprintf("the Tailscale subnet router %s serves a part "+
+			"of it, and the load balancer admits it", n.Router.Service))
+	default:
+		reasons = append(reasons, "the survey found no router in it. That is fine when a "+
+			"path that this account cannot see reaches it, such as a router or a VPN of "+
+			"another account: the test from this machine shows whether one does")
+	}
+	return append(reasons, fmt.Sprintf("%d instances run in it now", n.Instances))
 }
 
 func label(n Network) string {
@@ -119,8 +190,8 @@ func label(n Network) string {
 // placeNew proposes a new network with the first address range that no network overlaps.
 func placeNew(networks []Network, rejected []Rejection) Placement {
 	placement := Placement{Mode: PlaceNew, Access: AccessNone, Rejected: rejected,
-		Reasons: []string{"no network of this region has private subnets with a NAT gateway " +
-			"in two availability zones"}}
+		Reasons: []string{"no network of this region has private subnets with outbound " +
+			"access in two availability zones"}}
 	for second := 64; second <= 255; second++ {
 		candidate, _ := prefix(fmt.Sprintf("10.%d.0.0/22", second))
 		free := true

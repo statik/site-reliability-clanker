@@ -1,10 +1,12 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -37,14 +39,25 @@ type RegionUse struct {
 	Networks int `json:"networks"`
 }
 
-// Subnet is one subnet of a network. Outbound is "nat" when its default route goes to a
-// NAT gateway, "internet" when it goes to an internet gateway, and "none" without one.
+// Subnet is one subnet of a network. Outbound says where its default route goes: "nat" to
+// a NAT gateway; "routed" to an equivalent, such as a transit gateway, a NAT instance, a
+// virtual private gateway or a firewall endpoint; "internet" to an internet gateway, which
+// makes it public; "none" nowhere; and "unknown" when this account sees no route table of
+// the network, as in a network that another account shares. Route is the target of the
+// default route, for example tgw-0123.
 type Subnet struct {
 	ID       string `json:"id"`
 	Name     string `json:"name,omitempty"`
 	CIDR     string `json:"cidr"`
 	Zone     string `json:"zone"`
 	Outbound string `json:"outbound"`
+	Route    string `json:"route,omitempty"`
+}
+
+// private reports whether the subnet has no public route and may have outbound access.
+func (s Subnet) private() bool {
+	return s.Outbound == outboundNAT || s.Outbound == outboundRouted ||
+		s.Outbound == outboundUnknown
 }
 
 // Router is a Tailscale subnet router that runs in a network.
@@ -58,24 +71,31 @@ type Router struct {
 	SecurityGroup string `json:"security_group,omitempty"`
 }
 
-// Network is one VPC with what decides whether the control plane fits in it.
+// Network is one VPC with what decides whether the control plane fits in it. CIDRs are all
+// its associated address ranges, the first one too. Shared says that another account owns
+// it and shares its subnets with this account. Router is a hint: a Tailscale subnet router
+// that the survey found in it. The control plane does not need one.
 type Network struct {
 	ID        string            `json:"id"`
 	Name      string            `json:"name,omitempty"`
 	CIDR      string            `json:"cidr"`
+	CIDRs     []string          `json:"cidrs,omitempty"`
 	Default   bool              `json:"default"`
+	Shared    bool              `json:"shared"`
 	Tags      map[string]string `json:"tags,omitempty"`
 	Subnets   []Subnet          `json:"subnets"`
 	Instances int               `json:"instances"`
 	Router    *Router           `json:"router,omitempty"`
+	// owner is the account that owns the network. It is not shown.
+	owner string
 }
 
-// privateZones returns the availability zones in which the network has a subnet whose
-// outbound traffic goes through a NAT gateway.
+// privateZones returns the availability zones in which the network has a private subnet
+// that may have outbound access.
 func (n Network) privateZones() []string {
 	seen := map[string]bool{}
 	for _, subnet := range n.Subnets {
-		if subnet.Outbound == outboundNAT {
+		if subnet.private() {
 			seen[subnet.Zone] = true
 		}
 	}
@@ -89,8 +109,10 @@ func (n Network) privateZones() []string {
 
 const (
 	outboundNAT      = "nat"
+	outboundRouted   = "routed"
 	outboundInternet = "internet"
 	outboundNone     = "none"
+	outboundUnknown  = "unknown"
 	// The managed database needs subnets in two availability zones.
 	zonesNeeded = 2
 )
@@ -171,7 +193,9 @@ type awsTag struct {
 type awsVPC struct {
 	ID      string   `json:"id"`
 	CIDR    string   `json:"cidr"`
+	CIDRs   []string `json:"cidrs"`
 	Default bool     `json:"default"`
+	Owner   string   `json:"owner"`
 	Tags    []awsTag `json:"tags"`
 }
 
@@ -183,22 +207,35 @@ type awsSubnet struct {
 	Tags []awsTag `json:"tags"`
 }
 
+// awsRouteTable is a route table with its default route: NAT and Gateway are its NAT
+// gateway and its gateway, Others its transit gateway, network interface, instance,
+// peering connection and core network, and State whether it is active or a blackhole.
 type awsRouteTable struct {
 	VPC     string   `json:"vpc"`
 	Main    bool     `json:"main"`
 	Subnets []string `json:"subnets"`
 	NAT     string   `json:"nat"`
 	Gateway string   `json:"gateway"`
+	Others  []string `json:"others"`
+	State   string   `json:"state"`
 }
 
-func (t awsRouteTable) outbound() string {
+// route returns where the default route goes and its target.
+func (t awsRouteTable) route() (string, string) {
+	other := cmp.Or(t.Others...)
 	switch {
+	case t.State == "blackhole":
+		return outboundNone, cmp.Or(t.NAT, t.Gateway, other)
 	case t.NAT != "":
-		return outboundNAT
+		return outboundNAT, t.NAT
 	case strings.HasPrefix(t.Gateway, "igw-"):
-		return outboundInternet
+		return outboundInternet, t.Gateway
+	case strings.HasPrefix(t.Gateway, "vgw-") || strings.HasPrefix(t.Gateway, "vpce-"):
+		return outboundRouted, t.Gateway
+	case other != "":
+		return outboundRouted, other
 	default:
-		return outboundNone
+		return outboundNone, ""
 	}
 }
 
@@ -213,40 +250,61 @@ func tagMap(tags []awsTag) map[string]string {
 	return named
 }
 
-// outboundOf maps each subnet to where its default route goes. A subnet with no route
-// table of its own uses the main table of its network.
-func outboundOf(subnets []awsSubnet, tables []awsRouteTable) map[string]string {
-	explicit, main := map[string]string{}, map[string]string{}
+// defaultRoute is where the default route of a subnet goes, and its target.
+type defaultRoute struct{ outbound, target string }
+
+// indexRoutes returns the default route of each subnet that has its own table, of each
+// network by its main table, and the networks whose tables this account sees.
+func indexRoutes(tables []awsRouteTable) (map[string]defaultRoute, map[string]defaultRoute,
+	map[string]bool) {
+	explicit, main := map[string]defaultRoute{}, map[string]defaultRoute{}
+	seen := map[string]bool{}
 	for _, table := range tables {
+		outbound, target := table.route()
+		seen[table.VPC] = true
 		if table.Main {
-			main[table.VPC] = table.outbound()
+			main[table.VPC] = defaultRoute{outbound, target}
 		}
 		for _, subnet := range table.Subnets {
 			if subnet != "" {
-				explicit[subnet] = table.outbound()
+				explicit[subnet] = defaultRoute{outbound, target}
 			}
 		}
 	}
-	result := make(map[string]string, len(subnets))
+	return explicit, main, seen
+}
+
+// outboundOf maps each subnet to its default route. A subnet with no route table of its own
+// uses the main table of its network. When this account sees no table of the network, the
+// route is unknown: another account owns the tables of a network that it shares.
+func outboundOf(subnets []awsSubnet, tables []awsRouteTable) map[string]defaultRoute {
+	explicit, main, seen := indexRoutes(tables)
+	result := make(map[string]defaultRoute, len(subnets))
 	for _, subnet := range subnets {
+		route, own := explicit[subnet.ID]
+		if !own {
+			route, own = main[subnet.VPC]
+		}
 		switch {
-		case explicit[subnet.ID] != "":
-			result[subnet.ID] = explicit[subnet.ID]
-		case main[subnet.VPC] != "":
-			result[subnet.ID] = main[subnet.VPC]
+		case own:
+			result[subnet.ID] = route
+		case !seen[subnet.VPC]:
+			result[subnet.ID] = defaultRoute{outbound: outboundUnknown}
 		default:
-			result[subnet.ID] = outboundNone
+			result[subnet.ID] = defaultRoute{outbound: outboundNone}
 		}
 	}
 	return result
 }
 
-// Networks returns the VPCs of a region with their subnets, the number of running
-// instances and the Tailscale subnet router, when one runs there.
+// Networks returns the VPCs of a region, those that other accounts share with this one
+// too, with their subnets, the number of running instances and the Tailscale subnet
+// router, when one runs there.
 func (a AWS) Networks(ctx context.Context, region string) ([]Network, error) {
 	var vpcs []awsVPC
 	if err := a.query(ctx, region, &vpcs, "ec2", "describe-vpcs", "--query",
-		"Vpcs[].{id:VpcId,cidr:CidrBlock,default:IsDefault,tags:Tags}"); err != nil {
+		"Vpcs[].{id:VpcId,cidr:CidrBlock,default:IsDefault,owner:OwnerId,tags:Tags,"+
+			"cidrs:CidrBlockAssociationSet[?CidrBlockState.State=='associated'].CidrBlock}"); err != nil {
 		return nil, err
 	}
 	var subnets []awsSubnet
@@ -259,7 +317,10 @@ func (a AWS) Networks(ctx context.Context, region string) ([]Network, error) {
 		"RouteTables[].{vpc:VpcId,main:length(Associations[?Main])>`0`,"+
 			"subnets:Associations[].SubnetId,"+
 			"nat:Routes[?DestinationCidrBlock=='0.0.0.0/0']|[0].NatGatewayId,"+
-			"gateway:Routes[?DestinationCidrBlock=='0.0.0.0/0']|[0].GatewayId}"); err != nil {
+			"gateway:Routes[?DestinationCidrBlock=='0.0.0.0/0']|[0].GatewayId,"+
+			"others:Routes[?DestinationCidrBlock=='0.0.0.0/0']|[0].[TransitGatewayId,"+
+			"NetworkInterfaceId,InstanceId,VpcPeeringConnectionId,CoreNetworkArn],"+
+			"state:Routes[?DestinationCidrBlock=='0.0.0.0/0']|[0].State}"); err != nil {
 		return nil, err
 	}
 	var instances []string
@@ -277,18 +338,21 @@ func (a AWS) Networks(ctx context.Context, region string) ([]Network, error) {
 
 // assemble joins the answers of the read calls into one list of networks, in the order of
 // their names.
-func assemble(vpcs []awsVPC, subnets []awsSubnet, outbound map[string]string,
+func assemble(vpcs []awsVPC, subnets []awsSubnet, routes map[string]defaultRoute,
 	instances []string, routers []foundRouter) []Network {
 	networks := make([]Network, 0, len(vpcs))
 	for _, vpc := range vpcs {
 		network := Network{ID: vpc.ID, CIDR: vpc.CIDR, Default: vpc.Default, Tags: tagMap(vpc.Tags),
-			Subnets: []Subnet{}}
+			Subnets: []Subnet{}, owner: vpc.Owner,
+			CIDRs: slices.Compact(slices.Sorted(slices.Values(append([]string{vpc.CIDR},
+				vpc.CIDRs...))))}
 		network.Name = network.Tags["Name"]
 		for _, subnet := range subnets {
 			if subnet.VPC == vpc.ID {
+				route := routes[subnet.ID]
 				network.Subnets = append(network.Subnets, Subnet{ID: subnet.ID,
 					Name: tagMap(subnet.Tags)["Name"], CIDR: subnet.CIDR, Zone: subnet.Zone,
-					Outbound: outbound[subnet.ID]})
+					Outbound: route.outbound, Route: route.target})
 			}
 		}
 		sort.Slice(network.Subnets, func(i, j int) bool {
@@ -334,12 +398,20 @@ func (a AWS) Discover(ctx context.Context, start, region string) (Discovery, err
 	if found.Networks, err = a.Networks(ctx, found.Region); err != nil {
 		return Discovery{}, err
 	}
+	markShared(found.Networks, identity.Account)
 	found.Placement = Place(found.Networks)
 	found.NewNetworkCIDR = placeNew(found.Networks, nil).CIDR
 	if found.Rights, err = a.Rights(ctx, identity); err != nil {
 		found.RightsError = err.Error()
 	}
 	return found, nil
+}
+
+// markShared marks each network that another account owns.
+func markShared(networks []Network, account string) {
+	for index, network := range networks {
+		networks[index].Shared = network.owner != "" && network.owner != account
+	}
 }
 
 // checkNames checks the profile and the regions before they go into a command line.

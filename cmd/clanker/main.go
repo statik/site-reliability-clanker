@@ -27,8 +27,9 @@ var version = "dev"
 const usage = `clanker runs the Site Reliability Clanker control plane.
 
 Usage:
-  clanker setup                     open the first-run wizard in the browser
-  clanker preflight                 check that the required tools are installed
+  clanker setup                     open the first-run wizard in the browser. --region NAME
+                                    is the default region of the sign-in on AWS
+  clanker preflight                check that the required tools are installed
   clanker discover --profile NAME   survey an AWS account and propose where to install; it
                                     only reads. --region NAME surveys that region
   clanker bootstrap --cloud local   apply layer 00-bootstrap with your own credentials
@@ -41,8 +42,10 @@ Usage:
                                     Parameter Store
   clanker install --cloud aws --env NAME --profile NAME
                                     create the control plane on AWS and start it, as the
-                                    wizard does: preflight, inputs, home stack phase 1,
-                                    runner image, application images, image of the core,
+                                    wizard does: preflight, inputs with a test of the path
+                                    from this machine into the VPC, home stack phase 1, a
+                                    request to Keycloak through the load balancer, runner
+                                    image, application images, image of the core,
                                     00-bootstrap, phase 2 and the health check. A run after
                                     a failure goes on from the step that failed. The inputs
                                     that are not given come from ~/.clanker/aws/NAME/home.tfvars
@@ -91,9 +94,15 @@ Flags of install on AWS (each one replaces the value of home.tfvars):
   --source DIR            checkout of this repository: the runner, the core and the
                           application images are built from it. A released binary needs it
   --region NAME           region of the environment
-  --vpc ID, --subnets ID,ID, --router-sg ID
-                          the VPC, two private subnets or more in two zones, and the security
-                          group of its Tailscale subnet router (clanker discover proposes them)
+  --vpc ID, --subnets ID,ID
+                          the VPC, which can be one that another account shares, and two
+                          private subnets or more in two zones with outbound access
+                          (clanker discover proposes them). The load balancer admits the
+                          address ranges of the VPC
+  --access-cidr RANGE     an IPv4 address range outside the VPC that the load balancer
+                          admits too, such as the range of a VPN; repeat it
+  --router-sg ID          optional: the security group of a router in the VPC, such as a
+                          Tailscale subnet router, that the load balancer admits too
   --zone-id ID            a public Route 53 zone that its parent zone delegates
   --tag KEY=VALUE         a tag that the organization requires; repeat it. The values are
                           never printed
@@ -187,8 +196,10 @@ func parse(command string, args []string) (options, error) {
 	flags.StringVar(&o.kmsKey, "kms-key", "", "KMS key of the settings of the control plane")
 	flags.StringVar(&o.install.network, "vpc", "", "install: ID of the VPC")
 	flags.StringVar(&o.install.subnets, "subnets", "", "install: private subnets, with commas")
-	flags.StringVar(&o.install.routerGroup, "router-sg", "", "install: security group of the "+
-		"Tailscale subnet router")
+	flags.StringVar(&o.install.routerGroup, "router-sg", "", "install: optional security "+
+		"group of a router in the VPC")
+	flags.Var(&o.install.accessCIDRs, "access-cidr", "install: an IPv4 address range outside "+
+		"the VPC that the load balancer admits; repeat it")
 	flags.StringVar(&o.install.zoneID, "zone-id", "", "install: ID of a public Route 53 zone")
 	flags.Var(&o.install.tags, "tag", "install: a required tag, KEY=VALUE; repeat it")
 	flags.StringVar(&o.install.nanos, "nanos", "", "install: release of the Nanos kernel "+

@@ -27,7 +27,7 @@ The stack uses an existing VPC and changes nothing in it.
 | Registry | ECR repositories `clanker-<env>/runner` for the runner image and `clanker-<env>/<application_name>` for the images of the application (`image_registry` is `<registry>/clanker-<env>`) |
 | Runners | ECS cluster, log group (7 days) and, in phase 2, the Fargate task definition (ARM64, 1 vCPU, 2 GiB) with the runner image by its digest |
 | Keycloak | Log group (7 days), Fargate task definition (ARM64, 1 vCPU, 2 GiB) and a service of one task behind the load balancer. Keycloak 26.8.2, pinned by digest, in production mode with `--db=dev-file` |
-| Security groups | Load balancer: 443 and 80 from the router and the VPC. Core: 7070 from the load balancer and the runners. Keycloak: 8080 from the load balancer. Database: 5432 from the core. The core, the runners and Keycloak send to any address through the NAT gateway |
+| Security groups | Load balancer: 443 and 80 from each associated address range of the VPC, from each range of `access_cidrs` and, when `router_security_group_id` is set, from that group. Core: 7070 from the load balancer and the runners. Keycloak: 8080 from the load balancer. Database: 5432 from the core. The core, the runners and Keycloak send to any address through the NAT gateway |
 
 Every resource gets the tags of `required_tags` and `clanker_env = <env>`. The launch template
 puts the same tags on the request of `ec2:RunInstances`, because some organizations deny a
@@ -97,8 +97,9 @@ ignores.
 |---|---|
 | `env_name` | The name of the environment, the same as in `00-bootstrap` |
 | `region` | The region |
-| `vpc_id`, `private_subnet_ids` | The VPC and two private subnets or more, in different zones, with a route to a NAT gateway |
-| `router_security_group_id` | The security group of the Tailscale subnet router |
+| `vpc_id`, `private_subnet_ids` | The VPC, which can be one that another account shares with this one, and two private subnets or more, in different zones, with a default route to a NAT gateway or an equivalent such as a transit gateway |
+| `router_security_group_id` | Optional, default `null`. The security group of a router in the VPC, such as a Tailscale subnet router. The load balancer admits it. The control plane needs no router: a peering, a VPN, a transit gateway or a router of another account that the VPC is shared from can reach it |
+| `access_cidrs` | Optional, default `[]`. IPv4 address ranges outside the VPC that the load balancer admits, such as the range of a VPN. `clanker install --access-cidr` and the step Network of the wizard set them |
 | `zone_id` | A public Route 53 zone of the same account |
 | `required_tags` | The tags that the organization requires. `{}` for none |
 | `keycloak_realm` | The realm, as JSON text |
