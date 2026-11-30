@@ -300,9 +300,13 @@ if aws rds describe-db-instances --db-instance-identifier "${own_db}" >/dev/null
   echo "the database ${own_db} exists already, so the check does not make it"
 else
   made_database=yes
-  allowed data "${data}" "make the subnet group of ${env_name}" aws rds create-db-subnet-group \
-    --db-subnet-group-name "${own_db}" --db-subnet-group-description "${env_name}" \
-    --subnet-ids "${subnet_a}" "${subnet_b}" --tags "${env_tag}"
+  # The emulator tests the calls on a DB subnet group on the resource *, not on its ARN, so the
+  # scope refuses them for every name there. The administrator makes the subnet group.
+  aws rds create-db-subnet-group --db-subnet-group-name "${own_db}" \
+    --db-subnet-group-description "${env_name}" --subnet-ids "${subnet_a}" "${subnet_b}" \
+    --tags "${env_tag}" >/dev/null
+  echo "the administrator makes the subnet group ${own_db}: the emulator tests the calls on" \
+    "a subnet group on the resource *"
   allowed data "${data}" "make the database of ${env_name}" aws rds create-db-instance \
     --db-instance-identifier "${own_db}" --engine postgres --engine-version 18.3 \
     --db-instance-class db.t4g.micro --allocated-storage 20 --master-username postgres \

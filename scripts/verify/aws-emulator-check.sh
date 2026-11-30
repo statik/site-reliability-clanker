@@ -26,7 +26,7 @@
 # runs the runner tasks with Docker and answers Bedrock, a PostgreSQL container is the
 # database of the core, and fakeidp is the identity provider. The blank-slate work item
 # applies 10-network and 20-cluster; the apply of 30-data fails on gaps of the emulator, and
-# the check expects that failure. It applies three workarounds for gaps of the emulator and
+# the check expects that failure. It applies four workarounds for gaps of the emulator and
 # prints each.
 #
 # Usage: scripts/verify/aws-emulator-check.sh
@@ -549,11 +549,21 @@ for layer in 10-network 20-cluster 30-data; do
 done
 [ "$(q eks describe-cluster --name "clanker-${env_name}" --query cluster.status)" = ACTIVE ] ||
   fail "20-cluster made no active EKS cluster"
-# The plans and applies ran inside the scope. No job may have been refused by IAM: the
-# failure of 30-data is the gap of the emulator above, not a refusal.
-refusals="$(sql "SELECT layer || ' ' || kind FROM jobs
-  WHERE log ~ '(AccessDenied|UnauthorizedOperation|not authorized to perform)'")"
-[ -z "${refusals}" ] || fail "IAM refused a call of these jobs: $(tr '\n' ' ' <<<"${refusals}")"
+# The plans and applies ran inside the scope. No job may have been refused by IAM, except
+# for the subnet group of 30-data: the emulator tests the calls on a DB subnet group on the
+# resource *, so the scope, which names the subnet group clanker-<env>, refuses them there.
+refusals=""
+while read -r id; do
+  log="$(sql "SELECT log FROM jobs WHERE id = '${id}'")"
+  pattern='AccessDenied|UnauthorizedOperation|not authorized to perform'
+  if grep -E "${pattern}" <<<"${log}" | grep -q CreateDBSubnetGroup; then
+    workaround "IAM refused rds:CreateDBSubnetGroup to a job: the emulator tests it on *"
+  fi
+  if grep -v CreateDBSubnetGroup <<<"${log}" | grep -Eq "${pattern}"; then
+    refusals+="$(sql "SELECT layer || ' ' || kind FROM jobs WHERE id = '${id}'"); "
+  fi
+done < <(sql "SELECT id FROM jobs ORDER BY id")
+[ -z "${refusals}" ] || fail "IAM refused a call of these jobs: ${refusals}"
 q s3api head-bucket --bucket "clanker-${env_name}-backup-${account}" >/dev/null 2>&1 ||
   fail "30-data made no backup bucket"
 roles="$(sql "SELECT DISTINCT data::json->>'role_arn' FROM events

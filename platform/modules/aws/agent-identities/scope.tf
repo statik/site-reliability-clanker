@@ -194,12 +194,6 @@ data "aws_iam_policy_document" "scope" {
       variable = local.rds_secret_owner_tag
       values   = [local.env_database_arn]
     }
-
-    condition {
-      test     = local.direct_call.test
-      variable = local.direct_call.variable
-      values   = local.direct_call.values
-    }
   }
 
   # RDS makes and removes the admin secret of 30-data. No layer writes a secret itself.

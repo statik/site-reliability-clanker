@@ -53,8 +53,9 @@ target and Python 3.
   6144), the number of refused calls and the line
   `SCOPE: the agent roles of emu changed, deleted and read nothing of another team or environment`,
   three lines that start with `WORKAROUND for the emulator`, the jobs of the blank-slate work
-  item (10-network and 20-cluster applied, the apply of 30-data failed; no job refused by IAM)
-  and `nothing is left`.
+  item (10-network and 20-cluster applied, the apply of 30-data failed), a fourth
+  `WORKAROUND` line for the refusal of `rds:CreateDBSubnetGroup` to 30-data (no other call of a
+  job refused by IAM) and `nothing is left`.
 - `fresh-run.sh`: thirteen work items. Twelve end in `Done`. `WI-0005` (the faulty release)
   ends in `RolledBack`. `month.py` prints `chain: {'ok': True, ...}` and then
   `RESULT: 13 work items reached an end state and the chain verifies`. The error count
@@ -153,8 +154,8 @@ is false for most operators. The emulator differs:
 
 | Service | What the emulator does with a condition |
 |---|---|
-| IAM, S3, KMS, Secrets Manager, SSM `GetParameter*`, STS | It evaluates the keys that it gives: `aws:PrincipalTag`, `aws:RequestTag`, `aws:TagKeys`, `aws:ResourceTag` of a tagged resource, `iam:PolicyARN`. A condition on a key that it does not give counts as true |
-| EC2, EKS, RDS, CloudWatch Logs | Each condition counts as true, also on a tag that the resource has, in an `Allow` and in a `Deny`. The resource ARNs of a statement are evaluated |
+| IAM, S3, KMS, Secrets Manager, SSM `GetParameter*`, STS | It evaluates the keys that it gives: `aws:PrincipalTag`, `aws:RequestTag`, `aws:TagKeys`, `aws:ResourceTag` of a tagged resource, `iam:PolicyARN`. A condition on a key that it does not give, such as `aws:ViaAWSService`, makes the whole condition of the statement true, even when another of its keys does not match |
+| EC2, EKS, RDS, CloudWatch Logs | Each condition counts as true, also on a tag that the resource has, in an `Allow` and in a `Deny`. The resource ARNs of a statement are evaluated, except for the calls on an RDS DB subnet group (`CreateDBSubnetGroup`, `AddTagsToResource` on a subnet group), which are evaluated on the resource `*` |
 | EFS, Elastic Load Balancing, ECR, ECS, SSM `PutParameter` | No evaluation of IAM: a `Deny` without a condition does not refuse the call |
 | All | It gives neither `aws:PrincipalArn` nor `aws:ViaAWSService` |
 
@@ -163,7 +164,10 @@ Logs, Secrets Manager) and the tag conditions of IAM and Secrets Manager. For EC
 proves only that a statement names the action and the resource: the emulator would refuse the
 resources of the environment as well. `aws-emulator-check.sh` therefore runs the layers without
 the statements of `clanker-<env>-scope-tags`, and `tofu test` of `00-bootstrap` checks those
-statements.
+statements. The statement of the scope for RDS names the subnet group `clanker-<env>`, so the
+emulator refuses `CreateDBSubnetGroup` to the apply of `30-data`; the check accepts that one
+refusal and prints a `WORKAROUND` line, and `aws-emulator-scope.sh` makes the subnet group of
+the environment as the administrator.
 
 No call on the path of S.R.C. answered 501.
 
