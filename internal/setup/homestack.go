@@ -37,6 +37,7 @@ func (h awsHome) plan() string { return filepath.Join(h.dir, "home.tfplan") }
 type HomeOutputs struct {
 	CoreURL          string            `json:"core_url"`
 	IDPURL           string            `json:"idp_url"`
+	OIDCIssuer       string            `json:"oidc_issuer"`
 	AdminEmail       string            `json:"admin_email"`
 	ApproverEmail    string            `json:"approver_email"`
 	ParameterPath    string            `json:"parameter_path"`

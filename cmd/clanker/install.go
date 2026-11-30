@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ type installFlags struct {
 	network       string
 	subnets       string
 	routerGroup   string
+	accessCIDRs   cidrFlags
 	zoneID        string
 	nanos         string
 	modelKeyFile  string
@@ -42,6 +44,22 @@ func (m *roleModels) Set(text string) error {
 		*m = roleModels{}
 	}
 	(*m)[role] = id
+	return nil
+}
+
+// cidrFlags collects --access-cidr RANGE: IPv4 address ranges outside the VPC that the
+// load balancer admits.
+type cidrFlags []string
+
+func (c *cidrFlags) String() string { return strings.Join(*c, ",") }
+
+func (c *cidrFlags) Set(text string) error {
+	parsed, err := netip.ParsePrefix(text)
+	if err != nil || !parsed.Addr().Is4() || parsed.Masked() != parsed {
+		return fmt.Errorf("give an IPv4 address range without host bits, such as 10.8.0.0/16, "+
+			"not %q", text)
+	}
+	*c = append(*c, parsed.String())
 	return nil
 }
 
@@ -109,6 +127,8 @@ func installInput(o options) (setup.InstallInput, error) {
 	if o.install.tags != nil {
 		in.Tags = o.install.tags
 	}
+	// No flag leaves the list nil, which keeps the ranges of home.tfvars.
+	in.AccessCIDRs = o.install.accessCIDRs
 	if err := modelInput(o.install, &in); err != nil {
 		return setup.InstallInput{}, err
 	}

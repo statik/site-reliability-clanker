@@ -42,30 +42,48 @@ resource "aws_security_group" "database" {
 }
 
 locals {
-  # People come through the subnet router. The core and the runners are in the VPC.
+  # People come from the address ranges of the VPC (a router in it, a peering, a transit
+  # gateway or a VPN that ends in it), from the ranges of access_cidrs, or through the
+  # security group of a router. The core and the runners are in the VPC.
   load_balancer_ports = { https = 443, http = 80 }
+
+  vpc_cidrs = distinct(concat([data.aws_vpc.this.cidr_block], [
+    for association in data.aws_vpc.this.cidr_block_associations :
+    association.cidr_block if association.state == "associated"
+  ]))
+  access_cidrs = [for cidr in distinct(var.access_cidrs) : cidr if !contains(local.vpc_cidrs, cidr)]
+
+  load_balancer_sources = merge(
+    { for pair in setproduct(local.vpc_cidrs, keys(local.load_balancer_ports)) :
+      "${pair[1]} ${pair[0]}" => { cidr = pair[0], port = pair[1], from = "the VPC" }
+    },
+    { for pair in setproduct(local.access_cidrs, keys(local.load_balancer_ports)) :
+      "${pair[1]} ${pair[0]}" => { cidr = pair[0], port = pair[1], from = "an access range" }
+    },
+  )
+  router_ports = var.router_security_group_id == null ? {} : local.load_balancer_ports
 }
 
 resource "aws_vpc_security_group_ingress_rule" "load_balancer_from_router" {
-  for_each = local.load_balancer_ports
+  for_each = local.router_ports
 
   security_group_id            = aws_security_group.load_balancer.id
-  description                  = "${upper(each.key)} from the subnet router"
+  description                  = "${upper(each.key)} from the router"
   referenced_security_group_id = var.router_security_group_id
   ip_protocol                  = "tcp"
   from_port                    = each.value
   to_port                      = each.value
 }
 
-resource "aws_vpc_security_group_ingress_rule" "load_balancer_from_vpc" {
-  for_each = local.load_balancer_ports
+resource "aws_vpc_security_group_ingress_rule" "load_balancer_from_cidr" {
+  for_each = local.load_balancer_sources
 
   security_group_id = aws_security_group.load_balancer.id
-  description       = "${upper(each.key)} from the VPC"
-  cidr_ipv4         = data.aws_vpc.this.cidr_block
+  description       = "${upper(each.value.port)} from ${each.value.from}"
+  cidr_ipv4         = each.value.cidr
   ip_protocol       = "tcp"
-  from_port         = each.value
-  to_port           = each.value
+  from_port         = local.load_balancer_ports[each.value.port]
+  to_port           = local.load_balancer_ports[each.value.port]
 }
 
 resource "aws_vpc_security_group_egress_rule" "load_balancer_to_core" {

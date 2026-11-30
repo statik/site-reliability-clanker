@@ -15,11 +15,14 @@ import (
 // HomeVars are the inputs of the home stack that home.tfvars holds. The file can hold the
 // required tags and the model key, so no error and no log line has a value of it.
 type HomeVars struct {
-	Env         string
-	Region      string
-	Network     string
-	Subnets     []string
+	Env     string
+	Region  string
+	Network string
+	Subnets []string
+	// RouterGroup is the security group of a router in the network, or "". AccessCIDRs are
+	// the address ranges outside the network that the load balancer admits too.
 	RouterGroup string
+	AccessCIDRs []string
 	ZoneID      string
 	Tags        map[string]string
 	ModelKey    string
@@ -49,7 +52,7 @@ var homeVarNames = map[string]byte{
 	"env_name": 's', "region": 's', "vpc_id": 's', "private_subnet_ids": 'l',
 	"router_security_group_id": 's', "zone_id": 's', "required_tags": 'm',
 	"model_api_key": 's', "core_instance_type": 's', "application_name": 's',
-	"bedrock_models": 'm', "t3_approvers": 's',
+	"bedrock_models": 'm', "t3_approvers": 's', "access_cidrs": 'l',
 }
 
 // ReadHomeVars reads home.tfvars. A file that does not exist gives no values.
@@ -95,6 +98,8 @@ func (v *HomeVars) set(name string, kind byte, value tfvarsValue) error {
 		v.Subnets = value.list
 	case "router_security_group_id":
 		v.RouterGroup = *value.text
+	case "access_cidrs":
+		v.AccessCIDRs = value.list
 	case "zone_id":
 		v.ZoneID = *value.text
 	case "required_tags":
@@ -133,29 +138,18 @@ func WriteHomeVars(path string, v HomeVars) error {
 	line("env_name", hclString(v.Env))
 	line("region", hclString(v.Region))
 	line("vpc_id", hclString(v.Network))
-	quoted := make([]string, 0, len(v.Subnets))
-	for _, subnet := range v.Subnets {
-		quoted = append(quoted, hclString(subnet))
-	}
-	line("private_subnet_ids", "["+strings.Join(quoted, ", ")+"]")
-	line("router_security_group_id", hclString(v.RouterGroup))
+	line("private_subnet_ids", hclList(v.Subnets))
+	writeIf(&b, v.RouterGroup != "", "router_security_group_id", hclString(v.RouterGroup))
+	writeIf(&b, len(v.AccessCIDRs) > 0, "access_cidrs", hclList(v.AccessCIDRs))
 	line("zone_id", hclString(v.ZoneID))
 	table(&b, "required_tags", v.Tags)
-	if v.InstanceType != "" {
-		line("core_instance_type", hclString(v.InstanceType))
-	}
-	if v.Application != "" {
-		line("application_name", hclString(v.Application))
-	}
-	if v.ModelKey != "" {
-		line("model_api_key", hclString(v.ModelKey))
-	}
+	writeIf(&b, v.InstanceType != "", "core_instance_type", hclString(v.InstanceType))
+	writeIf(&b, v.Application != "", "application_name", hclString(v.Application))
+	writeIf(&b, v.ModelKey != "", "model_api_key", hclString(v.ModelKey))
 	if len(v.BedrockModels) > 0 {
 		table(&b, "bedrock_models", v.BedrockModels)
 	}
-	if v.T3Approvers != 0 {
-		line("t3_approvers", strconv.Itoa(v.T3Approvers))
-	}
+	writeIf(&b, v.T3Approvers != 0, "t3_approvers", strconv.Itoa(v.T3Approvers))
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
@@ -173,6 +167,22 @@ func table(b *strings.Builder, name string, values map[string]string) {
 		fmt.Fprintf(b, "  %s = %s\n", hclString(key), hclString(values[key]))
 	}
 	b.WriteString("}\n")
+}
+
+// writeIf writes an optional input when it is set.
+func writeIf(b *strings.Builder, set bool, name, value string) {
+	if set {
+		fmt.Fprintf(b, "%s = %s\n", name, value)
+	}
+}
+
+// hclList writes a list of strings for HCL.
+func hclList(values []string) string {
+	quoted := make([]string, 0, len(values))
+	for _, value := range values {
+		quoted = append(quoted, hclString(value))
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
 // hclString quotes a string for HCL. HCL reads ${ and %{ as the start of a template.

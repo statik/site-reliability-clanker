@@ -180,8 +180,9 @@ No call on the path of S.R.C. answered 501.
 - The check does not run `clanker install --cloud aws`. On the machine of the first run it
   stopped at step 1, because `ops` was not installed. From the code, the later steps also
   need what the emulator does not give: step 2 checks the delegation of the zone with public
-  DNS, step 4 uses `docker push` (405 above), step 6 runs `ops`, which has no setting for an
-  endpoint, and step 9 needs the name of the core in public DNS. The check runs the same
+  DNS, step 4 requests Keycloak by its name in public DNS, step 5 uses `docker push` (405
+  above), step 7 runs `ops`, which has no setting for an endpoint, and step 10 needs the name
+  of the core in public DNS. The check runs the same
   files and commands in the directory of the installer instead, and
   `clanker uninstall --cloud aws` runs as it is. So the emulator exercises the guard of the
   plan of the removal and the proof that nothing is left, but not the preflight or the guard

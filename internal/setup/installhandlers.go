@@ -58,7 +58,8 @@ func (s *Server) getDetails(r *http.Request) (any, error) {
 	if details.Zones, err = account.Zones(r.Context()); err != nil {
 		details.ZonesError = err.Error()
 	}
-	if details.Launch, err = account.CheckLaunch(r.Context(), state.Subnets[0], nil); err != nil {
+	if details.Launch, err = account.CheckLaunch(r.Context(), state.Account,
+		state.Subnets[0], nil); err != nil {
 		details.LaunchError = err.Error()
 	}
 	if details.Launch.RequiredTags == nil {
@@ -151,7 +152,7 @@ func (s *Server) installInput() InstallInput {
 	state := s.state
 	in := InstallInput{Env: state.Env, Profile: state.Profile, Region: state.Region,
 		Network: state.Network, Subnets: state.Subnets, RouterGroup: state.RouterGroup,
-		ZoneID: state.ZoneID, Tags: maps.Clone(s.tags), ModelKey: s.key, Nanos: state.Nanos,
+		AccessCIDRs: append([]string{}, state.AccessCIDRs...), ZoneID: state.ZoneID, Tags: maps.Clone(s.tags), ModelKey: s.key, Nanos: state.Nanos,
 		Source: state.Source, T3Approvers: state.T3Approvers}
 	switch state.KeyChoice {
 	case ModelBedrock:

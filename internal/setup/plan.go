@@ -80,14 +80,7 @@ func awsPlan(state State) *AWSPlan {
 			"the transfer of the container images into the network",
 			"the storage of the container images and of the two buckets"},
 		Blocked: blockers(state)}
-	router := "the router of your private network"
-	plan.Access = "A Tailscale subnet router serves this network. You reach the control " +
-		"plane through it."
-	if state.Access != AccessTailscale {
-		router = "a router of your private network, which you add"
-		plan.Access = "The survey found no Tailscale subnet router that serves this network. " +
-			"The control plane has no public address, so you need a private path to it."
-	}
+	plan.Access = accessText(state)
 	if state.PlaceMode == PlaceNew {
 		plan.Network = "A new network with the address range " + state.NetworkCIDR + "."
 		plan.Creates = append(plan.Creates, PlanItem{"One network",
@@ -123,8 +116,8 @@ func awsPlan(state State) *AWSPlan {
 			"below " + parameterPath(state.Env) + ", with a key that only the control " +
 			"plane and Keycloak can use: the database URL, the signing key, the sign-in, " +
 			"the inputs of the layers with the required tags, and " + modelParameters(state)},
-		PlanItem{"Security groups", "the load balancer admits only " + router +
-			" and the addresses of the network; each other part admits only its callers"})
+		PlanItem{"Security groups", "the load balancer admits only " + admitted(state) +
+			"; each other part admits only its callers"})
 	plan.addModel(state)
 	for _, line := range awsPrices.Lines {
 		line.Weekly = line.Hourly * hoursEachWeek
@@ -132,6 +125,37 @@ func awsPlan(state State) *AWSPlan {
 		plan.Weekly += line.Weekly
 	}
 	return &plan
+}
+
+// admitted names what the load balancer admits on 443 and 80.
+func admitted(state State) string {
+	sources := []string{"the address ranges of the network"}
+	if len(state.AccessCIDRs) > 0 {
+		sources = append(sources, "the access ranges "+strings.Join(state.AccessCIDRs, ", "))
+	}
+	if state.RouterGroup != "" {
+		sources = append(sources, "the security group "+state.RouterGroup+" of the router "+
+			"that the survey found")
+	}
+	if len(sources) == 1 {
+		return sources[0]
+	}
+	return strings.Join(sources[:len(sources)-1], ", ") + " and " + sources[len(sources)-1]
+}
+
+// accessText says how a person reaches the control plane, which has no public address,
+// and what the test from this machine found. The test is a fact, never a block.
+func accessText(state State) string {
+	text := "The control plane has no public address. You reach it through a private path " +
+		"into the network, such as a router, a VPN, a peering or a transit gateway: the load " +
+		"balancer admits " + admitted(state) + "."
+	if state.Access == AccessTailscale {
+		text += " The survey found a Tailscale subnet router that serves the network."
+	}
+	if state.Reach != nil {
+		text += " The test from this machine: " + strings.TrimSuffix(state.Reach.Text, ".") + "."
+	}
+	return text
 }
 
 // modelParameters names the parameters of the language model.
@@ -169,10 +193,7 @@ func blockers(state State) []string {
 	blocked := []string{}
 	if state.PlaceMode == PlaceNew {
 		blocked = append(blocked, "the installer does not create a network: choose a "+
-			"network that exists, with a Tailscale subnet router")
-	} else if state.RouterGroup == "" {
-		blocked = append(blocked, "no Tailscale subnet router serves this network: the "+
-			"control plane has no public address, so the installer needs one")
+			"network that exists")
 	}
 	if state.ZoneID == "" || state.Source == "" {
 		blocked = append(blocked, "choose the zone, the tags and the checkout in the step "+

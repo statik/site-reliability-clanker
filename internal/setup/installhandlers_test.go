@@ -94,18 +94,20 @@ func TestDetailsRefuseATagWithoutAValueAWrongCheckoutAndAWrongZone(t *testing.T)
 	}
 }
 
-func TestCreateOnAWSNeedsTheRouterOfTheNetwork(t *testing.T) {
+func TestCreateOnAWSNeedsNoRouter(t *testing.T) {
 	server, handler, _ := placedServer(t)
 	body := `{"zone_id":"ZLIVE","tags":{},"checkout":"` + repoRoot(t) + `"}`
 	if code, answer := post(t, server, handler, "/api/aws/details", body); code != http.StatusOK {
 		t.Fatalf("details: status = %d, body = %v", code, answer)
 	}
-	server.state.RouterGroup = ""
-	post(t, server, handler, "/api/review", "")
-	code, answer := post(t, server, handler, "/api/deploy", "")
-	message, _ := answer["error"].(string)
-	if code != http.StatusBadRequest || !strings.Contains(message, "Tailscale subnet router") {
-		t.Fatalf("status = %d, error = %q", code, message)
+	server.state.RouterGroup, server.state.Access = "", AccessNone
+	plan := awsPlan(server.state)
+	if len(plan.Blocked) != 0 || strings.Contains(plan.Access, "Tailscale") {
+		t.Fatalf("blocked = %v, access = %q", plan.Blocked, plan.Access)
+	}
+	in := server.installInput()
+	if in.RouterGroup != "" || in.AccessCIDRs == nil {
+		t.Fatalf("input = %+v, want no router and the access ranges of the wizard", in)
 	}
 }
 

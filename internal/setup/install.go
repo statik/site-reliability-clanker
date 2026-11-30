@@ -27,6 +27,7 @@ var InstallSteps = []string{
 	"Check this machine and the AWS session",
 	"Check the inputs",
 	"Create the home of the control plane (phase 1)",
+	"Reach Keycloak through the load balancer",
 	"Build and push the runner image",
 	"Build and push the images of the application",
 	"Build the machine image of the core",
@@ -70,8 +71,12 @@ type Installer struct {
 	Root string
 	// Version is the release of this binary, or "dev".
 	Version string
-	// HTTP checks the dashboard. Nil means a client with a timeout.
+	// HTTP checks Keycloak and the dashboard. Nil means a client with a timeout.
 	HTTP *http.Client
+	// Dial opens the connections of the reachability probe. Nil means a real dial.
+	Dial Dialer
+	// Resolve finds the addresses of a name. Nil means the resolver of this machine.
+	Resolve func(ctx context.Context, host string) ([]string, error)
 	// Wait is the pause between two checks. Zero means 10 seconds.
 	Wait time.Duration
 }
@@ -82,11 +87,14 @@ type InstallInput struct {
 	Env     string
 	Profile string
 	Region  string
-	// Network, Subnets and RouterGroup are the VPC, its private subnets and the security
-	// group of its Tailscale subnet router.
+	// Network and Subnets are the VPC and its private subnets. RouterGroup is the security
+	// group of a router in the VPC, which the load balancer admits, or "". AccessCIDRs are
+	// address ranges outside the VPC that the load balancer admits: nil keeps those of
+	// home.tfvars, and an empty list removes them.
 	Network     string
 	Subnets     []string
 	RouterGroup string
+	AccessCIDRs []string
 	ZoneID      string
 	// Tags are the tags that the organization requires. A key with an empty value keeps
 	// the value of home.tfvars. No log, error or record holds a value.
@@ -248,7 +256,15 @@ func merge(in InstallInput, saved HomeVars) HomeVars {
 	}
 	vars.Region = pick(in.Region, saved.Region)
 	vars.Network = pick(in.Network, saved.Network)
+	// The router and the access ranges of another network do not apply to this one.
+	if vars.Network != saved.Network {
+		saved.RouterGroup, saved.AccessCIDRs = "", nil
+	}
 	vars.RouterGroup = pick(in.RouterGroup, saved.RouterGroup)
+	vars.AccessCIDRs = saved.AccessCIDRs
+	if in.AccessCIDRs != nil {
+		vars.AccessCIDRs = in.AccessCIDRs
+	}
 	vars.ZoneID = pick(in.ZoneID, saved.ZoneID)
 	vars.T3Approvers = cmp.Or(in.T3Approvers, saved.T3Approvers, DefaultT3Approvers)
 	mergeModel(in, saved, &vars)

@@ -208,7 +208,8 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 
-echo "== the account before the installation: a VPC, two private subnets with a NAT gateway"
+echo "== the account before the installation: a VPC, two private subnets with a NAT gateway," \
+  "and no router"
 vpc="$(q ec2 create-vpc --cidr-block 10.80.0.0/16 --query Vpc.VpcId)"
 subnet_a="$(q ec2 create-subnet --vpc-id "${vpc}" --cidr-block 10.80.1.0/24 \
   --availability-zone "${region}a" --query Subnet.SubnetId)"
@@ -232,8 +233,6 @@ aws ec2 create-route --route-table-id "${routes}" --destination-cidr-block 0.0.0
 for subnet in "${subnet_a}" "${subnet_b}"; do
   aws ec2 associate-route-table --route-table-id "${routes}" --subnet-id "${subnet}" >/dev/null
 done
-router="$(q ec2 create-security-group --group-name router --description "subnet router" \
-  --vpc-id "${vpc}" --query GroupId)"
 zone="$(q route53 create-hosted-zone --name emulator-check.example.com \
   --caller-reference "check-$$" --query HostedZone.Id)"
 zone="${zone#/hostedzone/}"
@@ -256,7 +255,7 @@ env_name = "${env_name}"
 region = "${region}"
 vpc_id = "${vpc}"
 private_subnet_ids = ["${subnet_a}", "${subnet_b}"]
-router_security_group_id = "${router}"
+access_cidrs = ["192.168.40.0/24"]
 zone_id = "${zone}"
 required_tags = {
   "example:team" = "${team_tag}"
@@ -296,6 +295,14 @@ pending="$(q acm list-certificates --query "length(CertificateSummaryList[?Statu
 if [ "${count}" = 0 ] || [ "${pending}" != 0 ]; then
   fail "a certificate is not issued after its DNS validation"
 fi
+# Without a router, the load balancer admits the range of the VPC and the access range.
+balancer_group="$(q ec2 describe-security-groups --filters \
+  "Name=group-name,Values=clanker-${env_name}-load-balancer" --query 'SecurityGroups[0].GroupId')"
+admitted="$(aws ec2 describe-security-group-rules --filters "Name=group-id,Values=${balancer_group}" \
+  --query 'SecurityGroupRules[?!IsEgress].[CidrIpv4, FromPort, ReferencedGroupInfo.GroupId]' \
+  --output text | sort | tr '\t\n' ' ;')"
+[ "${admitted}" = "10.80.0.0/16 443 None;10.80.0.0/16 80 None;192.168.40.0/24 443 None;192.168.40.0/24 80 None;" ] ||
+  fail "the load balancer admits ${admitted}, want 443 and 80 from 10.80.0.0/16 and 192.168.40.0/24"
 
 echo "== clanker bootstrap --cloud aws"
 if ! with_s3_control "${work}/bin/clanker" bootstrap --cloud aws --env "${env_name}" \
@@ -658,7 +665,7 @@ left="$(
       --query 'Reservations[].Instances[].InstanceId'
     list ec2 describe-launch-templates --query 'LaunchTemplates[].LaunchTemplateName'
     list ec2 describe-security-groups \
-      --query "SecurityGroups[?GroupName!='default' && GroupId!='${router}'].GroupName"
+      --query "SecurityGroups[?GroupName!='default'].GroupName"
     list ec2 describe-images --owners self --query 'Images[].ImageId'
     list ec2 describe-snapshots --owner-ids self --query 'Snapshots[].SnapshotId'
     list ec2 describe-volumes --query 'Volumes[].VolumeId'

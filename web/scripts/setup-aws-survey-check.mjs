@@ -1,4 +1,6 @@
-// Walk through the setup wizard for AWS in a real browser: the survey, Amazon Bedrock as the
+// Walk through the setup wizard for AWS in a real browser: the sign-in with the region of the command, the survey of a
+// network that another account shares and that no router of this account serves, the test of the path from this
+// machine, an access range, Amazon Bedrock as the
 // language model, the names and tags, the review with the preflight of the account (Create blocked by a small subnet,
 // then Check again), a Create that fails at the image of the core, Create again, a reload, and Remove with the
 // summaries of the plans of the home stack. The walk runs against the stand-ins of scripts/fixtures/aws-account for aws, tofu,
@@ -10,8 +12,8 @@
 //   env -i HOME=<empty directory> PATH="$PWD/web/scripts/fixtures/aws-account:/usr/bin:/bin" \
 //     SRC_FIXTURE_LOG=<fixture log> SRC_FIXTURE_STATE=<empty directory> \
 //     SRC_FIXTURE_CORE_URL=http://127.0.0.1:7182 SRC_FIXTURE_FAIL="ops image create" \
-//     SRC_FIXTURE_SMALL_SUBNET=subnet-0b \
-//     clanker setup --no-browser --data <empty directory> --source "$PWD"
+//     SRC_FIXTURE_SMALL_SUBNET=subnet-0b SRC_FIXTURE_SHARED=1 SRC_FIXTURE_IDP_URL=http://127.0.0.1:7182 \
+//     clanker setup --no-browser --region us-west-2 --data <empty directory> --source "$PWD"
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -41,8 +43,15 @@ for (const name of ["aws", "tofu", "docker", "ops", "make", "pnpm"]) {
   }
 }
 
-// The stand-in of the load balancer: the dashboard of the stand-in core answers /healthz.
+// The stand-in of the load balancer: the dashboard of the stand-in core answers /healthz, and Keycloak its
+// discovery document.
+const discovery = "/realms/clanker/.well-known/openid-configuration";
 const health = createServer((request, response) => {
+  if (request.url === discovery) {
+    response.writeHead(200, { "Content-Type": "application/json" })
+      .end(JSON.stringify({ issuer: "http://127.0.0.1:7182/realms/clanker" }));
+    return;
+  }
   response.writeHead(request.url === "/healthz" ? 200 : 404).end();
 });
 await new Promise((resolve) => health.listen(7182, "127.0.0.1", resolve));
@@ -54,7 +63,10 @@ page.on("console", (message) => {
   if (message.type() === "error") problems.push(`console error: ${message.text()}`);
 });
 page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
+// The regions that the page asks the survey for.
+const surveyed = [];
 page.on("request", (request) => {
+  if (request.url().endsWith("/api/aws/discover")) surveyed.push(JSON.parse(request.postData() ?? "{}").region);
   const host = new URL(request.url()).hostname;
   if (host !== "127.0.0.1" && host !== "localhost") problems.push(`request to another host: ${request.url()}`);
 });
@@ -98,20 +110,48 @@ await press("Continue");
 
 await heading("Sign in to your AWS account.");
 await page.getByLabel("Profile").selectOption("fixture-operator");
+// The region of --region is the default of the sign-in (#218).
+if (await page.getByLabel("Region").inputValue() !== "us-west-2") {
+  problems.push("the sign-in does not show the region of --region: start the wizard with --region us-west-2");
+}
 await press("Sign in");
 await page.getByText("Signed in as").waitFor({ timeout: 30000 });
+const signedIn = page.getByRole("alert").filter({ hasText: /^Signed in at \d\d:\d\d as Operator in the account 111122223333\.$/ });
+if ((await signedIn.count()) !== 1) problems.push("the sign-in does not say when and as whom it signed in");
+// Sign in again shows its result (#218).
+await press("Sign in again");
+await page.getByRole("alert").filter({ hasText: /^Signed in again at \d\d:\d\d as Operator/ }).waitFor({ timeout: 30000 });
 await shoot("signed-in");
 await press("Continue");
 
 await heading("Choose the network of the control plane.", 120000);
-await shoot("network");
 const networks = await page.getByRole("radio").count();
 const proposed = await page.locator(".choice", { has: page.locator(".tag", { hasText: "proposed" }) }).count();
 if (networks !== 2) problems.push(`the page lists ${networks} choices, want the network of the fixture and a new network`);
 if (proposed !== 1) problems.push(`${proposed} choices are marked as proposed, want 1`);
-const regions = await page.getByLabel("Region").locator("option").count();
-if (regions !== 2) problems.push(`the page lists ${regions} regions, want the 2 of the fixture`);
-await press("Use this network");
+const regionField = page.getByLabel("Region");
+if ((await regionField.locator("option").count()) !== 2) problems.push("the page does not list the 2 regions of the fixture");
+if (await regionField.inputValue() !== "us-west-2" || surveyed[0] !== "us-west-2") {
+  problems.push(`the survey does not preselect the region of the sign-in: it asked for ${JSON.stringify(surveyed)}`);
+}
+// The network of another account, with no router that this account sees, can be chosen.
+const shared = page.getByRole("radio", { name: /^apps/ });
+if (await shared.isDisabled() || !(await shared.isChecked())) problems.push("the shared network is not proposed and enabled");
+// The test from this machine finds nothing at 192.0.2.10: a warning that the person can accept.
+await page.getByText("Path from this machine: not reachable from this machine").waitFor({ timeout: 30000 });
+const where = await page.locator("main").textContent();
+for (const want of ["shared from another account", "Shared from another account.", "found no router in it",
+  "cannot see its route tables", "192.0.2.10:443 (an interface endpoint): no answer", "You can use the network anyway"]) {
+  if (!where.includes(want)) problems.push(`the step Network lacks "${want}"`);
+}
+await page.getByLabel("Another address range").fill("192.168.40.0/24");
+await press("Add the range");
+const added = await page.locator("main").textContent();
+if (!added.includes("admits the address ranges of the network and 192.168.40.0/24") || added.includes("[object")) {
+  problems.push("the step Network does not list the added access range");
+}
+await shoot("network");
+await press("Use this network anyway");
 
 await heading("Choose the language model of S.R.C.");
 if (!(await page.getByRole("radio", { name: /^A model on this machine/ }).isDisabled())) {
@@ -180,7 +220,8 @@ const weekly = state.aws_plan.weekly_usd.toFixed(2);
 const review = await page.locator("main").textContent();
 for (const want of ["t4g.small", "auto scaling group of one", "db.t4g.micro", "machine image and its snapshot",
   "Two names in example.com", "src-clanker.example.com", "Layer 00-bootstrap", "Images", "Log groups",
-  "example:owner (values not shown)", "admits only the router of your private network", "clanker_env=clanker",
+  "example:owner (values not shown)", "admits only the address ranges of the network and the access ranges " +
+  "192.168.40.0/24", "The test from this machine: not reachable from this machine", "clanker_env=clanker",
   weekly, "US West (Oregon)", "What Create does", "Build and push the images of the application", "111122223333",
   "Amazon Bedrock in this account, us-west-2: global.anthropic.claude-sonnet-5-5 for the Author",
   "us.anthropic.claude-haiku-5-5 for Triage and the Explainer", "Bedrock bills each token to this account",
@@ -248,7 +289,14 @@ if (!installed.job.lines.includes("The image of the core is ami-0f1c7e00000001, 
 // The second Create plans phase 1 again, which changes nothing, and then phase 2.
 const planned = installed.job.plans.map((plan) => `${plan.title}: ${plan.add}/${plan.change}/${plan.destroy}`);
 if (planned.join(", ") !== "phase 1: 0/0/0, phase 2: 1/0/0") problems.push(`the plans of Create again are ${planned.join(", ")}`);
-if (installed.job.steps.length !== 9 || installed.job.status !== "done") {
+if (!installed.job.lines.some((line) => line.startsWith("This machine reached Keycloak through the load balancer"))) {
+  problems.push("Create did not check Keycloak through the load balancer from this machine");
+}
+if (!installed.job.lines.some((line) => line.trim() === '~ access_cidrs = ["192.168.40.0/24"]') ||
+  installed.job.lines.some((line) => line.includes("router_security_group_id"))) {
+  problems.push("Create did not give the home stack the access range without a router");
+}
+if (installed.job.steps.length !== 10 || installed.job.status !== "done") {
   problems.push(`the installation ended ${installed.job.status} with ${installed.job.steps.length} steps`);
 }
 checkPrivate("the log of Create", installed.job.lines.join("\n"));
@@ -286,6 +334,10 @@ health.close();
 const calls = (await readFile(fixtureLog, "utf8")).trim().split("\n");
 for (const call of calls) {
   if (call.startsWith("ec2 run-instances") && !call.includes("--dry-run")) problems.push(`a launch: aws ${call}`);
+  // A participant of a shared network cannot use the default group of its owner.
+  if (call.startsWith("ec2 run-instances") && call.includes("--subnet-id") && !call.includes("--security-group-ids")) {
+    problems.push(`a dry run in a subnet of the shared network without a group of this account: aws ${call}`);
+  }
   checkPrivate("a call of the aws program", call.startsWith("ec2 run-instances") ? "" : call);
 }
 
@@ -293,8 +345,12 @@ if (problems.length > 0) {
   console.error(`FAILED:\n${problems.join("\n")}`);
   process.exit(1);
 }
-console.log(`RESULT: the wizard surveyed the fixture account with ${beforeCreate.length} calls that read, chose ` +
+console.log("RESULT: the wizard signed in with the region of --region and showed the result of Sign in again, " +
+  `surveyed the fixture account with ${beforeCreate.length} calls that read, offered the network that another account ` +
+  "shares with no router of this account, warned that this machine does not reach it and let the person go on with " +
+  "an access range, checked the required tags without the default group of the owner, chose " +
   "Amazon Bedrock after one call of each model, blocked Create while a subnet had too few free addresses and " +
   "allowed it after Check again, stopped " +
-  "Create at the image of the core, went on from there, created the control plane with the stand-ins in 9 steps, " +
+  "Create at the image of the core, went on from there, reached Keycloak through the stand-in of the load balancer, " +
+  "created the control plane with the stand-ins in 10 steps, " +
   "kept Done after a reload, removed it in 7 steps, and showed no private value");

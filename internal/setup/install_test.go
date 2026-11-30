@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -81,19 +83,26 @@ func newInstallStage(t *testing.T) *installStage {
 	t.Setenv("HOME", t.TempDir())
 	for _, name := range []string{"AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
 		"AWS_SESSION_TOKEN", "AWS_REGION", "AWS_DEFAULT_REGION", "TF_DATA_DIR",
-		"SRC_FIXTURE_FAIL"} {
+		"SRC_FIXTURE_FAIL", "SRC_FIXTURE_SHARED"} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
 	}
 	t.Setenv("SRC_FIXTURE_STATE", s.state)
 	t.Setenv("SRC_FIXTURE_LOG", s.awsLog)
+	// The stand-in of the load balancer: the core answers /healthz, and Keycloak its
+	// discovery document.
 	s.healthz = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/healthz" {
+		switch r.URL.Path {
+		case "/healthz":
+		case "/realms/clanker/.well-known/openid-configuration":
+			fmt.Fprintf(w, `{"issuer":"http://%s/realms/clanker"}`, r.Host)
+		default:
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(s.healthz.Close)
 	t.Setenv("SRC_FIXTURE_CORE_URL", s.healthz.URL)
+	t.Setenv("SRC_FIXTURE_IDP_URL", s.healthz.URL)
 	t.Setenv("SRC_FIXTURE_NAME_SERVERS", "ns-1.fixture.example.net")
 	lookup := LookupNS
 	LookupNS = func(_ context.Context, name string) ([]*net.NS, error) {
@@ -271,13 +280,13 @@ func TestInstallGoesOnFromTheStepThatFailed(t *testing.T) {
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_FAIL", "ops image create")
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 6 of 9") {
-		t.Fatalf("the first run ended with %v, want a failure at step 6", err)
+	if err == nil || !strings.Contains(err.Error(), "step 7 of 10") {
+		t.Fatalf("the first run ended with %v, want a failure at step 7", err)
 	}
 	s.checkPrivate(err)
 	s.layers.failBoot = true
-	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 7") {
-		t.Fatalf("the second run ended with %v, want a failure at step 7", err)
+	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 8 of 10") {
+		t.Fatalf("the second run ended with %v, want a failure at step 8", err)
 	}
 	if _, err := s.install(s.input()); err != nil {
 		t.Fatalf("the third run: %v", err)
@@ -302,7 +311,7 @@ func TestInstallAfterAFailedPhaseTwoRemovesItsCoreFirst(t *testing.T) {
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_FAIL", "tofu stack apply -no-color -input=false "+
 		"-var-file="+filepath.Join(s.dir(), "home.tfvars")+" -var=runner_image_digest=")
-	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 8") {
+	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 9 of 10") {
 		t.Fatalf("the first run ended with %v, want a failure of phase 2", err)
 	}
 	if _, err := s.install(s.input()); err != nil {
@@ -454,7 +463,7 @@ func TestInstallRefusesABedrockModelThatTheRegionDoesNotHave(t *testing.T) {
 	in.ModelKey, in.ModelProvider = "", ProviderBedrock
 	in.BedrockModels = map[string]string{"author": "us.anthropic.claude-absent-1"}
 	_, err := s.install(in)
-	if err == nil || !strings.Contains(err.Error(), "step 2 of 9") ||
+	if err == nil || !strings.Contains(err.Error(), "step 2 of 10") ||
 		!strings.Contains(err.Error(), "us.anthropic.claude-absent-1") ||
 		!strings.Contains(err.Error(), "bedrock:GetInferenceProfile") {
 		t.Fatalf("err = %v, want the profile at step 2", err)
@@ -468,17 +477,107 @@ func TestInstallRefusesABedrockModelThatTheRegionDoesNotHave(t *testing.T) {
 	}
 }
 
+// keycloakServer stands in for Keycloak behind the load balancer. It answers each status
+// of the list in turn, then 200 with the discovery document.
+func keycloakServer(t *testing.T, statuses ...int) *httptest.Server {
+	t.Helper()
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/realms/clanker/.well-known/openid-configuration" {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(statuses) > 0 {
+			w.WriteHeader(statuses[0])
+			statuses = statuses[1:]
+			return
+		}
+		fmt.Fprintf(w, `{"issuer":"http://%s/realms/clanker"}`, r.Host)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
 func TestInstallFailsWhenThisMachineCannotReachTheDashboard(t *testing.T) {
 	s := newInstallStage(t)
+	t.Setenv("SRC_FIXTURE_IDP_URL", keycloakServer(t).URL)
 	s.healthz.Close()
 	_, err := s.install(s.input())
 	if err == nil || !strings.Contains(err.Error(), "reports the core healthy, but this "+
-		"machine cannot reach") {
+		"machine cannot reach") || !strings.Contains(err.Error(), "--access-cidr") ||
+		strings.Contains(err.Error(), "Tailscale") {
 		t.Fatalf("err = %v, want the check from this machine to fail", err)
 	}
 	record, readErr := readRecord(filepath.Join(s.dir(), "install.json"))
 	if readErr != nil || record.Installed {
 		t.Errorf("the record says installed: %+v, %v", record, readErr)
+	}
+}
+
+func TestInstallInASharedNetworkNeedsNoRouter(t *testing.T) {
+	s := newInstallStage(t)
+	t.Setenv("SRC_FIXTURE_SHARED", "1")
+	in := s.input()
+	in.RouterGroup, in.AccessCIDRs = "", []string{"192.168.40.0/24"}
+	installer := s.installer()
+	installer.Dial, _ = fakeDial(map[string]error{"192.0.2.10:443": timedOut()})
+	if _, err := installer.Install(context.Background(), in, s.report()); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	vars := s.file(filepath.Join(s.dir(), "home.tfvars"))
+	if strings.Contains(vars, "router_security_group_id") ||
+		!strings.Contains(vars, `access_cidrs = ["192.168.40.0/24"]`) {
+		t.Fatalf("home.tfvars = %s", vars)
+	}
+	log := strings.Join(s.lines, "\n")
+	for _, want := range []string{"It admits the access ranges 192.168.40.0/24 too.",
+		"The test from this machine to the network: " + unreachableText,
+		"192.0.2.10:443 (an interface endpoint): no answer",
+		"A dry run of a launch of the core with these tags is allowed."} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log lacks %q", want)
+		}
+	}
+	for _, call := range strings.Split(s.file(s.awsLog), "\n") {
+		if strings.HasPrefix(call, "ec2 run-instances") && strings.Contains(call, "--subnet-id") {
+			t.Errorf("a dry run in the shared network without a group of this account: %s", call)
+		}
+	}
+}
+
+func TestInstallStopsAfterPhaseOneWhenThisMachineCannotReachKeycloak(t *testing.T) {
+	s := newInstallStage(t)
+	closed := keycloakServer(t)
+	closed.Close()
+	t.Setenv("SRC_FIXTURE_IDP_URL", closed.URL)
+	_, err := s.install(s.input())
+	if err == nil || !strings.Contains(err.Error(), "step 4 of 10 (Reach Keycloak through "+
+		"the load balancer)") || !strings.Contains(err.Error(), "cannot reach the load "+
+		"balancer at 127.0.0.1 (127.0.0.1)") || !strings.Contains(err.Error(), "--access-cidr") {
+		t.Fatalf("err = %v, want the check of Keycloak to stop the run", err)
+	}
+	if builds := append(s.calls("docker build "), s.calls("make bundle")...); len(builds) != 0 ||
+		len(s.layers.boots) != 0 {
+		t.Fatalf("the run went on after the check: builds %q, bootstraps %d", builds,
+			len(s.layers.boots))
+	}
+	record, readErr := readRecord(filepath.Join(s.dir(), "install.json"))
+	if readErr != nil || record.Outputs.OIDCIssuer != closed.URL+"/realms/clanker" {
+		t.Fatalf("the record lost the outputs of phase 1: %+v, %v", record, readErr)
+	}
+	t.Setenv("SRC_FIXTURE_IDP_URL", keycloakServer(t, http.StatusServiceUnavailable).URL)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatalf("the run after a path was made: %v", err)
+	}
+	if !slices.ContainsFunc(s.lines, func(line string) bool {
+		return strings.HasPrefix(line, "This machine reached Keycloak through the load balancer")
+	}) {
+		t.Error("the log does not say that this machine reached Keycloak")
+	}
+	if phases := s.plans(); len(phases) != 3 || strings.Contains(phases[1], "-var=") {
+		t.Errorf("applies = %q, want phase 1, phase 1 again and phase 2", phases)
 	}
 }
 

@@ -52,6 +52,11 @@ type Config struct {
 	Checkout string
 	// AWSRoot holds the directory of each environment on AWS. Empty means ~/.clanker/aws.
 	AWSRoot string
+	// Region is the AWS region of --region. It is the default of the sign-in and of the
+	// survey; empty means the saved region, or the region that is used most.
+	Region string
+	// Dial opens the connections of the reachability probe. Nil means a real dial.
+	Dial Dialer
 }
 
 // State is what the wizard remembers between starts. It holds no secret.
@@ -75,14 +80,20 @@ type State struct {
 	Deployed      bool              `json:"deployed"`
 	// PlaceMode says whether the control plane goes into a network that exists or into a
 	// new one. Network and Subnets name the network that exists; NetworkCIDR is the
-	// address range of the new one. Access says how a person reaches the control plane.
+	// address range of the new one. Access says whether the survey found a Tailscale
+	// subnet router that serves the network.
 	PlaceMode   string   `json:"place_mode"`
 	Network     string   `json:"network"`
 	Subnets     []string `json:"subnets"`
 	NetworkCIDR string   `json:"network_cidr"`
 	Access      string   `json:"access"`
-	// RouterGroup is the security group of the Tailscale subnet router of the network.
-	RouterGroup string `json:"router_group"`
+	// RouterGroup is the security group of a router that the survey found in the network,
+	// or "". The load balancer admits it. AccessCIDRs are the address ranges outside the
+	// network that the load balancer admits too.
+	RouterGroup string   `json:"router_group"`
+	AccessCIDRs []string `json:"access_cidrs"`
+	// Reach is the last test from this machine to the network, when the person ran one.
+	Reach *Reach `json:"reach,omitempty"`
 	// ZoneID and ZoneName name the public zone of the names on AWS. TagKeys are the keys
 	// of the required tags: their values stay in memory and in home.tfvars. Source is the
 	// checkout that the installer builds from, and Nanos the release of the kernel.
@@ -111,8 +122,10 @@ type Server struct {
 	review      []Change
 	// preflight is the check of the account that the last review of AWS made.
 	preflight *Preflight
-	// found is the last survey of the account. A placement must come from it.
+	// found is the last survey of the account. A placement must come from it. probes are
+	// the tests from this machine to its networks, by network.
 	found   *Discovery
+	probes  map[string]Reach
 	job     *job
 	baseCtx context.Context
 	// tags are the values of the required tags that the person gave in this start.
@@ -132,22 +145,33 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if _, err := rand.Read(raw); err != nil {
 		return nil, fmt.Errorf("make the access token: %w", err)
 	}
+	if cfg.Region != "" && !regionPattern.MatchString(cfg.Region) {
+		return nil, fmt.Errorf("the region %q is not valid: use a name such as us-east-1",
+			cfg.Region)
+	}
 	s := &Server{cfg: cfg, token: hex.EncodeToString(raw), baseCtx: ctx,
 		installer: &Installer{CLI: cfg.CLI, Layers: cfg.Layers, Version: cfg.Version,
-			Root: cfg.AWSRoot}}
-	data, err := os.ReadFile(s.statePath())
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return nil, fmt.Errorf("read the saved setup state: %w", err)
-	default:
-		if err := json.Unmarshal(data, &s.state); err != nil {
-			return nil, fmt.Errorf("decode %s: %w; remove the file to start again",
-				s.statePath(), err)
-		}
+			Root: cfg.AWSRoot, Dial: cfg.Dial}}
+	if err := loadState(s.statePath(), &s.state); err != nil {
+		return nil, err
 	}
 	s.state.KeyChoice = knownChoice(s.state.KeyChoice)
 	return s, nil
+}
+
+// loadState reads the saved state. Without a file the state stays empty.
+func loadState(path string, state *State) error {
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the saved setup state: %w", err)
+	}
+	if err := json.Unmarshal(data, state); err != nil {
+		return fmt.Errorf("decode %s: %w; remove the file to start again", path, err)
+	}
+	return nil
 }
 
 // Token is the secret that the browser must send with each request.
@@ -211,6 +235,7 @@ func (s *Server) Handler(listenHost string) (http.Handler, error) {
 	api("POST /api/aws/signin", s.postSignIn)
 	api("POST /api/aws/discover", s.postDiscover)
 	api("POST /api/aws/place", s.postPlace)
+	api("POST /api/aws/probe", s.postProbe)
 	api("POST /api/aws/login", s.postLogin)
 	api("GET /api/aws/details", s.getDetails)
 	api("POST /api/aws/details", s.postDetails)

@@ -49,8 +49,26 @@ func TestPlaceTakesTheNetworkWithTheFewestInstances(t *testing.T) {
 	if placement.NetworkID != "quiet" || placement.Access != AccessNone {
 		t.Fatalf("placement = %+v", placement)
 	}
-	if !strings.Contains(strings.Join(placement.Reasons, " "), "private path is necessary") {
-		t.Fatalf("reasons = %v, want the missing private path", placement.Reasons)
+	if !strings.Contains(strings.Join(placement.Reasons, " "), "found no router in it. That "+
+		"is fine") {
+		t.Fatalf("reasons = %v, want the router as a hint", placement.Reasons)
+	}
+}
+
+func TestPlacePrefersSubnetsWhoseOutboundRouteTheSurveySees(t *testing.T) {
+	unseen := fitNetwork("unseen", "10.1.0.0/16", 0, nil)
+	for index := range unseen.Subnets {
+		if unseen.Subnets[index].private() {
+			unseen.Subnets[index].Outbound = outboundUnknown
+		}
+	}
+	transit := fitNetwork("transit", "10.2.0.0/16", 9, nil)
+	transit.Subnets[0].Outbound, transit.Subnets[0].Route = outboundRouted, "tgw-1"
+	placement := Place([]Network{unseen, transit})
+	if placement.NetworkID != "transit" ||
+		!slices.Equal(placement.Subnets, []string{"transit-a2", "transit-b"}) {
+		t.Fatalf("placement = %+v, want the NAT subnets of the network whose routes it sees",
+			placement)
 	}
 }
 
@@ -97,11 +115,130 @@ func TestASubnetWithoutARouteTableUsesTheMainTable(t *testing.T) {
 		{VPC: "w", Main: true, Gateway: "local"},
 	}
 	got := outboundOf(subnets, tables)
-	want := map[string]string{"own": outboundNAT, "inherits": outboundInternet,
-		"other-network": outboundNone}
-	for id, outbound := range want {
-		if got[id] != outbound {
-			t.Errorf("subnet %s: outbound = %q, want %q", id, got[id], outbound)
+	want := map[string]defaultRoute{"own": {outboundNAT, "nat-1"},
+		"inherits": {outboundInternet, "igw-1"}, "other-network": {outboundNone, ""}}
+	if !maps.Equal(got, want) {
+		t.Fatalf("routes = %v, want %v", got, want)
+	}
+}
+
+func TestADefaultRouteToAnEquivalentOfANATGatewayIsOutbound(t *testing.T) {
+	subnets := []awsSubnet{{ID: "transit", VPC: "v"}, {ID: "instance", VPC: "v"},
+		{ID: "vpn", VPC: "v"}, {ID: "firewall", VPC: "v"}, {ID: "dropped", VPC: "v"},
+		{ID: "shared", VPC: "s"}}
+	tables := []awsRouteTable{
+		{VPC: "v", Main: true},
+		{VPC: "v", Subnets: []string{"transit"}, Others: []string{"tgw-1", "", "", "", ""}},
+		{VPC: "v", Subnets: []string{"instance"}, Others: []string{"", "eni-1", "i-1", "", ""}},
+		{VPC: "v", Subnets: []string{"vpn"}, Gateway: "vgw-1"},
+		{VPC: "v", Subnets: []string{"firewall"}, Gateway: "vpce-1"},
+		{VPC: "v", Subnets: []string{"dropped"}, NAT: "nat-gone", State: "blackhole"},
+	}
+	got := outboundOf(subnets, tables)
+	want := map[string]defaultRoute{"transit": {outboundRouted, "tgw-1"},
+		"instance": {outboundRouted, "eni-1"}, "vpn": {outboundRouted, "vgw-1"},
+		"firewall": {outboundRouted, "vpce-1"}, "dropped": {outboundNone, "nat-gone"},
+		"shared": {outboundUnknown, ""}}
+	if !maps.Equal(got, want) {
+		t.Fatalf("routes = %v, want %v", got, want)
+	}
+}
+
+func TestARejectionNamesTheDefaultRouteOfEachSubnet(t *testing.T) {
+	public := Network{ID: "public", CIDR: "10.5.0.0/16", Subnets: []Subnet{
+		{ID: "s-a", Zone: "zone-a", Outbound: outboundInternet, Route: "igw-1"},
+		{ID: "s-b", Zone: "zone-b", Outbound: outboundNone, Route: "nat-gone"},
+		{ID: "s-c", Zone: "zone-b", Outbound: outboundNone},
+		{ID: "s-d", Zone: "zone-a", Outbound: outboundRouted, Route: "tgw-1"}}}
+	reason := unfit(public)
+	for _, want := range []string{"in 1 availability zones", "s-a: the internet gateway igw-1 " +
+		"(public)", "s-b: nat-gone (a blackhole)", "s-c: none", "s-d: tgw-1"} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("reason = %q, want %q in it", reason, want)
+		}
+	}
+}
+
+// sharedCLI answers as an account that sees a network of another account: no route table
+// and no router of it, and no network interface in it.
+func sharedCLI() *fakeCLI {
+	cli := accountCLI()
+	cli.answers["ec2 describe-vpcs"] = `[{"id":"vpc-1","cidr":"10.2.0.0/16",
+		"cidrs":["10.2.0.0/16","100.64.0.0/16"],"default":false,"owner":"444455556666",
+		"tags":[{"Key":"Name","Value":"shared"}]}]`
+	cli.answers["ec2 describe-route-tables"] = `[]`
+	cli.answers["ecs list-clusters"] = `[]`
+	cli.answers["ec2 describe-regions"] = `[]`
+	cli.answers["ec2 describe-network-interfaces"] = `[]`
+	return cli
+}
+
+func TestTheSurveyOffersANetworkThatAnotherAccountSharesWithoutARouter(t *testing.T) {
+	cli := sharedCLI()
+	account := AWS{Profile: "team/operator", Run: cli.run}
+	found, err := account.Discover(context.Background(), "us-east-1", "eu-west-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := found.Networks[0]
+	if !shared.Shared || shared.Router != nil ||
+		!slices.Equal(shared.CIDRs, []string{"10.2.0.0/16", "100.64.0.0/16"}) {
+		t.Fatalf("network = %+v", shared)
+	}
+	placement := found.Placement
+	if placement.Mode != PlaceExisting || placement.NetworkID != "vpc-1" ||
+		placement.Access != AccessNone || len(placement.Rejected) != 0 ||
+		!slices.Equal(placement.Subnets, []string{"subnet-a", "subnet-b"}) {
+		t.Fatalf("placement = %+v", placement)
+	}
+	reasons := strings.Join(placement.Reasons, " ")
+	for _, want := range []string{"another account owns it", "cannot see its route tables",
+		"found no router"} {
+		if !strings.Contains(reasons, want) {
+			t.Errorf("reasons = %q, want %q", reasons, want)
+		}
+	}
+	own := accountCLI()
+	own.answers["ec2 describe-regions"] = `[]`
+	found, err = AWS{Profile: "team/operator", Run: own.run}.Discover(context.Background(),
+		"us-east-1", "eu-west-1")
+	if err != nil || found.Networks[0].Shared {
+		t.Fatalf("a network without an owner of another account is shared: %+v, %v",
+			found.Networks, err)
+	}
+}
+
+func TestPlaceInASharedNetworkNeedsNoRouterAndKeepsTheAccessRanges(t *testing.T) {
+	server, handler := newServer(t, sharedCLI())
+	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod"}`)
+	post(t, server, handler, "/api/aws/discover", `{"profile":"team/operator","region":"eu-west-1"}`)
+	code, body := post(t, server, handler, "/api/aws/place", `{"mode":"existing",
+		"network":"vpc-1","access_cidrs":["192.168.40.0/24","10.8.0.0/16","10.8.0.0/16"]}`)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, body = %v", code, body)
+	}
+	state := server.state
+	if state.RouterGroup != "" || state.Access != AccessNone ||
+		!slices.Equal(state.AccessCIDRs, []string{"10.8.0.0/16", "192.168.40.0/24"}) {
+		t.Fatalf("state = %+v", state)
+	}
+	state.ZoneID, state.Source = "ZLIVE", "/checkout"
+	plan := awsPlan(state)
+	if len(plan.Blocked) != 0 {
+		t.Fatalf("blocked = %v, want nothing without a router", plan.Blocked)
+	}
+	for _, want := range []string{"no public address", "the address ranges of the network and " +
+		"the access ranges 10.8.0.0/16, 192.168.40.0/24"} {
+		if !strings.Contains(plan.Access, want) {
+			t.Errorf("access = %q, want %q", plan.Access, want)
+		}
+	}
+	for _, bad := range []string{`["10.8.0.1/16"]`, `["fd00::/56"]`, `["ten"]`} {
+		code, body := post(t, server, handler, "/api/aws/place",
+			`{"mode":"existing","network":"vpc-1","access_cidrs":`+bad+`}`)
+		message, _ := body["error"].(string)
+		if code != http.StatusBadRequest || !strings.Contains(message, "IPv4 address range") {
+			t.Errorf("%s: status = %d, error = %q", bad, code, message)
 		}
 	}
 }

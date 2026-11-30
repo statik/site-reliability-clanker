@@ -9,11 +9,17 @@
 env_name = "prod"
 region   = "us-west-2"
 
-# The existing VPC, its private subnets behind a NAT gateway (two zones or more), and the
-# security group of its Tailscale subnet router.
-vpc_id                   = "vpc-0123456789abcdef0"
-private_subnet_ids       = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
-router_security_group_id = "sg-0123456789abcdef0"
+# The existing VPC, which can be one that another account shares with this one, and its
+# private subnets behind a NAT gateway or an equivalent (two zones or more). The load
+# balancer admits the address ranges of the VPC.
+vpc_id             = "vpc-0123456789abcdef0"
+private_subnet_ids = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+
+# Optional: address ranges outside the VPC that people come from, such as a VPN.
+# access_cidrs = ["10.8.0.0/16"]
+
+# Optional: the security group of a router in the VPC, such as a Tailscale subnet router.
+# router_security_group_id = "sg-0123456789abcdef0"
 
 # A public Route 53 zone of the same account, for example the zone of example.com. The stack
 # adds src-<env_name>.example.com and src-<env_name>-idp.example.com.

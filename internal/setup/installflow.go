@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"regexp"
 	"slices"
@@ -121,7 +122,8 @@ func (i *Installer) Install(ctx context.Context, in InstallInput, report Report)
 		return InstallResult{}, err
 	}
 	err = r.steps(ctx, report, InstallSteps, []func(context.Context) error{r.preflight,
-		r.checkInputs, r.phaseOne, r.pushRunner, r.pushApplication, r.buildCore, r.bootstrap,
+		r.checkInputs, r.phaseOne, r.checkIdentity, r.pushRunner, r.pushApplication,
+		r.buildCore, r.bootstrap,
 		r.phaseTwo, r.checkHealth})
 	if err != nil {
 		return InstallResult{}, err
@@ -239,21 +241,44 @@ func (r *installRun) checkInputs(ctx context.Context) error {
 	return nil
 }
 
-// checkNetwork checks that the subnets are private subnets of the network in two zones or
-// more, and that the security group of the router is in the network.
+// checkNetwork checks that the subnets are subnets of the network in two zones or more,
+// the security group of a router, when there is one, and the access ranges. Then it tests
+// the path from this machine into the network, which never stops the run.
 func (r *installRun) checkNetwork(ctx context.Context) error {
 	v := r.vars
-	if !networkIDPattern.MatchString(v.Network) || len(v.Subnets) < zonesNeeded ||
-		!groupIDPattern.MatchString(v.RouterGroup) {
-		return fmt.Errorf("choose the network: a VPC, %d private subnets or more and the "+
-			"security group of its Tailscale subnet router. `clanker discover --profile %s` "+
-			"proposes them", zonesNeeded, r.aws.Profile)
+	if err := checkNetworkIDs(v, r.aws.Profile); err != nil {
+		return err
+	}
+	if err := r.checkSubnets(ctx); err != nil {
+		return err
+	}
+	if err := r.checkRouterGroup(ctx); err != nil {
+		return err
+	}
+	for _, line := range r.aws.probeNetwork(ctx, r.Dial, v.Network, v.Subnets).lines() {
+		r.log("%s", line)
+	}
+	return nil
+}
+
+// checkNetworkIDs checks the IDs of the network and of the subnets, and the access ranges,
+// before they go into a command line.
+func checkNetworkIDs(v HomeVars, profile string) error {
+	if !networkIDPattern.MatchString(v.Network) || len(v.Subnets) < zonesNeeded {
+		return fmt.Errorf("choose the network: a VPC and %d private subnets or more. "+
+			"`clanker discover --profile %s` proposes them", zonesNeeded, profile)
 	}
 	for _, subnet := range v.Subnets {
 		if !subnetIDPattern.MatchString(subnet) {
 			return fmt.Errorf("%q is not the ID of a subnet", subnet)
 		}
 	}
+	return checkAccessCIDRs(v.AccessCIDRs)
+}
+
+// checkSubnets checks that the subnets are in the network, in two zones or more.
+func (r *installRun) checkSubnets(ctx context.Context) error {
+	v := r.vars
 	var subnets []struct {
 		ID      string `json:"id"`
 		Network string `json:"vpc"`
@@ -279,17 +304,46 @@ func (r *installRun) checkNetwork(ctx context.Context) error {
 		return fmt.Errorf("the subnets are in %d availability zones: the database needs %d",
 			len(zones), zonesNeeded)
 	}
+	r.log("The network %s with the subnets %s in %d zones. The load balancer admits the "+
+		"address ranges of the network.", v.Network, strings.Join(v.Subnets, ", "), len(zones))
+	if len(v.AccessCIDRs) > 0 {
+		r.log("It admits the access ranges %s too.", strings.Join(v.AccessCIDRs, ", "))
+	}
+	return nil
+}
+
+// checkRouterGroup checks that the security group of a router, when one is given, is in
+// the network. The control plane does not need a router.
+func (r *installRun) checkRouterGroup(ctx context.Context) error {
+	v := r.vars
+	if v.RouterGroup == "" {
+		return nil
+	}
+	if !groupIDPattern.MatchString(v.RouterGroup) {
+		return fmt.Errorf("%q is not the ID of a security group", v.RouterGroup)
+	}
 	var groups []string
 	if err := r.aws.query(ctx, r.aws.Region, &groups, "ec2", "describe-security-groups",
 		"--group-ids", v.RouterGroup, "--query", "SecurityGroups[].VpcId"); err != nil {
 		return fmt.Errorf("read the security group of the router: %w", err)
 	}
 	if len(groups) != 1 || groups[0] != v.Network {
-		return fmt.Errorf("the security group %s of the router is not in %s", v.RouterGroup,
-			v.Network)
+		return fmt.Errorf("the security group %s of the router is not in %s: give the group "+
+			"of a router in this network, or none", v.RouterGroup, v.Network)
 	}
-	r.log("The network %s with the subnets %s in %d zones. The load balancer admits the "+
-		"router of %s.", v.Network, strings.Join(v.Subnets, ", "), len(zones), v.RouterGroup)
+	r.log("The load balancer admits the security group %s of a router too.", v.RouterGroup)
+	return nil
+}
+
+// checkAccessCIDRs checks that each access range is an IPv4 range without host bits.
+func checkAccessCIDRs(ranges []string) error {
+	for _, text := range ranges {
+		parsed, err := netip.ParsePrefix(text)
+		if err != nil || !parsed.Addr().Is4() || parsed.Masked() != parsed {
+			return fmt.Errorf("the access range %q is not an IPv4 address range without host "+
+				"bits, such as 10.8.0.0/16", text)
+		}
+	}
 	return nil
 }
 
@@ -336,7 +390,7 @@ func (r *installRun) checkTags(ctx context.Context) error {
 	}
 	r.log("The required tags: %s. Their values are not shown.",
 		strings.Join(slices.Sorted(maps.Keys(r.vars.Tags)), ", "))
-	check, err := r.aws.CheckLaunch(ctx, r.vars.Subnets[0], r.vars.Tags)
+	check, err := r.aws.CheckLaunch(ctx, r.account, r.vars.Subnets[0], r.vars.Tags)
 	switch {
 	case err != nil:
 		r.log("The dry run of a launch did not answer, so the tags are not checked: %v", err)

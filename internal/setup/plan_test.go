@@ -75,10 +75,15 @@ func details(plan *AWSPlan) string {
 
 func TestPlanForANetworkWithARouter(t *testing.T) {
 	plan := awsPlan(State{Target: TargetAWS, Env: "prod-1", PlaceMode: PlaceExisting,
-		Network: "vpc-1", Access: AccessTailscale})
+		Network: "vpc-1", Access: AccessTailscale, RouterGroup: "sg-router",
+		AccessCIDRs: []string{"10.8.0.0/16"}, Reach: &Reach{Status: ReachYes,
+			Text: "reachable: this machine reached the network"}})
 	text := details(plan)
 	for _, want := range []string{"t4g.small", "auto scaling group of one", "db.t4g.micro",
-		"machine image and its snapshot", "Fargate", "/src/prod-1", "admits only the router",
+		"machine image and its snapshot", "Fargate", "/src/prod-1", "admits only the address " +
+			"ranges of the network, the access ranges 10.8.0.0/16 and the security group " +
+			"sg-router of the router", "found a Tailscale subnet router",
+		"The test from this machine: reachable: this machine reached the network.",
 		"internal load balancer", "Keycloak", "vpc-1", "US West (Oregon)", "2026-11-18"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the plan lacks %q: %s", want, text)
@@ -99,8 +104,8 @@ func TestPlanForANewNetworkWithoutARouter(t *testing.T) {
 	plan := awsPlan(State{Target: TargetAWS, Env: "prod-1", PlaceMode: PlaceNew,
 		NetworkCIDR: "10.64.0.0/22", Access: AccessNone})
 	text := details(plan)
-	for _, want := range []string{"10.64.0.0/22", "one NAT gateway", "found no Tailscale",
-		"which you add", "the NAT gateway of the new network"} {
+	for _, want := range []string{"10.64.0.0/22", "one NAT gateway", "no public address",
+		"admits only the address ranges of the network;", "the NAT gateway of the new network"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the plan lacks %q: %s", want, text)
 		}

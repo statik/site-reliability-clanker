@@ -39,7 +39,7 @@ func runSetup(ctx context.Context, o options) error {
 	}
 	wizard, err := setup.New(ctx, setup.Config{
 		DataDir: o.dataDir, Version: version, DashboardURL: "http://" + o.addr,
-		InApp: o.inApp, Application: o.app.Title,
+		InApp: o.inApp, Application: o.app.Title, Region: o.region,
 		Layers: awsLayers{o: o, run: runAWS}, Checkout: checkout,
 		StartLocal: func(ctx context.Context, env, operator string, t3Approvers int) error {
 			local := o

@@ -132,6 +132,12 @@ case "${call}" in
   ;;
 "ssm get-parameter") echo '"ami-0f1c7e0000000aa1"' ;;
 "ec2 run-instances")
+  # A launch in a subnet without a group uses the default group of the network, which the
+  # owner of a shared network keeps for itself.
+  if "${shared:-false}" && [ -n "$(arg --subnet-id "$@")" ] &&
+    [ -z "$(arg --security-group-ids "$@")" ]; then
+    refuse "An error occurred (InvalidParameterCombination) when calling the RunInstances operation: You do not have access to a default security group in VPC vpc-0f1c7e01"
+  fi
   case "$*" in
   *"example:owner"*)
     refuse "An error occurred (DryRunOperation) when calling the RunInstances operation: Request would have succeeded, but DryRun flag is set."
