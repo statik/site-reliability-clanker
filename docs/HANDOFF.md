@@ -29,10 +29,12 @@ now:
   and the setting for the number of T3 approvers. It ran only against stand-ins on one
   machine. **No installer, home stack or layer was ever applied in a real AWS account.**
   See "The AWS installer and the live run".
-- A check against AWS Emulator is in progress: pull request #208, not merged.
+- `scripts/verify/aws-emulator-check.sh` (#208) runs the AWS path against AWS Emulator, a
+  local stand-in for the AWS APIs. It applies the home stack, `00-bootstrap`, `10-network`
+  and `20-cluster`, and removes everything again.
 - The owner set a spend cap of 300 USD for the AWS test, and everything must be removed by
   Friday 2026-12-04 (#133, 2026-11-25).
-- Open pull request: #208 (the AWS Emulator check).
+- No pull request was open when this file was written.
 - The release v0.4.0 (2026-11-20) is older than the AWS installer, the home stack and the
   packs. Build from the main branch.
 
@@ -130,8 +132,8 @@ Everything in this table ran on one Mac. The control plane ran on the local targ
   - `web/scripts/setup-aws-survey-check.mjs`: the AWS wizard in a real browser against the
     stand-ins of `web/scripts/fixtures/aws-account`, with Create, Create again after a
     failure, Done and Remove (#177, #198, #201).
-  - `clanker uninstall --cloud aws` against AWS Emulator 1.0.918 found #202 and #204
-    (#203, #205).
+  - `scripts/verify/aws-emulator-check.sh` on 2026-11-30 (#208), 0 failed checks. See the
+    next section.
 - Ran against the real account, read calls only: the survey of the step Network
   (2026-11-17), the list of Bedrock inference profiles and one Converse call to each default
   model (#195, #198), and a data-only `tofu plan` for the routing of the profiles (#198).
@@ -139,21 +141,31 @@ Everything in this table ran on one Mac. The control plane ran on the local targ
   one `t4g.small` in a private subnet. The instance, the image, the snapshot and the security
   group were removed. The real core never ran there.
 - Not run: the installer, the home stack, `00-bootstrap` and the layers in a real account. No
-  release kernel has booted on EC2. Not tested: IAM, the key policy, trust policies and
-  session tags, Fargate start times, the network between a task and the core, the tag rule
+  release kernel has booted on EC2. Not tested in AWS itself: IAM and the key policy (only in
+  the emulator), trust policies and session tags, Fargate start times, the network between a task and the core, the tag rule
   of the organization for launches by Auto Scaling and EKS, PostgreSQL 18 on `db.t4g.micro`
   in the region.
 
-### The AWS Emulator check (in progress)
+### The AWS Emulator check
 
-The agent `aws-emulator-harness` works on the branch of the same name, pull request #208. It
-runs AWS Emulator 1.0.918 in Docker with telemetry off and probes it service by service. Its
-script `scripts/verify/aws-emulator-check.sh` (only on that branch) runs the home stack,
-`clanker bootstrap --cloud aws`, the core in AWS mode and the blank-slate work item with the
-real stacks of `platform/stacks/aws`, then `clanker uninstall --cloud aws` twice. Its
-description says that `10-network` and `20-cluster` apply and that the apply of `30-data`
-fails on gaps of the emulator, as the check expects. Two defects of the removal came from
-it: #202 (fixed in #203) and #204 (fixed in #205). The check itself is not merged yet.
+`scripts/verify/aws-emulator-check.sh` (#208) runs AWS Emulator 1.0.918 in Docker with
+telemetry off. No call goes to AWS. It runs the home stack in two phases,
+`clanker bootstrap --cloud aws`, the core as a process in AWS mode with the session of the
+role of the core, the blank-slate work item with the real stacks of `platform/stacks/aws`,
+and `clanker uninstall --cloud aws` twice. `scripts/verify/README.md` lists the settings,
+what each AWS service does in the emulator, and the workarounds.
+
+- Ran on 2026-11-30 (#208), 0 failed checks: the home stack applied in two phases, the
+  bootstrap moved the state of `00-bootstrap` into the bucket, the core read its settings and
+  got STS sessions with the role of its instance, the work item applied `10-network` and
+  `20-cluster` in runner tasks and stopped at the known gap of `30-data`, and two removals
+  removed everything. The emulator evaluates IAM and KMS policies, so the run also shows that
+  the planner cannot read the settings of the core.
+- The runs found two defects of the removal: #202 (fixed in #203) and #204 (fixed in #205).
+- Gaps of the emulator: ECS tasks are not real containers (`fakeaws` serves ECS and
+  Bedrock), EKS has no pods, the RDS endpoint does not speak PostgreSQL, IAM is not
+  evaluated for ECS, and S3 Control cannot be reached. Layers `40-platform` and `50-app` and
+  Paperboat do not run there.
 
 ### Before the first live apply
 
@@ -271,13 +283,12 @@ owner. Several are settled by later decisions; the owner closes them.
 ## How to continue
 
 1. Read this file, section 12 of `docs/PLAN.md`, #133 and #148 with their comments.
-2. Merge the AWS Emulator check (#208) when its checks pass and it ran.
-3. Fix #182 before the first live apply. Fix #162 if time allows.
-4. The owner runs the live AWS test. Help with the inputs, read the logs, and prove the
+2. Fix #182 before the first live apply. Fix #162 if time allows.
+3. The owner runs the live AWS test. Help with the inputs, read the logs, and prove the
    removal. Do not create or change anything in an AWS account yourself.
-5. The small fixes: #206, #179, #172, #171, #194, #159, #191, #51.
-6. Open OnDemand needs the runtime on hosts (`docs/PACKS.md` section B.14).
-7. To run the demo again from nothing: `make destroy`, `make clean-data`, `make demo`.
+4. The small fixes: #206, #179, #172, #171, #194, #159, #191, #51.
+5. Open OnDemand needs the runtime on hosts (`docs/PACKS.md` section B.14).
+6. To run the demo again from nothing: `make destroy`, `make clean-data`, `make demo`.
 
 ## Rules that cost time when they are forgotten
 
