@@ -163,17 +163,8 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 	if err != nil {
 		return WorkItem{}, fmt.Errorf("%w: %v", ErrForbidden, err)
 	}
-	if user.Role != "approver" && user.Role != "admin" {
-		return WorkItem{}, fmt.Errorf("%w: %s has role %s and cannot decide on %s: an approver "+
-			"or admin must decide", ErrForbidden, user.Name, user.Role, id)
-	}
-	if !slices.Contains([]string{"approve", "reject", "request_changes"}, d.Decision) {
-		return WorkItem{}, fmt.Errorf("%w: decision %q is not one of approve, reject, "+
-			"request_changes", ErrInvalid, d.Decision)
-	}
-	if d.Decision != "approve" && strings.TrimSpace(d.Comment) == "" {
-		return WorkItem{}, fmt.Errorf("%w: a comment is required to reject or to request "+
-			"changes", ErrInvalid)
+	if err := checkDecision(user, d, id); err != nil {
+		return WorkItem{}, err
 	}
 	if err := o.checkScheduledFor(d.ScheduledFor); err != nil {
 		return WorkItem{}, err
@@ -187,6 +178,9 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 	}
 	plans, err := o.Plans(wi.ID, false)
 	if err != nil {
+		return WorkItem{}, err
+	}
+	if err := approvable(plans, d.Decision); err != nil {
 		return WorkItem{}, err
 	}
 	if d.Binding != "" && d.Binding != Binding(wi.Commit, planHashes(plans)) {
@@ -225,6 +219,39 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 		}
 		return o.afterApproval(ctx, wi, d)
 	}
+}
+
+// checkDecision refuses a person who is not an approver or an admin, a decision that is not
+// known, and a reject or a request for changes without a comment.
+func checkDecision(user User, d Decision, id string) error {
+	if user.Role != "approver" && user.Role != "admin" {
+		return fmt.Errorf("%w: %s has role %s and cannot decide on %s: an approver "+
+			"or admin must decide", ErrForbidden, user.Name, user.Role, id)
+	}
+	if !slices.Contains([]string{"approve", "reject", "request_changes"}, d.Decision) {
+		return fmt.Errorf("%w: decision %q is not one of approve, reject, "+
+			"request_changes", ErrInvalid, d.Decision)
+	}
+	if d.Decision != "approve" && strings.TrimSpace(d.Comment) == "" {
+		return fmt.Errorf("%w: a comment is required to reject or to request "+
+			"changes", ErrInvalid)
+	}
+	return nil
+}
+
+// approvable refuses an approval of plans of which the plan guard refused one. A reject or a
+// request for changes stays possible.
+func approvable(plans []Plan, decision string) error {
+	if decision != "approve" {
+		return nil
+	}
+	for _, plan := range plans {
+		if err := refusal(plan); err != nil {
+			return fmt.Errorf("%w: %v. No approval covers such a plan: reject the work item "+
+				"or request changes", ErrForbidden, err)
+		}
+	}
+	return nil
 }
 
 // checkScheduledFor refuses a time for the apply that is not a time or that is past.
@@ -415,7 +442,8 @@ func (o *Orchestrator) Apply(ctx context.Context, id string) (WorkItem, error) {
 		case errors.Is(err, jobspec.ErrStalePlan), errors.Is(err, errOutsideEnvelope):
 			return o.backToApproval(ctx, wi, err)
 		default:
-			if stateErr := o.setState(&wi, StateFailed, "runner", err.Error()); stateErr != nil {
+			stateErr := o.setState(&wi, StateFailed, failedBy(err), err.Error())
+			if stateErr != nil {
 				return WorkItem{}, stateErr
 			}
 			return wi, err
@@ -468,8 +496,8 @@ func (o *Orchestrator) backToApproval(ctx context.Context, wi WorkItem, cause er
 		if !o.canPlan(wi.Env, layer) {
 			continue
 		}
-		if _, err := o.planLayer(ctx, wi, layer); err != nil {
-			return wi, o.setState(&wi, StateFailed, "runner", err.Error())
+		if _, err := o.planAccepted(ctx, wi, layer); err != nil {
+			return wi, o.setState(&wi, StateFailed, failedBy(err), err.Error())
 		}
 	}
 	return o.requestApproval(ctx, wi, true)
@@ -489,7 +517,8 @@ func (o *Orchestrator) currentPlan(wi WorkItem, layer string) (Plan, bool, error
 }
 
 // applyLayer applies one layer under a grant. A layer without a saved plan was deferred at
-// approval time: it is planned now and must only create resources.
+// approval time: it is planned now and must only create resources. A plan that the plan
+// guard refused fails the work item, also when it changes nothing.
 func (o *Orchestrator) applyLayer(ctx context.Context, wi *WorkItem, layer string,
 	approvers []string) error {
 	plan, found, err := o.currentPlan(*wi, layer)
@@ -501,6 +530,11 @@ func (o *Orchestrator) applyLayer(ctx context.Context, wi *WorkItem, layer strin
 		if err != nil {
 			return err
 		}
+	}
+	if err := refusal(plan); err != nil {
+		return err
+	}
+	if !found {
 		if !plan.Policy.CreateOnly {
 			return fmt.Errorf("%w: layer %s", errOutsideEnvelope, layer)
 		}
@@ -516,8 +550,13 @@ func (o *Orchestrator) applyLayer(ctx context.Context, wi *WorkItem, layer strin
 	return o.applyPlan(ctx, *wi, plan, approvers)
 }
 
+// applyPlan applies one saved plan under a new grant. It is the one way to an apply, so it
+// refuses a plan that the plan guard refused.
 func (o *Orchestrator) applyPlan(ctx context.Context, wi WorkItem, plan Plan,
 	approvers []string) error {
+	if err := refusal(plan); err != nil {
+		return err
+	}
 	layer := plan.Layer
 	grant, err := o.Broker.Issue(broker.Request{WorkItem: wi.ID, Env: wi.Env, Layer: layer,
 		Kind: broker.KindApply, Commit: wi.Commit, PlanSHA256: plan.SHA256, Tier: wi.Tier,
