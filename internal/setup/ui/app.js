@@ -1100,12 +1100,21 @@ async function saveDetails() {
 
 // ---------------------------------------------------------------- 7. review
 
+// reviewing says that a review runs: a draw while it runs does not start another one.
+let reviewing = false;
+
 async function startReview() {
+  if (reviewing) return;
+  reviewing = true;
   try {
     await call("POST", "/api/review");
     await refresh();
+    reviewing = false;
     draw();
-  } catch (error) { fail(error); }
+  } catch (error) {
+    reviewing = false;
+    fail(error);
+  }
 }
 
 const money = (value) => value.toFixed(2);

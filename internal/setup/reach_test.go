@@ -145,7 +145,9 @@ func TestTheWizardTestsANetworkAndTheReviewShowsTheResult(t *testing.T) {
 	if code != http.StatusBadRequest || !strings.Contains(body["error"].(string), "survey") {
 		t.Fatalf("a test before the survey: status = %d, body = %v", code, body)
 	}
-	post(t, server, handler, "/api/aws/discover", `{"profile":"team/operator","region":"eu-west-1"}`)
+	// The test of a network uses the sign-in, as the survey does after it.
+	post(t, server, handler, "/api/aws/signin", `{"profile":"team/operator","region":""}`)
+	post(t, server, handler, "/api/aws/discover", `{"region":"eu-west-1"}`)
 	code, body = post(t, server, handler, "/api/aws/probe", `{"network":"vpc-1"}`)
 	if code != http.StatusOK || body["status"] != ReachNo || body["text"] != unreachableText {
 		t.Fatalf("status = %d, body = %v", code, body)
