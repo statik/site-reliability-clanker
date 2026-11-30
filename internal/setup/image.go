@@ -87,9 +87,10 @@ type opsConfig struct {
 	Env         map[string]string `json:"Env"`
 }
 
-// imageName is the value of the tag Name of the machine image of a release.
+// imageName is the value of the tag Name of the machine image of a release. ops cuts an
+// image name at its first dot, so the dots of the release become hyphens.
 func (a AWS) imageName(release string) string {
-	return "clanker-" + a.Env + "-" + release
+	return "clanker-" + a.Env + "-" + strings.ReplaceAll(release, ".", "-")
 }
 
 // opsConfig returns the configuration of ops for the image. ops writes Env into the image,
