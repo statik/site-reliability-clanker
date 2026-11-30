@@ -22,6 +22,16 @@ const (
 		"GetParametersByPath, https response error StatusCode: 0, RequestID: , request send " +
 		"failed: dial tcp: lookup ssm.us-west-2.amazonaws.com on 8.8.8.8:53: read udp " +
 		"10.0.0.10:41234->8.8.8.8:53: i/o timeout"
+	// startErrorLine and startWaitLine are the last lines of a core whose start failed with
+	// --exit-delay, as Nanos 0.1.55 printed them without instance metadata.
+	startErrorLine = "clanker: read the parameters below /src/test: operation error SSM: " +
+		"GetParametersByPath, get identity: get credentials: failed to refresh cached " +
+		"credentials, no EC2 IMDS role found, operation error ec2imds: GetMetadata, request " +
+		"canceled, context deadline exceeded. No answer came from Parameter Store: check that " +
+		"the instance resolves names and reaches the HTTPS endpoint of Systems Manager in its " +
+		"region"
+	startWaitLine = "clanker: the control plane waits 2m0s before it stops, so that the " +
+		"console keeps this error"
 )
 
 // checkText fails the test when text lacks one of wants.
@@ -210,8 +220,9 @@ func TestCoreWatchTellsACrashOfTheCoreFromAFaultOfTheKernel(t *testing.T) {
 	s.fake.consoles["i-new"] = console("en1: assigned 10.2.0.10",
 		"panic: read the settings: ParameterNotFound", "goroutine 1 [running]:")
 	fault := s.look()
-	if fault == nil || fault.kernel || !strings.Contains(fault.Error(), "program of the core "+
-		"crashed") || strings.Contains(fault.Error(), "Nanos") ||
+	if fault == nil || fault.kind != coreCrash ||
+		!strings.Contains(fault.Error(), "program of the core crashed") ||
+		strings.Contains(fault.Error(), "Nanos") ||
 		!strings.Contains(fault.Error(), "panic: read the settings") {
 		t.Fatalf("fault = %v, want a crash of the core without the advice on the kernel", fault)
 	}
@@ -243,12 +254,74 @@ func TestCoreWatchStopsWhenTheCoreExits(t *testing.T) {
 	fault := s.look()
 	checkFault(t, fault, "the instance i-new started and exited",
 		"stopped (Client.InstanceInitiatedShutdown)", "  "+exitLine+"\n", "fix that cause")
-	if fault.kernel || s.fake.consoleReads("i-new") != 4 {
-		t.Errorf("kernel %v; the console was read %d times, want 4: not after the stop",
-			fault.kernel, s.fake.consoleReads("i-new"))
+	if fault.kind != noConsoleFault || s.fake.consoleReads("i-new") != 4 {
+		t.Errorf("kind %v; the console was read %d times, want 4: not after the stop",
+			fault.kind, s.fake.consoleReads("i-new"))
 	}
 	checkText(t, "the step output", strings.Join(s.lines, "\n"), "console i-new: "+exitLine,
 		"EC2 reports the instance i-new as stopped (Client.InstanceInitiatedShutdown).")
+}
+
+// A core whose start failed prints its error, then a line that it waits before it stops.
+// The watch stops at that line, while the instance still runs, and quotes the error.
+func TestCoreWatchStopsAtOnceWhenTheStartOfTheCoreFails(t *testing.T) {
+	s := newWatchStage(t)
+	s.launch("InService", "Healthy")
+	s.fake.states = "[" + state("i-new", "running", "", "") + "]"
+	s.fake.consoles["i-new"] = console("[0.001529] en1: assigned 10.0.2.15", startErrorLine,
+		startWaitLine)
+	fault := s.look()
+	checkFault(t, fault, "the instance i-new shows on its console that the start of the "+
+		"core failed. Its console:\n  "+startErrorLine+"\nThe load balancer", "fix that cause")
+	if fault.kind != startFailed || !slices.Equal(fault.excerpt, []string{startErrorLine}) {
+		t.Errorf("kind %v, excerpt %q; want the failed start with its error", fault.kind,
+			fault.excerpt)
+	}
+	if text := fault.Error(); strings.Contains(text, "Nanos") ||
+		strings.Contains(text, "exited") {
+		t.Errorf("the failure of a start gives the advice of another failure:\n%s", text)
+	}
+}
+
+// The core logs lines that start with "clanker: " too, and an image without the delay
+// prints its error and stops: only the wait line stops the watch.
+func TestCoreWatchGoesOnAtAnErrorOfTheCoreWithoutTheWaitLine(t *testing.T) {
+	s := newWatchStage(t)
+	s.launch("InService", "Healthy")
+	s.fake.states = "[" + state("i-new", "running", "", "") + "]"
+	s.fake.consoles["i-new"] = console("[0.001529] en1: assigned 10.0.2.15", startErrorLine)
+	s.calm()
+	s.calm()
+	if !s.logged("console i-new: " + startErrorLine) {
+		t.Errorf("the step output lacks the error line:\n%s", strings.Join(s.lines, "\n"))
+	}
+}
+
+func TestStartErrorQuotesTheErrorBeforeTheWaitLine(t *testing.T) {
+	boot, log := "[0.001529] en1: assigned 10.0.2.15", "time=2026-11-30 level=INFO msg=\"start\""
+	many := []string{startErrorLine}
+	for index := range consoleTail + 2 {
+		many = append(many, fmt.Sprintf("  part %d of the error", index))
+	}
+	for _, test := range []struct {
+		name  string
+		lines []string
+		want  []string
+	}{
+		{"one line", []string{boot, log, startErrorLine, startWaitLine}, []string{startErrorLine}},
+		{"several lines", []string{boot, "clanker: this machine is not ready:", "  tofu: missing",
+			startWaitLine}, []string{"clanker: this machine is not ready:", "  tofu: missing"}},
+		{"no error line", []string{boot, log, startWaitLine}, []string{boot, log}},
+		{"only the wait line", []string{startWaitLine}, []string{startWaitLine}},
+		{"a long error", append(slices.Clone(many), startWaitLine), many[:consoleTail]},
+		{"a lost error line", append(slices.Clone(many[1:]), startWaitLine),
+			many[len(many)-consoleTail:]},
+	} {
+		at, _ := faultAt(test.lines)
+		if got := startError(test.lines, at); !slices.Equal(got, test.want) {
+			t.Errorf("%s: startError = %q, want %q", test.name, got, test.want)
+		}
+	}
 }
 
 // The watch looks every 2 seconds at a young instance and at one that stops, and reads only
@@ -302,7 +375,8 @@ func TestCoreWatchStopsWhenTheGroupReplacesTheCore(t *testing.T) {
 			}
 			s.fake.members = test.members
 			fault := s.look()
-			if fault == nil || fault.kernel || !strings.Contains(fault.Error(), test.want) ||
+			if fault == nil || fault.kind != noConsoleFault ||
+				!strings.Contains(fault.Error(), test.want) ||
 				!strings.Contains(fault.Error(), "  en1: assigned 10.2.0.10\n") ||
 				!strings.Contains(fault.Error(), "fix that cause") {
 				t.Fatalf("fault = %v, want %q with the console", fault, test.want)
@@ -468,29 +542,34 @@ func TestCoreWatchEndsWithItsContext(t *testing.T) {
 
 func TestConsoleFaults(t *testing.T) {
 	for _, test := range []struct {
-		line   string
-		kernel bool
+		line string
+		kind faultKind
 	}{
-		{bootFault, true},
-		{"!!!! X64 Exception Type - 0E(#PF - Page-Fault)  CPU Apic ID - 00000000 !!!!", true},
-		{"page fault, vaddr 0x0, vmap 0x0, ctx 0xffff, type 1, pc 0x4000, user 0", true},
-		{"page fault: out of memory, program killed", true},
-		{"kernel: kernel instruction fault", true},
-		{"no fault handler for vaddr 0x10, flags 0x0", true},
-		{"invalid opcode fault in user mode, rip 0x401000", true},
-		{"serror exception caught", true},
-		{"unhandled demand page failure for context type 2", true},
-		{"Unhandled SIGSEGV", true},
-		{"*** bootstrap heap overflow! ***", true},
-		{"frame trace: ", true},
-		{"assertion b->end <= b->length failed at src/runtime/buffer.h:120 (IP 0x7) in x()", true},
-		{"Kernel panic - not syncing: VFS: Unable to mount root fs", true},
-		{"panic: runtime error: invalid memory address or nil pointer dereference", false},
-		{"fatal error: out of memory", false},
+		{bootFault, kernelFault},
+		{"!!!! X64 Exception Type - 0E(#PF - Page-Fault)  CPU Apic ID - 00000000 !!!!",
+			kernelFault},
+		{"page fault, vaddr 0x0, vmap 0x0, ctx 0xffff, type 1, pc 0x4000, user 0", kernelFault},
+		{"page fault: out of memory, program killed", kernelFault},
+		{"kernel: kernel instruction fault", kernelFault},
+		{"no fault handler for vaddr 0x10, flags 0x0", kernelFault},
+		{"invalid opcode fault in user mode, rip 0x401000", kernelFault},
+		{"serror exception caught", kernelFault},
+		{"unhandled demand page failure for context type 2", kernelFault},
+		{"Unhandled SIGSEGV", kernelFault},
+		{"*** bootstrap heap overflow! ***", kernelFault},
+		{"frame trace: ", kernelFault},
+		{"assertion b->end <= b->length failed at src/runtime/buffer.h:120 (IP 0x7) in x()",
+			kernelFault},
+		{"Kernel panic - not syncing: VFS: Unable to mount root fs", kernelFault},
+		{"panic: runtime error: invalid memory address or nil pointer dereference", coreCrash},
+		{"fatal error: out of memory", coreCrash},
+		{startWaitLine, startFailed},
+		{"clanker: the control plane waits 20s before it stops, so that the console keeps " +
+			"this error", startFailed},
 	} {
-		at, kernel := faultAt([]string{bootBanner, test.line})
-		if at != 1 || kernel != test.kernel {
-			t.Errorf("faultAt(%q) = %d, %v; want 1, %v", test.line, at, kernel, test.kernel)
+		at, kind := faultAt([]string{bootBanner, test.line})
+		if at != 1 || kind != test.kind {
+			t.Errorf("faultAt(%q) = %d, %v; want 1, %v", test.line, at, kind, test.kind)
 		}
 	}
 	for _, line := range []string{bootBanner, "en1: assigned 10.2.0.10",
@@ -498,7 +577,9 @@ func TestConsoleFaults(t *testing.T) {
 		"read CLANKER_MODEL: operation error SSM: GetParameter, AccessDeniedException",
 		"the default route goes through 10.2.0.1", "a runbook can inject a fault on purpose",
 		"the dashboard reports no panic", "time=2026-11-30 level=INFO msg=\"recovered panic\"",
-		"The core listens on :8080"} {
+		"The core listens on :8080", exitLine, startErrorLine,
+		"time=2026-11-30 level=INFO msg=\"database answers; this control plane holds the writer " +
+			"lock\""} {
 		if at, _ := faultAt([]string{line}); at != -1 {
 			t.Errorf("faultAt(%q) = %d, want no fault", line, at)
 		}

@@ -36,50 +36,89 @@ const consoleTail = 12
 // the core names its cause at the end of a long line.
 const consoleWidth = 1000
 
-// consoleFault is a line of a console that shows a crash. kernel means that the kernel
-// printed it; otherwise the program of the core crashed.
+// faultKind is what a line of a console shows about the core. The zero value means that the
+// console shows nothing: the watch found the failure another way.
+type faultKind int
+
+const (
+	noConsoleFault faultKind = iota
+	// kernelFault: the firmware or the kernel faulted, so the image does not boot.
+	kernelFault
+	// coreCrash: the program of the core crashed.
+	coreCrash
+	// startFailed: the core stopped its start with an error, which it printed on the lines
+	// before, and waits before it stops (`clanker up --exit-delay`).
+	startFailed
+)
+
+// consoleFault is a line of a console that shows that the core does not start.
 type consoleFault struct {
 	pattern *regexp.Regexp
-	kernel  bool
+	kind    faultKind
 }
 
-// consoleFaults are the lines of a console that show a crash. This is the one list of them.
+// consoleFaults are the lines of a console that show that the core does not start. This is
+// the one list of them.
 var consoleFaults = []consoleFault{
 	// The firmware of an arm64 instance, after a fault of the kernel in early boot.
-	{regexp.MustCompile(`Synchronous Exception at 0x`), true},
+	{regexp.MustCompile(`Synchronous Exception at 0x`), kernelFault},
 	// The firmware of an x86 instance.
-	{regexp.MustCompile(`X64 Exception Type`), true},
+	{regexp.MustCompile(`X64 Exception Type`), kernelFault},
 	// Nanos.
-	{regexp.MustCompile(`\bpage fault\b`), true},
-	{regexp.MustCompile(`kernel instruction fault`), true},
-	{regexp.MustCompile(`no fault handler for`), true},
-	{regexp.MustCompile(`invalid opcode fault`), true},
-	{regexp.MustCompile(`serror exception caught`), true},
-	{regexp.MustCompile(`unhandled demand page failure`), true},
-	{regexp.MustCompile(`Unhandled SIGSEGV`), true},
-	{regexp.MustCompile(`bootstrap heap overflow`), true},
-	{regexp.MustCompile(`^frame trace:`), true},
-	{regexp.MustCompile(`^assertion .+ failed at `), true},
+	{regexp.MustCompile(`\bpage fault\b`), kernelFault},
+	{regexp.MustCompile(`kernel instruction fault`), kernelFault},
+	{regexp.MustCompile(`no fault handler for`), kernelFault},
+	{regexp.MustCompile(`invalid opcode fault`), kernelFault},
+	{regexp.MustCompile(`serror exception caught`), kernelFault},
+	{regexp.MustCompile(`unhandled demand page failure`), kernelFault},
+	{regexp.MustCompile(`Unhandled SIGSEGV`), kernelFault},
+	{regexp.MustCompile(`bootstrap heap overflow`), kernelFault},
+	{regexp.MustCompile(`^frame trace:`), kernelFault},
+	{regexp.MustCompile(`^assertion .+ failed at `), kernelFault},
 	// A kernel of Linux.
-	{regexp.MustCompile(`Kernel panic`), true},
+	{regexp.MustCompile(`Kernel panic`), kernelFault},
 	// The runtime of Go: the core crashed.
-	{regexp.MustCompile(`^panic: `), false},
-	{regexp.MustCompile(`^fatal error: `), false},
+	{regexp.MustCompile(`^panic: `), coreCrash},
+	{regexp.MustCompile(`^fatal error: `), coreCrash},
+	// The core after a failed start, with --exit-delay (holdError in
+	// cmd/clanker/startfailure.go prints this line). A core of an image without the delay
+	// prints no such line; the watch finds that it exited when the instance stops.
+	{regexp.MustCompile(`^clanker: the control plane waits \S+ before it stops`), startFailed},
 }
 
 var escapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 
-// faultAt returns the index of the first line that shows a crash, or -1, and whether the
-// kernel printed it.
-func faultAt(lines []string) (int, bool) {
+// faultAt returns the index of the first line that shows that the core does not start, or
+// -1, and what the line shows.
+func faultAt(lines []string) (int, faultKind) {
 	for index, line := range lines {
 		for _, fault := range consoleFaults {
 			if fault.pattern.MatchString(line) {
-				return index, fault.kernel
+				return index, fault.kind
 			}
 		}
 	}
-	return -1, false
+	return -1, noConsoleFault
+}
+
+// errorPrefix starts each line of the core that names why its start failed.
+const errorPrefix = "clanker: "
+
+// startError returns the error that the core printed before the line at, where it says
+// that it waits: the lines from the last one that starts with errorPrefix, the first
+// consoleTail of them, because the first line names what failed. When the console lost
+// that line, it returns the last consoleTail lines before at, or the line at when there are
+// none.
+func startError(lines []string, at int) []string {
+	for index := at - 1; index >= 0; index-- {
+		if strings.HasPrefix(lines[index], errorPrefix) {
+			return slices.Clone(lines[index:min(at, index+consoleTail)])
+		}
+	}
+	if at == 0 {
+		return slices.Clone(lines[:1])
+	}
+	return slices.Clone(lines[max(0, at-consoleTail):at])
 }
 
 // consoleLines splits the output of a console into lines that are not empty, without
@@ -223,11 +262,12 @@ type CoreView struct {
 	Checked   time.Time `json:"checked"`
 }
 
-// coreFault is why the core does not start, with what the watch saw of it.
+// coreFault is why the core does not start, with what the watch saw of it. kind is what
+// the console showed, if it showed the failure.
 type coreFault struct {
 	core    watchedCore
 	cause   string
-	kernel  bool
+	kind    faultKind
 	excerpt []string
 }
 
@@ -250,7 +290,7 @@ func (f *coreFault) Error() string {
 	fmt.Fprintf(&text, "The load balancer reports its target as %s. The installer stopped the "+
 		"apply of phase 2 with an interrupt, so that OpenTofu saved its state. ", f.core.target)
 	switch {
-	case f.kernel:
+	case f.kind == kernelFault:
 		text.WriteString("The kernel of the image does not boot: choose another release of " +
 			"the Nanos kernel, on Names and tags in the wizard or with --nanos (" + fallbackNanos +
 			" is the fallback). ")
@@ -582,11 +622,11 @@ func (w *coreWatch) judge() (*coreFault, bool) {
 	return nil, false
 }
 
-// failure returns why an instance fails, or nil: a crash in its console, an exit of the
-// core, a replacement by the group, or a target that is not healthy after the grace period
-// of the group.
+// failure returns why an instance fails, or nil: a crash or a failed start in its console,
+// an exit of the core, a replacement by the group, or a target that is not healthy after
+// the grace period of the group.
 func (w *coreWatch) failure(core *watchedCore) *coreFault {
-	if fault := crash(core); fault != nil {
+	if fault := consoleFailure(core); fault != nil {
 		return fault
 	}
 	var cause string
@@ -610,19 +650,26 @@ func (w *coreWatch) failure(core *watchedCore) *coreFault {
 	return &coreFault{core: *core, cause: cause, excerpt: tail(core.console, consoleTail)}
 }
 
-// crash returns the crash that the console of an instance shows, or nil. The excerpt ends a
-// few lines after the first line of the crash.
-func crash(core *watchedCore) *coreFault {
-	at, kernel := faultAt(core.console)
+// consoleFailure returns the failure that the console of an instance shows, or nil. The
+// excerpt of a crash ends a few lines after its first line; the excerpt of a failed start is
+// the error of the core.
+func consoleFailure(core *watchedCore) *coreFault {
+	at, kind := faultAt(core.console)
 	if at < 0 {
 		return nil
 	}
-	excerpt := core.console[max(0, at-consoleTail+4):min(len(core.console), at+4)]
-	cause := "crashed: its console shows a fault of the kernel"
-	if !kernel {
-		cause = "crashed: its console shows that the program of the core crashed"
+	fault := &coreFault{core: *core, kind: kind,
+		excerpt: slices.Clone(core.console[max(0, at-consoleTail+4):min(len(core.console), at+4)])}
+	switch kind {
+	case kernelFault:
+		fault.cause = "crashed: its console shows a fault of the kernel"
+	case coreCrash:
+		fault.cause = "crashed: its console shows that the program of the core crashed"
+	case startFailed:
+		fault.cause = "shows on its console that the start of the core failed"
+		fault.excerpt = startError(core.console, at)
 	}
-	return &coreFault{core: *core, kernel: kernel, excerpt: slices.Clone(excerpt), cause: cause}
+	return fault
 }
 
 // coreWatch returns the watch of the core of this environment.

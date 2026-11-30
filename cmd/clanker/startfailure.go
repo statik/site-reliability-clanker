@@ -62,6 +62,7 @@ func holdError(ctx context.Context, out io.Writer, delay time.Duration, err erro
 		return err
 	}
 	fmt.Fprintln(out, "clanker:", err)
+	// The watch of the core in internal/setup/corewatch.go stops the install at this line.
 	fmt.Fprintf(out, "clanker: the control plane waits %s before it stops, so that the "+
 		"console keeps this error\n", delay)
 	select {
