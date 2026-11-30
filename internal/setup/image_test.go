@@ -202,7 +202,7 @@ func TestBuildImageRunsOpsWithTheReleaseKernelAndTagsTheImage(t *testing.T) {
 	configPath := filepath.Join(s.dir, "clanker-prod-v0.3.0.ops.json")
 	args := strings.Fields(s.read("ops.args"))
 	wantArgs := []string{"image", "create", build.Binary, "-t", "aws", "-c", configPath,
-		"--arch", "arm64", "--nanos-version", "0.1.55"}
+		"-i", "clanker-prod-v0.3.0", "--arch", "arm64", "--nanos-version", "0.1.55"}
 	if !slices.Equal(args, wantArgs) {
 		t.Fatalf("ops arguments = %q, want %q", args, wantArgs)
 	}
