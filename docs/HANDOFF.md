@@ -40,7 +40,8 @@ now:
 
 ## What runs now
 
-Everything in this table ran on one Mac. The control plane ran on the local target.
+Everything in this table ran on one Mac, except where a row says otherwise. The control plane
+ran on the local target.
 
 | Capability | State |
 |---|---|
@@ -57,7 +58,7 @@ Everything in this table ran on one Mac. The control plane ran on the local targ
 | Audit | A hash chain. `fresh-run.sh`, `pack_check.py` and the other checks of a run verify it |
 | Dashboard | Served by the control plane at http://127.0.0.1:7070. `pnpm lint`, `tsc --noEmit` and 249 tests pass (#201) |
 | Evals | Inspect AI suite in `evals/`. Results in `evals/RESULTS.md`. CI does not run them |
-| macOS app | `SRC.dmg` of v0.4.0, signed and notarized. `docs/MACOS-RELEASE.md` has the build |
+| macOS app | `SRC.dmg` of v0.4.0, signed and notarized. A run of this release is not recorded here. `docs/MACOS-RELEASE.md` has the build |
 | iOS app | `ios/build.sh`: 105 tests passed and the app ran in the simulator with the device flow (2026-11-17). Never run on a real phone |
 | Site and video | https://statik.github.io/site-reliability-clanker/, built from the main branch. The video uses the owner's ElevenLabs voice |
 
@@ -275,7 +276,6 @@ These are from 2026-11-25 to 2026-11-30. The earlier decisions are in section 12
 | #172 | The approval page looks for the action `delete`; the plan facts say `destroy` |
 | #159 | The runbook identity cannot watch deployments |
 | #51 | Scrub the input of the model roles before the JSON frame, and other findings of the Reviewer evals |
-| #199 | The README said that the AWS target is not built. Closed by #207 |
 
 The issues with the label `needs-owner-review` (#6 to #26, #40, #45, #49, #148) wait for the
 owner. Several are settled by later decisions; the owner closes them.
