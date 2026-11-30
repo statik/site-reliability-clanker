@@ -1,0 +1,13 @@
+{
+  "title": "Restart a component",
+  "description": "Restart coderd, the control plane of Coder, and wait for the rollout. With one replica the dashboard, the API and the workspace connections stop for the restart, and a template or workspace build that runs in coderd fails. Running workspaces keep running. It changes no data.",
+  "tier": "T1",
+  "incident_mitigation": true,
+  "inputs": {
+    "component": {
+      "type": "string",
+      "description": "The component to restart. Its deployment is in the namespace of the application.",
+      "values": ["coderd"]
+    }
+  }
+}

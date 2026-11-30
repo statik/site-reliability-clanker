@@ -1,0 +1,88 @@
+# Make the first user of Coder, the owner, with the password in the Secret of the platform.
+# Until a first user exists, /api/v2/users/first answers 404 and the primary check fails.
+# The Job is a hook, so Helm makes it again on each install and upgrade and deletes it when
+# it succeeds; it changes nothing when the first user exists.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Values.platform.name }}-first-user
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: first-user
+          image: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          env:
+            # The Service of the Coder chart, in the namespace of the application.
+            - name: CODER_URL
+              value: http://coder.{{ .Release.Namespace }}.svc.cluster.local
+            - name: FIRST_USER_EMAIL
+              value: admin@example.com
+            - name: FIRST_USER_NAME
+              value: admin
+            - name: FIRST_USER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.platform.generatedSecret }}
+                  key: first-user-password
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              first="${CODER_URL}/api/v2/users/first"
+              tries=0
+              while :; do
+                status="$(curl -s -o /dev/null -w '%{http_code}' "${first}" || true)"
+                case "${status}" in
+                200)
+                  echo "the first user exists"
+                  exit 0
+                  ;;
+                404) break ;;
+                esac
+                tries=$((tries + 1))
+                if [ "${tries}" -ge 60 ]; then
+                  echo "coderd did not answer ${first}: status ${status}" >&2
+                  exit 1
+                fi
+                sleep 5
+              done
+              # The password goes to curl on its standard input, not on its command line.
+              answer="$(printf '{"email":"%s","username":"%s","name":"Coder admin","password":"%s","trial":false}' \
+                "${FIRST_USER_EMAIL}" "${FIRST_USER_NAME}" "${FIRST_USER_PASSWORD}" |
+                curl -s -w ' %{http_code}' -X POST -H 'Content-Type: application/json' \
+                  --data-binary @- "${first}")"
+              status="${answer##* }"
+              case "${status}" in
+              201) echo "made the first user ${FIRST_USER_NAME}" ;;
+              409) echo "the first user exists" ;;
+              *)
+                echo "POST ${first} answered ${status}: ${answer% *}" >&2
+                exit 1
+                ;;
+              esac

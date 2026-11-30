@@ -1,0 +1,61 @@
+# Values of every target, at the paths of the Coder chart. The chart is a chart of another
+# project: it gets no values of the platform, so these values connect it to the objects
+# that the platform makes for the pack by name (platform/CONTRACT.md section 4): the
+# Secret coder-db, the ConfigMap coder-platform and the namespace coder-workloads. The
+# release record of each version sets coder.image.tag to the tag and the digest of the
+# image.
+coder:
+  env:
+    # The credential of the database role of the pack. Coder's driver accepts the
+    # sslmode values disable, require, verify-ca and verify-full.
+    - name: CODER_PG_CONNECTION_URL
+      valueFrom:
+        secretKeyRef: {name: coder-db, key: DATABASE_URL}
+    # The URL of the route. The browser, the CLI and every workspace agent use it, so the
+    # pods must reach it as well as the browser: on the local target CoreDNS answers the
+    # host name with the gateway. Set by name, so the chart adds no access URL of its own.
+    - name: CODER_ACCESS_URL
+      valueFrom:
+        configMapKeyRef: {name: coder-platform, key: APP_URL}
+    # Every name below the host name of the route, for the applications of a workspace.
+    - name: CODER_WILDCARD_ACCESS_URL
+      valueFrom:
+        configMapKeyRef: {name: coder-platform, key: APP_WILDCARD_HOST}
+    # The relay of the workspace connections goes through the gateway, which passes
+    # WebSocket upgrades. The default upgrade "derp" can fail behind a proxy.
+    - name: CODER_DERP_FORCE_WEBSOCKETS
+      value: "true"
+    - name: CODER_TELEMETRY_ENABLE
+      value: "false"
+    - name: CODER_UPDATE_CHECK
+      value: "false"
+
+  # Each start can run the migrations of the database, and two coderd pods side by side
+  # wait on the lock of the migration. Without a licence a second replica also breaks the
+  # workspace connections. So the old pod stops before the new one starts.
+  strategy:
+    type: Recreate
+
+  # Without a value the chart requests 2 CPU and 4 GiB.
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 2Gi
+
+  service:
+    # The route of the platform reaches the Service on port 80; nothing else needs an
+    # address.
+    type: ClusterIP
+
+  serviceAccount:
+    # No rights in the namespace of the application: a template could otherwise start a
+    # pod there that mounts the Secret coder-db.
+    workspacePerms: false
+    # The Role and the RoleBinding for the workspaces, in the namespace that the platform
+    # makes for them. Each entry needs its own workspacePerms; an entry without it takes
+    # the false above, and the chart then makes no Role.
+    workspaceNamespaces:
+      - name: coder-workloads
+        workspacePerms: true
