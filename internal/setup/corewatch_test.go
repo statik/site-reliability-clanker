@@ -137,11 +137,17 @@ func newWatchStage(t *testing.T) *watchStage {
 	s.watch = &coreWatch{aws: AWS{Profile: "fixture-operator", Region: "us-west-2",
 		Env: "fixture", Run: s.fake.run}, group: "clanker-fixture-core",
 		targets: "arn:aws:elasticloadbalancing:us-west-2:111122223333:targetgroup/core-1/1",
-		every:   time.Millisecond, now: func() time.Time { return s.clock },
-		out:    &lineWriter{send: func(line string) { s.lines = append(s.lines, line) }},
+		every:   time.Millisecond, now: s.tick,
+		say:    func(line string) { s.lines = append(s.lines, line) },
 		show:   func(view CoreView) { s.views = append(s.views, view) },
 		warned: map[string]string{}}
 	return s
+}
+
+// tick is the clock of the watch: each reading moves it by a millisecond.
+func (s *watchStage) tick() time.Time {
+	s.clock = s.clock.Add(time.Millisecond)
+	return s.clock
 }
 
 // look makes one look and returns its failure; it fails the test when the watch ends
@@ -226,8 +232,8 @@ func TestCoreWatchStopsWhenTheCoreExits(t *testing.T) {
 		"Client.InstanceInitiatedShutdown: Instance initiated shutdown") + "]"
 	s.fake.states = stopping
 	s.calm()
-	if s.watch.pause() != stopEvery {
-		t.Errorf("the pause while the instance stops is %s, want %s", s.watch.pause(), stopEvery)
+	if s.watch.pause() != fastEvery {
+		t.Errorf("the pause while the instance stops is %s, want %s", s.watch.pause(), fastEvery)
 	}
 	s.fake.consoles["i-new"] = console(bootBanner, exitLine)
 	s.calm()
@@ -243,6 +249,37 @@ func TestCoreWatchStopsWhenTheCoreExits(t *testing.T) {
 	}
 	checkText(t, "the step output", strings.Join(s.lines, "\n"), "console i-new: "+exitLine,
 		"EC2 reports the instance i-new as stopped (Client.InstanceInitiatedShutdown).")
+}
+
+// The watch looks every 2 seconds at a young instance and at one that stops, and reads only
+// its state and its console between two full looks.
+func TestCoreWatchLooksFastAtAYoungOrStoppingInstance(t *testing.T) {
+	s := newWatchStage(t)
+	s.watch.every = watchEvery
+	s.launch("Pending", "Healthy")
+	s.calm()
+	if s.watch.pause() != fastEvery {
+		t.Errorf("the pause after a launch is %s, want %s", s.watch.pause(), fastEvery)
+	}
+	before := len(s.fake.calls)
+	s.calm()
+	glance := s.fake.calls[before:]
+	if len(glance) != 2 || !strings.HasPrefix(glance[0], "ec2 describe-instances") ||
+		!strings.HasPrefix(glance[1], "ec2 get-console-output") {
+		t.Errorf("a fast look made the calls %q, want the state and the console", glance)
+	}
+	s.clock = s.clock.Add(fastFor)
+	s.fake.states = "[" + state("i-new", "running", "", "") + "]"
+	s.calm()
+	if s.watch.pause() != watchEvery {
+		t.Errorf("the pause at a running instance after %s is %s, want %s", fastFor,
+			s.watch.pause(), watchEvery)
+	}
+	s.fake.states = "[" + state("i-new", "stopping", shutDown, "") + "]"
+	s.calm()
+	if s.watch.pause() != fastEvery {
+		t.Errorf("the pause while the instance stops is %s, want %s", s.watch.pause(), fastEvery)
+	}
 }
 
 func TestCoreWatchStopsWhenTheGroupReplacesTheCore(t *testing.T) {

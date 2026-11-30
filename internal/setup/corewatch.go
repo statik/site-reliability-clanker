@@ -3,7 +3,6 @@ package setup
 import (
 	"context"
 	"fmt"
-	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,9 +17,13 @@ const coreGrace = 300 * time.Second
 // watchEvery is the pause between two looks at the core while phase 2 runs.
 const watchEvery = 15 * time.Second
 
-// stopEvery is the pause between two looks while an instance of the core stops. The console
-// can show the last lines of the core for a few seconds of the stop only.
-const stopEvery = 2 * time.Second
+// fastEvery is the pause between two looks while an instance is young or stops. A kernel
+// that faults does it within about a minute, and a core that exits does it within seconds;
+// its console then shows its last lines only for a few seconds of the stop.
+const fastEvery = 2 * time.Second
+
+// fastFor is how long after the watch first sees an instance it looks every fastEvery.
+const fastFor = 2 * time.Minute
 
 // watchFailures is how many looks in a row may fail to read the group before the watch
 // stops. The apply goes on without the watch: a watch that cannot see stops nothing.
@@ -271,8 +274,9 @@ type coreWatch struct {
 	targets string
 	every   time.Duration
 	now     func() time.Time
-	out     io.Writer
-	show    func(CoreView)
+	// say gets each line of the watch for the step output, whole.
+	say  func(line string)
+	show func(CoreView)
 	// known holds the instances of the group at the first look: an apply before this one
 	// launched them, and an instance refresh can replace them. It is nil until a look
 	// reads the group.
@@ -282,12 +286,14 @@ type coreWatch struct {
 	// last error of each read that the step output shows.
 	failed int
 	warned map[string]string
-	// targetsRead means that the last look read the targets.
+	// targetsRead means that the last read of the targets passed. read is the time of the
+	// last look that read the group.
 	targetsRead bool
+	read        time.Time
 }
 
 func (w *coreWatch) log(format string, args ...any) {
-	fmt.Fprintf(w.out, format+"\n", args...)
+	w.say(fmt.Sprintf(format, args...))
 }
 
 // warn shows the error of a read once, until the read passes or fails another way.
@@ -315,20 +321,49 @@ func (w *coreWatch) run(ctx context.Context) *coreFault {
 	}
 }
 
-// pause is the time until the next look: shorter while an instance stops, so that a look
-// reads the console in the seconds of the stop.
-func (w *coreWatch) pause() time.Duration {
+// fast means that an instance in the group can crash or exit soon: it is young, or it
+// stops.
+func (w *coreWatch) fast() bool {
 	for _, core := range w.cores {
-		if core.state.stops() {
-			return min(w.every, stopEvery)
+		if !core.gone && (core.state.stops() || w.now().Sub(core.since) < fastFor) {
+			return true
 		}
+	}
+	return false
+}
+
+// pause is the time until the next look.
+func (w *coreWatch) pause() time.Duration {
+	if w.fast() {
+		return min(w.every, fastEvery)
 	}
 	return w.every
 }
 
-// look reads the group, the targets and the consoles once, and judges what it read. done
-// means that the watch ends.
+// look reads what can change and judges it. done means that the watch ends. Between two
+// full looks, a fast look reads only the state and the console of the instances.
 func (w *coreWatch) look(ctx context.Context) (*coreFault, bool) {
+	if w.fast() && w.now().Sub(w.read) < w.every {
+		return w.glance(ctx)
+	}
+	return w.fullLook(ctx)
+}
+
+// glance reads the state and the console of the instances, and judges them.
+func (w *coreWatch) glance(ctx context.Context) (*coreFault, bool) {
+	w.readStates(ctx)
+	w.readConsoles(ctx)
+	if ctx.Err() != nil {
+		return nil, true
+	}
+	w.publish()
+	return w.judge()
+}
+
+// fullLook reads the group, the states, the targets and the consoles, and judges what it
+// read.
+func (w *coreWatch) fullLook(ctx context.Context) (*coreFault, bool) {
+	w.read = w.now()
 	members, err := w.members(ctx)
 	if ctx.Err() != nil {
 		return nil, true
@@ -599,9 +634,9 @@ func (r *installRun) coreWatch() *coreWatch {
 	}
 	return &coreWatch{aws: r.aws, group: group, targets: r.record.Outputs.TargetGroup,
 		every: every, now: time.Now,
-		// A writer of its own, so that a line of the watch never joins a part of a line of
+		// A whole line at a time, so that a line of the watch never joins a part of a line of
 		// OpenTofu.
-		out: &lineWriter{send: r.out.send, redact: r.redact},
+		say: r.out.line,
 		show: func(view CoreView) {
 			for index, line := range view.Console {
 				view.Console[index] = r.redact.text(line)

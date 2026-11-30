@@ -68,6 +68,14 @@ func (w *lineWriter) Write(data []byte) (int, error) {
 	}
 }
 
+// line sends one whole line, redacted. A part of a line that waits for its end stays
+// apart.
+func (w *lineWriter) line(text string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.send(w.redact.text(text))
+}
+
 // Flush sends a last line that has no line end.
 func (w *lineWriter) Flush() {
 	w.mu.Lock()
