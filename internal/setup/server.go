@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/statik/site-reliability-clanker/internal/awssso"
 	"github.com/statik/site-reliability-clanker/internal/ollama"
 )
 
@@ -43,6 +44,11 @@ type Config struct {
 	StartLocal func(ctx context.Context, env, operator string, t3Approvers int) error
 	// CLI runs the aws program. Nil means the real program.
 	CLI CLI
+	// Portal makes the clients of IAM Identity Center of a region. Nil means the real ones.
+	Portal func(region string) awssso.Clients
+	// OpenURL shows the page of an access portal that approves a sign-in in the browser of
+	// the person. Nil leaves it to the person, who sees the address in the wizard.
+	OpenURL func(address string)
 	// OllamaURL is where Ollama answers on this machine. Empty means its usual address.
 	OllamaURL string
 	// Layers applies 00-bootstrap and destroys the layers for the installer on AWS.
@@ -69,12 +75,18 @@ type State struct {
 	// T3Approvers is the number of people who must approve a change of tier T3: 1 or 2.
 	// The first start of the control plane writes it into its runbooks repository, and
 	// after that start the file there rules.
-	T3Approvers int    `json:"t3_approvers"`
-	Profile     string `json:"profile"`
-	Region      string `json:"region"`
-	Account     string `json:"account"`
-	Principal   string `json:"principal"`
-	KeyChoice   string `json:"key_choice"`
+	T3Approvers int `json:"t3_approvers"`
+	// SignIn is how the person signed in to AWS: SignInProfile with Profile, SignInPortal
+	// with the role Role of Portal, or SignInEnvironment. Empty is a profile, from before
+	// the other ways. The keys of the last two stay in memory.
+	SignIn    string         `json:"sign_in,omitempty"`
+	Profile   string         `json:"profile"`
+	Portal    *awssso.Portal `json:"portal,omitempty"`
+	Role      string         `json:"role,omitempty"`
+	Region    string         `json:"region"`
+	Account   string         `json:"account"`
+	Principal string         `json:"principal"`
+	KeyChoice string         `json:"key_choice"`
 	// BedrockModels is the inference profile of each role when KeyChoice is ModelBedrock.
 	BedrockModels map[string]string `json:"bedrock_models,omitempty"`
 	Deployed      bool              `json:"deployed"`
@@ -131,6 +143,12 @@ type Server struct {
 	// tags are the values of the required tags that the person gave in this start.
 	tags      map[string]string
 	installer *Installer
+	// portal is the sign-in with IAM Identity Center of this start, and keys the
+	// credentials of a sign-in that is not a profile. Both live in memory only.
+	portal *portalSignIn
+	keys   Keys
+	// resume is closed when the person signed in again for a job that waits for it.
+	resume chan struct{}
 }
 
 // New loads the saved state and makes the token of this start.
@@ -194,9 +212,14 @@ func (s *Server) save() error {
 	return nil
 }
 
+// aws returns the session of the sign-in. The caller holds the lock.
 func (s *Server) aws() AWS {
-	return AWS{Profile: s.state.Profile, Region: s.state.Region, Env: s.state.Env,
+	session := AWS{Profile: s.state.Profile, Region: s.state.Region, Env: s.state.Env,
 		Run: s.cfg.CLI}
+	if s.state.SignIn == SignInPortal || s.state.SignIn == SignInEnvironment {
+		session.Profile, session.Keys = "", s.keys
+	}
+	return session
 }
 
 // Handler serves the pages and the API. listenHost is the host and port that the browser
@@ -237,6 +260,11 @@ func (s *Server) Handler(listenHost string) (http.Handler, error) {
 	api("POST /api/aws/place", s.postPlace)
 	api("POST /api/aws/probe", s.postProbe)
 	api("POST /api/aws/login", s.postLogin)
+	api("POST /api/aws/portal", s.postPortal)
+	api("GET /api/aws/portal/accounts", s.getPortalAccounts)
+	api("GET /api/aws/portal/roles", s.getPortalRoles)
+	api("POST /api/aws/portal/role", s.postPortalRole)
+	api("POST /api/aws/resume", s.postResume)
 	api("GET /api/aws/details", s.getDetails)
 	api("POST /api/aws/details", s.postDetails)
 	api("POST /api/aws/remove", s.postRemove)

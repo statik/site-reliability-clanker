@@ -21,11 +21,13 @@ var (
 	profilePattern = regexp.MustCompile(`^[A-Za-z0-9_.@+=,][A-Za-z0-9_.@+=,/-]{0,127}$`)
 )
 
-// CLI runs the aws program and returns its standard output. Tests replace it.
-type CLI func(ctx context.Context, args ...string) ([]byte, error)
+// CLI runs the aws program and returns its standard output. env is the whole environment
+// of the program, or nil for the environment of this one. Tests replace it.
+type CLI func(ctx context.Context, env []string, args ...string) ([]byte, error)
 
-func realCLI(ctx context.Context, args ...string) ([]byte, error) {
+func realCLI(ctx context.Context, env []string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "aws", args...)
+	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -70,19 +72,21 @@ func lastPart(output string) string {
 	return text
 }
 
-// AWS talks to one account through one profile of the AWS CLI. The wizard uses the
-// session of the person who runs it. It stores no credential.
+// AWS talks to one account with the sign-in of the person who runs the wizard: a profile
+// of the AWS configuration, or Keys. It stores no credential.
 type AWS struct {
 	Profile string
-	Region  string
-	Env     string
-	Run     CLI
+	// Keys gives the credentials of a sign-in that is not a profile. Nil for a profile.
+	Keys   Keys
+	Region string
+	Env    string
+	Run    CLI
 }
 
-// Validate checks the three names before they go into a command line.
+// Validate checks the sign-in and the names before they go into a command line.
 func (a AWS) Validate() error {
-	if !profilePattern.MatchString(a.Profile) {
-		return fmt.Errorf("the profile name %q is not valid", a.Profile)
+	if err := a.checkSignIn(); err != nil {
+		return err
 	}
 	if !regionPattern.MatchString(a.Region) {
 		return fmt.Errorf("the region %q is not valid: use a name such as us-east-1", a.Region)
@@ -95,13 +99,17 @@ func (a AWS) Validate() error {
 }
 
 func (a AWS) cli(ctx context.Context, args ...string) ([]byte, error) {
-	full := append(args, "--profile", a.Profile, "--region", a.Region, "--output", "json")
-	return a.Run(ctx, full...)
+	env, err := a.cliEnvironment(ctx)
+	if err != nil {
+		return nil, err
+	}
+	full := append(append(args, a.profileArgs()...), "--region", a.Region, "--output", "json")
+	return a.Run(ctx, env, full...)
 }
 
 // Profiles lists the profiles of the AWS CLI on this machine.
 func Profiles(ctx context.Context, run CLI) ([]string, error) {
-	out, err := run(ctx, "configure", "list-profiles")
+	out, err := run(ctx, nil, "configure", "list-profiles")
 	if err != nil {
 		return nil, err
 	}
@@ -123,6 +131,9 @@ type Identity struct {
 // WhoAmI returns the account and principal of the profile, or ErrNeedsLogin.
 func (a AWS) WhoAmI(ctx context.Context) (Identity, error) {
 	out, err := a.cli(ctx, "sts", "get-caller-identity")
+	if errors.Is(err, ErrNeedsLogin) {
+		return Identity{}, err
+	}
 	if err != nil {
 		text := strings.ToLower(err.Error())
 		for _, sign := range []string{"sso", "expired", "token", "credentials"} {
@@ -143,7 +154,7 @@ func (a AWS) WhoAmI(ctx context.Context) (Identity, error) {
 func (a AWS) Login(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if _, err := a.Run(ctx, "sso", "login", "--profile", a.Profile); err != nil {
+	if _, err := a.Run(ctx, nil, "sso", "login", "--profile", a.Profile); err != nil {
 		return fmt.Errorf("%w. If the profile %s gets its credentials from another tool, "+
 			"sign in with that tool and choose \"Sign in\" again", err, a.Profile)
 	}

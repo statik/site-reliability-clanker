@@ -41,8 +41,10 @@ var InstallSteps = []string{
 
 // LayerRequest names an environment on AWS for the commands of its layers.
 type LayerRequest struct {
-	Env     string
+	Env string
+	// Profile is the profile of the sign-in, or empty for a sign-in with Keys.
 	Profile string
+	Keys    Keys
 	Region  string
 	// BrokerPrincipal, ParameterPath and KMSKey come from the outputs of the home stack.
 	BrokerPrincipal string
@@ -56,8 +58,8 @@ type LayerRequest struct {
 	Log       io.Writer
 }
 
-// Layers applies and destroys the layers of an environment on AWS with the session of a
-// profile: `clanker bootstrap --cloud aws` and `clanker destroy --cloud aws`.
+// Layers applies and destroys the layers of an environment on AWS with the sign-in of the
+// installer: `clanker bootstrap --cloud aws` and `clanker destroy --cloud aws`.
 type Layers interface {
 	Bootstrap(ctx context.Context, request LayerRequest) error
 	Destroy(ctx context.Context, request LayerRequest) error
@@ -90,8 +92,11 @@ type Installer struct {
 // InstallInput is what the person chooses: in the wizard or with the flags of the command.
 // An empty field takes the value of home.tfvars, when the file has one.
 type InstallInput struct {
-	Env     string
+	Env string
+	// Profile is the profile of the AWS configuration that the installer works with. Keys
+	// replaces it for a sign-in in the wizard or the terminal.
 	Profile string
+	Keys    Keys
 	Region  string
 	// Network and Subnets are the VPC and its private subnets. RouterGroup is the security
 	// group of a router in the VPC, which the load balancer admits, or "". AccessCIDRs are
@@ -125,11 +130,16 @@ type InstallInput struct {
 // Report receives the progress: the start of each step, each line of output, the summary
 // of each plan of the home stack and what the installer sees of the core while phase 2
 // runs. The lines are redacted.
+//
+// SignIn is called when the AWS sign-in has ended and only the person can renew it. It
+// returns when the person signed in again with the same account, and the step then goes
+// on; or with an error, which stops the run. Nil stops the run at once.
 type Report struct {
-	Step func(index int, title string)
-	Line func(text string)
-	Plan func(summary PlanSummary)
-	Core func(view CoreView)
+	Step   func(index int, title string)
+	Line   func(text string)
+	Plan   func(summary PlanSummary)
+	Core   func(view CoreView)
+	SignIn func(ctx context.Context) error
 }
 
 // InstallResult is what the person needs after the installation.

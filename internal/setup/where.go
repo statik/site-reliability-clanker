@@ -21,11 +21,12 @@ func (s *Server) postDiscover(r *http.Request) (any, error) {
 		return nil, err
 	}
 	s.mu.Lock()
-	if body.Profile == "" {
-		body.Profile = s.state.Profile
-	}
+	account := s.aws()
 	s.mu.Unlock()
-	account := AWS{Profile: body.Profile, Run: s.cfg.CLI}
+	account.Region = ""
+	if body.Profile != "" {
+		account.Profile, account.Keys = body.Profile, nil
+	}
 	if err := account.checkNames(body.Region); err != nil {
 		return nil, invalid("%v", err)
 	}

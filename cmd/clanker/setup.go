@@ -37,7 +37,14 @@ func runSetup(ctx context.Context, o options) error {
 	if _, err := os.Stat(filepath.Join(o.sourceDir, "build", "runner", "Dockerfile")); err == nil {
 		checkout = o.sourceDir
 	}
+	// The wizard opens the page of the access portal that approves a sign-in with IAM
+	// Identity Center: in the browser of the person, also when the app shows the wizard.
+	var openURL func(string)
+	if !o.noBrowser {
+		openURL = openBrowser
+	}
 	wizard, err := setup.New(ctx, setup.Config{
+		OpenURL: openURL,
 		DataDir: o.dataDir, Version: version, DashboardURL: "http://" + o.addr,
 		InApp: o.inApp, Application: o.app.Title, Region: o.region,
 		Layers: awsLayers{o: o, run: runAWS}, Checkout: checkout,

@@ -26,6 +26,8 @@ type job struct {
 	plans []PlanSummary
 	// core is what the installer last saw of the core while phase 2 runs.
 	core *CoreView
+	// signIn is the way of the sign-in that the job waits for, or "".
+	signIn string
 }
 
 // JobView is what the page sees of a job.
@@ -45,6 +47,9 @@ type JobView struct {
 	Plans []PlanSummary `json:"plans"`
 	// Core is what the installer last saw of the core while phase 2 runs, or nil.
 	Core *CoreView `json:"core"`
+	// SignIn is the way of the sign-in that the job waits for: the person must sign in
+	// again before its step goes on. Empty when it does not wait.
+	SignIn string `json:"sign_in"`
 }
 
 func (j *job) view() *JobView {
@@ -56,7 +61,7 @@ func (j *job) view() *JobView {
 	view := &JobView{Name: j.name, Status: j.status, Error: j.failed,
 		Lines: append([]string{}, j.lines...), Completed: j.completed, Total: j.total,
 		Steps: append([]string{}, j.steps...), Current: j.current,
-		Plans: append([]PlanSummary{}, j.plans...)}
+		Plans: append([]PlanSummary{}, j.plans...), SignIn: j.signIn}
 	if j.core != nil {
 		core := *j.core
 		core.Console = append([]string{}, core.Console...)
@@ -97,6 +102,13 @@ func (j *job) report(steps []string) Report {
 		defer j.mu.Unlock()
 		j.core = &view
 	}}
+}
+
+// waitFor records the way of the sign-in that the job waits for, or "" when it goes on.
+func (j *job) waitFor(signIn string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.signIn = signIn
 }
 
 func (j *job) log(line string) {

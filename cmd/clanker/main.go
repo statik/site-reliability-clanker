@@ -42,7 +42,7 @@ Usage:
                                     and print the setting CLANKER_AWS_BOOTSTRAP. With
                                     --kms-key it also writes the setting below PATH in
                                     Parameter Store
-  clanker install --cloud aws --env NAME --profile NAME
+  clanker install --cloud aws --env NAME [--profile NAME]
                                     create the control plane on AWS and start it, as the
                                     wizard does: preflight, inputs with a test of the path
                                     from this machine into the VPC, home stack phase 1, a
@@ -51,7 +51,7 @@ Usage:
                                     00-bootstrap, phase 2 and the health check. A run after
                                     a failure goes on from the step that failed. The inputs
                                     that are not given come from ~/.clanker/aws/NAME/home.tfvars
-  clanker uninstall --cloud aws --env NAME --profile NAME
+  clanker uninstall --cloud aws --env NAME [--profile NAME]
                                     remove all that install created, in the order of the
                                     teardown, and check that nothing is left
   clanker up                        start the control plane and the dashboard. With
@@ -94,6 +94,19 @@ Flags of bootstrap and destroy on AWS:
                           /src, for example /src/prod. No agent role can read below /src
   --kms-key KEY           KMS key of those settings: bootstrap writes CLANKER_AWS_BOOTSTRAP
                           with it
+
+Sign-in of install and uninstall on AWS:
+  --profile NAME          a profile of the AWS configuration, such as one of Granted or of
+                          aws configure sso. Without it, the installer uses the AWS keys of
+                          the environment, or signs in with IAM Identity Center in this
+                          terminal: it prints the page of the access portal and a code,
+                          opens the page and waits for the approval. The sign-in stays in
+                          memory, and a sign-in that ends during the run asks for a new one
+  --sso-start-url URL     the access portal, such as https://example.awsapps.com/start
+                          (default: the one portal that ~/.aws/config names)
+  --sso-region NAME       the region of IAM Identity Center of the portal
+  --sso-account ID, --sso-role NAME
+                          the account and the role (default: the only one, or a question)
 
 Flags of install on AWS (each one replaces the value of home.tfvars):
   --source DIR            checkout of this repository: the runner, the core and the
@@ -163,6 +176,9 @@ type options struct {
 	// of bootstrap and destroy on AWS.
 	profile string
 	region  string
+	// keys replaces profile for the installer when the person signed in with IAM Identity
+	// Center, or with the keys of the environment.
+	keys setup.Keys
 	// brokerPrincipal, parameterPath and kmsKey come from the home stack of the control
 	// plane on AWS. Bootstrap and destroy on AWS use them.
 	brokerPrincipal string
@@ -221,6 +237,14 @@ func parse(command string, args []string) (options, error) {
 		"of a role, ROLE=ID; repeat it")
 	flags.StringVar(&o.install.t3Approvers, "t3-approvers", "", "install: 1 or 2 people "+
 		"approve a high-risk (T3) change")
+	flags.StringVar(&o.install.portal.startURL, "sso-start-url", "", "install without "+
+		"--profile: start URL of the AWS access portal of IAM Identity Center")
+	flags.StringVar(&o.install.portal.region, "sso-region", "", "install without --profile: "+
+		"region of IAM Identity Center")
+	flags.StringVar(&o.install.portal.account, "sso-account", "", "install without "+
+		"--profile: ID of the account")
+	flags.StringVar(&o.install.portal.role, "sso-role", "", "install without --profile: "+
+		"name of the role")
 	flags.BoolVar(&o.fakeAWS, "fake-aws", false, "for the checks only: send the AWS calls of "+
 		"the core to the stand-in at "+testEndpointEnv)
 	if err := flags.Parse(args); err != nil {

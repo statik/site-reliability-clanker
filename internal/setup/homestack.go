@@ -52,12 +52,11 @@ type HomeOutputs struct {
 }
 
 // homeStack runs OpenTofu in the copy of the home stack, with the state of the environment
-// and the session of the profile.
+// and the sign-in and the region of session.
 type homeStack struct {
 	home    awsHome
 	env     string
-	profile string
-	region  string
+	session AWS
 	// out gets the output of OpenTofu, line by line and redacted. errors are redacted too.
 	out    io.Writer
 	redact redactor
@@ -84,17 +83,21 @@ func (p phaseVars) args() []string {
 }
 
 // environment is the environment of OpenTofu: this one without the settings of OpenTofu
-// and the keys of AWS, with the profile, the region, the directory of the working data and
-// the realm of Keycloak.
-func (s homeStack) environment() []string {
+// and the sign-in of AWS, with the sign-in and the region of the session, the directory of
+// the working data and the realm of Keycloak.
+func (s homeStack) environment(ctx context.Context) ([]string, error) {
+	session, err := s.session.environment(ctx, os.Environ())
+	if err != nil {
+		return nil, err
+	}
 	env := []string{}
-	for _, entry := range profileEnvironment(os.Environ(), s.profile, s.region) {
+	for _, entry := range session {
 		if !strings.HasPrefix(entry, "TF_") {
 			env = append(env, entry)
 		}
 	}
 	return append(env, "TF_IN_AUTOMATION=1", "TF_INPUT=0", "TF_DATA_DIR="+s.home.data(),
-		"TF_VAR_keycloak_realm="+stack.KeycloakRealm())
+		"TF_VAR_keycloak_realm="+stack.KeycloakRealm()), nil
 }
 
 // tofuStopTime is how long OpenTofu has to stop after an interrupt. It finishes the calls
@@ -102,9 +105,13 @@ func (s homeStack) environment() []string {
 const tofuStopTime = 30 * time.Minute
 
 func (s homeStack) tofu(ctx context.Context, capture io.Writer, args ...string) error {
+	env, err := s.environment(ctx)
+	if err != nil {
+		return err
+	}
 	cmd := exec.CommandContext(ctx, "tofu", args...)
 	cmd.Dir = s.home.stack()
-	cmd.Env = s.environment()
+	cmd.Env = env
 	// A stop sends one interrupt, so that OpenTofu ends the calls that run and saves its
 	// state; a kill could leave a resource that the state does not know. OpenTofu has its own
 	// process group: Ctrl+C in a terminal reaches only this program, and a second interrupt,

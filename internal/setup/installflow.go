@@ -89,8 +89,11 @@ func (i *Installer) begin(in InstallInput, report *Report) (*installRun, error) 
 		run = realCLI
 	}
 	r.aws = AWS{Profile: in.Profile, Region: vars.Region, Env: in.Env, Run: run}
-	r.stack = homeStack{home: home, env: in.Env, profile: in.Profile, region: vars.Region,
-		out: r.out, redact: r.redact, planned: report.Plan}
+	if in.Keys != nil {
+		r.aws.Keys = watchedKeys{Keys: in.Keys, live: r.redact.live}
+	}
+	r.stack = homeStack{home: home, env: in.Env, session: r.aws, out: r.out, redact: r.redact,
+		planned: report.Plan}
 	r.program = program{out: r.out, redact: r.redact}
 	return r, nil
 }
@@ -109,13 +112,83 @@ func (r *installRun) steps(ctx context.Context, report Report, titles []string,
 	for index, step := range steps {
 		report.Step(index, titles[index])
 		r.log("== Step %d of %d: %s", index+1, len(steps), titles[index])
-		if err := step(ctx); err != nil {
+		if err := r.runStep(ctx, report, step); err != nil {
 			r.out.Flush()
 			return r.redact.err(fmt.Errorf("step %d of %d (%s) failed: %w. Run it again to "+
 				"continue from this step", index+1, len(steps), titles[index], err))
 		}
 	}
 	return nil
+}
+
+// runStep runs one step with a sign-in that works. Before the step it renews the keys of
+// the sign-in, or checks the profile. When the sign-in ended before or during the step and
+// only the person can renew it, it waits for a new sign-in and runs the step again.
+func (r *installRun) runStep(ctx context.Context, report Report,
+	step func(context.Context) error) error {
+	err := r.checkSignIn(ctx)
+	if errors.Is(err, ErrNeedsLogin) {
+		err = r.signInAgain(ctx, report, err)
+	}
+	if err != nil {
+		return err
+	}
+	err = step(ctx)
+	if err == nil || !signInEnded(err) {
+		return err
+	}
+	if err := r.signInAgain(ctx, report, err); err != nil {
+		return err
+	}
+	return step(ctx)
+}
+
+// checkSignIn checks that the sign-in works: keys that last for one more program, or a
+// profile whose session answers.
+func (r *installRun) checkSignIn(ctx context.Context) error {
+	if r.aws.usesKeys() {
+		_, err := r.aws.retrieve(ctx)
+		return err
+	}
+	_, err := r.aws.WhoAmI(ctx)
+	return err
+}
+
+// signInAgain waits until the person signed in again, and checks the new sign-in. ended is
+// the error that showed the end of the old one.
+func (r *installRun) signInAgain(ctx context.Context, report Report, ended error) error {
+	if report.SignIn == nil {
+		return fmt.Errorf("%w: %v. %s", ErrNeedsLogin, ended, r.signInAdvice())
+	}
+	r.log("The AWS sign-in ended: %v. Sign in again; the step goes on after it.", ended)
+	if err := report.SignIn(ctx); err != nil {
+		return err
+	}
+	if err := r.checkSignIn(ctx); err != nil {
+		return err
+	}
+	r.log("Signed in again. The step goes on.")
+	return nil
+}
+
+// signInAdvice says how to sign in again before the next run.
+func (r *installRun) signInAdvice() string {
+	if r.aws.usesKeys() {
+		return "Sign in again, then run the installation again: it goes on from this step"
+	}
+	return fmt.Sprintf("Sign in with `aws sso login --profile %s`, or with the tool that "+
+		"gives the profile its credentials, and run it again", r.aws.Profile)
+}
+
+// expiredSignIn matches the errors of AWS and of the programs that call it when the
+// credentials of a sign-in have ended. A narrow list: another failure stops the step.
+var expiredSignIn = regexp.MustCompile(`ExpiredToken|security token included in the ` +
+	`request is expired|SSO session associated with this profile has expired|Token has ` +
+	`expired and refresh failed|` + regexp.QuoteMeta(ErrNeedsLogin.Error()))
+
+// signInEnded reports whether a step failed because the sign-in ended.
+func signInEnded(err error) bool {
+	return errors.Is(err, ErrNeedsLogin) || expiredSignIn.MatchString(err.Error())
 }
 
 // Install creates the home of the control plane on AWS and starts the control plane. Each
@@ -155,25 +228,25 @@ func (r *installRun) result() InstallResult {
 		Directory: r.home.dir, WeeklyUSD: weeklyPrice()}
 }
 
-// session checks the names, the session of the profile and the account.
+// session checks the names, the sign-in and the account. The log names the role of the
+// sign-in, not the person.
 func (r *installRun) session(ctx context.Context) error {
 	if err := r.aws.Validate(); err != nil {
 		return err
 	}
 	identity, err := r.aws.WhoAmI(ctx)
 	if errors.Is(err, ErrNeedsLogin) {
-		return fmt.Errorf("%w. Sign in with `aws sso login --profile %s`, or with the tool "+
-			"that gives the profile its credentials, and run it again", err, r.aws.Profile)
+		return fmt.Errorf("%w. %s", err, r.signInAdvice())
 	}
 	if err != nil {
 		return err
 	}
 	if !accountPattern.MatchString(identity.Account) {
-		return fmt.Errorf("the profile %s gave the account %q, which is not an AWS account ID",
-			r.aws.Profile, identity.Account)
+		return fmt.Errorf("%s gave the account %q, which is not an AWS account ID",
+			r.aws.SignInName(), identity.Account)
 	}
 	r.account = identity.Account
-	r.log("Signed in to the account %s as %s, in %s.", identity.Account, identity.Arn,
+	r.log("Signed in to the account %s as %s, in %s.", identity.Account, RoleOf(identity.Arn),
 		r.aws.Region)
 	return nil
 }
@@ -448,7 +521,7 @@ func (r *installRun) readOutputs(ctx context.Context) error {
 
 func (r *installRun) bootstrap(ctx context.Context) error {
 	outputs := r.record.Outputs
-	return r.Layers.Bootstrap(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile,
+	return r.Layers.Bootstrap(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile, Keys: r.in.Keys,
 		Region: r.aws.Region, BrokerPrincipal: outputs.CoreRole,
 		ParameterPath: outputs.ParameterPath, KMSKey: outputs.ParameterKey,
 		DataDir: r.home.layers(), Log: r.out})

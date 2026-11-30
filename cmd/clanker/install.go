@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"strconv"
@@ -27,6 +29,8 @@ type installFlags struct {
 	tags          tagFlags
 	// t3Approvers is the number of people who must approve a change of tier T3, as text.
 	t3Approvers string
+	// portal chooses the sign-in with IAM Identity Center when no --profile is given.
+	portal portalFlags
 }
 
 // roleModels collects --bedrock-model ROLE=ID.
@@ -91,6 +95,7 @@ func (l awsLayers) options(request setup.LayerRequest) options {
 	o := l.o
 	o.env, o.cloud, o.profile, o.region = request.Env, setup.TargetAWS, request.Profile,
 		request.Region
+	o.keys = request.Keys
 	o.brokerPrincipal, o.parameterPath = request.BrokerPrincipal, request.ParameterPath
 	o.kmsKey, o.dataDir, o.layerVariables = request.KMSKey, request.DataDir, request.Variables
 	return o
@@ -114,9 +119,12 @@ func installInput(o options) (setup.InstallInput, error) {
 		return setup.InstallInput{}, fmt.Errorf("the installer sets up AWS only: give "+
 			"--cloud aws, not %q", o.cloud)
 	}
-	if o.env == "local" || o.profile == "" {
-		return setup.InstallInput{}, errors.New("name the environment and the AWS CLI " +
-			"profile: --env NAME --profile NAME")
+	if o.env == "local" {
+		return setup.InstallInput{}, errors.New("name the environment: --env NAME")
+	}
+	if o.profile != "" && o.install.portal != (portalFlags{}) {
+		return setup.InstallInput{}, errors.New("choose one sign-in: --profile NAME, or the " +
+			"flags --sso-* of IAM Identity Center")
 	}
 	in := setup.InstallInput{Env: o.env, Profile: o.profile, Region: o.region,
 		Network: o.install.network, RouterGroup: o.install.routerGroup,
@@ -196,19 +204,54 @@ func printReport() setup.Report {
 	}}
 }
 
-func runInstall(ctx context.Context, o options) error {
+// signedInInput returns the input of install and uninstall with its sign-in, and the report
+// that signs in again in this terminal when the sign-in ends during the run.
+func signedInInput(ctx context.Context, o options) (setup.InstallInput, setup.Report, error) {
 	in, err := installInput(o)
+	if err != nil {
+		return setup.InstallInput{}, setup.Report{}, err
+	}
+	report := printReport()
+	if in.Profile != "" {
+		report.SignIn = profileAgain(bufio.NewReader(os.Stdin), os.Stdout, in.Profile)
+		return in, report, nil
+	}
+	t, err := newTerminal(o, os.Stdin, os.Stdout)
+	if err != nil {
+		return setup.InstallInput{}, setup.Report{}, err
+	}
+	if in.Keys, report.SignIn, err = signInForInstall(ctx, t); err != nil {
+		return setup.InstallInput{}, setup.Report{}, err
+	}
+	return in, report, nil
+}
+
+// profileAgain asks the person to sign in again with the tool of the profile, and waits
+// for Enter.
+func profileAgain(in *bufio.Reader, out io.Writer, profile string) func(context.Context) error {
+	return func(context.Context) error {
+		fmt.Fprintf(out, "Sign in again with `aws sso login --profile %s`, or with the tool "+
+			"that gives the profile its credentials, then press Enter.\n", profile)
+		if _, err := in.ReadString('\n'); err != nil {
+			return fmt.Errorf("no new sign-in of the profile %s: %w", profile, err)
+		}
+		return nil
+	}
+}
+
+func runInstall(ctx context.Context, o options) error {
+	in, report, err := signedInInput(ctx, o)
 	if err != nil {
 		return err
 	}
-	_, err = installer(o).Install(ctx, in, printReport())
+	_, err = installer(o).Install(ctx, in, report)
 	return err
 }
 
 func runUninstall(ctx context.Context, o options) error {
-	in, err := installInput(o)
+	in, report, err := signedInInput(ctx, o)
 	if err != nil {
 		return err
 	}
-	return installer(o).Uninstall(ctx, in, printReport())
+	return installer(o).Uninstall(ctx, in, report)
 }

@@ -21,7 +21,7 @@ type fakeCLI struct {
 	onCall  func(args []string)
 }
 
-func (f *fakeCLI) run(_ context.Context, args ...string) ([]byte, error) {
+func (f *fakeCLI) run(_ context.Context, _ []string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, args)
 	if f.onCall != nil {
 		f.onCall(args)
