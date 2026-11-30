@@ -59,8 +59,26 @@ takes about ten minutes, because it downloads the cluster image.
 
 1. Open the dashboard. One work item waits: the blank-slate deployment.
 2. Select the user `alice` in the header and approve it. Then select `bob` and approve it.
-   The deployment is tier T3, so it needs two approvers.
+   The deployment is tier T3, and the demo needs two approvers for tier T3.
 3. Open the **Demo** page and run the scenes of the scripted month in order.
+
+### How many people approve a high-risk change
+
+A high-risk (tier T3) change needs one or two approvers. The person who sets up an
+environment chooses the number:
+
+| Where | How |
+|---|---|
+| The wizard | The choice "People who must approve a high-risk (T3) change" on the first page, for both targets. The default is 1: you approve a high-risk change alone. With 2, a second person must approve each one too |
+| `clanker install --cloud aws` | `--t3-approvers 1` or `--t3-approvers 2`. Without the flag the installer keeps the value of `home.tfvars`, or writes 1. The home stack makes the value the parameter `CLANKER_T3_APPROVERS` |
+| `clanker up` | The setting `CLANKER_T3_APPROVERS`: 1 or 2. Another value stops the start |
+
+The first start of the control plane writes the number into `policy/approvals.json` of the
+`runbooks` repository in its forge. After that start the file in the forge rules, and the
+setting changes nothing (see `runbooks/README.md`). Without the setting, as with `make demo`,
+the file of `runbooks/` applies: two approvers, so the scripted month shows two-person
+approval. On AWS the second user of Keycloak stays an approver (`CLANKER_APPROVER_EMAILS`),
+but with one approver nobody needs that user.
 
 To remove the environment, its history and its saved setup:
 

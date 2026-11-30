@@ -85,3 +85,36 @@ func TestParseApprovalsRefusesEverythingElse(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalsFileWritesASettingsFileThatParses(t *testing.T) {
+	for value, want := range map[string]int{"1": 1, "2": 2} {
+		content, err := policy.ApprovalsFile(value)
+		if err != nil {
+			t.Fatalf("%s: %v", value, err)
+		}
+		if got := string(content); got != `{"t3_approvers": `+value+"}\n" {
+			t.Errorf("%s: the file is %q", value, got)
+		}
+		approvals, err := policy.ParseApprovals(content)
+		if err != nil {
+			t.Fatalf("%s: the file does not parse: %v", value, err)
+		}
+		if got := approvals.Required("T3"); got != want {
+			t.Errorf("%s: tier T3 needs %d approvers, want %d", value, got, want)
+		}
+	}
+}
+
+func TestApprovalsFileRefusesEveryOtherValue(t *testing.T) {
+	for _, value := range []string{"", "0", "3", "-1", "01", " 1", "1 ", "1.0", "one", "1}"} {
+		content, err := policy.ApprovalsFile(value)
+		if err == nil {
+			t.Errorf("%q: want an error, got the file %q", value, content)
+			continue
+		}
+		if !strings.Contains(err.Error(), "1 and 2") || !strings.Contains(err.Error(), "T3") {
+			t.Errorf("%q: the error %q does not name tier T3 and the values 1 and 2", value,
+				err)
+		}
+	}
+}

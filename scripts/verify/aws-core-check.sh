@@ -18,9 +18,10 @@
 # The check starts the core once without the runner setting, which must stand by, and then
 # with every setting. The first deployment must plan 10-network in a runner task and wait
 # for approval, with the approval summary of the Explainer from Bedrock and the review of the
-# Reviewer. The admin and a second approver approve it through the API, and every layer
-# must be applied in runner tasks with STS sessions and state in the bucket. The variables of
-# the collector must reach 40-platform. Then a debug session must reach the stand-in cluster
+# Reviewer. The settings say CLANKER_T3_APPROVERS=1 and name no second approver, so the
+# approval of the admin alone through the API must be enough, and every layer must be
+# applied in runner tasks with STS sessions and state in the bucket. The variables of the
+# collector must reach 40-platform. Then a debug session must reach the stand-in cluster
 # with the kubeconfig of the broker and the keys of the session of the debugger role.
 #
 # Usage: scripts/verify/aws-core-check.sh
@@ -233,7 +234,7 @@ jq -n --arg db "postgres://postgres:check@${db_address}/clanker?sslmode=disable"
   CLANKER_DATABASE_URL: $db, CLANKER_SIGNING_KEY: $key, CLANKER_OIDC_ISSUER: $idp,
   CLANKER_OIDC_CLIENT_ID: "clanker", CLANKER_OIDC_CLIENT_SECRET: "check",
   CLANKER_PUBLIC_URL: $base, CLANKER_ADMIN_EMAIL: "admin@example.com",
-  CLANKER_APPROVER_EMAILS: "approver2@example.com", CLANKER_CORE_URL: $core, CLANKER_AWS_BOOTSTRAP: $bootstrap, CLANKER_AWS_RUNNER: $runner,
+  CLANKER_T3_APPROVERS: "1", CLANKER_CORE_URL: $core, CLANKER_AWS_BOOTSTRAP: $bootstrap, CLANKER_AWS_RUNNER: $runner,
   CLANKER_AWS_LAYER_VARIABLES: $variables, CLANKER_SLACK_WEBHOOK: $slack,
   CLANKER_LLM_PROVIDER: "bedrock", CLANKER_LLM_MODEL: "global.anthropic.claude-sonnet-5-5",
   CLANKER_LLM_MODEL_EXPLAINER: "us.anthropic.claude-haiku-5-5"} |
@@ -326,14 +327,12 @@ reviewer global.anthropic.claude-sonnet-5-5 bedrock 1000 100 0.003000"
   LIMIT 1" | jq -r '.mode + " " + .model')" = "bedrock us.anthropic.claude-haiku-5-5" ] ||
   fail "the approval summary of ${item} is not from the Explainer on Bedrock"
 
-echo "== the admin and a second approver approve; every layer is applied"
-[ "$(sign_in approver2@example.com "${work}/approver.jar")" = approver ] ||
-  fail "the second approver could not sign in"
-for jar in admin approver; do
-  [ "$(status -b "${work}/${jar}.jar" -H 'Content-Type: application/json' \
-    -d '{"decision": "approve"}' "${base}/api/v1/work-items/${item}/decision")" = 200 ] ||
-    fail "the ${jar} could not approve ${item}"
-done
+echo "== the admin alone approves, as CLANKER_T3_APPROVERS says; every layer is applied"
+[ "$(curl -fs -b "${work}/admin.jar" "${base}/api/v1/work-items/${item}" | jq .approvers_required)" = 1 ] ||
+  fail "the first deployment does not need exactly one approver with CLANKER_T3_APPROVERS=1"
+decision="$(curl -fs -b "${work}/admin.jar" -H 'Content-Type: application/json' \
+  -d '{"decision": "approve"}' "${base}/api/v1/work-items/${item}/decision" | jq -r .state)"
+[ "${decision}" = Approved ] || fail "${item} is ${decision} after the approval of the admin, want Approved"
 wait_state "${item}" Done 1200
 echo "${item} is Done"
 
@@ -452,6 +451,6 @@ if [ "${failures}" -ne 0 ]; then
 fi
 echo "RESULT: the core on AWS read its settings from Parameter Store, explained and" \
   "reviewed the first deployment with Bedrock, planned 10-network in" \
-  "a runner task with an STS session and S3 state, applied layers 10 to 50 after two" \
-  "approvals with the variables of the collector, and ran a debug session against the" \
+  "a runner task with an STS session and S3 state, applied layers 10 to 50 after the one" \
+  "approval that CLANKER_T3_APPROVERS=1 asks for, with the variables of the collector, and ran a debug session against the" \
   "stand-in cluster with the kubeconfig of the broker and the session of the debugger"

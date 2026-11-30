@@ -1,7 +1,9 @@
 // Walk through the setup wizard for the local target in a real browser.
 // Usage: node scripts/setup-wizard-check.mjs <wizard address with token> [screenshot directory]
 // Start the wizard first: clanker setup --no-browser
-// The script stops at the hand-over page. It does not approve anything.
+// The script stops at the hand-over page. It does not approve anything. On a machine that it
+// sets up for the first time, it waits for the plan of the first deployment and checks that
+// one approver suffices, the default of the wizard.
 // The control plane starts with the key in OPENROUTER_API_KEY. With no key in the environment
 // the walk types a key that is not real, and the control plane that it starts cannot reach a model.
 import { mkdir } from "node:fs/promises";
@@ -44,6 +46,10 @@ if (first === "Where do you want S.R.C. to run?") {
   await shoot("target");
   await page.getByText("This machine", { exact: true }).click();
   await page.getByLabel("Your name").fill("Sam Lee");
+  const approvers = page.getByRole("radiogroup", { name: "People who must approve a high-risk (T3) change" });
+  if (!(await approvers.getByRole("radio", { name: /^1 person/ }).isChecked())) {
+    problems.push("one approver of a high-risk change is not the default on this machine");
+  }
   await press("Continue");
 
   await heading(/This machine is ready|needs a few things/);
@@ -98,8 +104,31 @@ await heading("The control plane runs. It is yours now.").catch(async (error) =>
 });
 await shoot("handover");
 const link = await page.getByRole("link", { name: "Open the first approval" }).getAttribute("href");
-const answer = await fetch(link.replace("/approvals", "/api/v1/work-items"));
+const api = link.replace("/approvals", "/api/v1/work-items");
+const answer = await fetch(api);
 if (!answer.ok) problems.push(`the dashboard behind the hand-over link answered ${answer.status}`);
+// The first deployment is tier T3. With the default of the wizard it waits for one approver.
+// The walk waits up to 10 minutes for the plan, and approves nothing. A machine that was set
+// up before keeps the number of its first start.
+const waitingDeployment = async () => {
+  for (let tries = 0; tries < 120; tries += 1) {
+    const items = await (await fetch(api)).json();
+    const waiting = items.find((item) => item.state === "AwaitingApproval");
+    if (waiting !== undefined) return waiting;
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  }
+  return undefined;
+};
+if (first === "Where do you want S.R.C. to run?" && answer.ok) {
+  const deployment = await waitingDeployment();
+  const needed = deployment === undefined ? undefined
+    : (await (await fetch(`${api}/${deployment.id}`)).json()).approvers_required;
+  if (deployment === undefined) {
+    problems.push("the first deployment did not wait for approval within 10 minutes");
+  } else if (deployment.tier !== "T3" || needed !== 1) {
+    problems.push(`${deployment.id} is tier ${deployment.tier} and needs ${needed} approvers, want T3 and 1`);
+  }
+}
 await browser.close();
 
 if (problems.length > 0) {

@@ -40,6 +40,21 @@ func ParseApprovals(source []byte) (Approvals, error) {
 	}
 }
 
+// ApprovalsFile returns the content of the settings file that sets the number of approvers
+// of tier T3. The number is text, as a setting of the environment gives it, and must be 1
+// or 2: the values that ParseApprovals accepts.
+func ApprovalsFile(t3Approvers string) ([]byte, error) {
+	if t3Approvers != "1" && t3Approvers != "2" {
+		return nil, fmt.Errorf("the number of approvers of tier T3 is %q, and the allowed "+
+			"values are 1 and 2", t3Approvers)
+	}
+	content := []byte(`{"t3_approvers": ` + t3Approvers + "}\n")
+	if _, err := ParseApprovals(content); err != nil {
+		return nil, err
+	}
+	return content, nil
+}
+
 // t3Approvers returns the number in the settings file as it is written there. It reads the
 // file token by token, because the decoder of a struct ignores the case of a key and
 // accepts a key that comes twice.

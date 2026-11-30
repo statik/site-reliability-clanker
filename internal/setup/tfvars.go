@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -28,23 +29,27 @@ type HomeVars struct {
 	InstanceType  string
 	// Application is the name of the pack, whose images have a repository in the stack.
 	Application string
+	// T3Approvers is the number of people who must approve a change of tier T3: 1 or 2.
+	// Zero writes no input, and the core keeps the number of its source files.
+	T3Approvers int
 }
 
 // tfvarsValue is one value of a tfvars file: a string, a list of strings or a map of
-// strings. The home stack has no other kind of input.
+// strings. A whole number is text too. The home stack has no other kind of input.
 type tfvarsValue struct {
 	text  *string
 	list  []string
 	table map[string]string
 }
 
-// homeVarNames maps the variables of home.tfvars to their kind: s a string, l a list, m a
-// map. The installer gives the realm and the two values of phase 2 itself.
+// homeVarNames maps the variables of home.tfvars to their kind: s a string or a whole
+// number, l a list, m a map. The installer gives the realm and the two values of phase 2
+// itself.
 var homeVarNames = map[string]byte{
 	"env_name": 's', "region": 's', "vpc_id": 's', "private_subnet_ids": 'l',
 	"router_security_group_id": 's', "zone_id": 's', "required_tags": 'm',
 	"model_api_key": 's', "core_instance_type": 's', "application_name": 's',
-	"bedrock_models": 'm',
+	"bedrock_models": 'm', "t3_approvers": 's',
 }
 
 // ReadHomeVars reads home.tfvars. A file that does not exist gives no values.
@@ -102,7 +107,20 @@ func (v *HomeVars) set(name string, kind byte, value tfvarsValue) error {
 		v.InstanceType = *value.text
 	case "application_name":
 		v.Application = *value.text
+	case "t3_approvers":
+		return v.setT3Approvers(*value.text)
 	}
+	return nil
+}
+
+// setT3Approvers reads the input t3_approvers, which must be 1 or 2.
+func (v *HomeVars) setT3Approvers(text string) error {
+	number, err := strconv.Atoi(text)
+	if err != nil || (number != 1 && number != 2) {
+		return errors.New("the input t3_approvers must be 1 or 2, the number of people who " +
+			"must approve a high-risk (T3) change")
+	}
+	v.T3Approvers = number
 	return nil
 }
 
@@ -134,6 +152,9 @@ func WriteHomeVars(path string, v HomeVars) error {
 	}
 	if len(v.BedrockModels) > 0 {
 		table(&b, "bedrock_models", v.BedrockModels)
+	}
+	if v.T3Approvers != 0 {
+		line("t3_approvers", strconv.Itoa(v.T3Approvers))
 	}
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
@@ -263,9 +284,24 @@ func (p *tfvarsParser) value(name string) (tfvarsValue, error) {
 	case p.take('{'):
 		table, err := p.object(name)
 		return tfvarsValue{table: table}, err
+	case p.at < len(p.text) && isDigit(p.text[p.at]):
+		number := p.number()
+		return tfvarsValue{text: &number}, nil
 	}
-	return tfvarsValue{}, p.fail("the value of %s is not a string, a list or a map", name)
+	return tfvarsValue{}, p.fail("the value of %s is not a string, a whole number, a list "+
+		"or a map", name)
 }
+
+// number reads a whole number without a sign.
+func (p *tfvarsParser) number() string {
+	start := p.at
+	for p.at < len(p.text) && isDigit(p.text[p.at]) {
+		p.at++
+	}
+	return p.text[start:p.at]
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 // rest reads a quoted string after its first quote.
 func (p *tfvarsParser) rest(name string) (string, error) {

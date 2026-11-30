@@ -167,11 +167,17 @@ func subtrees(source fs.FS, paths ...string) ([]fs.FS, error) {
 // not exist yet. The deploy files of the application pack go into the platform repository
 // below the directory of the pack, apps/<name>/, where the stacks read them. The files of
 // the application layer that come from the manifest of the pack (app.tf, the lines of the
-// pack in the tfvars files) replace those of the source files.
-func seedForge(f *forge.Forge, source fs.FS, app pack.Pack) error {
+// pack in the tfvars files) replace those of the source files. The settings file of the
+// approvals replaces policy/approvals.json of the source files, when the start sets one.
+func seedForge(f *forge.Forge, source fs.FS, app pack.Pack, approvals approvalSeed) error {
 	trees, err := subtrees(source, "platform", "runbooks")
 	if err != nil {
 		return err
+	}
+	if approvals.file != nil {
+		if trees[1], err = withFile(trees[1], policy.ApprovalsPath, approvals.file); err != nil {
+			return err
+		}
 	}
 	runbooks := map[string]fs.FS{".": trees[1]}
 	platform, err := app.PlatformFiles()
@@ -198,6 +204,7 @@ func seedForge(f *forge.Forge, source fs.FS, app pack.Pack) error {
 		"Seed runbooks, policies and notification routes"); err != nil {
 		return err
 	}
+	warnAboutApprovals(f, approvals)
 	release, err := firstRelease(app)
 	if err != nil {
 		return err
@@ -385,13 +392,16 @@ func localTarget(c *components, o options) (target, error) {
 }
 
 func build(ctx context.Context, o options) (*components, error) {
+	approvals, err := approvalsSetting(o.t3Approvers, os.Getenv)
+	if err != nil {
+		return nil, err
+	}
 	c := &components{}
 	var on target
 	if o.cloud == "local" {
 		if err := os.MkdirAll(o.dataDir, 0o755); err != nil {
 			return nil, fmt.Errorf("create data directory %s: %w", o.dataDir, err)
 		}
-		var err error
 		if on, err = localTarget(c, o); err != nil {
 			return nil, err
 		}
@@ -452,7 +462,7 @@ func build(ctx context.Context, o options) (*components, error) {
 			return nil, err
 		}
 	}
-	if err := seedForge(c.forge, o.source, o.app); err != nil {
+	if err := seedForge(c.forge, o.source, o.app, approvals); err != nil {
 		return nil, err
 	}
 	channelAdapters, err := adapters(c, o)

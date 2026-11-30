@@ -68,7 +68,7 @@ func TestTheForgeIsSeededFromThePack(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := forge.New(storetest.Open(t))
-	if err := seedForge(f, source, app); err != nil {
+	if err := seedForge(f, source, app, approvalSeed{}); err != nil {
 		t.Fatal(err)
 	}
 	repos, err := f.Repos()

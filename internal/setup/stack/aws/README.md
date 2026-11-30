@@ -47,7 +47,8 @@ starts. The image of the core holds only the path and the region (output `core_i
 | `CLANKER_OIDC_CLIENT_ID` | The first client of the realm |
 | `CLANKER_OIDC_CLIENT_SECRET` | Random, also in `/src/<env>/idp` for Keycloak |
 | `CLANKER_ADMIN_EMAIL` | `admin@src-<env>-idp.<zone>` |
-| `CLANKER_APPROVER_EMAILS` | `approver@src-<env>-idp.<zone>`: the core makes this user an approver when it starts, so a T3 change has its second approver |
+| `CLANKER_APPROVER_EMAILS` | `approver@src-<env>-idp.<zone>`: the core makes this user an approver when it starts. A T3 change needs this user when `t3_approvers` is 2; with 1 the user can approve but need not |
+| `CLANKER_T3_APPROVERS` | `t3_approvers`, 1 or 2: the number of people who must approve a T3 change. The core writes it into `policy/approvals.json` of its runbooks repository at its first start. After that start the file in the forge rules, and a new value changes nothing. Without `t3_approvers` there is no parameter, and the core keeps the file of its source files, which says 2 |
 | `CLANKER_AWS_RUNNER` | Phase 2: cluster, task definition, container, private subnets and the runner security group |
 | `CLANKER_AWS_LAYER_VARIABLES` | The inputs of layers 10 to 50 that belong to this account: `existing_network_id`, `existing_private_subnet_ids`, `image_registry`, `instance_tags` (the required tags) and `operator_principal_arn` (the role of the person who applies this stack) |
 | `OPENROUTER_API_KEY` | Only with the input `model_api_key` |
@@ -79,8 +80,9 @@ Keycloak keeps a `${NAME}` whose variable is not set as literal text. Two checks
 - The entry point `keycloak-start.sh` stops the container when such a variable is empty. The
   service has the deployment circuit breaker, so the apply then fails.
 
-The users are `admin@src-<env>-idp.<zone>` and `approver@src-<env>-idp.<zone>`, the second
-approver of a T3 change. Their passwords are the outputs `admin_password` and
+The users are `admin@src-<env>-idp.<zone>` and `approver@src-<env>-idp.<zone>`, an approver
+of the core. With `t3_approvers = 2` a T3 change needs both; with 1 the admin alone can
+approve it. Their passwords are the outputs `admin_password` and
 `approver_password`. Keycloak keeps its data in a file of the task: a new task imports the
 realm again, and sessions end.
 
@@ -104,6 +106,7 @@ ignores.
 | `model_api_key` | Optional. The OpenRouter API key of the core |
 | `bedrock_models` | Optional, instead of `model_api_key`. The inference profile of Amazon Bedrock for each role: `triage`, `explainer`, `author`, `investigator` and `reviewer`. The stack reads the routing of each profile with GetInferenceProfile, so the person who applies it needs `bedrock:GetInferenceProfile` |
 | `application_name` | Default `paperboat`. The name of the application pack, and of the repository of its images |
+| `t3_approvers` | 1 or 2: the number of people who must approve a T3 change, the parameter `CLANKER_T3_APPROVERS`. The installer always gives it: 1 unless the wizard, `--t3-approvers` or `home.tfvars` says 2. Default `null`: no parameter |
 | `runner_image_digest` | Phase 2 |
 | `core_image_id` | Phase 2. It needs `runner_image_digest` |
 
@@ -207,7 +210,8 @@ Validated:
   load balancer with TLS, no IP address in any output, parameter or Keycloak variable, the
   principals of the key policy, the statements of the role of the core, no task role, the
   value of `CLANKER_AWS_RUNNER` and of `CLANKER_AWS_LAYER_VARIABLES`, the repository of the
-  application, the parameter of the model key, the tags of the launch template, the signing
+  application, the parameter of the model key, the parameter of `t3_approvers` and the plan
+  failure for a value that is not 1 or 2, the tags of the launch template, the signing
   key of a known Ed25519 key, the database, the settings that let a destroy remove
   everything, and the plan failure for a realm variable that the container does not get.
 - The conversion of the signing key with 300 keys of the real `tls` provider, each checked

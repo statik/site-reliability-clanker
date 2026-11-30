@@ -364,7 +364,9 @@ func TestInstallNeedsTheTagsThatTheOrganizationRequires(t *testing.T) {
 
 func TestInstallTakesTheValuesOfHomeTfvars(t *testing.T) {
 	s := newInstallStage(t)
-	if _, err := s.install(s.input()); err != nil {
+	first := s.input()
+	first.T3Approvers = 2
+	if _, err := s.install(first); err != nil {
 		t.Fatal(err)
 	}
 	in := InstallInput{Env: "fixture", Profile: "fixture-operator", Source: s.repo,
@@ -374,8 +376,19 @@ func TestInstallTakesTheValuesOfHomeTfvars(t *testing.T) {
 	}
 	vars, _, err := ReadHomeVars(filepath.Join(s.dir(), "home.tfvars"))
 	if err != nil || vars.Tags["example:owner"] != fixtureTagValue || vars.Region != "us-west-2" ||
-		vars.ModelKey != fixtureModelKey {
+		vars.ModelKey != fixtureModelKey || vars.T3Approvers != 2 {
 		t.Errorf("home.tfvars after the run = %+v, %v", vars, err)
+	}
+}
+
+func TestInstallWritesOneT3ApproverWithoutAChoice(t *testing.T) {
+	s := newInstallStage(t)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(filepath.Join(s.dir(), "home.tfvars"))
+	if err != nil || !strings.Contains(string(text), "\nt3_approvers = 1\n") {
+		t.Errorf("home.tfvars = %s, %v; want t3_approvers = 1", text, err)
 	}
 }
 

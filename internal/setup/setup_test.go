@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -117,6 +118,10 @@ func TestTargetIsValidated(t *testing.T) {
 		`{"target":"local"}`:                                      400,
 		`{"target":"local","operator":"42"}`:                      400,
 		`not json`:                                                400,
+		`{"target":"aws","env":"prod-1","t3_approvers":2}`:        200,
+		`{"target":"aws","env":"prod-1","t3_approvers":3}`:        400,
+		`{"target":"aws","env":"prod-1","t3_approvers":-1}`:       400,
+		`{"target":"aws","env":"prod-1","t3_approvers":"2"}`:      400,
 	}
 	for body, want := range cases {
 		if status, _ := request(t, handler, server.Token(), http.MethodPost, "/api/target", body); status != want {
@@ -125,6 +130,84 @@ func TestTargetIsValidated(t *testing.T) {
 	}
 	if server.state.Env != "local" && server.state.Env != "prod-1" {
 		t.Fatalf("env = %q", server.state.Env)
+	}
+}
+
+func TestTheNumberOfT3ApproversIsOneUnlessThePersonChoosesTwo(t *testing.T) {
+	server, handler := newServer(t, &fakeCLI{})
+	for body, want := range map[string]int{
+		`{"target":"aws","env":"prod-1"}`:                          1,
+		`{"target":"aws","env":"prod-1","t3_approvers":2}`:         2,
+		`{"target":"local","operator":"Sam Lee","t3_approvers":1}`: 1,
+	} {
+		if status, _ := post(t, server, handler, "/api/target", body); status != 200 {
+			t.Fatalf("%s: status %d", body, status)
+		}
+		_, view := request(t, handler, server.Token(), http.MethodGet, "/api/state", "")
+		if got := view["state"].(map[string]any)["t3_approvers"]; got != float64(want) {
+			t.Errorf("%s: t3_approvers = %v, want %d", body, got, want)
+		}
+	}
+	// The runbooks repository of an environment that exists holds the number already.
+	server.state.Deployed = true
+	post(t, server, handler, "/api/target", `{"target":"local","operator":"Sam Lee",
+		"t3_approvers":2}`)
+	if server.state.T3Approvers != 1 {
+		t.Errorf("a deployed environment changed to %d approvers", server.state.T3Approvers)
+	}
+}
+
+func TestAnInstalledAWSEnvironmentKeepsItsNumberAndTheLocalTargetChoosesAgain(t *testing.T) {
+	server, handler := newServer(t, &fakeCLI{})
+	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod-1","t3_approvers":2}`)
+	server.state.Installed = true
+	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod-1","t3_approvers":1}`)
+	if server.state.T3Approvers != 2 {
+		t.Errorf("the installed environment changed to %d approvers", server.state.T3Approvers)
+	}
+	post(t, server, handler, "/api/target", `{"target":"local","operator":"Sam Lee",
+		"t3_approvers":1}`)
+	if server.state.T3Approvers != 1 || server.state.Operator != "Sam Lee" {
+		t.Errorf("the local target got %d approvers and the operator %q", server.state.T3Approvers,
+			server.state.Operator)
+	}
+}
+
+func TestTheWizardStartsTheLocalControlPlaneWithTheChosenNumber(t *testing.T) {
+	var started atomic.Int64
+	dashboard := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if started.Load() == 0 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(dashboard.Close)
+	oldLook, oldDocker := LookPath, DockerAnswers
+	t.Cleanup(func() { LookPath, DockerAnswers = oldLook, oldDocker })
+	LookPath = func(name string) (string, error) { return "/usr/bin/" + name, nil }
+	DockerAnswers = func() bool { return true }
+	t.Setenv("OPENROUTER_API_KEY", "")
+	server, err := New(context.Background(), Config{DataDir: t.TempDir(),
+		DashboardURL: dashboard.URL, CLI: (&fakeCLI{}).run,
+		StartLocal: func(_ context.Context, env, operator string, t3Approvers int) error {
+			if env != "local" || operator != "Sam Lee" {
+				return errors.New("the start got another environment or operator")
+			}
+			started.Store(int64(t3Approvers))
+			return nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := server.Handler("127.0.0.1:7069")
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(t, server, handler, "/api/target", `{"target":"local","operator":"Sam Lee",
+		"t3_approvers":2}`)
+	post(t, server, handler, "/api/model", `{"choice":"live","key":"sk-or-v1-0123456789abcdef"}`)
+	deploy(t, server, handler)
+	if got := started.Load(); got != 2 {
+		t.Errorf("the control plane started with %d approvers of tier T3, want 2", got)
 	}
 }
 

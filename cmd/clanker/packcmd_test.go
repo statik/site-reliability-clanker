@@ -150,7 +150,7 @@ func TestAnImportedPackStartsTheControlPlane(t *testing.T) {
 	}
 	db := storetest.Open(t)
 	f := forge.New(db)
-	if err := seedForge(f, o.source, o.app); err != nil {
+	if err := seedForge(f, o.source, o.app, approvalSeed{}); err != nil {
 		t.Fatal(err)
 	}
 	for repository, path := range map[string]string{

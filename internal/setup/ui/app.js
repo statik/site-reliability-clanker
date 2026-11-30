@@ -30,8 +30,8 @@ let view = null;
 let step = "target";
 let message = null;
 let timer = null;
-const form = { target: "", env: "clanker", operator: "", key: "", model: "", local: null, bedrock: null, heavy: "",
-  light: "", profile: "", profiles: null,
+const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, key: "", model: "", local: null,
+  bedrock: null, heavy: "", light: "", profile: "", profiles: null,
   checks: null, found: null, surveying: false, place: "", details: null, zone: "", tags: [], newTag: "",
   checkout: "", nanos: "", confirm: "" };
 
@@ -152,6 +152,34 @@ function choice(value, title, text, disabledNote) {
     el("span", { class: "choice-text" }, text));
 }
 
+const APPROVERS_LABEL = "People who must approve a high-risk (T3) change";
+const approversText = (count) => (count === 1 ? "1 person" : `${count} people`);
+
+// The number of approvers of a high-risk change. The first start of the control plane
+// writes it into its runbooks repository, so an environment that exists keeps its number.
+function approversChoice(count, title, text, fixed) {
+  const selected = form.t3Approvers === count;
+  return el("label", { class: `choice${selected ? " is-selected" : ""}${fixed ? " is-disabled" : ""}` },
+    el("input", { type: "radio", name: "t3-approvers", value: String(count), checked: selected, disabled: fixed,
+      onchange: () => { form.t3Approvers = count; draw(); } }),
+    el("span", { class: "choice-title" }, title),
+    el("span", { class: "choice-text" }, text));
+}
+
+function approversBlock() {
+  const fixed = Boolean(view?.state.deployed || (form.target === "aws" && view?.state.installed));
+  return [
+    el("h2", {}, APPROVERS_LABEL),
+    el("div", { class: "choices", role: "radiogroup", "aria-label": APPROVERS_LABEL },
+      approversChoice(1, "1 person", "You approve a high-risk change alone.", fixed),
+      approversChoice(2, "2 people", "A second person must approve each high-risk change too.", fixed)),
+    el("p", { class: "help" }, "One approver lets you apply a high-risk change alone; two approvers catch more " +
+      "mistakes, but a second person must be there to approve. ", fixed
+      ? "This environment keeps the number it started with: the runbooks repository of the control plane holds it."
+      : "The control plane keeps this number in its runbooks repository from its first start."),
+  ];
+}
+
 function drawTarget() {
   return [
     el("h1", {}, "Where do you want S.R.C. to run?"),
@@ -179,11 +207,12 @@ function drawTarget() {
         oninput: (event) => { form.operator = event.target.value; } }),
       el("span", { class: "help" }, "The dashboard shows this name when you approve a change. " +
         "It stays on this machine.")) : null,
+    form.target === "local" || form.target === "aws" ? approversBlock() : null,
     notice(),
     buttons(button("Continue", "primary", async () => {
       try {
         await call("POST", "/api/target",
-          { target: form.target, env: form.env, operator: form.operator });
+          { target: form.target, env: form.env, operator: form.operator, t3_approvers: form.t3Approvers });
         form.checks = null;
         await refresh();
         go("checks");
@@ -408,9 +437,16 @@ async function saveModel() {
   } catch (error) { fail(error); }
 }
 
+// A state from before the choice existed has no number: the wizard then does not know it.
+function approversFact() {
+  const count = view.state.t3_approvers;
+  return count ? el("div", {}, el("dt", {}, APPROVERS_LABEL), el("dd", {}, approversText(count))) : null;
+}
+
 function modelFact() {
   return el("dl", { class: "facts" },
-    el("div", {}, el("dt", {}, "Language model"), el("dd", {}, MODELS[view.state.key_choice] ?? "Not chosen")));
+    el("div", {}, el("dt", {}, "Language model"), el("dd", {}, MODELS[view.state.key_choice] ?? "Not chosen")),
+    approversFact());
 }
 
 // ---------------------------------------------------------------- 4. sign in
@@ -789,6 +825,7 @@ function drawAwsReview() {
       el("div", {}, el("dt", {}, "Zone"), el("dd", {}, state.zone_name || "Not chosen")),
       el("div", {}, el("dt", {}, "Required tags"), el("dd", {}, tags)),
       el("div", {}, el("dt", {}, "Language model"), el("dd", {}, MODELS[state.key_choice] ?? "Not chosen")),
+      approversFact(),
       el("div", {}, el("dt", {}, "Nanos kernel"), el("dd", {}, state.nanos || "Not chosen"))),
     el("p", { class: "block" }, el("strong", {}, "Language model. "), plan.model),
     el("table", {},
@@ -876,7 +913,8 @@ function drawDone() {
       el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, el("a", { href: result.dashboard_url, target: "_blank",
         rel: "noopener" }, result.dashboard_url))),
       el("div", {}, el("dt", {}, "Sign in as"), el("dd", {}, result.admin_email)),
-      el("div", {}, el("dt", {}, "Second approver"), el("dd", {}, result.approver_email)),
+      el("div", {}, el("dt", {}, "Another approver"), el("dd", {}, result.approver_email)),
+      approversFact(),
       el("div", {}, el("dt", {}, "Price of one week, about"), el("dd", {}, `${money(result.weekly_usd)} USD`))),
     el("h2", {}, "Passwords of Keycloak"),
     el("p", { class: "help" }, "The state of the home stack holds them. This wizard does not show them. Run this in a " +
@@ -1006,6 +1044,8 @@ async function start() {
   form.target = view.state.target;
   form.env = view.state.env || form.env;
   form.operator = view.state.operator || form.operator;
+  const exists = view.state.deployed || view.state.installed;
+  form.t3Approvers = view.state.t3_approvers || (exists ? 0 : form.t3Approvers);
   if (view.state.deployed && view.state.target === "local" && !view.state.key_choice) {
     // The saved choice is one that this version does not have.
     step = "key";

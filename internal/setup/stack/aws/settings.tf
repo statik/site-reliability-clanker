@@ -60,6 +60,8 @@ locals {
     { for role, model in var.bedrock_models : "CLANKER_LLM_MODEL_${upper(role)}" => model },
   )
 
+  # CLANKER_APPROVER_EMAILS makes the second user of Keycloak an approver. A T3 change
+  # needs that person when t3_approvers is 2; with 1 the person can approve but need not.
   core_settings = merge(local.model_settings, {
     CLANKER_DATABASE_URL        = local.database_url
     CLANKER_SIGNING_KEY         = local.signing_key
@@ -72,6 +74,7 @@ locals {
     CLANKER_AWS_RUNNER          = local.runner_setting
     CLANKER_AWS_LAYER_VARIABLES = local.layer_variables
     OPENROUTER_API_KEY          = var.model_api_key
+    CLANKER_T3_APPROVERS        = tostring(var.t3_approvers)
   })
   # A for_each key cannot come from a map with secret values, so the names are a list.
   core_setting_names = toset(concat(
@@ -83,6 +86,7 @@ locals {
     ],
     var.runner_image_digest == null ? [] : ["CLANKER_AWS_RUNNER"],
     nonsensitive(var.model_api_key == null) ? [] : ["OPENROUTER_API_KEY"],
+    var.t3_approvers == null ? [] : ["CLANKER_T3_APPROVERS"],
   ))
 
   # CLANKER_AWS_LAYER_VARIABLES: the inputs of layers 10 to 50 that belong to this account.
