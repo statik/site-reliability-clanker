@@ -423,7 +423,8 @@ jq -c . <<<"${session}" >"${work}/broker.json"
 if scripts/verify/aws-emulator-scope.sh "${env_name}" "${account}" "${vpc}" "${subnet_a}" \
   "${subnet_b}" "${work}/broker.json" >"${work}/scope.log" 2>&1; then
   echo "$(grep -c '^refused:' "${work}/scope.log") calls refused," \
-    "$(grep -c '^allowed:' "${work}/scope.log") calls of the environment allowed; see ${work}/scope.log"
+    "$(grep -c '^allowed:' "${work}/scope.log") calls of the environment allowed;" \
+    "see ${work}/scope.log"
   tail -1 "${work}/scope.log"
 else
   grep -E '^(FAILED|SCOPE)' "${work}/scope.log" || tail -20 "${work}/scope.log"
@@ -548,17 +549,11 @@ for layer in 10-network 20-cluster 30-data; do
 done
 [ "$(q eks describe-cluster --name "clanker-${env_name}" --query cluster.status)" = ACTIVE ] ||
   fail "20-cluster made no active EKS cluster"
-# 30-data made its database and its backup bucket under the scope, which names them. The plan
-# of 40-platform reads the admin secret of that database with the planner.
-db_secret="$(q rds describe-db-instances --db-instance-identifier "clanker-${env_name}" \
-  --query 'DBInstances[0].MasterUserSecret.SecretArn' 2>/dev/null || true)"
-if [ -z "${db_secret}" ] || [ "${db_secret}" = None ]; then
-  fail "30-data made no database clanker-${env_name} with a secret"
-elif ! as_planner aws secretsmanager get-secret-value --secret-id "${db_secret}" >/dev/null; then
-  fail "the planner cannot read the admin secret of the database of ${env_name}"
-else
-  echo "the planner reads the admin secret of the database clanker-${env_name}, which 30-data made"
-fi
+# The plans and applies ran inside the scope. No job may have been refused by IAM: the
+# failure of 30-data is the gap of the emulator above, not a refusal.
+refusals="$(sql "SELECT layer || ' ' || kind FROM jobs
+  WHERE log ~ '(AccessDenied|UnauthorizedOperation|not authorized to perform)'")"
+[ -z "${refusals}" ] || fail "IAM refused a call of these jobs: $(tr '\n' ' ' <<<"${refusals}")"
 q s3api head-bucket --bucket "clanker-${env_name}-backup-${account}" >/dev/null 2>&1 ||
   fail "30-data made no backup bucket"
 roles="$(sql "SELECT DISTINCT data::json->>'role_arn' FROM events

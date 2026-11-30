@@ -154,7 +154,11 @@ nodes, and the annotation `aws-load-balancer-additional-resource-tags` of the En
   launch data of an instance, need the tag on that resource. This covers security group
   rules, route tables, routes, network interfaces and the attachment of one resource to
   another, because each of these calls names the group, the table or the interface.
-- EC2, EKS, RDS and EFS: a create must carry the tag in its request.
+- EC2 and EFS: a create must carry the tag in its request. The test names the new resource
+  only, not the VPC or the subnets of the existing network that the create also names.
+- EC2: no agent role can make a VPC peering connection, a VPC endpoint, a VPN, a transit
+  gateway attachment, a traffic mirror session, flow logs, a spot request or a fleet. No layer
+  makes them, and they open a path into or out of the network.
 - Elastic Load Balancing, Auto Scaling, ECR, EFS and CloudWatch: a change needs the tag on the
   resource. No layer makes a load balancer, a group, a repository or an alarm, so the agent
   roles cannot make one.

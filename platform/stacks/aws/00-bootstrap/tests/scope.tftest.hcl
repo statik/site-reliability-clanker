@@ -176,7 +176,8 @@ run "roles_carry_the_tag_and_keep_it" {
   assert {
     condition = anytrue([
       for s in data.aws_iam_policy_document.scope.statement :
-      s.sid == "RolesCarryTheTagOfThisEnvironment" && toset(s.actions) == toset(["iam:CreateRole"]) &&
+      s.sid == "RolesCarryTheTagOfThisEnvironment" &&
+      toset(s.actions) == toset(["iam:CreateRole"]) &&
       anytrue([
         for c in s.condition : c.test == "StringNotEquals" &&
         c.variable == "aws:RequestTag/clanker_env" && toset(c.values) == toset(["test-env"])
@@ -191,7 +192,8 @@ run "roles_carry_the_tag_and_keep_it" {
       anytrue([
         for s in doc.statement :
         s.effect == "Deny" && anytrue([
-          for c in s.condition : c.variable == "aws:TagKeys" && toset(c.values) == toset(["clanker_env"])
+          for c in s.condition :
+          c.variable == "aws:TagKeys" && toset(c.values) == toset(["clanker_env"])
           ]) && anytrue([
           for c in s.condition : c.test == "Null" &&
           c.variable == "aws:ResourceTag/clanker_env" && toset(c.values) == toset(["false"])
@@ -215,8 +217,12 @@ run "the_tag_decides_for_ec2_and_the_other_tagged_services" {
       s.sid == "Ec2ResourcesOfThisEnvironmentOnly" && s.effect == "Deny" &&
       contains(s.actions, "ec2:Terminate*") && contains(s.actions, "ec2:Authorize*") &&
       contains(s.actions, "ec2:CreateTags") && contains(s.actions, "ec2:GetConsoleOutput") &&
+      contains(s.actions, "ec2:CreateVpcPeeringConnection") &&
+      contains(s.actions, "ec2:CreateTrafficMirror*") &&
       toset(s.not_resources) == toset(["arn:aws:ec2:*:*:security-group-rule/*"]) &&
-      toset([for c in s.condition : "${c.test} ${c.variable} ${join(",", sort(c.values))}"]) == toset([
+      toset([
+        for c in s.condition : "${c.test} ${c.variable} ${join(",", sort(c.values))}"
+        ]) == toset([
         "StringNotEquals aws:ResourceTag/clanker_env test-env",
         "StringNotEquals aws:ResourceTag/aws:eks:cluster-name clanker-test-env",
         "Null ec2:CreateAction true",
@@ -226,21 +232,45 @@ run "the_tag_decides_for_ec2_and_the_other_tagged_services" {
     error_message = "EC2 changes must be denied on resources without the tag of this environment."
   }
 
+  # Each create of the layers must carry the tag, tested on the ARN of the new resource only.
   assert {
-    condition = anytrue([
-      for s in data.aws_iam_policy_document.scope_tags.statement :
-      s.sid == "CreatesCarryTheTagOfThisEnvironment" && s.effect == "Deny" &&
-      alltrue([
-        for action in [
-          "ec2:CreateSecurityGroup", "ec2:CreateLaunchTemplate", "ec2:CreateVpc", "ec2:RunInstances",
-          "eks:CreateCluster", "rds:CreateDBInstance", "elasticfilesystem:CreateFileSystem",
-        ] : contains(s.actions, action)
-        ]) && anytrue([
-        for c in s.condition : c.test == "StringNotEquals" &&
-        c.variable == "aws:RequestTag/clanker_env" && toset(c.values) == toset(["test-env"])
+    condition = alltrue([
+      for create in [
+        "ec2:CreateVpc vpc", "ec2:CreateSubnet subnet", "ec2:CreateSecurityGroup security-group",
+        "ec2:CreateRouteTable route-table", "ec2:CreateInternetGateway internet-gateway",
+        "ec2:AllocateAddress elastic-ip", "ec2:CreateNatGateway natgateway",
+        "ec2:CreateLaunchTemplate launch-template", "ec2:RunInstances instance",
+        "ec2:CreateNetworkInterface network-interface",
+        ] : anytrue([
+          for s in data.aws_iam_policy_document.scope_tags.statement :
+          s.effect == "Deny" && contains(s.actions, split(" ", create)[0]) &&
+          contains(s.resources, "arn:aws:ec2:*:000000000000:${split(" ", create)[1]}/*") &&
+          anytrue([
+            for c in s.condition : c.test == "StringNotEquals" &&
+            c.variable == "aws:RequestTag/clanker_env" && toset(c.values) == toset(["test-env"])
+          ])
       ])
     ])
-    error_message = "A create must carry the tag clanker_env of this environment."
+    error_message = "Each create of the layers must carry the tag clanker_env of this environment."
+  }
+
+  # A create names existing resources too, for example the VPC of a new subnet. The test of
+  # the tag must not reach them, so no statement may name a kind that one of its creates
+  # names as an existing resource, and none may name every resource.
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.scope_tags.statement : concat(
+        [!contains(coalesce(s.resources, []), "*")],
+        [
+          for named in [
+            ["ec2:CreateSubnet", "vpc"], ["ec2:CreateSecurityGroup", "vpc"],
+            ["ec2:CreateNatGateway", "elastic-ip"], ["ec2:RunInstances", "subnet"],
+            ] : !(contains(s.actions, named[0]) &&
+          contains(s.resources, "arn:aws:ec2:*:000000000000:${named[1]}/*"))
+        ],
+      ) if anytrue([for c in s.condition : c.variable == "aws:RequestTag/clanker_env"])
+    ]))
+    error_message = "The tag on create must be tested on the new resource only."
   }
 
   # These calls carry no tags, so a rule that asks for the tag on them would stop the layers.
@@ -249,9 +279,19 @@ run "the_tag_decides_for_ec2_and_the_other_tagged_services" {
       for s in data.aws_iam_policy_document.scope_tags.statement : alltrue([
         for action in ["ec2:CreateRoute", "ec2:CreateTags", "ec2:CreateLaunchTemplateVersion"] :
         !contains(s.actions, action)
-      ]) if s.sid == "CreatesCarryTheTagOfThisEnvironment"
+      ]) if anytrue([for c in s.condition : c.variable == "aws:RequestTag/clanker_env"])
     ])
     error_message = "The tag on create must not be asked of a call that cannot carry tags."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope_tags.statement :
+      contains(s.actions, "elasticfilesystem:CreateFileSystem") && anytrue([
+        for c in s.condition : c.variable == "aws:RequestTag/clanker_env"
+      ])
+    ])
+    error_message = "A new EFS file system must carry the tag clanker_env of this environment."
   }
 
   assert {
@@ -292,7 +332,8 @@ run "secrets_and_keys" {
       for s in data.aws_iam_policy_document.scope.statement :
       s.sid == "KeysOnlyThroughAnAwsService" && contains(s.actions, "kms:Decrypt") &&
       contains(s.actions, "kms:Schedule*") && anytrue([
-        for c in s.condition : c.variable == "aws:ViaAWSService" && toset(c.values) == toset(["false"])
+        for c in s.condition :
+        c.variable == "aws:ViaAWSService" && toset(c.values) == toset(["false"])
       ])
     ])
     error_message = "An agent role may use or change a key only through an AWS service."
@@ -333,7 +374,7 @@ run "the_planner_reads_configuration_and_the_state_only" {
       one(s.condition).variable == "aws:ResourceTag/aws:rds:primaryDBInstanceArn"
       if contains(s.actions, "secretsmanager:GetSecretValue")
     ])
-    error_message = "The planner may read only the admin secret of the database of this environment."
+    error_message = "The planner may read only the admin secret of the database of the environment."
   }
 
   # s3:Get* on a bucket ARN reads its configuration: an object is bucket/key.
@@ -373,7 +414,7 @@ run "applier_20_cluster_attaches_only_the_managed_policies_of_the_cluster" {
       for s in data.aws_iam_policy_document.layer_20_cluster.statement :
       length(coalesce(s.condition, [])) > 0 if contains(s.actions, "iam:AttachRolePolicy")
     ])
-    error_message = "No statement of applier-20-cluster may allow AttachRolePolicy without a condition."
+    error_message = "applier-20-cluster may not attach a policy without a condition."
   }
 
   assert {

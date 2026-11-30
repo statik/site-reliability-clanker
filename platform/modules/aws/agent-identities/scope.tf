@@ -39,6 +39,57 @@ locals {
     variable = "aws:ViaAWSService"
     values   = ["false"]
   }
+
+  ec2_arn = "arn:${local.partition}:ec2:*:${local.account_id}"
+
+  # The creates that the layers use, by the kind of the new resource.
+  creates_by_kind = {
+    Vpcs = {
+      actions   = ["ec2:CreateVpc"]
+      resources = ["${local.ec2_arn}:vpc/*"]
+    }
+    Subnets = {
+      actions   = ["ec2:CreateSubnet"]
+      resources = ["${local.ec2_arn}:subnet/*"]
+    }
+    SecurityGroups = {
+      actions   = ["ec2:CreateSecurityGroup"]
+      resources = ["${local.ec2_arn}:security-group/*"]
+    }
+    NetworkInterfaces = {
+      actions   = ["ec2:CreateNetworkInterface"]
+      resources = ["${local.ec2_arn}:network-interface/*"]
+    }
+    NatGateways = {
+      actions   = ["ec2:CreateNatGateway"]
+      resources = ["${local.ec2_arn}:natgateway/*"]
+    }
+    LaunchTemplates = {
+      actions   = ["ec2:CreateLaunchTemplate"]
+      resources = ["${local.ec2_arn}:launch-template/*"]
+    }
+    InstancesAndVolumes = {
+      actions   = ["ec2:CreateVolume", "ec2:RunInstances"]
+      resources = ["${local.ec2_arn}:instance/*", "${local.ec2_arn}:volume/*"]
+    }
+    OtherEc2Resources = {
+      actions = [
+        "ec2:AllocateAddress", "ec2:CreateDhcpOptions", "ec2:CreateEgressOnlyInternetGateway",
+        "ec2:CreateInternetGateway", "ec2:CreateKeyPair", "ec2:CreateNetworkAcl",
+        "ec2:CreatePlacementGroup", "ec2:CreateRouteTable", "ec2:ImportKeyPair",
+      ]
+      resources = [
+        for kind in [
+          "dhcp-options", "egress-only-internet-gateway", "elastic-ip", "internet-gateway",
+          "key-pair", "network-acl", "placement-group", "route-table",
+        ] : "${local.ec2_arn}:${kind}/*"
+      ]
+    }
+    FileSystems = {
+      actions   = ["elasticfilesystem:CreateFileSystem"]
+      resources = ["arn:${local.partition}:elasticfilesystem:*:${local.account_id}:file-system/*"]
+    }
+  }
 }
 
 data "aws_iam_policy_document" "scope" {
@@ -207,19 +258,27 @@ data "aws_iam_policy_document" "scope_tags" {
   # security group of the cluster with the tag aws:eks:cluster-name, which no caller can set,
   # and 20-cluster adds one rule to it. A new security group rule has no tag yet, so rules are
   # left out: each rule call also names its group. The tag on create is in the next
-  # statement, so tags on create (ec2:CreateAction) are left out too.
+  # statements, so tags on create (ec2:CreateAction) are left out too. The creates in this
+  # statement (peering, endpoints, VPN, transit gateways, traffic mirrors, flow logs, spot
+  # requests and fleets) are refused always: no layer makes them, and their new resource has
+  # no tag yet.
   statement {
     sid    = "Ec2ResourcesOfThisEnvironmentOnly"
     effect = "Deny"
     actions = [
       "ec2:Accept*", "ec2:Assign*", "ec2:Associate*", "ec2:Attach*", "ec2:Authorize*",
-      "ec2:Cancel*", "ec2:CreateImage", "ec2:CreateLaunchTemplateVersion", "ec2:CreateRoute",
-      "ec2:CreateSnapshot", "ec2:CreateSnapshots", "ec2:CreateTags", "ec2:Delete*",
+      "ec2:Cancel*", "ec2:CreateClientVpn*", "ec2:CreateCustomerGateway", "ec2:CreateFleet",
+      "ec2:CreateFlowLogs", "ec2:CreateImage", "ec2:CreateLaunchTemplateVersion",
+      "ec2:CreateNetworkInterfacePermission", "ec2:CreateRoute", "ec2:CreateSnapshot",
+      "ec2:CreateSnapshots", "ec2:CreateTags", "ec2:CreateTrafficMirror*",
+      "ec2:CreateTransitGateway*", "ec2:CreateVpcEndpoint*", "ec2:CreateVpcPeeringConnection",
+      "ec2:CreateVpn*", "ec2:Delete*",
       "ec2:Deregister*", "ec2:Detach*", "ec2:Disable*", "ec2:Disassociate*", "ec2:Enable*",
       "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot", "ec2:GetLaunchTemplateData",
       "ec2:GetPasswordData", "ec2:Modify*", "ec2:Monitor*", "ec2:Reboot*", "ec2:Reject*",
-      "ec2:Release*", "ec2:Replace*", "ec2:Reset*", "ec2:Restore*", "ec2:Revoke*",
-      "ec2:SendDiagnosticInterrupt", "ec2:Start*", "ec2:Stop*", "ec2:Terminate*",
+      "ec2:Release*", "ec2:Replace*", "ec2:RequestSpotInstances", "ec2:Reset*",
+      "ec2:Restore*", "ec2:Revoke*", "ec2:SendDiagnosticInterrupt", "ec2:Start*", "ec2:Stop*",
+      "ec2:Terminate*",
       "ec2:Unassign*", "ec2:Unmonitor*", "ec2:Update*",
     ]
     not_resources = ["arn:${local.partition}:ec2:*:*:security-group-rule/*"]
@@ -249,36 +308,31 @@ data "aws_iam_policy_document" "scope_tags" {
     }
   }
 
-  # A create in the existing network of the account names its VPC and subnets, which it does
-  # not change. The new resource must carry the tag of this environment.
-  statement {
-    sid    = "CreatesCarryTheTagOfThisEnvironment"
-    effect = "Deny"
-    actions = [
-      "ec2:AllocateAddress", "ec2:CreateCustomerGateway", "ec2:CreateDhcpOptions",
-      "ec2:CreateEgressOnlyInternetGateway", "ec2:CreateFleet", "ec2:CreateFlowLogs",
-      "ec2:CreateInternetGateway", "ec2:CreateKeyPair", "ec2:CreateLaunchTemplate",
-      "ec2:CreateNatGateway", "ec2:CreateNetworkAcl", "ec2:CreateNetworkInterface",
-      "ec2:CreatePlacementGroup", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup",
-      "ec2:CreateSubnet", "ec2:CreateTransitGateway", "ec2:CreateVolume", "ec2:CreateVpc",
-      "ec2:CreateVpcEndpoint", "ec2:CreateVpcPeeringConnection", "ec2:CreateVpnConnection",
-      "ec2:CreateVpnGateway", "ec2:ImportKeyPair", "ec2:RequestSpotInstances",
-      "ec2:RunInstances", "eks:CreateAccessEntry", "eks:CreateAddon", "eks:CreateCluster",
-      "eks:CreateNodegroup", "elasticfilesystem:CreateFileSystem", "rds:CreateDBInstance",
-      "rds:CreateDBSubnetGroup",
-    ]
-    resources = ["*"]
+  # A create must carry the tag of this environment. The rule names the ARNs of the new
+  # resources only: a create in the existing network also names its VPC and subnets, which
+  # it does not change, and AWS gives aws:RequestTag for the new resources. Each statement
+  # holds the creates whose new resource is of a kind that none of them names as an existing
+  # one: CreateSubnet names a VPC, CreateNatGateway names an elastic IP.
+  dynamic "statement" {
+    for_each = local.creates_by_kind
 
-    condition {
-      test     = "StringNotEquals"
-      variable = "aws:RequestTag/clanker_env"
-      values   = [var.env_name]
-    }
+    content {
+      sid       = "New${statement.key}CarryTheTagOfThisEnvironment"
+      effect    = "Deny"
+      actions   = statement.value.actions
+      resources = statement.value.resources
 
-    condition {
-      test     = local.direct_call.test
-      variable = local.direct_call.variable
-      values   = local.direct_call.values
+      condition {
+        test     = "StringNotEquals"
+        variable = "aws:RequestTag/clanker_env"
+        values   = [var.env_name]
+      }
+
+      condition {
+        test     = local.direct_call.test
+        variable = local.direct_call.variable
+        values   = local.direct_call.values
+      }
     }
   }
 
