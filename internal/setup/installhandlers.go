@@ -34,6 +34,9 @@ func (s *Server) placedAccount() (AWS, State, error) {
 	if state.Target != TargetAWS || state.Account == "" {
 		return AWS{}, state, invalid("sign in to AWS first")
 	}
+	if s.signInLost() {
+		return AWS{}, state, errSignInLost
+	}
 	if state.PlaceMode != PlaceExisting || len(state.Subnets) == 0 {
 		return AWS{}, state, invalid("choose a network that exists first: the installer " +
 			"does not create a network")
@@ -150,9 +153,11 @@ func (s *Server) installInput() InstallInput {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := s.state
-	in := InstallInput{Env: state.Env, Profile: state.Profile, Region: state.Region,
-		Network: state.Network, Subnets: state.Subnets, RouterGroup: state.RouterGroup,
-		AccessCIDRs: append([]string{}, state.AccessCIDRs...), ZoneID: state.ZoneID, Tags: maps.Clone(s.tags), ModelKey: s.key, Nanos: state.Nanos,
+	session := s.aws()
+	in := InstallInput{Env: state.Env, Profile: session.Profile, Keys: session.Keys,
+		Region: state.Region, Network: state.Network, Subnets: state.Subnets,
+		RouterGroup: state.RouterGroup, AccessCIDRs: append([]string{}, state.AccessCIDRs...),
+		ZoneID: state.ZoneID, Tags: maps.Clone(s.tags), ModelKey: s.key, Nanos: state.Nanos,
 		Source: state.Source, T3Approvers: state.T3Approvers}
 	switch state.KeyChoice {
 	case ModelBedrock:
@@ -169,6 +174,12 @@ func (s *Server) installInput() InstallInput {
 func (s *Server) reviewAWS(ctx context.Context, state State) (any, error) {
 	if state.Account == "" {
 		return nil, invalid("sign in to AWS before the review")
+	}
+	s.mu.Lock()
+	lost := s.signInLost()
+	s.mu.Unlock()
+	if lost {
+		return nil, errSignInLost
 	}
 	plan := awsPlan(state)
 	if plan == nil {
@@ -214,8 +225,11 @@ func (s *Server) deployAWS(state State, reviewed bool) error {
 		return invalid("%s", strings.Join(blocked, "; "))
 	}
 	s.mu.Lock()
-	preflight := s.preflight
+	preflight, lost := s.preflight, s.signInLost()
 	s.mu.Unlock()
+	if lost {
+		return errSignInLost
+	}
 	if preflight == nil {
 		return invalid("review again: the review has not checked the account")
 	}
@@ -227,7 +241,9 @@ func (s *Server) deployAWS(state State, reviewed bool) error {
 		return err
 	}
 	return s.startJob("install", func(ctx context.Context, current *job) error {
-		result, err := s.installer.Install(ctx, s.installInput(), current.report(InstallSteps))
+		report := current.report(InstallSteps)
+		report.SignIn = s.waitForSignIn(current)
+		result, err := s.installer.Install(ctx, s.installInput(), report)
 		if err != nil {
 			return err
 		}
@@ -274,17 +290,23 @@ func (s *Server) postRemove(r *http.Request) (any, error) {
 		return nil, err
 	}
 	s.mu.Lock()
-	state := s.state
+	state, session, lost := s.state, s.aws(), s.signInLost()
 	s.mu.Unlock()
+	if lost {
+		return nil, errSignInLost
+	}
 	if state.Target != TargetAWS || state.Env == "" {
 		return nil, invalid("the wizard removes an environment on AWS only")
 	}
 	if body.Env != state.Env {
 		return nil, invalid("type the name of the environment, %s, to remove it", state.Env)
 	}
-	input := InstallInput{Env: state.Env, Profile: state.Profile, Region: state.Region}
+	input := InstallInput{Env: state.Env, Profile: session.Profile, Keys: session.Keys,
+		Region: state.Region}
 	err := s.startJob("remove", func(ctx context.Context, current *job) error {
-		if err := s.installer.Uninstall(ctx, input, current.report(RemoveSteps)); err != nil {
+		report := current.report(RemoveSteps)
+		report.SignIn = s.waitForSignIn(current)
+		if err := s.installer.Uninstall(ctx, input, report); err != nil {
 			return err
 		}
 		s.mu.Lock()

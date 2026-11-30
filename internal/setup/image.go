@@ -178,24 +178,6 @@ func findOps() (string, error) {
 	return "", errors.New("ops is not in PATH or in ~/.ops/bin: install it from https://ops.city")
 }
 
-// profileEnvironment returns the environment of a program that calls AWS, such as ops or
-// tofu: this one, with the profile and the region of the survey. Keys in the environment
-// would win over the profile, so the program would work in another account than the one
-// that the survey read.
-func profileEnvironment(base []string, profile, region string) []string {
-	env := make([]string, 0, len(base)+2)
-	for _, entry := range base {
-		name, _, _ := strings.Cut(entry, "=")
-		switch name {
-		case "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
-			"AWS_DEFAULT_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION":
-			continue
-		}
-		env = append(env, entry)
-	}
-	return append(env, "AWS_PROFILE="+profile, "AWS_REGION="+region)
-}
-
 // BuildImage builds the machine image of the core with ops, from the release kernel of
 // Nanos, tags the image and its snapshot with the environment and returns both. It refuses
 // a release whose image exists already. When only the tag fails, the returned Image names
@@ -250,8 +232,12 @@ func (a AWS) runOps(ctx context.Context, program string, build ImageBuild) (stri
 	}
 	args := []string{"image", "create", build.Binary, "-t", "aws", "-c", configPath,
 		"-i", name, "--arch", "arm64", "--nanos-version", build.Nanos}
+	env, err := a.environment(ctx, os.Environ())
+	if err != nil {
+		return "", err
+	}
 	cmd := exec.CommandContext(ctx, program, args...)
-	cmd.Env = profileEnvironment(os.Environ(), a.Profile, a.Region)
+	cmd.Env = env
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Run(); err != nil {

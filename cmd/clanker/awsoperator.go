@@ -40,10 +40,12 @@ var (
 	accountPattern       = regexp.MustCompile(`^[0-9]{12}$`)
 )
 
-// runAWS runs the aws program and returns what it printed. The error has the end of what it
+// runAWS runs the aws program with the environment env, or with the environment of this
+// program when env is nil, and returns what it printed. The error has the end of what it
 // printed on standard error.
-func runAWS(ctx context.Context, args ...string) ([]byte, error) {
+func runAWS(ctx context.Context, env []string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "aws", args...)
+	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -57,30 +59,32 @@ func runAWS(ctx context.Context, args ...string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-// awsTarget is an environment on AWS as the commands of the operator see it: the session
-// of a profile of the AWS CLI, and the bucket that holds the state of the layers.
+// awsTarget is an environment on AWS as the commands of the operator see it: the sign-in,
+// which is a profile of the AWS CLI or the keys of the installer, and the bucket that holds
+// the state of the layers.
 type awsTarget struct {
-	o      options
-	run    setup.CLI
-	r      *runner.Runner
-	bucket string
+	o       options
+	session setup.AWS
+	r       *runner.Runner
+	bucket  string
 	// out gets what the command prints and the output of OpenTofu.
 	out io.Writer
 }
 
-// openAWSTarget checks the session of the profile and finds the bucket of the environment.
+// openAWSTarget checks the sign-in and finds the bucket of the environment.
 func openAWSTarget(ctx context.Context, o options, run setup.CLI, out io.Writer) (awsTarget,
 	error) {
-	if o.profile == "" || o.region == "" {
+	if (o.profile == "" && o.keys == nil) || o.region == "" {
 		return awsTarget{}, errors.New("name the AWS CLI profile and the region of the " +
 			"environment: --profile NAME --region NAME")
 	}
-	session := setup.AWS{Profile: o.profile, Region: o.region, Env: o.env, Run: run}
+	session := setup.AWS{Profile: o.profile, Keys: o.keys, Region: o.region, Env: o.env,
+		Run: run}
 	if err := session.Validate(); err != nil {
 		return awsTarget{}, err
 	}
 	identity, err := session.WhoAmI(ctx)
-	if errors.Is(err, setup.ErrNeedsLogin) {
+	if errors.Is(err, setup.ErrNeedsLogin) && o.keys == nil {
 		return awsTarget{}, fmt.Errorf("%w. Sign in with `aws sso login --profile %s`, or "+
 			"with the tool that gives the profile its credentials, and run the command again",
 			err, o.profile)
@@ -89,25 +93,40 @@ func openAWSTarget(ctx context.Context, o options, run setup.CLI, out io.Writer)
 		return awsTarget{}, err
 	}
 	if !accountPattern.MatchString(identity.Account) {
-		return awsTarget{}, fmt.Errorf("the profile %s gave the account %q, which is not an "+
-			"AWS account ID", o.profile, identity.Account)
+		return awsTarget{}, fmt.Errorf("%s gave the account %q, which is not an AWS account "+
+			"ID", session.SignInName(), identity.Account)
 	}
 	r, err := runner.New(o.dataDir)
 	if err != nil {
 		return awsTarget{}, err
 	}
-	// OpenTofu and the programs that it starts, such as `aws eks get-token`, use the session
-	// of the profile. Keys in the environment of the shell would win over the profile, so
-	// the jobs get empty ones.
-	r.ExtraEnv = []string{"AWS_PROFILE=" + o.profile, "AWS_REGION=" + o.region,
-		"AWS_ACCESS_KEY_ID=", "AWS_SECRET_ACCESS_KEY=", "AWS_SESSION_TOKEN="}
+	// OpenTofu and the programs that it starts, such as `aws eks get-token`, use the sign-in
+	// of the installer. Keys in the environment of the shell would win over a profile, so
+	// the jobs of a profile get empty ones. Keys of the installer last for the step.
+	if r.ExtraEnv, err = jobEnvironment(ctx, session); err != nil {
+		return awsTarget{}, err
+	}
 	// The inputs of the account, which the core gives the layers from
 	// CLANKER_AWS_LAYER_VARIABLES. A destroy of 10-network needs image_registry.
 	for _, name := range slices.Sorted(maps.Keys(o.layerVariables)) {
 		r.ExtraEnv = append(r.ExtraEnv, "TF_VAR_"+name+"="+o.layerVariables[name])
 	}
-	return awsTarget{o: o, run: run, r: r, bucket: stateBucket(o.env, identity.Account),
-		out: out}, nil
+	return awsTarget{o: o, session: session, r: r, bucket: stateBucket(o.env,
+		identity.Account), out: out}, nil
+}
+
+// jobEnvironment returns the variables of the sign-in and the region for the jobs of the
+// layers.
+func jobEnvironment(ctx context.Context, session setup.AWS) ([]string, error) {
+	if session.Keys == nil {
+		return []string{"AWS_PROFILE=" + session.Profile, "AWS_REGION=" + session.Region,
+			"AWS_ACCESS_KEY_ID=", "AWS_SECRET_ACCESS_KEY=", "AWS_SESSION_TOKEN="}, nil
+	}
+	keys, err := session.Variables(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{"AWS_PROFILE=", "AWS_REGION=" + session.Region}, keys...), nil
 }
 
 // stateBucket is the bucket that layer 00-bootstrap creates for the state of the other
@@ -116,10 +135,9 @@ func stateBucket(env, account string) string {
 	return "clanker-" + env + "-state-" + account
 }
 
-// cli runs the aws program with the profile and the region of the environment.
+// cli runs the aws program with the sign-in and the region of the environment.
 func (t awsTarget) cli(ctx context.Context, args ...string) ([]byte, error) {
-	return t.run(ctx, append(args, "--profile", t.o.profile, "--region", t.o.region,
-		"--output", "json")...)
+	return t.session.Call(ctx, args...)
 }
 
 // vars are the inputs that a job gives to each layer on AWS (platform/CONTRACT.md).
@@ -305,8 +323,8 @@ func (t awsTarget) applyBootstrap(ctx context.Context, w workCopy, inBucket,
 			return false, err
 		}
 	}
-	fmt.Fprintf(t.out, "Applying layer %s of %s with the session of the profile %s. Its state stays "+
-		"in %s until the bucket %s holds it.\n", bootstrapLayer, t.o.env, t.o.profile,
+	fmt.Fprintf(t.out, "Applying layer %s of %s with %s. Its state stays in %s until the "+
+		"bucket %s holds it.\n", bootstrapLayer, t.o.env, t.session.SignInName(),
 		t.r.StatePath(t.o.env, bootstrapLayer), t.bucket)
 	if err := w.setLocalBackend("aws", true); err != nil {
 		return false, err

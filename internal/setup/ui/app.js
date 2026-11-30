@@ -32,6 +32,8 @@ let message = null;
 let timer = null;
 const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, key: "", model: "", local: null,
   bedrock: null, heavy: "", light: "", profile: "", profiles: null, region: null,
+  way: "", portals: [], environment: false, startURL: "", portalRegion: "", accounts: undefined, account: "",
+  roles: null, role: "", cache: false,
   checks: null, found: null, surveying: false, place: "", reach: {}, access: null, newAccess: "",
   details: null, zone: "", tags: [], newTag: "", checkout: "", nanos: "", confirm: "" };
 
@@ -451,11 +453,22 @@ function modelFact() {
 
 // ---------------------------------------------------------------- 4. sign in
 
+// The ways to sign in. The wizard keeps a sign-in with IAM Identity Center or with the keys
+// of the environment in memory only; a profile stays in the AWS configuration.
+const WAYS = { portal: "portal", profile: "profile", environment: "environment" };
+
 async function loadProfiles() {
   try {
-    form.profiles = (await call("GET", "/api/aws/profiles")).profiles;
+    const found = await call("GET", "/api/aws/profiles");
+    form.profiles = found.profiles;
+    form.portals = found.portals;
+    form.environment = found.environment;
     form.profile = view.state.profile || form.profiles[0] || "";
-  } catch (error) { form.profiles = []; fail(error); return; }
+    const portal = view.state.portal ?? form.portals[0];
+    form.startURL = portal?.start_url ?? "";
+    form.portalRegion = portal?.region ?? "";
+    form.way = view.state.sign_in || (form.profiles.length > 0 && form.portals.length === 0 ? WAYS.profile : WAYS.portal);
+  } catch (error) { form.profiles = []; form.portals = []; fail(error); return; }
   draw();
 }
 
@@ -466,20 +479,26 @@ function roleOf(principal) {
 }
 
 const clock = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const timeOf = (text) => new Date(text).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+function signedInMessage(again) {
+  message = { kind: "success", text: `${again ? "Signed in again" : "Signed in"} at ${clock()} as ` +
+    `${roleOf(view.state.principal)} in the account ${view.state.account}.` };
+}
 
 async function signIn() {
-  const again = Boolean(view.state.account) && view.state.profile === form.profile;
-  const body = { profile: form.profile, region: form.region.trim() };
+  const way = form.way;
+  const again = view.signed_in && view.state.sign_in === way && (way !== WAYS.profile || view.state.profile === form.profile);
+  const body = { way, profile: way === WAYS.profile ? form.profile : "", region: form.region.trim() };
   try {
     await call("POST", "/api/aws/signin", body);
     await refresh();
     form.found = null;
     form.reach = {};
-    message = { kind: "success", text: `${again ? "Signed in again" : "Signed in"} at ${clock()} as ` +
-      `${roleOf(view.state.principal)} in the account ${view.state.account}.` };
+    signedInMessage(again);
     draw();
   } catch (error) {
-    if (error.status !== 409) { fail(error); return; }
+    if (error.status !== 409 || way !== WAYS.profile) { fail(error); return; }
     try {
       await call("POST", "/api/aws/login", body);
       await refresh();
@@ -489,6 +508,185 @@ async function signIn() {
   }
 }
 
+// startPortal starts a sign-in on the access portal: the wizard opens its page with the code
+// in the browser, and the page polls until the person approves it.
+async function startPortal(startURL, region) {
+  message = null;
+  form.accounts = null;
+  form.roles = null;
+  try {
+    await call("POST", "/api/aws/portal", { start_url: startURL.trim(), region: region.trim() });
+    await refresh();
+    draw();
+    watchPortal();
+  } catch (error) { fail(error); }
+}
+
+let portalTimer = null;
+
+// watchPortal polls the state until the sign-in on the portal is approved or fails. During
+// Create or Remove the watch of the job polls already.
+function watchPortal() {
+  window.clearInterval(portalTimer);
+  portalTimer = window.setInterval(async () => {
+    try {
+      await refresh();
+    } catch (error) {
+      window.clearInterval(portalTimer);
+      fail(error);
+      return;
+    }
+    if (view.portal?.status === "waiting") return;
+    window.clearInterval(portalTimer);
+    if (view.portal?.status === "approved") await portalApproved();
+    draw();
+  }, 1500);
+}
+
+// portalApproved lists the accounts of the new sign-in. When a job waits for it, the wizard
+// goes on with the account and the role of the job, which the person cannot change there.
+async function portalApproved() {
+  if (view.job?.sign_in === WAYS.portal) {
+    await chooseRole(view.state.account, view.state.role, false);
+    return;
+  }
+  try {
+    form.accounts = (await call("GET", "/api/aws/portal/accounts")).accounts;
+    form.account = form.accounts.some((account) => account.id === view.state.account) ? view.state.account
+      : form.accounts[0]?.id ?? "";
+    await loadRoles();
+  } catch (error) { fail(error); }
+}
+
+async function loadRoles() {
+  form.roles = null;
+  if (form.account === "") { form.roles = []; draw(); return; }
+  try {
+    form.roles = (await call("GET", `/api/aws/portal/roles?account=${encodeURIComponent(form.account)}`)).roles;
+    form.role = form.roles.includes(view.state.role) ? view.state.role : form.roles[0] ?? "";
+  } catch (error) { form.roles = []; fail(error); return; }
+  draw();
+}
+
+async function chooseRole(account, role, cache) {
+  try {
+    await call("POST", "/api/aws/portal/role", { account, role, region: form.region?.trim() ?? view.state.region, cache });
+    const resumed = view.job?.sign_in === WAYS.portal;
+    await refresh();
+    if (!resumed) {
+      form.found = null;
+      form.reach = {};
+      form.accounts = null;
+      signedInMessage(false);
+    }
+    draw();
+  } catch (error) { fail(error); }
+}
+
+// portalCode shows the code of a sign-in that waits, and the page of the portal that
+// approves it. The wizard opened the page; the link opens it again.
+function portalCode(portal) {
+  return el("div", { class: "block" },
+    el("p", {}, "Your browser shows the access portal of your organization. Check that the page shows this code, " +
+      "then approve the sign-in:"),
+    el("p", { class: "code", "aria-label": "Code" }, portal.user_code),
+    el("p", {}, el("span", { class: "spinner" }), `Waiting for the approval. The code ends at ${timeOf(portal.expires)}. `,
+      el("a", { href: portal.verify, target: "_blank", rel: "noopener" }, "Open the page again")));
+}
+
+function portalChoice() {
+  const accounts = form.accounts;
+  if (!accounts) return el("p", {}, el("span", { class: "spinner" }), "Reading your accounts…");
+  if (accounts.length === 0) return el("div", { class: "notice notice-warning" }, "This sign-in has no account.");
+  return el("div", { class: "block" },
+    el("label", { class: "field" }, "Account",
+      el("select", { onchange: (event) => { form.account = event.target.value; loadRoles(); } },
+        accounts.map((account) => el("option", { value: account.id, selected: account.id === form.account },
+          `${account.name} (${account.id})`)))),
+    form.roles === null ? el("p", {}, el("span", { class: "spinner" }), "Reading the roles…")
+      : el("label", { class: "field" }, "Role",
+        el("select", { onchange: (event) => { form.role = event.target.value; } },
+          form.roles.map((role) => el("option", { value: role, selected: role === form.role }, role)))),
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.cache, onchange: (event) => { form.cache = event.target.checked; } }),
+      " Also keep this sign-in for the AWS command line and other tools on this machine. The wizard then writes " +
+        "its token into ~/.aws/sso/cache. Without it, the sign-in stays in the memory of the wizard."));
+}
+
+// portalButton is the button that starts a sign-in on the portal. Typing changes only the
+// button, so that the field keeps the focus.
+let portalButton = null;
+const portalReady = () => !jobRunning() && view.portal?.status !== "waiting" && form.startURL.trim() !== "" &&
+  form.portalRegion.trim() !== "";
+const followPortalFields = () => { if (portalButton) portalButton.disabled = !portalReady(); };
+
+function portalBlock() {
+  const portal = view.portal;
+  const waiting = portal?.status === "waiting";
+  const known = form.portals.map((one) => el("option", { value: one.start_url }));
+  return [
+    el("label", { class: "field" }, "Start URL of the access portal",
+      el("input", { type: "url", value: form.startURL, list: "portals", autocomplete: "off", spellcheck: "false",
+        placeholder: "https://example.awsapps.com/start", disabled: waiting, oninput: (event) => {
+          form.startURL = event.target.value;
+          const found = form.portals.find((one) => one.start_url === form.startURL);
+          if (found) {
+            form.portalRegion = found.region;
+            event.target.closest("main").querySelector("#portal-region").value = found.region;
+          }
+          followPortalFields();
+        } }),
+      el("datalist", { id: "portals" }, known),
+      el("span", { class: "help" }, form.portals.length > 0
+        ? "The portal of your organization. The wizard found it in ~/.aws/config."
+        : "The address where you sign in to AWS at your organization, such as https://example.awsapps.com/start.")),
+    el("label", { class: "field" }, "Region of IAM Identity Center",
+      el("input", { id: "portal-region", type: "text", value: form.portalRegion, autocomplete: "off",
+        spellcheck: "false", placeholder: "us-east-1", disabled: waiting, oninput: (event) => {
+          form.portalRegion = event.target.value;
+          followPortalFields();
+        } })),
+    waiting ? portalCode(portal) : null,
+    portal?.status === "failed" ? el("div", { class: "notice notice-error", role: "alert" }, portal.error) : null,
+    portal?.status === "approved" && form.accounts !== undefined ? portalChoice() : null,
+  ];
+}
+
+function wayChoice(value, title, text) {
+  const selected = form.way === value;
+  return el("label", { class: `choice${selected ? " is-selected" : ""}` },
+    el("input", { type: "radio", name: "way", value, checked: selected,
+      onchange: () => { form.way = value; message = null; draw(); } }),
+    el("span", { class: "choice-title" }, title),
+    el("span", { class: "choice-text" }, text));
+}
+
+function profileBlock() {
+  return [
+    form.profiles.length === 0 ? el("div", { class: "notice notice-warning" },
+      "This machine has no profile of the AWS command line. Sign in with IAM Identity Center instead.") : null,
+    el("label", { class: "field" }, "Profile",
+      el("select", { onchange: (event) => { form.profile = event.target.value; draw(); } },
+        form.profiles.map((name) => el("option", { value: name, selected: name === form.profile }, name)))),
+  ];
+}
+
+function signInButton() {
+  const approved = view.portal?.status === "approved";
+  if (form.way !== WAYS.portal) {
+    const again = view.signed_in && view.state.sign_in === form.way;
+    return button(again ? "Sign in again" : "Sign in", again ? "secondary" : "primary", signIn,
+      jobRunning() || (form.way === WAYS.profile && form.profile === ""));
+  }
+  if (approved && form.accounts) {
+    return button("Use this role", "primary", () => chooseRole(form.account, form.role, form.cache),
+      jobRunning() || !form.role);
+  }
+  portalButton = button(view.signed_in && view.state.sign_in === WAYS.portal ? "Sign in again" : "Sign in on the portal",
+    "primary", () => startPortal(form.startURL, form.portalRegion), !portalReady());
+  return portalButton;
+}
+
 function drawSignIn() {
   if (form.profiles === null) {
     loadProfiles();
@@ -496,18 +694,20 @@ function drawSignIn() {
   }
   const state = view.state;
   if (form.region === null) form.region = view.default_region ?? "";
-  const signedIn = Boolean(state.account) && state.profile === form.profile;
+  const signedIn = view.signed_in;
   return [
     el("h1", {}, "Sign in to your AWS account."),
-    el("p", { class: "lead" }, "Choose a profile of the AWS command line. The wizard works as you, " +
-      "with your permissions, and only while it runs. The next step reads your account and " +
-      "changes nothing."),
-    form.profiles.length === 0 ? el("div", { class: "notice notice-warning" },
-      "The AWS command line has no profile on this machine. Run ", el("code", {}, "aws configure sso"),
-      " in a terminal, then load this page again.") : null,
-    el("label", { class: "field" }, "Profile",
-      el("select", { onchange: (event) => { form.profile = event.target.value; draw(); } },
-        form.profiles.map((name) => el("option", { value: name, selected: name === form.profile }, name)))),
+    el("p", { class: "lead" }, "The wizard works as you, with your permissions, and only while it runs. The next " +
+      "step reads your account and changes nothing."),
+    el("div", { class: "choices choices-list", role: "radiogroup", "aria-label": "Way to sign in" },
+      wayChoice(WAYS.portal, "IAM Identity Center", "Sign in on the access portal of your organization in the " +
+        "browser. The wizard needs no AWS command line and keeps the sign-in in memory."),
+      wayChoice(WAYS.profile, "A profile on this machine", "A profile of the AWS command line or of another tool, " +
+        "such as Granted, that is signed in already."),
+      form.environment ? wayChoice(WAYS.environment, "The keys of the environment", "The AWS keys that the " +
+        "wizard got when it started, for example from assume of Granted. They cannot be renewed here.") : null),
+    form.way === WAYS.portal ? portalBlock() : null,
+    form.way === WAYS.profile ? profileBlock() : null,
     el("label", { class: "field" }, "Region",
       el("input", { type: "text", value: form.region, autocomplete: "off", spellcheck: "false",
         placeholder: "the region that is used most", oninput: (event) => { form.region = event.target.value; } }),
@@ -521,10 +721,42 @@ function drawSignIn() {
     notice(),
     buttons(
       button("Back", "secondary", () => go("checks")),
-      button(signedIn ? "Sign in again" : "Sign in", signedIn ? "secondary" : "primary", signIn,
-        jobRunning() || form.profile === ""),
+      signInButton(),
       button("Continue", "primary", () => go("where"), !signedIn || jobRunning())),
   ];
+}
+
+// signInAgainBlock asks for a new sign-in while a step of Create or Remove waits for it. The
+// step goes on by itself after the sign-in, with the same account and role.
+function signInAgainBlock() {
+  const job = view.job;
+  if (job?.status !== "running" || !job.sign_in) return null;
+  if (job.sign_in === WAYS.profile) {
+    return el("div", { class: "notice notice-warning", role: "alert" },
+      el("strong", {}, "The AWS sign-in ended. The step waits. "),
+      `Sign in again with aws sso login --profile ${view.state.profile}, or with the tool that gives the profile its ` +
+        "credentials, such as Granted. Then press Continue.",
+      buttons(button("Continue", "primary", resumeProfile)));
+  }
+  const portal = view.portal;
+  const waiting = portal?.status === "waiting";
+  return el("div", { class: "notice notice-warning", role: "alert" },
+    el("strong", {}, "The AWS sign-in ended. The step waits. "),
+    `Sign in again on ${view.state.portal?.start_url ?? "the access portal"} with the role ${view.state.role} in the ` +
+      `account ${view.state.account}. The step goes on after the sign-in.`,
+    waiting ? portalCode(portal) : null,
+    portal?.status === "failed" ? el("p", { class: "bad" }, portal.error) : null,
+    waiting ? null : buttons(button("Sign in again", "primary", async () => {
+      await startPortal(view.state.portal.start_url, view.state.portal.region);
+    })));
+}
+
+async function resumeProfile() {
+  try {
+    await call("POST", "/api/aws/resume", {});
+    await refresh();
+    draw();
+  } catch (error) { fail(error); }
 }
 
 // ---------------------------------------------------------------- 5. network
@@ -536,7 +768,7 @@ async function survey(region) {
   message = null;
   draw();
   try {
-    form.found = await call("POST", "/api/aws/discover", { profile: view.state.profile, region });
+    form.found = await call("POST", "/api/aws/discover", { region });
     form.reach = {};
     const proposal = form.found.placement;
     form.place = proposal.mode === "existing" ? proposal.network_id : NEW_NETWORK;
@@ -868,12 +1100,21 @@ async function saveDetails() {
 
 // ---------------------------------------------------------------- 7. review
 
+// reviewing says that a review runs: a draw while it runs does not start another one.
+let reviewing = false;
+
 async function startReview() {
+  if (reviewing) return;
+  reviewing = true;
   try {
     await call("POST", "/api/review");
     await refresh();
+    reviewing = false;
     draw();
-  } catch (error) { fail(error); }
+  } catch (error) {
+    reviewing = false;
+    fail(error);
+  }
 }
 
 const money = (value) => value.toFixed(2);
@@ -1086,6 +1327,7 @@ function drawCreate() {
         : "This takes a while: the database, the images and the first start of the control plane take the " +
           "longest. The wizard goes on when you close this page."),
       jobSteps(view.job),
+      signInAgainBlock(),
       plansBlock(view.job),
       coreBlock(view.job),
       jobBlock(),
@@ -1171,6 +1413,7 @@ function drawRemove() {
       ? "Fix the cause that the log names, then remove again. Each step checks before it reports."
       : "Each step checks that its part is gone before the next one starts."),
     jobSteps(view.job),
+    signInAgainBlock(),
     plansBlock(view.job),
     jobBlock(),
     notice(),
@@ -1230,9 +1473,22 @@ const DRAW = { target: drawTarget, checks: drawChecks, key: drawKey, signin: dra
   details: drawDetails, review: drawReview, create: drawCreate, handover: drawHandover, done: drawDone,
   remove: drawRemove };
 
+// signInLostBlock asks for a new sign-in after a new start of the wizard: it keeps a
+// sign-in with IAM Identity Center or with keys in memory only.
+function signInLostBlock() {
+  if (targetOf() !== "aws" || !view?.state.account || view.signed_in || ["target", "checks", "signin"].includes(step)) {
+    return null;
+  }
+  return el("div", { class: "notice notice-warning", role: "alert" },
+    el("strong", {}, "Sign in to AWS again. "),
+    "The wizard keeps a sign-in with IAM Identity Center or with keys in memory only, so it ended when the wizard " +
+      "stopped. The choices of the other steps stay when you sign in to the same account.",
+    buttons(button("Sign in", "primary", () => go("signin"))));
+}
+
 function draw() {
   drawSteps();
-  main.replaceChildren(...DRAW[step]().flat().filter(Boolean));
+  main.replaceChildren(...[signInLostBlock(), ...DRAW[step]()].flat().filter(Boolean));
   // A log shows its last lines.
   for (const log of main.querySelectorAll("div.log")) log.scrollTop = log.scrollHeight;
 }
@@ -1274,6 +1530,8 @@ async function start() {
     step = { deploy: "create", model: "key", install: "create", remove: "remove" }[view.job.name] ?? step;
     watchJob(view.job.name === "install" ? async () => go("done") : undefined);
   }
+  // A sign-in on the portal that waits for its approval goes on after a reload.
+  if (view.portal?.status === "waiting") watchPortal();
   draw();
 }
 

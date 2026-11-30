@@ -29,7 +29,7 @@ The wizard has two targets:
 | Target | What the wizard does | Status |
 |---|---|---|
 | This machine | Checks the tools, takes the model key, starts the control plane. The control plane then plans the first deployment and waits for approval | Runs end to end |
-| Your AWS account | Signs in with your AWS profile, surveys the account and asks for the network, the names and the tags, the language model and the number of approvers. It shows what it creates and the price of one week. Create builds the images and applies the home of the control plane and `00-bootstrap`. Remove takes everything away and lists what is left | Built. It ran only against stand-ins of AWS on one machine. It has not run in an AWS account yet |
+| Your AWS account | Signs in with IAM Identity Center on the access portal of your organization, with an AWS profile, or with the AWS keys of its environment, surveys the account and asks for the network, the names and the tags, the language model and the number of approvers. It shows what it creates and the price of one week. Create builds the images and applies the home of the control plane and `00-bootstrap`. Remove takes everything away and lists what is left | Built. It ran only against stand-ins of AWS on one machine. It has not run in an AWS account yet |
 
 The wizard never approves a change. To build the binaries yourself, run `make release`.
 
@@ -39,6 +39,12 @@ The command line has the same AWS flow:
 ./bin/clanker install --cloud aws --env NAME --profile PROFILE
 ./bin/clanker uninstall --cloud aws --env NAME --profile PROFILE
 ```
+
+Without `--profile`, the command uses the AWS keys of its environment, or signs in with IAM
+Identity Center in the terminal: it prints the page of the access portal and a code, opens the
+page, and waits for the approval. `--sso-start-url URL --sso-region REGION` name the portal
+when `~/.aws/config` does not. The sign-in stays in memory. A sign-in that ends during a long
+step asks for a new one, and the step goes on after it.
 
 The AWS flow builds the runner, the core and the application images from a checkout: the
 checkout that the program runs from, `--source DIR`, or the checkout field of the wizard. The

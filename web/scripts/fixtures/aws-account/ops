@@ -12,8 +12,8 @@ state="${SRC_FIXTURE_STATE:?the ops stand-in needs SRC_FIXTURE_STATE}"
 echo "ops $*" >>"${state}/calls"
 fail_once "ops $*"
 
-if [ "${1:-} ${2:-}" != "image create" ] || [ ! -f "${3:-}" ] || [ -z "${AWS_PROFILE:-}" ]; then
-  echo "the ops stand-in takes: ops image create <program> -c <config> with AWS_PROFILE" >&2
+if [ "${1:-} ${2:-}" != "image create" ] || [ ! -f "${3:-}" ] || ! signed_in; then
+  echo "the ops stand-in takes: ops image create <program> -c <config> with one sign-in" >&2
   exit 1
 fi
 if [ "$(head -c 4 "$3" | od -An -c | tr -d ' ')" != '177ELF' ]; then

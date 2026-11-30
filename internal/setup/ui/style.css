@@ -144,6 +144,9 @@ label.field { display: block; margin-top: 1.25rem; max-width: 28rem; font-size: 
   background: var(--layer-01); color: var(--text-primary); font: inherit; font-size: 0.875rem; }
 .field input::placeholder { color: var(--text-helper); opacity: 1; }
 .field input:focus-visible, .field select:focus-visible { outline-offset: 1px; }
+label.check { display: flex; gap: 0.5rem; align-items: baseline; margin-top: 1.25rem; max-width: 52rem;
+  font-size: 0.875rem; color: var(--text-secondary); }
+.code { margin-top: 0.75rem; font-family: var(--font-mono); font-size: 1.75rem; letter-spacing: 0.1em; }
 .help { display: block; margin-top: 0.4rem; font-size: 0.75rem; color: var(--text-helper);
   max-width: 28rem; }
 

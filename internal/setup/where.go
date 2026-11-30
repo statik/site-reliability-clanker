@@ -21,11 +21,12 @@ func (s *Server) postDiscover(r *http.Request) (any, error) {
 		return nil, err
 	}
 	s.mu.Lock()
-	if body.Profile == "" {
-		body.Profile = s.state.Profile
-	}
+	account := s.aws()
 	s.mu.Unlock()
-	account := AWS{Profile: body.Profile, Run: s.cfg.CLI}
+	account.Region = ""
+	if body.Profile != "" {
+		account.Profile, account.Keys = body.Profile, nil
+	}
 	if err := account.checkNames(body.Region); err != nil {
 		return nil, invalid("%v", err)
 	}
@@ -36,7 +37,10 @@ func (s *Server) postDiscover(r *http.Request) (any, error) {
 	s.mu.Lock()
 	s.found, s.probes = &found, nil
 	s.mu.Unlock()
-	return found, nil
+	// The page needs the account, and the role at most: the session name can name the person.
+	answer := found
+	answer.Identity.Arn = RoleOf(found.Identity.Arn)
+	return answer, nil
 }
 
 // networkOf returns a network of the survey that fits, or why it is not a choice.

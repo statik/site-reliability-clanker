@@ -72,7 +72,7 @@ func newFakeGroup() *fakeGroup {
 		consoles: map[string]string{}, fail: map[string]error{}, failures: map[string]int{}}
 }
 
-func (f *fakeGroup) run(_ context.Context, args ...string) ([]byte, error) {
+func (f *fakeGroup) run(_ context.Context, _ []string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, strings.Join(args, " "))
 	operation := args[0] + " " + args[1]
 	if err := f.fail[operation]; err != nil && f.failures[operation] != 0 {
@@ -425,12 +425,12 @@ func TestCoreWatchEndsQuietlyWhenTheCoreIsHealthy(t *testing.T) {
 	// The first look finds the group empty; the group launches the core after it.
 	first := true
 	run := s.fake.run
-	s.watch.aws.Run = func(ctx context.Context, args ...string) ([]byte, error) {
+	s.watch.aws.Run = func(ctx context.Context, env []string, args ...string) ([]byte, error) {
 		if first && args[0] == "autoscaling" {
 			first = false
 			return []byte("[]"), nil
 		}
-		return run(ctx, args...)
+		return run(ctx, env, args...)
 	}
 	if fault := s.watch.run(context.Background()); fault != nil {
 		t.Fatalf("the watch failed a healthy core: %v", fault)

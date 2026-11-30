@@ -181,6 +181,9 @@ func (s *Server) bedrockSession() (AWS, error) {
 		return AWS{}, invalid("Amazon Bedrock in this account needs the AWS target and the " +
 			"sign-in first")
 	}
+	if s.signInLost() {
+		return AWS{}, errSignInLost
+	}
 	if s.state.Region == "" || s.state.PlaceMode == "" {
 		return AWS{}, invalid("choose the network first: Amazon Bedrock runs in its region")
 	}

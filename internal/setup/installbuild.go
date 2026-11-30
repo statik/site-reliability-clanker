@@ -78,8 +78,12 @@ func repository(url string) (string, string) {
 
 // login gives Docker a token of the registry of the account.
 func (r *installRun) login(ctx context.Context, host string) error {
-	token, err := r.aws.Run(ctx, "ecr", "get-login-password", "--profile", r.aws.Profile,
-		"--region", r.aws.Region)
+	env, err := r.aws.cliEnvironment(ctx)
+	if err != nil {
+		return err
+	}
+	args := append([]string{"ecr", "get-login-password"}, r.aws.profileArgs()...)
+	token, err := r.aws.Run(ctx, env, append(args, "--region", r.aws.Region)...)
 	if err != nil {
 		return fmt.Errorf("get a token of the registry: %w", err)
 	}

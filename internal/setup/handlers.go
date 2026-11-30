@@ -3,8 +3,10 @@ package setup
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"strings"
 	"time"
 	"unicode"
@@ -27,7 +29,7 @@ func (s *Server) localCreates() []Change {
 func (s *Server) getState(r *http.Request) (any, error) {
 	s.mu.Lock()
 	state, review, current, preflight := s.state, s.review, s.job, s.preflight
-	keyHeld := s.key != ""
+	keyHeld, signedIn, portal := s.key != "", s.signedIn(), s.portal.view()
 	s.mu.Unlock()
 	return map[string]any{
 		"version":        s.cfg.Version,
@@ -42,6 +44,8 @@ func (s *Server) getState(r *http.Request) (any, error) {
 		"install_steps":  InstallSteps,
 		"in_app":         s.cfg.InApp,
 		"default_region": cmp.Or(s.cfg.Region, state.Region),
+		"signed_in":      signedIn,
+		"portal":         portal,
 	}, nil
 }
 
@@ -174,27 +178,43 @@ func (s *Server) postModel(r *http.Request) (any, error) {
 	}
 }
 
+// getProfiles lists the ways to sign in: the profiles of the AWS command line, the access
+// portals that the AWS configuration names, and whether the environment has keys.
 func (s *Server) getProfiles(r *http.Request) (any, error) {
-	profiles, err := Profiles(r.Context(), s.cfg.CLI)
+	run := s.cfg.CLI
+	if run == nil {
+		run = realCLI
+	}
+	profiles, err := Profiles(r.Context(), run)
+	if errors.Is(err, exec.ErrNotFound) {
+		profiles, err = []string{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"profiles": profiles}, nil
+	_, environment := KeysFromEnvironment()
+	return map[string]any{"profiles": profiles, "portals": portals(),
+		"environment": environment}, nil
 }
 
+// postSignIn signs in with a profile of the AWS command line, or with the keys of the
+// environment of the wizard when the way is SignInEnvironment.
 func (s *Server) postSignIn(r *http.Request) (any, error) {
-	var body struct{ Profile, Region string }
+	var body struct{ Profile, Region, Way string }
 	if err := decode(r, &body); err != nil {
 		return nil, err
+	}
+	if s.busy() || s.waiting() {
+		return nil, errBusy
+	}
+	if body.Way == SignInEnvironment {
+		return s.signInWithEnvironment(r.Context(), body.Region)
 	}
 	s.mu.Lock()
 	candidate := s.aws()
 	s.mu.Unlock()
 	// Without a region the survey of the next step finds the region that is in use.
-	candidate.Profile, candidate.Region = body.Profile, body.Region
-	if body.Region == "" {
-		candidate.Region = startRegion
-	}
+	candidate.Profile, candidate.Keys, candidate.Region = body.Profile, nil, cmpRegion(body.Region)
 	if err := candidate.Validate(); err != nil {
 		return nil, invalid("%v", err)
 	}
@@ -204,8 +224,10 @@ func (s *Server) postSignIn(r *http.Request) (any, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.keys = nil
+	s.state.SignIn, s.state.Portal, s.state.Role = SignInProfile, nil, ""
 	s.state.Profile, s.state.Region = body.Profile, body.Region
-	s.state.Account, s.state.Principal = identity.Account, identity.Arn
+	s.state.Account, s.state.Principal = identity.Account, RoleOf(identity.Arn)
 	s.review, s.found = nil, nil
 	s.clearPlacement()
 	s.clearBedrock()

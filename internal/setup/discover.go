@@ -119,8 +119,12 @@ const (
 
 // query runs a read call of the AWS CLI in a region and decodes its JSON answer.
 func (a AWS) query(ctx context.Context, region string, out any, args ...string) error {
-	full := append(args, "--profile", a.Profile, "--region", region, "--output", "json")
-	raw, err := a.Run(ctx, full...)
+	env, err := a.cliEnvironment(ctx)
+	if err != nil {
+		return err
+	}
+	full := append(append(args, a.profileArgs()...), "--region", region, "--output", "json")
+	raw, err := a.Run(ctx, env, full...)
 	if err != nil {
 		return err
 	}
@@ -414,10 +418,10 @@ func markShared(networks []Network, account string) {
 	}
 }
 
-// checkNames checks the profile and the regions before they go into a command line.
+// checkNames checks the sign-in and the regions before they go into a command line.
 func (a AWS) checkNames(regions ...string) error {
-	if !profilePattern.MatchString(a.Profile) {
-		return fmt.Errorf("the profile name %q is not valid", a.Profile)
+	if err := a.checkSignIn(); err != nil {
+		return err
 	}
 	for _, name := range regions {
 		if name != "" && !regionPattern.MatchString(name) {

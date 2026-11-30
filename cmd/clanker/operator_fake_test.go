@@ -158,7 +158,7 @@ func (f *operatorFake) options() options {
 }
 
 // aws stands in for the aws program.
-func (f *operatorFake) aws(_ context.Context, args ...string) ([]byte, error) {
+func (f *operatorFake) aws(_ context.Context, _ []string, args ...string) ([]byte, error) {
 	f.awsCalls = append(f.awsCalls, strings.Join(args, " "))
 	switch args[0] + " " + args[1] {
 	case "sts get-caller-identity":

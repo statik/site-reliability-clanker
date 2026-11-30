@@ -596,12 +596,12 @@ func TestRegionsListsEveryEnabledRegionTheMostUsedFirst(t *testing.T) {
 	counts := map[string][2]string{"eu-west-1": {"7", "2"}, "us-east-1": {"0", "1"},
 		"ap-south-1": {"0", "0"}}
 	var lock sync.Mutex
-	run := func(ctx context.Context, args ...string) ([]byte, error) {
+	run := func(ctx context.Context, env []string, args ...string) ([]byte, error) {
 		lock.Lock()
 		defer lock.Unlock()
 		pair := counts[argumentAfter(args, "--region")]
 		cli.answers["ec2 describe-instances"], cli.answers["ec2 describe-vpcs"] = pair[0], pair[1]
-		return cli.run(ctx, args...)
+		return cli.run(ctx, env, args...)
 	}
 	regions, err := AWS{Profile: "p", Run: run}.Regions(context.Background(), "us-east-1")
 	if err != nil {

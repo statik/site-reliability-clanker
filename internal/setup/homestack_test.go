@@ -41,7 +41,8 @@ func TestAStoppedRunInterruptsOpenTofuOnceAndWaits(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}()
-	s := homeStack{home: home, profile: "p", region: "us-west-2", out: io.Discard}
+	s := homeStack{home: home, session: AWS{Profile: "p", Region: "us-west-2"},
+		out: io.Discard}
 	if err := s.tofu(ctx, nil, "apply"); err == nil {
 		t.Fatal("a stopped apply reported success")
 	}
