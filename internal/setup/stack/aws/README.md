@@ -165,16 +165,16 @@ By hand:
    in EC2, its target and its latest console (`ec2 get-console-output --latest`). It reads
    the state and the console every 2 seconds in the first 2 minutes of an instance and while
    it stops, and all of it every 15 seconds. It keeps the longest console of each instance:
-   a stopped instance has an empty console. A core whose start fails waits 2 minutes
-   before it stops (step 4), so the watch reads its error before the console is empty. It
-   interrupts the apply, so that OpenTofu saves its state, and fails the step with the
-   console and the target state when the console shows a crash, the instance shuts itself
-   down (the core exited), the group replaces the instance, or the target is not healthy
-   after the grace period of 300 seconds. The next
-   run returns to the last apply that passed, which removes that core. The watch needs
-   `ec2:DescribeInstances`, `ec2:GetConsoleOutput`, `autoscaling:DescribeAutoScalingGroups`
-   and `elasticloadbalancing:DescribeTargetHealth`; when its reads fail, the apply goes on
-   without it.
+   a stopped instance has an empty console. It interrupts the apply, so that OpenTofu saves
+   its state, and fails the step with the console and the target state when the console
+   shows a crash, the console shows that the start of the core failed (the line in which
+   the core says that it waits before it stops, step 4; the step quotes the error before
+   it), the instance shuts itself down (the core exited, as a core of an image without the
+   wait does), the group replaces the instance, or the target is not healthy after the
+   grace period of 300 seconds. The next run returns to the last apply that passed, which
+   removes that core. The watch needs `ec2:DescribeInstances`, `ec2:GetConsoleOutput`,
+   `autoscaling:DescribeAutoScalingGroups` and `elasticloadbalancing:DescribeTargetHealth`;
+   when its reads fail, the apply goes on without it.
 
 The core reads its settings and the discovery document of Keycloak only when it starts, and
 stops when one of them is missing. Phase 2 therefore comes after step 5, and the auto
