@@ -124,6 +124,26 @@ function WarningsCallout({ plans }: { plans: Plan[] }) {
   );
 }
 
+/** The refusals of the plan guard. The core does not apply such a plan. */
+function RefusalsCallout({ plans }: { plans: Plan[] }) {
+  const refusals = plans.flatMap((plan) =>
+    (plan.policy.refusals ?? []).map((refusal) => ({ layer: plan.layer, text: refusal.text })));
+  if (refusals.length === 0) {
+    return null;
+  }
+  return (
+    <InlineNotification kind="error" lowContrast hideCloseButton className="app-note"
+      title="The plan guard refused this plan. No approval covers it."
+      subtitle="It reaches outside its environment. Reject the work item or request changes.">
+      <UnorderedList>
+        {refusals.map(({ layer, text }) => (
+          <ListItem key={`${layer}/${text}`}>Layer {layer}: {text}</ListItem>
+        ))}
+      </UnorderedList>
+    </InlineNotification>
+  );
+}
+
 /** Section 4 of the approval page: what changes, per layer, from the plan itself. */
 export function Changes({ plans, deferred }: { plans: Plan[]; deferred: string[] }) {
   const current = plans.filter((plan) => !plan.superseded);
@@ -132,6 +152,7 @@ export function Changes({ plans, deferred }: { plans: Plan[]; deferred: string[]
   }
   return (
     <div className="app-stack-tight">
+      <RefusalsCallout plans={current} />
       <WarningsCallout plans={current} />
       <DestructiveCallout plans={current} />
       <Accordion align="start">

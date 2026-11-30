@@ -81,7 +81,7 @@ the targets of the environment are not known, which is before the first apply of
 |---|---|
 | Work items | `workitem.created`, `workitem.state_changed` |
 | Pull requests | `pr.opened`, `pr.updated`, `pr.merged` |
-| Plans and policy | `plan.created`, `plan.failed`, `plan.within_envelope`, `policy.evaluated` |
+| Plans and policy | `plan.created`, `plan.failed`, `plan.refused`, `plan.within_envelope`, `policy.evaluated` |
 | Approvals | `approval.requested`, `approval.recorded`, `standing_approval.signed`, `standing_approval.revoked` |
 | Access | `grant.issued`, `grant.debug_issued`, `grant.revoked`, `grant.expired`, `grant.revoke_failed` |
 | Applies | `apply.started`, `apply.succeeded`, `apply.failed`, `apply.refused`, `apply.error` |

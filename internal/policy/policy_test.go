@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -50,7 +51,8 @@ func TestEvaluateGivesTheTierOfTheRealRules(t *testing.T) {
 	rules := realRules(t)
 	for _, c := range cases {
 		got, err := Evaluate(context.Background(), Input{Kind: c.kind, Layer: c.layer,
-			PlanJSON: []byte(`{"resource_changes":[` + c.changes + `]}`), Modules: rules})
+			Env: "test-env", PlanJSON: []byte(`{"resource_changes":[` + c.changes + `]}`),
+			Modules: rules})
 		if err != nil {
 			t.Errorf("%s: %v", c.name, err)
 			continue
@@ -62,27 +64,68 @@ func TestEvaluateGivesTheTierOfTheRealRules(t *testing.T) {
 		if len(got.Reasons) == 0 {
 			t.Errorf("%s: the decision has no reason", c.name)
 		}
+		if got.Refused() {
+			t.Errorf("%s: the plan guard refused the plan: %v", c.name, got.Refusals)
+		}
+	}
+}
+
+func TestEvaluateGivesTheRefusalsOfThePlanGuard(t *testing.T) {
+	foreign := `{"address":"aws_vpc.shared","type":"aws_vpc","change":{"actions":["delete"],` +
+		`"before":{"tags":{"team":"other"},"tags_all":{"team":"other"}},"after":null}}`
+	imported := `{"address":"aws_s3_bucket.adopted","type":"aws_s3_bucket","change":` +
+		`{"actions":["no-op"],"importing":{"id":"an-invented-bucket"}}}`
+	got, err := Evaluate(context.Background(), Input{Kind: "change", Layer: "10-network",
+		Env: "test-env", Modules: realRules(t),
+		PlanJSON: []byte(`{"resource_changes":[` + foreign + `,` + imported + `]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The refusals come in the order of their addresses.
+	want := []Refusal{
+		{Rule: "import", Address: "aws_s3_bucket.adopted", Text: "aws_s3_bucket.adopted: the " +
+			"plan imports an existing resource. The core creates what it manages and never " +
+			"imports"},
+		{Rule: "foreign-change", Address: "aws_vpc.shared", Text: "aws_vpc.shared: the plan " +
+			"destroys a resource whose tags do not include clanker_env=test-env. This " +
+			"environment did not create it"},
+	}
+	if !got.Refused() || !reflect.DeepEqual(got.Refusals, want) {
+		t.Errorf("refusals = %+v, want %+v", got.Refusals, want)
+	}
+	if got.Tier != "T3" {
+		t.Errorf("tier = %s; the plan guard does not change the tier", got.Tier)
+	}
+	if texts := got.RefusalTexts(); len(texts) != 2 || texts[1] != want[1].Text {
+		t.Errorf("texts = %q", texts)
 	}
 }
 
 func TestEvaluateFailsClearlyOnBadInput(t *testing.T) {
 	good := []byte(`{"resource_changes":[]}`)
 	rules := realRules(t)
+	withoutGuard := map[string]string{"policy/tier.rego": rules["policy/tier.rego"]}
 	cases := map[string]struct {
 		in   Input
 		want string
 	}{
-		"plan is not JSON": {Input{PlanJSON: []byte("{"), Modules: rules}, "decode plan JSON"},
-		"no policy file":   {Input{PlanJSON: good, Modules: map[string]string{}}, "has no Rego file"},
-		"only a test file": {Input{PlanJSON: good,
+		"plan is not JSON": {Input{Env: "e", PlanJSON: []byte("{"), Modules: rules},
+			"decode plan JSON"},
+		"no policy file": {Input{Env: "e", PlanJSON: good, Modules: map[string]string{}},
+			"has no Rego file"},
+		"only a test file": {Input{Env: "e", PlanJSON: good,
 			Modules: map[string]string{"policy/tier_test.rego": "package x\n"}}, "has no Rego file"},
-		"a file that is not Rego": {Input{PlanJSON: good,
+		"a file that is not Rego": {Input{Env: "e", PlanJSON: good,
 			Modules: map[string]string{"policy/README.md": "notes"}}, "has no Rego file"},
-		"policy does not parse": {Input{PlanJSON: good,
+		"policy does not parse": {Input{Env: "e", PlanJSON: good,
 			Modules: map[string]string{"policy/tier.rego": "package clanker.tier\nthis is not rego"}},
 			"evaluate the policies"},
-		"policy has no tier": {Input{PlanJSON: good, Layer: "50-app",
+		"policy has no tier": {Input{Env: "e", PlanJSON: good, Layer: "50-app",
 			Modules: map[string]string{"policy/other.rego": "package other\n"}}, "gave no decision"},
+		"policy has no plan guard": {Input{Env: "e", PlanJSON: good, Layer: "50-app",
+			Modules: withoutGuard}, "the plan guard (package clanker.guard)"},
+		"no environment": {Input{PlanJSON: good, Layer: "50-app", Modules: rules},
+			"has no environment name"},
 	}
 	for name, c := range cases {
 		_, err := Evaluate(context.Background(), c.in)

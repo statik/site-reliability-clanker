@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -392,7 +393,7 @@ func (o *Orchestrator) runPlan(ctx context.Context, wi WorkItem, layer string,
 		return Plan{}, err
 	}
 	decision, err := policy.Evaluate(ctx, policy.Input{Kind: wi.Kind, Layer: layer,
-		PlanJSON: result.PlanJSON, Modules: modules})
+		Env: wi.Env, PlanJSON: result.PlanJSON, Modules: modules})
 	if err != nil {
 		return Plan{}, err
 	}
@@ -420,7 +421,57 @@ func (o *Orchestrator) runPlan(ctx context.Context, wi WorkItem, layer string,
 			"add": facts.Add, "change": facts.Change, "destroy": facts.Destroy,
 			"replace": facts.Replace, "outputs": facts.Outputs, "tier": decision.Tier,
 			"rule": decision.Rule, "tool_digest": job.ToolDigest}})
+	o.reportRefusals(wi, plan, job.ID, logFile)
 	return plan, nil
+}
+
+// reportRefusals writes the refusals of the plan guard into the log of the plan job and the
+// audit log. A plan without a refusal reports nothing.
+func (o *Orchestrator) reportRefusals(wi WorkItem, plan Plan, job int64, logFile io.Writer) {
+	if !plan.Policy.Refused() {
+		return
+	}
+	for _, text := range plan.Policy.RefusalTexts() {
+		fmt.Fprintf(logFile, "plan guard: refused: %s\n", text)
+	}
+	o.emit(audit.Event{Type: "plan.refused", Actor: "policy", Env: wi.Env, Layer: plan.Layer,
+		WorkItem: wi.ID, Summary: refusal(plan).Error(),
+		Data: map[string]any{"job": job, "plan_sha256": plan.SHA256,
+			"refusals": plan.Policy.Refusals}})
+}
+
+// planAccepted plans one layer. Its error wraps errPlanRefused when the plan guard refused
+// the plan.
+func (o *Orchestrator) planAccepted(ctx context.Context, wi WorkItem, layer string) (
+	Plan, error) {
+	plan, err := o.planLayer(ctx, wi, layer)
+	if err != nil {
+		return Plan{}, err
+	}
+	return plan, refusal(plan)
+}
+
+// errPlanRefused means that the plan guard refused a plan because it reaches outside its
+// environment. No approval covers such a plan, and the core does not apply it.
+var errPlanRefused = errors.New("the plan guard refused the plan")
+
+// refusal returns an error that wraps errPlanRefused when the plan guard refused the plan,
+// and nil otherwise.
+func refusal(plan Plan) error {
+	if !plan.Policy.Refused() {
+		return nil
+	}
+	return fmt.Errorf("%w of layer %s: %s", errPlanRefused, plan.Layer,
+		strings.Join(plan.Policy.RefusalTexts(), "; "))
+}
+
+// failedBy names the actor of a failure: the policy for a refused plan, the runner for
+// the other failures of a job.
+func failedBy(err error) string {
+	if errors.Is(err, errPlanRefused) {
+		return "policy"
+	}
+	return "runner"
 }
 
 // pinCommit gives a work item that has no commit yet the head of the main branch.
@@ -454,7 +505,7 @@ func (o *Orchestrator) planLayers(ctx context.Context, wi WorkItem) (planned, er
 			result.deferred = append(result.deferred, layer)
 			continue
 		}
-		plan, err := o.planLayer(ctx, wi, layer)
+		plan, err := o.planAccepted(ctx, wi, layer)
 		if err != nil {
 			return planned{}, err
 		}
@@ -484,7 +535,7 @@ func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, e
 	}
 	planned, err := o.planLayers(ctx, wi)
 	if err != nil {
-		if stateErr := o.setState(&wi, StateFailed, "runner", err.Error()); stateErr != nil {
+		if stateErr := o.setState(&wi, StateFailed, failedBy(err), err.Error()); stateErr != nil {
 			return WorkItem{}, stateErr
 		}
 		return wi, err

@@ -31,3 +31,17 @@ it("shows a warning of the plan before the resources", () => {
 it("shows no warning callout for a plan without warnings", () => {
   expect(textOf([plan({})])).not.toContain("Read this before you decide.");
 });
+
+it("shows the refusals of the plan guard first", () => {
+  const refused = plan({});
+  refused.policy.refusals = [{ rule: "import", address: "aws_s3_bucket.adopted",
+    text: "aws_s3_bucket.adopted: the plan imports an existing resource" }];
+  const text = textOf([refused]);
+  expect(text).toContain("The plan guard refused this plan");
+  expect(text).toContain("Layer 50-app: aws_s3_bucket.adopted: the plan imports an existing");
+  expect(text.indexOf("The plan guard refused")).toBeLessThan(text.indexOf("Nothing is destroyed"));
+});
+
+it("shows no refusal for a plan that the plan guard accepts", () => {
+  expect(textOf([plan({})])).not.toContain("The plan guard refused");
+});

@@ -68,11 +68,20 @@ export interface PlanFacts {
   warnings?: string[];
 }
 
+/** One finding of the plan guard: a part of the plan that reaches outside its environment. */
+export interface PolicyRefusal {
+  rule: string;
+  address: string;
+  text: string;
+}
+
 export interface PolicyDecision {
   tier: string;
   rule: string;
   reasons: string[] | null;
   create_only: boolean;
+  /** Set only when the plan guard refused the plan. No approval covers such a plan. */
+  refusals?: PolicyRefusal[];
 }
 
 export interface Plan {
