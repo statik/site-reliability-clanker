@@ -29,7 +29,6 @@ data "aws_iam_policy_document" "boundary" {
       "rds:*",
       "s3:*",
       "secretsmanager:*",
-      "ssm:GetParameter*",
       "sts:GetCallerIdentity",
       "tag:Get*",
     ]
@@ -84,6 +83,7 @@ data "aws_iam_policy_document" "boundary" {
     resources = ["*"]
   }
 
+  # The scope policies of the agent roles (scope.tf) are as much a guard as the boundary.
   statement {
     sid    = "NoBoundaryEdit"
     effect = "Deny"
@@ -93,7 +93,7 @@ data "aws_iam_policy_document" "boundary" {
       "iam:DeletePolicyVersion",
       "iam:SetDefaultPolicyVersion",
     ]
-    resources = [local.boundary_arn]
+    resources = concat([local.boundary_arn], local.scope_policy_arns)
   }
 
   statement {
@@ -150,6 +150,8 @@ data "aws_iam_policy_document" "boundary" {
   # Parameter Store checks GetParametersByPath against the requested path only, so a
   # recursive read of / or of any parent of core_parameter_path would still return the
   # settings. No layer reads parameters by path, so the call is denied on every path.
+  # No layer reads a parameter at all, so the Allow statement above has no ssm action;
+  # this statement and the one before keep the settings closed if a later change adds one.
   statement {
     sid       = "NoParameterReadsByPath"
     effect    = "Deny"
