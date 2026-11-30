@@ -179,7 +179,7 @@ func (s stage) opsMakesTheImage() {
 }
 
 const lookForBuiltImage = "ec2 describe-images --owners self --filters " +
-	"Name=tag:Name,Values=clanker-prod-v0.3.0 Name=tag:CreatedBy,Values=ops --query " +
+	"Name=tag:Name,Values=clanker-prod-v0-3-0 Name=tag:CreatedBy,Values=ops --query " +
 	"Images[].{id:ImageId,snapshot:BlockDeviceMappings[0].Ebs.SnapshotId}"
 
 func TestBuildImageRunsOpsWithTheReleaseKernelAndTagsTheImage(t *testing.T) {
@@ -194,15 +194,15 @@ func TestBuildImageRunsOpsWithTheReleaseKernelAndTagsTheImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Image{Name: "clanker-prod-v0.3.0", ID: testImageID, SnapshotID: testSnapshotID}
+	want := Image{Name: "clanker-prod-v0-3-0", ID: testImageID, SnapshotID: testSnapshotID}
 	if image != want {
 		t.Fatalf("image = %+v, want %+v", image, want)
 	}
 
-	configPath := filepath.Join(s.dir, "clanker-prod-v0.3.0.ops.json")
+	configPath := filepath.Join(s.dir, "clanker-prod-v0-3-0.ops.json")
 	args := strings.Fields(s.read("ops.args"))
 	wantArgs := []string{"image", "create", build.Binary, "-t", "aws", "-c", configPath,
-		"-i", "clanker-prod-v0.3.0", "--arch", "arm64", "--nanos-version", "0.1.55"}
+		"-i", "clanker-prod-v0-3-0", "--arch", "arm64", "--nanos-version", "0.1.55"}
 	if !slices.Equal(args, wantArgs) {
 		t.Fatalf("ops arguments = %q, want %q", args, wantArgs)
 	}
@@ -242,7 +242,7 @@ func TestBuildImageWritesAConfigurationWithoutASecret(t *testing.T) {
 		t.Fatalf("decode the configuration that ops got: %v", err)
 	}
 	wantCloud := opsCloudConfig{Zone: "us-west-2a", Flavor: "t4g.small",
-		BucketName: "unused-ops-bucket", ImageName: "clanker-prod-v0.3.0",
+		BucketName: "unused-ops-bucket", ImageName: "clanker-prod-v0-3-0",
 		Tags: []opsTag{{Key: "clanker_env", Value: "prod"}}}
 	if !reflect.DeepEqual(config.CloudConfig, wantCloud) {
 		t.Fatalf("CloudConfig = %+v, want %+v", config.CloudConfig, wantCloud)
@@ -334,7 +334,7 @@ func TestBuildImageReportsTheFailureOfOps(t *testing.T) {
 	if err == nil {
 		t.Fatal("the build did not fail")
 	}
-	for _, part := range []string{"ops image create clanker-prod-v0.3.0", "AccessDenied",
+	for _, part := range []string{"ops image create clanker-prod-v0-3-0", "AccessDenied",
 		"clanker_env=prod"} {
 		if !strings.Contains(err.Error(), part) {
 			t.Fatalf("error = %v, want %q in it", err, part)
@@ -355,7 +355,7 @@ func TestBuildImageFailsWhenOpsLeftNoImage(t *testing.T) {
 	if err == nil {
 		t.Fatal("the build did not fail")
 	}
-	for _, part := range []string{"0 images in us-west-2 have the tag Name=clanker-prod-v0.3.0",
+	for _, part := range []string{"0 images in us-west-2 have the tag Name=clanker-prod-v0-3-0",
 		"failed converting configuration file"} {
 		if !strings.Contains(err.Error(), part) {
 			t.Fatalf("error = %v, want %q in it", err, part)
@@ -367,7 +367,7 @@ func TestBuildImageRefusesAReleaseWhoseImageExists(t *testing.T) {
 	s := newStage(t, true)
 	s.answer("ec2", "describe-images", builtImage)
 	_, err := testAWS().BuildImage(context.Background(), testBuild(t, s))
-	if err == nil || !strings.Contains(err.Error(), "clanker-prod-v0.3.0 exists already as "+
+	if err == nil || !strings.Contains(err.Error(), "clanker-prod-v0-3-0 exists already as "+
 		testImageID) {
 		t.Fatalf("error = %v, want a refusal of the existing image", err)
 	}
@@ -391,7 +391,7 @@ func TestBuildImageReturnsTheImageWhenTheTagFails(t *testing.T) {
 }
 
 func recorded() Image {
-	return Image{Name: "clanker-prod-v0.3.0", ID: testImageID, SnapshotID: testSnapshotID}
+	return Image{Name: "clanker-prod-v0-3-0", ID: testImageID, SnapshotID: testSnapshotID}
 }
 
 const (
@@ -405,7 +405,7 @@ const (
 
 func TestRemoveImageDeregistersTheImageAndThenDeletesItsSnapshot(t *testing.T) {
 	s := newStage(t, false)
-	s.answer("ec2", "describe-images", `[{"name":"clanker-prod-v0.3.0"}]`)
+	s.answer("ec2", "describe-images", `[{"name":"clanker-prod-v0-3-0"}]`)
 	s.answer("ec2", "deregister-image", "")
 	s.answer("ec2", "describe-snapshots", `["`+testSnapshotID+`"]`)
 	s.answer("ec2", "delete-snapshot", "")
@@ -472,7 +472,7 @@ func TestRemoveImageRefusesARecordThatIsNotValid(t *testing.T) {
 
 func TestRemoveImageReportsAFailedCallWithItsContext(t *testing.T) {
 	s := newStage(t, false)
-	s.answer("ec2", "describe-images", `[{"name":"clanker-prod-v0.3.0"}]`)
+	s.answer("ec2", "describe-images", `[{"name":"clanker-prod-v0-3-0"}]`)
 	s.answer("ec2", "deregister-image", "")
 	s.answer("ec2", "describe-snapshots", `["`+testSnapshotID+`"]`)
 	s.refuse("ec2", "delete-snapshot", "An error occurred (InvalidSnapshot.InUse)")
