@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/aws-sdk-go-v2/service/ssm/types"
+	"github.com/aws/smithy-go"
 )
 
 // fakeStore answers with its pages in order, and records each request.
@@ -91,10 +92,19 @@ func TestLoadFailsWhenThePathHasNoParameter(t *testing.T) {
 	}
 }
 
-func TestLoadReportsAFailureOfTheStoreWithThePermissionItNeeds(t *testing.T) {
-	denied := errors.New("AccessDeniedException")
+func TestLoadReportsARefusalOfTheStoreWithThePermissionItNeeds(t *testing.T) {
+	denied := &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized"}
 	_, err := Load(context.Background(), &fakeStore{err: denied}, "/src/prod")
 	if !errors.Is(err, denied) || !strings.Contains(err.Error(), "ssm:GetParametersByPath") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestLoadReportsAStoreThatDoesNotAnswerAsANetworkFailure(t *testing.T) {
+	unreachable := errors.New("dial tcp: lookup ssm.us-west-2.amazonaws.com: i/o timeout")
+	_, err := Load(context.Background(), &fakeStore{err: unreachable}, "/src/prod")
+	if !errors.Is(err, unreachable) || !strings.Contains(err.Error(), "resolves names") ||
+		strings.Contains(err.Error(), "ssm:GetParametersByPath") {
 		t.Fatalf("error = %v", err)
 	}
 }

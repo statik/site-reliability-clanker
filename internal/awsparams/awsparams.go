@@ -4,6 +4,7 @@ package awsparams
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/aws-sdk-go-v2/service/ssm/types"
+	"github.com/aws/smithy-go"
 )
 
 // allowedPrefixes are the names of the settings that a parameter can give. A parameter
@@ -43,8 +45,7 @@ func Load(ctx context.Context, store Store, path string) (map[string]string, err
 		page, err := store.GetParametersByPath(ctx, &ssm.GetParametersByPathInput{
 			Path: aws.String(path), WithDecryption: aws.Bool(true), NextToken: next})
 		if err != nil {
-			return nil, fmt.Errorf("read the parameters below %s: %w. The role of the instance "+
-				"needs ssm:GetParametersByPath on that path, and kms:Decrypt for its key", path, err)
+			return nil, fmt.Errorf("read the parameters below %s: %w. %s", path, err, advice(err))
 		}
 		if err := add(settings, path, page.Parameters); err != nil {
 			return nil, err
@@ -80,4 +81,16 @@ func allowed(name string) bool {
 		}
 	}
 	return false
+}
+
+// advice says what to check after a failed read: the permissions when Parameter Store
+// answered with an error, and the network when no answer came.
+func advice(err error) string {
+	var answer smithy.APIError
+	if errors.As(err, &answer) {
+		return "The role of the instance needs ssm:GetParametersByPath on that path, and " +
+			"kms:Decrypt for its key"
+	}
+	return "No answer came from Parameter Store: check that the instance resolves names and " +
+		"reaches the HTTPS endpoint of Systems Manager in its region"
 }

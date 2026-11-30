@@ -85,7 +85,13 @@ type opsConfig struct {
 	CloudConfig opsCloudConfig    `json:"CloudConfig"`
 	Args        []string          `json:"Args"`
 	Env         map[string]string `json:"Env"`
+	NameServers []string          `json:"NameServers"`
 }
+
+// amazonDNS is the address of the Amazon DNS server that every instance in a VPC reaches.
+// Without a name server in its configuration, ops gives the image 8.8.8.8, which a network
+// ACL that admits only HTTPS out of the VPC blocks. Network ACLs do not filter this address.
+const amazonDNS = "169.254.169.253"
 
 // imageName is the value of the tag Name of the machine image of a release. ops cuts an
 // image name at its first dot, so the dots of the release become hyphens.
@@ -104,7 +110,8 @@ func (a AWS) opsConfig(build ImageBuild) opsConfig {
 			Tags: []opsTag{{Key: planTagKey, Value: a.Env}}},
 		Args: []string{"up", "--cloud", "aws", "--env", a.Env, "--demo=false",
 			"--addr", coreAddr},
-		Env: map[string]string{parameterPathEnv: parameterPath(a.Env), "AWS_REGION": a.Region},
+		Env:         map[string]string{parameterPathEnv: parameterPath(a.Env), "AWS_REGION": a.Region},
+		NameServers: []string{amazonDNS},
 	}
 }
 
