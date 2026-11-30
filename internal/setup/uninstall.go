@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -179,23 +180,31 @@ func (r *installRun) stopTasks(ctx context.Context) error {
 }
 
 // destroyLayers destroys the layers from 50-app down and 00-bootstrap. Its agent roles
-// trust the role of the core, so they go before the home stack.
+// trust the role of the core, so they go before the home stack. A run after one that
+// destroyed the layers finds no state of them and passes.
 func (r *installRun) destroyLayers(ctx context.Context) error {
 	outputs := r.record.Outputs
-	if outputs.CoreRole == "" {
-		bucket := "clanker-" + r.in.Env + "-state-" + r.account
-		_, err := r.aws.cli(ctx, "s3api", "head-bucket", "--bucket", bucket)
-		if err == nil {
-			return fmt.Errorf("the state bucket %s of the layers exists, and the home stack "+
-				"has no role of the core, which its destroy needs: run `clanker destroy "+
-				"--cloud aws` with --broker-principal", bucket)
-		}
-		if !strings.Contains(stderrOf(err), "(404)") {
-			return fmt.Errorf("check the state bucket %s: %w", bucket, err)
-		}
-		r.log("No layer exists: the home stack has no role of the core, and the state "+
-			"bucket %s does not exist.", bucket)
+	bucket := "clanker-" + r.in.Env + "-state-" + r.account
+	_, err := r.aws.cli(ctx, "s3api", "head-bucket", "--bucket", bucket)
+	if err != nil && !strings.Contains(stderrOf(err), "(404)") {
+		return fmt.Errorf("check the state bucket %s: %w", bucket, err)
+	}
+	inBucket := err == nil
+	local := filepath.Join(r.home.layers(), "state", r.in.Env, "00-bootstrap.tfstate")
+	_, err = os.Stat(local)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("check the state file %s: %w", local, err)
+	}
+	inFile := err == nil
+	switch {
+	case !inBucket && !inFile:
+		r.log("No layer exists: the state bucket %s does not exist, and %s does not exist.",
+			bucket, local)
 		return nil
+	case outputs.CoreRole == "":
+		return errors.New("the state of the layers exists, and the home stack has no role " +
+			"of the core, which its destroy needs: run `clanker destroy --cloud aws` with " +
+			"--broker-principal")
 	}
 	identity, err := r.aws.WhoAmI(ctx)
 	if err != nil {
