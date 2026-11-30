@@ -4,10 +4,9 @@ import (
 	"maps"
 	"slices"
 	"strings"
-)
 
-// hoursEachWeek turns a price for each hour into a price for one week.
-const hoursEachWeek = 168
+	"github.com/statik/site-reliability-clanker/internal/price"
+)
 
 // PriceLine is the list price of one thing that runs all the time.
 type PriceLine struct {
@@ -17,26 +16,38 @@ type PriceLine struct {
 	Weekly float64 `json:"weekly_usd"`
 }
 
-// PriceList holds on-demand list prices of one region. A person read them from the AWS
-// price pages on the date in Checked. They are in one table so that a later change can
-// read them from the AWS price list.
+// PriceList holds on-demand list prices of one region, from the price list of package
+// price.
 type PriceList struct {
 	Region  string      `json:"region"`
 	Checked string      `json:"checked"`
 	Lines   []PriceLine `json:"lines"`
 }
 
-// The lines of the load balancer, of Keycloak and of the key were read on 2026-11-25 from
-// the examples of their price pages, which use the prices of US East (N. Virginia). The
-// pages did not show the prices of Oregon.
-var awsPrices = PriceList{Region: "US West (Oregon)", Checked: "2026-11-18", Lines: []PriceLine{
-	{Item: "Virtual machine of the control plane", Size: "t4g.small", Hourly: 0.0168},
-	{Item: "PostgreSQL database", Size: "db.t4g.micro", Hourly: 0.016},
-	{Item: "Internal load balancer", Size: "Application Load Balancer", Hourly: 0.0225},
-	{Item: "Keycloak, the identity provider", Size: "Fargate ARM64, 1 vCPU, 2 GiB",
-		Hourly: 0.03238 + 2*0.00356},
-	{Item: "Key of the settings", Size: "KMS customer key, 1 USD a month", Hourly: 1.0 / 730},
-}}
+// homeStackLines names each thing of the home stack that runs all the time, with the size
+// that AWS bills for it.
+var homeStackLines = []PriceLine{
+	{Item: "Virtual machine of the control plane", Size: "t4g.small"},
+	{Item: "PostgreSQL database", Size: "db.t4g.micro"},
+	{Item: "Internal load balancer", Size: price.ApplicationLoadBalancer},
+	{Item: "Keycloak, the identity provider", Size: price.FargateKeycloak},
+	{Item: "Key of the settings", Size: price.KMSKey},
+}
+
+// homeStackPrices returns the lines of the home stack with their prices. A size without a
+// price is an error in this program, and it stops the program.
+func homeStackPrices() []PriceLine {
+	lines := []PriceLine{}
+	for _, line := range homeStackLines {
+		hourly, ok := price.AWS.Hourly(line.Size)
+		if !ok {
+			panic("the price list of " + price.AWS.Region + " has no price for " + line.Size)
+		}
+		line.Hourly, line.Weekly = hourly, hourly*price.HoursEachWeek
+		lines = append(lines, line)
+	}
+	return lines
+}
 
 // planTagKey is the tag that every resource of S.R.C. carries. Its value is the name of
 // the environment. The removal finds the resources by this tag.
@@ -74,7 +85,7 @@ func awsPlan(state State) *AWSPlan {
 	}
 	plan := AWSPlan{Network: "The network " + state.Network + ", which exists. S.R.C. " +
 		"changes nothing in it.", TagKey: planTagKey, TagValue: state.Env,
-		Prices: PriceList{Region: awsPrices.Region, Checked: awsPrices.Checked},
+		Prices: PriceList{Region: price.AWS.Region, Checked: price.AWS.Checked},
 		NotPriced: []string{"the storage of the database, of the machine image and of its snapshot",
 			"the capacity units of the load balancer", "the runner tasks on Fargate",
 			"the transfer of the container images into the network",
@@ -119,9 +130,8 @@ func awsPlan(state State) *AWSPlan {
 		PlanItem{"Security groups", "the load balancer admits only " + admitted(state) +
 			"; each other part admits only its callers"})
 	plan.addModel(state)
-	for _, line := range awsPrices.Lines {
-		line.Weekly = line.Hourly * hoursEachWeek
-		plan.Prices.Lines = append(plan.Prices.Lines, line)
+	plan.Prices.Lines = homeStackPrices()
+	for _, line := range plan.Prices.Lines {
 		plan.Weekly += line.Weekly
 	}
 	return &plan

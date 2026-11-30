@@ -375,8 +375,8 @@ func layerVariables(vars HomeVars, outputs HomeOutputs, operator string) (map[st
 // weeklyPrice is the price of one week of what runs all the time.
 func weeklyPrice() float64 {
 	total := 0.0
-	for _, line := range awsPrices.Lines {
-		total += line.Hourly * hoursEachWeek
+	for _, line := range homeStackPrices() {
+		total += line.Weekly
 	}
 	return total
 }
