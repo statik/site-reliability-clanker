@@ -7,12 +7,23 @@ locals {
   partition   = data.aws_partition.current.partition
   name_prefix = "clanker-${var.env_name}"
 
+  # The roles that 20-cluster creates are below a path of their own environment, so the
+  # appliers of one environment cannot change the roles of another.
   agent_role_path    = "/clanker/"
-  workload_role_path = "/clanker-workload/"
+  workload_role_path = "/clanker-workload/${var.env_name}/"
   iam_arn_prefix     = "arn:${local.partition}:iam::${local.account_id}"
 
   boundary_name = "${local.name_prefix}-boundary"
   boundary_arn  = "${local.iam_arn_prefix}:policy/${local.boundary_name}"
+
+  # The two policies that keep each agent role inside its environment (scope.tf).
+  scope_policy_names = {
+    names = "${local.name_prefix}-scope"
+    tags  = "${local.name_prefix}-scope-tags"
+  }
+  scope_policy_arns = [
+    for name in values(local.scope_policy_names) : "${local.iam_arn_prefix}:policy/${name}"
+  ]
 
   standing_roles = toset(["observer", "planner"])
 
@@ -107,11 +118,7 @@ resource "aws_iam_role_policy" "observer" {
   policy = data.aws_iam_policy_document.observer.json
 }
 
-resource "aws_iam_role_policy_attachment" "planner" {
-  role       = aws_iam_role.standing["planner"].name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/ReadOnlyAccess"
-}
-
+# The planner has no managed policy: the inline policy names each read that a plan needs.
 resource "aws_iam_role_policy" "planner" {
   name   = "plan"
   role   = aws_iam_role.standing["planner"].id
@@ -130,4 +137,21 @@ resource "aws_iam_role_policy" "applier" {
   name   = "apply-${each.value}"
   role   = aws_iam_role.gated[each.key].id
   policy = data.aws_iam_policy_document.applier[each.value].json
+}
+
+# Every agent role gets both scope policies. The roles that 20-cluster creates for EKS, the
+# nodes and the EFS CSI driver get the boundary only: see scope.tf.
+resource "aws_iam_role_policy_attachment" "scope" {
+  for_each = {
+    for pair in setproduct(
+      concat(tolist(local.standing_roles), keys(local.gated_roles)), keys(local.scope_policy_names)
+    ) : "${pair[0]}/${pair[1]}" => { role = pair[0], policy = pair[1] }
+  }
+
+  role = (
+    contains(tolist(local.standing_roles), each.value.role)
+    ? aws_iam_role.standing[each.value.role].name
+    : aws_iam_role.gated[each.value.role].name
+  )
+  policy_arn = aws_iam_policy.scope[each.value.policy].arn
 }
