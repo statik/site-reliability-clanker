@@ -8,7 +8,8 @@
 # covers it. The account of a cloud can hold the resources of other teams.
 #
 # The rules:
-#   import              The plan imports an existing resource. The core creates what it
+#   import              The plan imports an existing resource, or creates an aws_default_*
+#                       resource, which takes over one that exists. The core creates what it
 #                       manages and never needs an import.
 #   foreign-change      The plan updates, replaces or destroys a cloud resource whose tags
 #                       before the plan do not include clanker_env=<env>. A type without
@@ -31,8 +32,8 @@
 #     created is refused.
 #   - A target behind a local value, a variable, a data source, a computed index or a second
 #     module output. Such a target is refused when its identifier is not in this layer.
-#   - Attachments of other types, the aws_default_* resources, and the attachments of Google
-#     Cloud and Azure. Their tags are checked by foreign-change.
+#   - Attachments of other types, and the attachments of Google Cloud and Azure. Their tags
+#     are checked by foreign-change.
 #   - Kubernetes, Helm, kind and Docker resources. They are inside the cluster of the
 #     environment. Only the import rule applies to them.
 # The guard trusts the plan JSON that the runner reports and the state of the layer.
@@ -58,6 +59,22 @@ refusals contains refusal if {
 		"address": rc.address,
 		"text": sprintf(
 			"%s: the plan imports an existing resource. The core creates what it manages and never imports",
+			[rc.address],
+		),
+	}
+}
+
+# A resource aws_default_* takes over a resource that exists without an import block: the
+# default security group, route table or network ACL of a VPC, or a default VPC or subnet.
+refusals contains refusal if {
+	some rc in input.plan.resource_changes
+	startswith(rc.type, "aws_default_")
+	"create" in rc.change.actions
+	refusal := {
+		"rule": "import",
+		"address": rc.address,
+		"text": sprintf(
+			"%s: the plan takes over a default resource of AWS that exists. The core creates what it manages and never imports",
 			[rc.address],
 		),
 	}

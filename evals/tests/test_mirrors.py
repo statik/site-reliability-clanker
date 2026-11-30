@@ -223,10 +223,14 @@ def test_a_pack_with_no_mitigation_renders_the_word_none(monkeypatch: pytest.Mon
 
 
 def json_fields(path: str, struct: str) -> list[str]:
-    """Return the JSON field names of a Go struct, in the order that encoding/json writes."""
+    """Return the JSON field names of a Go struct, in the order that encoding/json writes.
+
+    A field with omitempty is left out: encoding/json does not write it when it is empty, as
+    it is in the inputs of the evals.
+    """
     body = re.search(rf"type {struct} struct \{{(.*?)\n\}}", go_source(path), re.DOTALL)
     assert body is not None, f"struct {struct} is not in {path}"
-    return re.findall(r'`json:"([^",]+)', body.group(1))
+    return re.findall(r'`json:"([^",]+)"', body.group(1))
 
 
 def test_plan_fields_match_go() -> None:

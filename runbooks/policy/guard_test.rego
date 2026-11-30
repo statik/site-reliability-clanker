@@ -85,6 +85,15 @@ test_an_import_into_the_cluster_is_refused_too if {
 	rules({"resource_changes": [imported]}) == {"import"}
 }
 
+test_taking_over_a_default_resource_is_refused if {
+	every type in ["aws_default_security_group", "aws_default_route_table", "aws_default_vpc"] {
+		plan := {"resource_changes": [change(type, "adopted", ["create"], null, own_tags)]}
+		[refusal] := [r | some r in refusals(plan)]
+		refusal.rule == "import"
+		contains(refusal.text, "takes over a default resource of AWS that exists")
+	}
+}
+
 test_a_foreign_delete_is_refused if {
 	every before in [
 		{"id": "vpc-0a1b2c3d4e5f60718", "tags": {"team": "other"}, "tags_all": {"team": "other"}},
