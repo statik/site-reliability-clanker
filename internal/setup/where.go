@@ -38,8 +38,9 @@ func (s *Server) postDiscover(r *http.Request) (any, error) {
 	s.found, s.probes = &found, nil
 	s.mu.Unlock()
 	// The page needs the account, and the role at most: the session name can name the person.
-	found.Identity.Arn = RoleOf(found.Identity.Arn)
-	return found, nil
+	answer := found
+	answer.Identity.Arn = RoleOf(found.Identity.Arn)
+	return answer, nil
 }
 
 // networkOf returns a network of the survey that fits, or why it is not a choice.

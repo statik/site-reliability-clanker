@@ -6,11 +6,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/statik/site-reliability-clanker/internal/awssso"
 	"github.com/statik/site-reliability-clanker/internal/awssso/ssotest"
+	"github.com/statik/site-reliability-clanker/internal/setup"
 )
 
 // terminalStage is a terminal with the stand-in of IAM Identity Center, an AWS
@@ -127,6 +131,36 @@ func TestTheFlagsChooseThePortalTheAccountAndTheRole(t *testing.T) {
 	role := keys.(*awssso.Role)
 	if role.Name != "Operator" || strings.Contains(out.String(), "Choose") {
 		t.Errorf("the flags did not choose: %s", out)
+	}
+}
+
+// staticKeys are the keys of a sign-in for the jobs of the layers.
+type staticKeys struct{}
+
+func (staticKeys) Retrieve(context.Context) (aws.Credentials, error) {
+	return aws.Credentials{AccessKeyID: "ASIAFIXTUREJOB000001", SecretAccessKey: "fixture-job-secret",
+		SessionToken: "fixture-job-session"}, nil
+}
+
+func TestTheJobsOfTheLayersGetTheSignInOfTheInstaller(t *testing.T) {
+	profile, err := jobEnvironment(context.Background(),
+		setup.AWS{Profile: "team/operator", Region: "us-west-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"AWS_PROFILE=team/operator", "AWS_REGION=us-west-2", "AWS_ACCESS_KEY_ID=",
+		"AWS_SECRET_ACCESS_KEY=", "AWS_SESSION_TOKEN="}
+	if !slices.Equal(profile, want) {
+		t.Errorf("the jobs of a profile get %q, want %q", profile, want)
+	}
+	keys, err := jobEnvironment(context.Background(), setup.AWS{Keys: staticKeys{}, Region: "us-west-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"AWS_PROFILE=", "AWS_REGION=us-west-2", "AWS_ACCESS_KEY_ID=ASIAFIXTUREJOB000001",
+		"AWS_SECRET_ACCESS_KEY=fixture-job-secret", "AWS_SESSION_TOKEN=fixture-job-session"}
+	if !slices.Equal(keys, want) {
+		t.Errorf("the jobs of a sign-in with keys get %q, want %q", keys, want)
 	}
 }
 

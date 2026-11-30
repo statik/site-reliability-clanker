@@ -60,6 +60,9 @@ func (a AWS) retrieve(ctx context.Context) (aws.Credentials, error) {
 // Variables returns the variables that give a program the sign-in: AWS_PROFILE for a
 // profile, or the three keys of a sign-in with keys, which last for one more program.
 func (a AWS) Variables(ctx context.Context) ([]string, error) {
+	if err := a.checkSignIn(); err != nil {
+		return nil, err
+	}
 	if !a.usesKeys() {
 		return []string{"AWS_PROFILE=" + a.Profile}, nil
 	}
@@ -89,6 +92,9 @@ func (a AWS) environment(ctx context.Context, base []string) ([]string, error) {
 // --profile and keeps the environment of this program; a sign-in with keys replaces the
 // sign-in variables of the environment.
 func (a AWS) cliEnvironment(ctx context.Context) ([]string, error) {
+	if err := a.checkSignIn(); err != nil {
+		return nil, err
+	}
 	if !a.usesKeys() {
 		return nil, nil
 	}
@@ -182,6 +188,12 @@ func (k *EnvironmentKeys) Retrieve(context.Context) (aws.Credentials, error) {
 			ErrNeedsLogin, k.keys.Expires.Format(time.RFC3339))
 	}
 	return k.keys, nil
+}
+
+// renewable is a source of keys that can drop the keys that it holds, so that its next
+// Retrieve gets new ones: AWS refused them although they had not ended by their clock.
+type renewable interface {
+	Invalidate()
 }
 
 // String hides the keys.

@@ -19,11 +19,20 @@ import (
 // fakeKeys stands in for a sign-in with keys. Each renewal gives new keys. After endAfter
 // retrievals the sign-in ends until renew; zero never ends it.
 type fakeKeys struct {
-	mu         sync.Mutex
-	number     int
-	retrievals int
-	endAfter   int
-	ended      bool
+	mu          sync.Mutex
+	number      int
+	retrievals  int
+	endAfter    int
+	ended       bool
+	invalidated int
+}
+
+// Invalidate drops the held keys: the next ones are new.
+func (k *fakeKeys) Invalidate() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.number++
+	k.invalidated++
 }
 
 func (k *fakeKeys) Retrieve(context.Context) (aws.Credentials, error) {
@@ -320,28 +329,71 @@ func TestARunWithoutAWayToSignInAgainStopsAndSaysSo(t *testing.T) {
 	s.checkKeysHidden(err, 0)
 }
 
-func TestAStepThatMeetsAnExpiredTokenRunsAgainAfterTheSignIn(t *testing.T) {
+func TestAStepThatMeetsAnExpiredTokenRunsAgainWithNewCredentials(t *testing.T) {
+	keys := &fakeKeys{}
 	for name, in := range map[string]func(s *installStage) InstallInput{
 		"profile": func(s *installStage) InstallInput { return s.input() },
-		"keys":    func(s *installStage) InstallInput { return s.keysInput(&fakeKeys{}) },
+		"keys":    func(s *installStage) InstallInput { return s.keysInput(keys) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newInstallStage(t)
 			t.Setenv("SRC_FIXTURE_EXPIRE", "aws ecr get-login-password")
 			report := s.report()
-			signIns := 0
 			report.SignIn = func(context.Context) error {
-				signIns++
+				t.Error("credentials that the sign-in can renew asked the person to sign in")
 				return nil
 			}
 			s.steps = nil
 			if _, err := s.installer().Install(context.Background(), in(s), report); err != nil {
 				t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
 			}
-			if signIns != 1 {
-				t.Errorf("signed in again %d times, want once for the expired token", signIns)
+			if !slices.ContainsFunc(s.lines, func(line string) bool {
+				return strings.HasPrefix(line, "AWS refused the credentials of the step")
+			}) {
+				t.Error("the log does not say that the step runs again with new credentials")
 			}
 		})
+	}
+	if keys.invalidated != 1 {
+		t.Errorf("the keys were dropped %d times, want once", keys.invalidated)
+	}
+}
+
+func TestAProfileWhoseSessionEndedWaitsForTheSignInBeforeTheStep(t *testing.T) {
+	s := newInstallStage(t)
+	t.Setenv("SRC_FIXTURE_EXPIRE", "aws sts get-caller-identity")
+	report := s.report()
+	signIns := 0
+	report.SignIn = func(context.Context) error {
+		signIns++
+		return nil
+	}
+	s.steps = nil
+	if _, err := s.installer().Install(context.Background(), s.input(), report); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	if signIns != 1 {
+		t.Errorf("signed in again %d times, want once for the ended session of the profile",
+			signIns)
+	}
+}
+
+func TestASessionWithoutAProfileOrKeysRunsNoProgram(t *testing.T) {
+	cli := &keysCLI{}
+	session := AWS{Region: "us-west-2", Env: "prod", Run: cli.run}
+	if _, err := session.cli(context.Background(), "ec2", "describe-vpcs"); !errors.Is(err, ErrNeedsLogin) {
+		t.Errorf("a call without a sign-in: %v, want ErrNeedsLogin", err)
+	}
+	var found []string
+	if err := session.query(context.Background(), "us-west-2", &found, "ec2",
+		"describe-regions"); !errors.Is(err, ErrNeedsLogin) {
+		t.Errorf("a query without a sign-in: %v, want ErrNeedsLogin", err)
+	}
+	if _, err := session.environment(context.Background(), nil); !errors.Is(err, ErrNeedsLogin) {
+		t.Errorf("a program without a sign-in: %v, want ErrNeedsLogin", err)
+	}
+	if len(cli.calls) != 0 {
+		t.Errorf("the aws program ran without a sign-in: %v", cli.calls)
 	}
 }
 

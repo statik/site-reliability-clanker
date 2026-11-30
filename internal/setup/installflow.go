@@ -122,25 +122,35 @@ func (r *installRun) steps(ctx context.Context, report Report, titles []string,
 }
 
 // runStep runs one step with a sign-in that works. Before the step it renews the keys of
-// the sign-in, or checks the profile. When the sign-in ended before or during the step and
-// only the person can renew it, it waits for a new sign-in and runs the step again.
+// the sign-in, or checks the profile. When the credentials ended during the step, it renews
+// them and runs the step again. When only the person can renew the sign-in, before or
+// during the step, it waits for a new sign-in first.
 func (r *installRun) runStep(ctx context.Context, report Report,
 	step func(context.Context) error) error {
-	err := r.checkSignIn(ctx)
-	if errors.Is(err, ErrNeedsLogin) {
-		err = r.signInAgain(ctx, report, err)
-	}
-	if err != nil {
+	if err := r.workingSignIn(ctx, report); err != nil {
 		return err
 	}
-	err = step(ctx)
+	err := step(ctx)
 	if err == nil || !signInEnded(err) {
 		return err
 	}
-	if err := r.signInAgain(ctx, report, err); err != nil {
+	r.log("AWS refused the credentials of the step: %v. The step runs again with new ones.", err)
+	if keys, ok := r.aws.Keys.(renewable); ok {
+		keys.Invalidate()
+	}
+	if err := r.workingSignIn(ctx, report); err != nil {
 		return err
 	}
 	return step(ctx)
+}
+
+// workingSignIn checks the sign-in, and waits for a new one when it has ended.
+func (r *installRun) workingSignIn(ctx context.Context, report Report) error {
+	err := r.checkSignIn(ctx)
+	if errors.Is(err, ErrNeedsLogin) {
+		return r.signInAgain(ctx, report, err)
+	}
+	return err
 }
 
 // checkSignIn checks that the sign-in works: keys that last for one more program, or a
@@ -521,7 +531,7 @@ func (r *installRun) readOutputs(ctx context.Context) error {
 
 func (r *installRun) bootstrap(ctx context.Context) error {
 	outputs := r.record.Outputs
-	return r.Layers.Bootstrap(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile, Keys: r.in.Keys,
+	return r.Layers.Bootstrap(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile, Keys: r.aws.Keys,
 		Region: r.aws.Region, BrokerPrincipal: outputs.CoreRole,
 		ParameterPath: outputs.ParameterPath, KMSKey: outputs.ParameterKey,
 		DataDir: r.home.layers(), Log: r.out})

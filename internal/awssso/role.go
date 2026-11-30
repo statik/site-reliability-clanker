@@ -44,6 +44,14 @@ func (r *Role) Use(token *Token) {
 	r.token, r.keys = token, aws.Credentials{}
 }
 
+// Invalidate drops the held credentials, so that the next Retrieve gets new ones: AWS
+// refused them although they had not ended by the clock of this machine.
+func (r *Role) Invalidate() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.keys = aws.Credentials{}
+}
+
 // Retrieve returns credentials that last at least MinLifetime. It gets new ones from the
 // portal when the held ones end sooner. When the sign-in has ended, it fails with
 // ErrSignInEnded until Use gives the role a new sign-in.

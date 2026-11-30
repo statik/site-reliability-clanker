@@ -34,6 +34,9 @@ func (s *Server) placedAccount() (AWS, State, error) {
 	if state.Target != TargetAWS || state.Account == "" {
 		return AWS{}, state, invalid("sign in to AWS first")
 	}
+	if s.signInLost() {
+		return AWS{}, state, errSignInLost
+	}
 	if state.PlaceMode != PlaceExisting || len(state.Subnets) == 0 {
 		return AWS{}, state, invalid("choose a network that exists first: the installer " +
 			"does not create a network")
@@ -172,6 +175,12 @@ func (s *Server) reviewAWS(ctx context.Context, state State) (any, error) {
 	if state.Account == "" {
 		return nil, invalid("sign in to AWS before the review")
 	}
+	s.mu.Lock()
+	lost := s.signInLost()
+	s.mu.Unlock()
+	if lost {
+		return nil, errSignInLost
+	}
 	plan := awsPlan(state)
 	if plan == nil {
 		return nil, invalid("choose the network of the control plane before the review")
@@ -216,8 +225,11 @@ func (s *Server) deployAWS(state State, reviewed bool) error {
 		return invalid("%s", strings.Join(blocked, "; "))
 	}
 	s.mu.Lock()
-	preflight := s.preflight
+	preflight, lost := s.preflight, s.signInLost()
 	s.mu.Unlock()
+	if lost {
+		return errSignInLost
+	}
 	if preflight == nil {
 		return invalid("review again: the review has not checked the account")
 	}
@@ -278,8 +290,11 @@ func (s *Server) postRemove(r *http.Request) (any, error) {
 		return nil, err
 	}
 	s.mu.Lock()
-	state, session := s.state, s.aws()
+	state, session, lost := s.state, s.aws(), s.signInLost()
 	s.mu.Unlock()
+	if lost {
+		return nil, errSignInLost
+	}
 	if state.Target != TargetAWS || state.Env == "" {
 		return nil, invalid("the wizard removes an environment on AWS only")
 	}

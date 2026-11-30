@@ -1464,9 +1464,22 @@ const DRAW = { target: drawTarget, checks: drawChecks, key: drawKey, signin: dra
   details: drawDetails, review: drawReview, create: drawCreate, handover: drawHandover, done: drawDone,
   remove: drawRemove };
 
+// signInLostBlock asks for a new sign-in after a new start of the wizard: it keeps a
+// sign-in with IAM Identity Center or with keys in memory only.
+function signInLostBlock() {
+  if (targetOf() !== "aws" || !view?.state.account || view.signed_in || ["target", "checks", "signin"].includes(step)) {
+    return null;
+  }
+  return el("div", { class: "notice notice-warning", role: "alert" },
+    el("strong", {}, "Sign in to AWS again. "),
+    "The wizard keeps a sign-in with IAM Identity Center or with keys in memory only, so it ended when the wizard " +
+      "stopped. The choices of the other steps stay when you sign in to the same account.",
+    buttons(button("Sign in", "primary", () => go("signin"))));
+}
+
 function draw() {
   drawSteps();
-  main.replaceChildren(...DRAW[step]().flat().filter(Boolean));
+  main.replaceChildren(...[signInLostBlock(), ...DRAW[step]()].flat().filter(Boolean));
   // A log shows its last lines.
   for (const log of main.querySelectorAll("div.log")) log.scrollTop = log.scrollHeight;
 }

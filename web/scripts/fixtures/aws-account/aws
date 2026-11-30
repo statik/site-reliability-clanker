@@ -35,6 +35,10 @@ fi
 
 call="${1:-} ${2:-}"
 case " $* " in
+*" --profile  "* | *" --profile ")
+  echo "The config profile () could not be found" >&2
+  exit 253
+  ;;
 *" --profile "* | " configure list-profiles ") ;;
 *)
   if [ -n "${AWS_PROFILE:-}" ] || [ -z "${AWS_ACCESS_KEY_ID:-}" ] ||

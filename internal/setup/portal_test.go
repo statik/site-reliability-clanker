@@ -163,12 +163,35 @@ func TestTheWizardSignsInWithIAMIdentityCenterAndKeepsTheKeysInMemory(t *testing
 	if entries, _ := os.ReadDir(filepath.Join(os.Getenv("HOME"), ".aws")); len(entries) != 0 {
 		t.Errorf("the sign-in wrote %v into ~/.aws without being asked", entries)
 	}
-	restarted, err := New(context.Background(), server.cfg)
+	checkRestart(t, server.cfg, cli)
+}
+
+// checkRestart starts the wizard again and checks that it holds no sign-in and refuses the
+// steps that work in the account, without a call of the aws program.
+func checkRestart(t *testing.T, cfg Config, cli *keysCLI) {
+	t.Helper()
+	restarted, err := New(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if restarted.signedIn() || restarted.aws().Validate() == nil {
 		t.Errorf("a new start of the wizard holds the keys of the old one")
+	}
+	handler, err := restarted.Handler("127.0.0.1:7069")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := len(cli.calls)
+	for _, call := range [][2]string{{http.MethodPost, "/api/aws/remove"},
+		{http.MethodGet, "/api/aws/details"}, {http.MethodPost, "/api/review"},
+		{http.MethodGet, "/api/aws/bedrock"}} {
+		code, body := request(t, handler, restarted.Token(), call[0], call[1], `{"env":"prod"}`)
+		if code != http.StatusConflict || !strings.Contains(fmt.Sprint(body["error"]), "sign in to AWS again") {
+			t.Errorf("%s %s after a new start: status %d, %v", call[0], call[1], code, body)
+		}
+	}
+	if len(cli.calls) != calls {
+		t.Errorf("the aws program ran without a sign-in: %v", cli.calls[calls:])
 	}
 }
 

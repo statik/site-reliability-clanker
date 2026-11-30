@@ -91,6 +91,13 @@ type watchedKeys struct {
 	live *liveSecrets
 }
 
+// Invalidate drops the keys that the source holds, when it can.
+func (w watchedKeys) Invalidate() {
+	if keys, ok := w.Keys.(renewable); ok {
+		keys.Invalidate()
+	}
+}
+
 func (w watchedKeys) Retrieve(ctx context.Context) (aws.Credentials, error) {
 	keys, err := w.Keys.Retrieve(ctx)
 	if err == nil {

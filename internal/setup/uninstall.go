@@ -218,7 +218,7 @@ func (r *installRun) destroyLayers(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return r.Layers.Destroy(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile, Keys: r.in.Keys,
+	return r.Layers.Destroy(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile, Keys: r.aws.Keys,
 		Region: r.aws.Region, BrokerPrincipal: outputs.CoreRole,
 		ParameterPath: outputs.ParameterPath, KMSKey: outputs.ParameterKey,
 		DataDir: r.home.layers(), Variables: variables, Log: r.out})
