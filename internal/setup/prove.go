@@ -114,11 +114,14 @@ func (r *installRun) taggedLeft(ctx context.Context) ([]string, error) {
 }
 
 // goingAway reports whether a tagged resource waits for its deletion: a KMS key in its
-// waiting period, a task definition that ECS deletes, or an instance that is terminated,
-// which EC2 shows for about an hour.
+// waiting period, a task definition that ECS deletes, an ECS cluster or service that is
+// deleted, or an instance that is terminated, which EC2 shows for about an hour.
 func (r *installRun) goingAway(ctx context.Context, arn string) (bool, error) {
 	var state string
 	switch {
+	case strings.Contains(arn, ":ecs:") && (strings.Contains(arn, ":cluster/") ||
+		strings.Contains(arn, ":service/")):
+		return r.ecsGoingAway(ctx, arn)
 	case strings.Contains(arn, ":ec2:") && strings.Contains(arn, ":instance/"):
 		var states []string
 		if err := r.aws.query(ctx, r.aws.Region, &states, "ec2", "describe-instances",
@@ -143,6 +146,33 @@ func (r *installRun) goingAway(ctx context.Context, arn string) (bool, error) {
 			return false, fmt.Errorf("read the state of %s: %w", arn, err)
 		}
 		return state == "DELETE_IN_PROGRESS", nil
+	}
+	return false, nil
+}
+
+// ecsGoingAway reports whether an ECS cluster or service is deleted. ECS keeps a deleted
+// cluster discoverable as INACTIVE for some time, and a deleted service drains and then is
+// INACTIVE. One that ECS does not describe at all is gone.
+func (r *installRun) ecsGoingAway(ctx context.Context, arn string) (bool, error) {
+	var states []string
+	var err error
+	if _, service, found := strings.Cut(arn, ":service/"); found {
+		cluster, _, _ := strings.Cut(service, "/")
+		err = r.aws.query(ctx, r.aws.Region, &states, "ecs", "describe-services", "--cluster",
+			cluster, "--services", arn, "--query", "services[].status")
+	} else {
+		err = r.aws.query(ctx, r.aws.Region, &states, "ecs", "describe-clusters",
+			"--clusters", arn, "--query", "clusters[].status")
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the state of %s: %w", arn, err)
+	}
+	if len(states) == 0 {
+		return true, nil
+	}
+	switch states[0] {
+	case "INACTIVE", "DEPROVISIONING", "DRAINING":
+		return true, nil
 	}
 	return false, nil
 }
