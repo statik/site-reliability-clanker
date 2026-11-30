@@ -42,52 +42,42 @@ locals {
 
   ec2_arn = "arn:${local.partition}:ec2:*:${local.account_id}"
 
-  # The creates that the layers use, by the kind of the new resource.
+  # The creates that the layers use, in groups. A group tests the tag on the kinds of
+  # resource that its creates make, and none of its creates names an existing resource of
+  # one of those kinds: CreateSubnet names a VPC, so VPCs are in another group.
   creates_by_kind = {
-    Vpcs = {
-      actions   = ["ec2:CreateVpc"]
-      resources = ["${local.ec2_arn}:vpc/*"]
-    }
-    Subnets = {
-      actions   = ["ec2:CreateSubnet"]
-      resources = ["${local.ec2_arn}:subnet/*"]
-    }
-    SecurityGroups = {
-      actions   = ["ec2:CreateSecurityGroup"]
-      resources = ["${local.ec2_arn}:security-group/*"]
-    }
-    NetworkInterfaces = {
-      actions   = ["ec2:CreateNetworkInterface"]
-      resources = ["${local.ec2_arn}:network-interface/*"]
-    }
-    NatGateways = {
-      actions   = ["ec2:CreateNatGateway"]
-      resources = ["${local.ec2_arn}:natgateway/*"]
-    }
-    LaunchTemplates = {
-      actions   = ["ec2:CreateLaunchTemplate"]
-      resources = ["${local.ec2_arn}:launch-template/*"]
-    }
-    InstancesAndVolumes = {
-      actions   = ["ec2:CreateVolume", "ec2:RunInstances"]
-      resources = ["${local.ec2_arn}:instance/*", "${local.ec2_arn}:volume/*"]
-    }
-    OtherEc2Resources = {
+    # These name no existing EC2 resource of the kinds of any group, or only a subnet and a
+    # security group (CreateNetworkInterface).
+    Ec2ResourcesAndFileSystems = {
       actions = [
-        "ec2:AllocateAddress", "ec2:CreateDhcpOptions", "ec2:CreateEgressOnlyInternetGateway",
-        "ec2:CreateInternetGateway", "ec2:CreateKeyPair", "ec2:CreateNetworkAcl",
-        "ec2:CreatePlacementGroup", "ec2:CreateRouteTable", "ec2:ImportKeyPair",
+        "ec2:AllocateAddress", "ec2:CreateDhcpOptions", "ec2:CreateInternetGateway",
+        "ec2:CreateKeyPair", "ec2:CreateLaunchTemplate", "ec2:CreateNetworkInterface",
+        "ec2:CreatePlacementGroup", "ec2:CreateVolume", "ec2:CreateVpc", "ec2:ImportKeyPair",
+        "elasticfilesystem:CreateFileSystem",
+      ]
+      resources = concat([
+        for kind in [
+          "dhcp-options", "elastic-ip", "internet-gateway", "key-pair", "launch-template",
+          "network-interface", "placement-group", "volume", "vpc",
+        ] : "${local.ec2_arn}:${kind}/*"
+      ], ["arn:${local.partition}:elasticfilesystem:*:${local.account_id}:file-system/*"])
+    }
+    # These name an existing VPC.
+    ResourcesInAVpc = {
+      actions = [
+        "ec2:CreateEgressOnlyInternetGateway", "ec2:CreateNetworkAcl", "ec2:CreateRouteTable",
+        "ec2:CreateSecurityGroup", "ec2:CreateSubnet",
       ]
       resources = [
         for kind in [
-          "dhcp-options", "egress-only-internet-gateway", "elastic-ip", "internet-gateway",
-          "key-pair", "network-acl", "placement-group", "route-table",
+          "egress-only-internet-gateway", "network-acl", "route-table", "security-group", "subnet",
         ] : "${local.ec2_arn}:${kind}/*"
       ]
     }
-    FileSystems = {
-      actions   = ["elasticfilesystem:CreateFileSystem"]
-      resources = ["arn:${local.partition}:elasticfilesystem:*:${local.account_id}:file-system/*"]
+    # These name an existing subnet, elastic IP, security group, launch template or key pair.
+    ResourcesInASubnet = {
+      actions   = ["ec2:CreateNatGateway", "ec2:RunInstances"]
+      resources = ["${local.ec2_arn}:natgateway/*", "${local.ec2_arn}:instance/*"]
     }
   }
 }
@@ -310,9 +300,7 @@ data "aws_iam_policy_document" "scope_tags" {
 
   # A create must carry the tag of this environment. The rule names the ARNs of the new
   # resources only: a create in the existing network also names its VPC and subnets, which
-  # it does not change, and AWS gives aws:RequestTag for the new resources. Each statement
-  # holds the creates whose new resource is of a kind that none of them names as an existing
-  # one: CreateSubnet names a VPC, CreateNatGateway names an elastic IP.
+  # it does not change, and AWS gives aws:RequestTag for the new resources.
   dynamic "statement" {
     for_each = local.creates_by_kind
 

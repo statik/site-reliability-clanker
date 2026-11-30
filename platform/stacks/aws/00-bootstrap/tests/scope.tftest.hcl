@@ -264,7 +264,11 @@ run "the_tag_decides_for_ec2_and_the_other_tagged_services" {
         [
           for named in [
             ["ec2:CreateSubnet", "vpc"], ["ec2:CreateSecurityGroup", "vpc"],
-            ["ec2:CreateNatGateway", "elastic-ip"], ["ec2:RunInstances", "subnet"],
+            ["ec2:CreateRouteTable", "vpc"], ["ec2:CreateNatGateway", "elastic-ip"],
+            ["ec2:CreateNatGateway", "subnet"], ["ec2:CreateNetworkInterface", "subnet"],
+            ["ec2:CreateNetworkInterface", "security-group"], ["ec2:RunInstances", "subnet"],
+            ["ec2:RunInstances", "security-group"], ["ec2:RunInstances", "launch-template"],
+            ["ec2:RunInstances", "key-pair"], ["ec2:RunInstances", "network-interface"],
             ] : !(contains(s.actions, named[0]) &&
           contains(s.resources, "arn:aws:ec2:*:000000000000:${named[1]}/*"))
         ],
