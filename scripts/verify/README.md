@@ -21,8 +21,9 @@ target and Python 3.
 | `runner-image-check.sh` | Builds the runner image for `linux/arm64` with `make runner-image` and checks its user, entrypoint, OpenTofu version (the CI pin) and that `tofu init` of each AWS stack needs no network. Then `runnerharness` (a Go program) serves the runner routes of the dispatcher and starts each job in a new container: a plan, an apply with a changed plan file (refused) and the apply of the plan. The state is in an S3 bucket in a MinIO container. The check compares the plan hash, the tool digest and the outputs that the apply job reports, and reads the state and the absence of a lock from the bucket with the AWS CLI of the image. It needs Docker Desktop. It does not touch the local demo | About 2 minutes after the first build |
 | `aws-bootstrap-destroy-check.sh` | Runs `clanker bootstrap --cloud aws` and `clanker destroy --cloud aws` with the fixture stacks in `awsfixture` (only `terraform_data`, an `s3` backend) against a MinIO container with a KMS key. A stub `aws` program answers `sts` and `ssm` and records the parameter; the AWS variables of the shell are removed and every endpoint is MinIO, so nothing reaches AWS. It checks the local apply, the move of the state into the bucket, the encrypted state object, the setting `CLANKER_AWS_BOOTSTRAP` (printed and written, without the sensitive output), a second bootstrap with the state in the bucket, a destroy that fails and destroys nothing when a state cannot be read, a destroy that stops at a missing input, and the destroy that skips the empty layers, moves `00-bootstrap` out of the bucket and destroys it. Then two local bootstraps with two data directories from this checkout (#140) and a local destroy of `00-bootstrap`. It needs Docker, Go, OpenTofu, the AWS CLI v2 and `jq`. It does not touch the local demo | About 1 minute |
 | `aws-core-check.sh` | Starts the core in AWS mode (`clanker up --cloud aws --demo=false --fake-aws`) against stand-ins on this machine: `fakeaws` for Parameter Store, STS and ECS, MinIO for the state bucket, the fake identity provider, and the stand-in stacks of `fakeaws/fixture` as layers 10 to 50. The environment of the core holds only the parameter path, the region and `CLANKER_TEST_AWS_ENDPOINT`; every other setting comes from the stand-in for Parameter Store. Without `CLANKER_AWS_RUNNER` the core must stand by and name the setting. With every setting it must plan `10-network` (outputs only) in a runner task with an STS session and wait for approval. The settings have `CLANKER_T3_APPROVERS=1` and no `CLANKER_APPROVER_EMAILS`: the first deployment must need one approver, the approval of the admin through the API must approve it, and each layer must be planned and applied in runner tasks. The check reads the calls to the stand-in, the state and its encryption in the bucket, the outputs in the database, the Slack link and the log of the core. Then it opens a debug session through the API, which answers with the work item at once, waits for the work item to end `Done` and reads the transcript from the log of its debug job. No call goes to AWS. It needs Docker Desktop. It builds the runner image unless `RUNNER_IMAGE` names one. It does not touch the local demo or kind | About 5 minutes after the first image build |
+| `aws-emulator-check.sh` | Runs the AWS path of the product against [AWS Emulator](#aws-emulator): the home stack in two phases, `clanker bootstrap --cloud aws`, the core as a process on this machine with the session of the role of the core, the blank-slate work item with the real stacks of `platform/stacks/aws`, and two runs of `clanker uninstall --cloud aws`. Then it lists what the emulator still holds. No call goes to AWS. It needs Docker Desktop. It builds the runner image unless `RUNNER_IMAGE` names one, and the image of the emulator unless `EMULATOR_IMAGE` names one. It does not touch the local demo or kind | About 30 minutes |
 | `fakeidp` | A fake identity provider (a Go program) for the checks above and for `web/scripts/signin-check.mjs`. It signs in whoever a check names, with no password. Never use it for a real control plane | - |
-| `fakeaws` | The stand-in for AWS of `aws-core-check.sh` (a Go program): SSM `GetParametersByPath` from a file, STS `AssumeRole` passed on to MinIO, and ECS `RunTask`, `DescribeTasks` and `StopTask`, where a task is a container of the runner image. The core calls it only with `--fake-aws` and `CLANKER_TEST_AWS_ENDPOINT` on the loopback interface, and Parameter Store cannot give that setting. Never use it for a real control plane | - |
+| `fakeaws` | The stand-in for AWS of `aws-core-check.sh` (a Go program): SSM `GetParametersByPath` from a file, STS `AssumeRole` passed on to MinIO, ECS `RunTask`, `DescribeTasks` and `StopTask`, where a task is a container of the runner image, Bedrock `Converse` with fixed answers, and S3 Control with `MethodNotAllowed`. In `aws-emulator-check.sh` it serves only ECS, Bedrock and S3 Control. The core calls it only with `--fake-aws` and the settings `CLANKER_TEST_AWS_*` on the loopback interface, and Parameter Store cannot give them. Never use it for a real control plane | - |
 
 ## What a good run looks like
 
@@ -45,6 +46,11 @@ target and Python 3.
   `RESULT: the core on AWS read its settings from Parameter Store, explained and reviewed the first deployment with Bedrock, planned 10-network in a runner task with an STS session and S3 state, applied layers 10 to 50 after the one approval that CLANKER_T3_APPROVERS=1 asks for, ...`.
   Before it, the check prints 10 STS sessions, 10 runner tasks and 10 `credential.issued`
   events: a plan and an apply for each layer.
+- `aws-emulator-check.sh`: the last line starts with
+  `RESULT: against AWS Emulator 1.0.918, the home stack applied in two phases`.
+  Before it, the check prints two lines that start with `WORKAROUND for the emulator`, the
+  jobs of the blank-slate work item (10-network and 20-cluster applied, the apply of 30-data
+  failed) and `nothing is left`.
 - `fresh-run.sh`: thirteen work items. Twelve end in `Done`. `WI-0005` (the faulty release)
   ends in `RolledBack`. `month.py` prints `chain: {'ok': True, ...}` and then
   `RESULT: 13 work items reached an end state and the chain verifies`. The error count
@@ -83,6 +89,88 @@ target and Python 3.
   It says nothing about IAM, KMS or the real AWS stacks, and the fixture does not own its
   bucket, so the bucket and the copy of the state of `00-bootstrap` stay in MinIO after the
   destroy. On AWS the destroy of `00-bootstrap` removes the bucket.
+
+## AWS Emulator
+
+[AWS Emulator](https://github.com/aws/aws-emulator) serves the AWS APIs on
+`https://127.0.0.1:9297` with a certificate of its own and keeps its state in memory. AWS
+publishes no image of it. `aws-emulator-check.sh` downloads the package of version 1.0.918
+for arm64, checks its SHA-256 (the package was checked once with its GPG signature, key
+`98BC F336 A3BE 53B7 34E9 67C5 2E5B F49B D940 F624`) and builds the image from
+`awsemulator/Dockerfile`, the Dockerfile of the user guide. Telemetry is on by default: the
+image and the check turn it off with `EMULATOR_TELEMETRY=off` and `--telemetry off`, and the
+check fails when the log of the emulator does not say so. The emulator is one account,
+`000000000000`, and the check stops when the calls reach another account.
+
+### The settings of the checks
+
+The core sends its AWS calls to a stand-in only when it starts with `--fake-aws`, and only
+to an address on the loopback interface. Each setting below without the flag, or the flag
+without `CLANKER_TEST_AWS_ENDPOINT`, stops the start, and Parameter Store cannot give any
+setting that starts with `CLANKER_TEST_`.
+
+| Setting | Meaning |
+|---|---|
+| `CLANKER_TEST_AWS_ENDPOINT` | The stand-in of Parameter Store, STS, ECS and Bedrock, `http` or `https` |
+| `CLANKER_TEST_AWS_ENDPOINT_SSM`, `_STS`, `_ECS`, `_BEDROCK` | Another stand-in for one service. The check sends ECS and Bedrock to `fakeaws` |
+| `CLANKER_TEST_AWS_CA_BUNDLE` | A PEM file. The core then trusts only these certificates, for the emulator |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | With `--fake-aws`, the keys of the calls. Without them the core signs with fixed keys, which `fakeaws` takes |
+
+### What the emulator does with the calls of S.R.C.
+
+Probed with the AWS CLI and with OpenTofu (AWS provider 6.73.0) against 1.0.918. "Works"
+means that the call does what the product needs. "Control plane" means that the API keeps
+the resource and answers as AWS, but nothing runs behind it.
+
+| Service | Result | Probe |
+|---|---|---|
+| STS | Works. Session tags, `TagSession` in the trust policy, and `aws:RequestTag` and `aws:PrincipalTag` conditions. The session keys start with `EMULATOR`, not `ASIA` | `aws sts assume-role --role-arn ROLE --role-session-name s --tags Key=clanker_env,Value=emu`, with and without `sts:TagSession` in the trust policy |
+| IAM | Works, and the emulator evaluates the policies: an implicit deny, an explicit deny, AWS managed policies such as `ReadOnlyAccess`, permission boundaries and trust policies. Gap: `iam:PermissionsBoundary` is empty for `AttachRolePolicy`, `PutRolePolicy` and the other calls that change a role (the Service Authorization Reference lists the key for them), so a boundary that requires itself denies them | `aws iam attach-role-policy` in a session of a role whose boundary denies it when `iam:PermissionsBoundary` is not that boundary, on a role that carries the boundary: `AccessDenied` |
+| KMS | Works. The key policy is evaluated | `aws ssm get-parameter --with-decryption` in a session of a role that the key policy does not name: `AccessDenied` |
+| SSM Parameter Store | Works, with SecureString parameters and a customer key | `aws ssm get-parameters-by-path --path /src/emu --with-decryption` |
+| S3 | Works: versioning, encryption, `If-None-Match` for `use_lockfile`. Only path-style addresses, so the endpoint must be an IP address. S3 Control cannot be reached: the AWS SDK puts the account in its host name. The AWS provider tags a bucket with S3 Control, so the check answers S3 Control with `MethodNotAllowed` through `HTTP_PROXY`, and the provider then uses the tagging calls of S3 | `aws s3api put-object --if-none-match '*'` twice: `PreconditionFailed`. Without the answer, `tofu apply` of `00-bootstrap` fails with `lookup 000000000000.127.0.0.1: no such host` |
+| EC2 | Control plane: VPC, subnets, NAT gateways, security groups, launch templates, `RunInstances`, volumes, snapshots, `RegisterImage`. An instance boots nothing | `aws ec2 run-instances --launch-template LaunchTemplateId=LT --subnet-id SUBNET` |
+| Auto Scaling | Control plane. The group starts an instance from the launch template | `aws autoscaling create-auto-scaling-group --launch-template ... --min-size 1 --max-size 1` |
+| ELBv2 | Control plane. A target in the group of the core is reported `healthy` although nothing answers `/healthz` | `aws elbv2 describe-target-health --target-group-arn TG` after phase 2 |
+| ACM | Works: a DNS-validated certificate is `ISSUED` when its CNAME record is in the Route 53 zone | `aws acm request-certificate --validation-method DNS`, then `aws route53 change-resource-record-sets` with its record |
+| Route 53 | Control plane: zones and records. The name servers of a zone are invented | `aws route53 get-hosted-zone --id ZONE --query DelegationSet.NameServers` |
+| ECS | Control plane, with no evaluation of IAM: the planner can call `ecs:DescribeTasks`, which the boundary of the agent roles denies. A task has a stand-in for its container: it runs its command in a shell of the emulator that knows a short list of programs, so the runner cannot run. A task in a subnet without a route to the registry fails with `CannotPullContainerError`, as on AWS | `aws ecs run-task --launch-type FARGATE ...`, then `aws ecs describe-tasks` and `aws logs get-log-events` |
+| ECR | `docker pull` works. `docker push` does not: the registry answers 405. A push through the ECR API (`InitiateLayerUpload`, `UploadLayerPart`, `PutImage`) works, but a layer cannot be larger than 128 MiB, and the runner image has a larger layer | `docker push 127.0.0.1:9297/REPO:TAG`: `the operation is unsupported`. `aws ecr upload-layer-part` past 128 MiB: `LimitExceededException` |
+| RDS PostgreSQL | A PostgreSQL endpoint on a port of the range that needs TLS (`sslmode=require`), as RDS does. The SQL behind it is not PostgreSQL. The version list ends at 17.9 and 18.3: 30-data asks for 17.10. The instance reports the port of its local endpoint, so each apply changes the port back to 5432 | `aws rds create-db-instance --engine postgres --engine-version 18.3 ...`, then `psql "sslmode=require"`: `CREATE TABLE` with `'{}'::jsonb` and `pg_advisory_xact_lock` fail |
+| EKS | Control plane, and a Kubernetes API that takes `aws eks get-token` tokens. It has no node, a pod stays `ContainerCreating`, and `storage.k8s.io` is not served | `aws eks update-kubeconfig`, then `kubectl run` and `kubectl get pod` |
+| CloudWatch Logs | Works | `aws logs put-log-events`, then `aws logs get-log-events` |
+| Bedrock Runtime | `Converse` answers every prompt with the fixed text "No language model runs in this emulator", and only for the models of its list, which has no Claude 5.5 profile | `aws bedrock-runtime converse --model-id us.amazon.nova-lite-v1:0 ...` |
+
+No call on the path of S.R.C. answered 501.
+
+### How far the check gets, and what stands in
+
+- The home stack applies in both phases, also Keycloak as an ECS service and the auto
+  scaling group of the core. `ops` cannot make an image in the emulator: the check registers
+  an image from a snapshot and tags both as the installer does.
+- The check does not run `clanker install --cloud aws`. On the machine of the first run it
+  stopped at step 1, because `ops` was not installed. From the code, the later steps also
+  need what the emulator does not give: step 2 checks the delegation of the zone with public
+  DNS, step 4 uses `docker push` (405 above), step 6 runs `ops`, which has no setting for an
+  endpoint, and step 9 needs the name of the core in public DNS. The check runs the same
+  files and commands in the directory of the installer instead, and
+  `clanker uninstall --cloud aws` runs as it is.
+- The core runs on this machine with the session of the role of the core, which the check
+  gets by adding the user of the emulator to the trust policy of that role (there is no
+  metadata service). The emulator then evaluates the policy of the role of the core, the key
+  policy of its settings and the trust policies of the agent roles.
+- Stand-ins: a PostgreSQL container for the database of the core, `fakeidp` for Keycloak,
+  `fakeaws` for the runner tasks (Docker, in the network of the emulator, with its address
+  and certificate) and for Bedrock. The check writes the database URL, the issuer and the
+  public URL over the values of the home stack in Parameter Store.
+- The blank-slate work item plans and applies `10-network` and `20-cluster` with the real
+  stacks, after the boundary workaround above. The apply of `30-data` fails: the EKS API has
+  no storage classes, and RDS has no PostgreSQL 17.10. Layers 40 and 50 need a cluster that
+  runs pods. kind as that cluster was not tried: its API server would need a webhook that
+  takes the tokens of `aws eks get-token`, and the database job of 40-platform would need a
+  real PostgreSQL behind the address of RDS. Paperboat does not run.
+- The removal found two defects, now fixed: a deleted ECS cluster counted as left (#202),
+  and a second run of the removal failed when the first had destroyed the layers (#204).
 
 ## The realm file
 

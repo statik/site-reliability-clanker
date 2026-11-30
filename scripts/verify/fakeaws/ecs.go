@@ -111,6 +111,12 @@ func (e *ecsTasks) runTask(w http.ResponseWriter, r *http.Request) error {
 	names, coreURL := []string{}, ""
 	args := []string{"run", "--rm", "--name", t.name, "--platform", "linux/arm64",
 		"--network", e.opts.network}
+	for _, volume := range e.opts.taskVolumes {
+		args = append(args, "--volume", volume)
+	}
+	for _, pair := range e.opts.taskEnv {
+		args = append(args, "--env", pair)
+	}
 	environ := os.Environ()
 	for _, pair := range override.Environment {
 		names = append(names, pair.Name)

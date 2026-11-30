@@ -1,14 +1,16 @@
-// Command fakeaws is the stand-in for AWS of scripts/verify/aws-core-check.sh. Never use it
-// for a real control plane. It serves the calls that the core on AWS makes:
+// Command fakeaws is the stand-in for AWS of scripts/verify/aws-core-check.sh, and for the
+// parts that AWS Emulator lacks in scripts/verify/aws-emulator-check.sh. Never use it for a
+// real control plane. It serves the calls that the core on AWS makes:
 //
-//   - SSM GetParametersByPath, from a JSON file of parameters, ten to a page;
+//   - SSM GetParametersByPath, from a JSON file of parameters, ten to a page (--parameters);
 //   - STS AssumeRole, which it passes on to MinIO, so that a job gets a real session of
-//     MinIO with a session token;
+//     MinIO with a session token (--minio);
 //   - ECS RunTask, DescribeTasks and StopTask: RunTask runs the runner image with Docker,
 //     with the environment of the container override, as Fargate runs a runner task.
 //     StopTask stops the container as Fargate stops a task: SIGTERM, and SIGKILL after the
 //     stop timeout of the runner task definition;
-//   - Bedrock Converse, with a fixed answer for the Explainer and the Reviewer (bedrock.go).
+//   - Bedrock Converse, with a fixed answer for the Explainer and the Reviewer (bedrock.go);
+//   - S3 Control, with MethodNotAllowed for each call, for OpenTofu through HTTP_PROXY.
 //
 // It also takes the webhook of a chat platform at /hooks/<name>, and serves a stand-in for the
 // API server of an EKS cluster over TLS at --kube-addr (kube.go). `fakeaws cert DIR` writes
@@ -49,6 +51,20 @@ type options struct {
 	kubeAddr    string
 	kubeCert    string
 	kubeKey     string
+	// taskEnv and taskVolumes go to each runner task, for example the address of AWS
+	// Emulator and its certificate.
+	taskEnv     listFlag
+	taskVolumes listFlag
+}
+
+// listFlag collects the values of a flag that can be given more than once.
+type listFlag []string
+
+func (l *listFlag) String() string { return strings.Join(*l, ",") }
+
+func (l *listFlag) Set(value string) error {
+	*l = append(*l, value)
+	return nil
 }
 
 func parseOptions() (options, error) {
@@ -66,13 +82,30 @@ func parseOptions() (options, error) {
 	flag.StringVar(&o.kubeAddr, "kube-addr", "", "listen address of the stand-in API server")
 	flag.StringVar(&o.kubeCert, "kube-cert", "", "certificate of the stand-in API server")
 	flag.StringVar(&o.kubeKey, "kube-key", "", "key of the stand-in API server")
+	flag.Var(&o.taskEnv, "task-env", "NAME=VALUE in the environment of each task; repeat it")
+	flag.Var(&o.taskVolumes, "task-volume", "a volume of each task, as docker run --volume "+
+		"takes it; repeat it")
 	flag.Parse()
-	for name, value := range map[string]string{"parameters": o.parameters, "record": o.record,
-		"tokens": o.tokens, "logs": o.logs, "image": o.image, "network": o.network,
-		"minio": o.minio, "minio-access-key": o.minioKey, "minio-secret-key": o.minioSecret,
-		"kube-addr": o.kubeAddr, "kube-cert": o.kubeCert, "kube-key": o.kubeKey} {
+	for name, value := range map[string]string{"record": o.record, "tokens": o.tokens,
+		"logs": o.logs, "image": o.image, "network": o.network} {
 		if value == "" {
 			return o, fmt.Errorf("the flag --%s is required", name)
+		}
+	}
+	// Parameter Store, STS and the API server are optional: aws-emulator-check.sh takes
+	// them from AWS Emulator.
+	groups := [][]string{{o.minio, o.minioKey, o.minioSecret},
+		{o.kubeAddr, o.kubeCert, o.kubeKey}}
+	for _, group := range groups {
+		given := 0
+		for _, value := range group {
+			if value != "" {
+				given++
+			}
+		}
+		if given != 0 && given != len(group) {
+			return o, errors.New("give --minio with its two keys, and --kube-addr with its " +
+				"certificate and key")
 		}
 	}
 	return o, nil
@@ -140,20 +173,37 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	target := r.Header.Get("X-Amz-Target")
 	service, action, _ := strings.Cut(target, ".")
 	switch {
+	case strings.HasPrefix(r.URL.Path, "/v20180820/"):
+		s.s3Control(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/model/") &&
 		strings.HasSuffix(r.URL.Path, "/converse"):
 		s.converse(w, r)
-	case service == "AmazonSSM" && action == "GetParametersByPath":
+	case service == "AmazonSSM" && action == "GetParametersByPath" && s.parameters != nil:
 		s.getParametersByPath(w, r)
 	case service == "AmazonEC2ContainerServiceV20141113":
 		s.ecs.serve(w, r, action)
-	case target == "" && r.Method == http.MethodPost:
+	case target == "" && r.Method == http.MethodPost && s.sts != nil:
 		s.sts.serve(w, r)
 	default:
 		s.record.add("unknown", target, r, map[string]any{"path": r.URL.Path})
 		awsError(w, "UnknownOperationException", fmt.Errorf("the stand-in does not serve %q",
 			target))
 	}
+}
+
+// s3Control answers each call of S3 Control with MethodNotAllowed, as S3 Control answers in
+// a region that does not offer it. An AWS SDK puts the account in the host name of S3
+// Control (000000000000.127.0.0.1), so these calls cannot reach AWS Emulator. The check
+// sends them here through HTTP_PROXY. The AWS provider of OpenTofu then tags a bucket with
+// the tagging calls of S3, which AWS Emulator serves.
+func (s *server) s3Control(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+	s.record.add("s3control", r.Method, r, map[string]any{"host": r.Host, "path": r.URL.Path})
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(http.StatusMethodNotAllowed)
+	_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>`+
+		`<ErrorResponse><Error><Code>MethodNotAllowed</Code><Message>The stand-in does not `+
+		`serve S3 Control</Message></Error></ErrorResponse>`)
 }
 
 const pageSize = 10
@@ -199,13 +249,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	content, err := os.ReadFile(opts.parameters)
-	if err != nil {
-		return err
-	}
 	s := &server{opts: opts}
-	if err := json.Unmarshal(content, &s.parameters); err != nil {
-		return fmt.Errorf("read %s: %w", opts.parameters, err)
+	if opts.parameters != "" {
+		content, err := os.ReadFile(opts.parameters)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(content, &s.parameters); err != nil {
+			return fmt.Errorf("read %s: %w", opts.parameters, err)
+		}
 	}
 	recordFile, err := os.OpenFile(opts.record, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -218,7 +270,9 @@ func run() error {
 	}
 	defer tokenFile.Close()
 	s.record = &recorder{file: recordFile}
-	s.sts = newSTSForward(opts, s.record)
+	if opts.minio != "" {
+		s.sts = newSTSForward(opts, s.record)
+	}
 	s.ecs = &ecsTasks{opts: opts, record: s.record, tokens: tokenFile, tasks: map[string]*task{}}
 	// The check stops the stand-in with SIGTERM. It then removes the containers of the tasks
 	// that still run.
@@ -234,13 +288,15 @@ func run() error {
 		_ = kubeServer.Close()
 	}()
 	kubeFailed := make(chan error, 1)
-	go func() {
-		err := kubeServer.ListenAndServeTLS(opts.kubeCert, opts.kubeKey)
-		if !errors.Is(err, http.ErrServerClosed) {
-			kubeFailed <- err
-			_ = httpServer.Close()
-		}
-	}()
+	if opts.kubeAddr != "" {
+		go func() {
+			err := kubeServer.ListenAndServeTLS(opts.kubeCert, opts.kubeKey)
+			if !errors.Is(err, http.ErrServerClosed) {
+				kubeFailed <- err
+				_ = httpServer.Close()
+			}
+		}()
+	}
 	if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
