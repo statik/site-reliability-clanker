@@ -16,10 +16,14 @@ import (
 
 // coreFlavor is the instance type of the core on AWS. ops takes the architecture of the
 // machine image and the UEFI boot from it. parameterPathEnv names the setting with the path
-// of the settings in Parameter Store, which cmd/clanker reads.
+// of the settings in Parameter Store, which cmd/clanker reads. coreExitDelay is how long a
+// core whose start failed waits before it stops: Nanos then powers the instance off, and
+// a stopped instance has an empty console. Two minutes covers the looks of the watch of
+// phase 2 every fastEvery for fastFor, and at least one look every watchEvery after them.
 const (
 	coreFlavor       = "t4g.small"
 	coreAddr         = "0.0.0.0:7070"
+	coreExitDelay    = "--exit-delay=2m"
 	parameterPathEnv = "CLANKER_PARAMETER_PATH"
 )
 
@@ -109,7 +113,7 @@ func (a AWS) opsConfig(build ImageBuild) opsConfig {
 			BucketName: build.Bucket, ImageName: a.imageName(build.Release),
 			Tags: []opsTag{{Key: planTagKey, Value: a.Env}}},
 		Args: []string{"up", "--cloud", "aws", "--env", a.Env, "--demo=false",
-			"--addr", coreAddr},
+			"--addr", coreAddr, coreExitDelay},
 		Env:         map[string]string{parameterPathEnv: parameterPath(a.Env), "AWS_REGION": a.Region},
 		NameServers: []string{amazonDNS},
 	}

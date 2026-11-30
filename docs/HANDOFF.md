@@ -79,6 +79,8 @@ ran on the local target.
   principal. Two phases: phase 2 adds the core and the runner task definition.
 - **Core image.** `ops image create -t aws` with a Nanos release (0.1.56; `--nanos 0.1.55` is
   the fallback), arm64. The image holds only `CLANKER_PARAMETER_PATH` and `AWS_REGION` (#155).
+  Its arguments include `--exit-delay=2m`: a core whose start fails prints the error and
+  waits 2 minutes before it stops, because a stopped instance has an empty console (#231).
 - **Core in AWS mode.** It reads its settings from Parameter Store with the role of its
   instance. With `CLANKER_AWS_BOOTSTRAP` (the outputs of `00-bootstrap`: the roles and the
   state bucket) and `CLANKER_AWS_RUNNER` it plans and applies the first deployment (layers

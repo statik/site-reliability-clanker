@@ -248,7 +248,7 @@ func TestBuildImageWritesAConfigurationWithoutASecret(t *testing.T) {
 		t.Fatalf("CloudConfig = %+v, want %+v", config.CloudConfig, wantCloud)
 	}
 	wantArgs := []string{"up", "--cloud", "aws", "--env", "prod", "--demo=false",
-		"--addr", "0.0.0.0:7070"}
+		"--addr", "0.0.0.0:7070", "--exit-delay=2m"}
 	if !slices.Equal(config.Args, wantArgs) {
 		t.Fatalf("Args = %q, want %q", config.Args, wantArgs)
 	}
