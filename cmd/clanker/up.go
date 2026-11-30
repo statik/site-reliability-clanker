@@ -421,6 +421,7 @@ func build(ctx context.Context, o options) (*components, error) {
 	if c.db, err = store.Open(secret.databaseURL); err != nil {
 		return nil, err
 	}
+	slog.Info("database answers; this control plane holds the writer lock")
 	if c.clock, err = sim.NewClock(c.db); err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/bundle"
 	"github.com/statik/site-reliability-clanker/internal/pack"
@@ -52,7 +54,10 @@ Usage:
   clanker uninstall --cloud aws --env NAME --profile NAME
                                     remove all that install created, in the order of the
                                     teardown, and check that nothing is left
-  clanker up                        start the control plane and the dashboard
+  clanker up                        start the control plane and the dashboard. With
+                                    --exit-delay DURATION, such as 2m, a start that fails
+                                    prints its error and waits that long before it stops,
+                                    so that the console of a cloud instance keeps the error
   clanker destroy --env local       destroy every layer of an environment
   clanker destroy --cloud aws --env NAME --profile NAME --region NAME --broker-principal ARN
                                     check the state of each layer of an AWS environment,
@@ -136,6 +141,8 @@ type options struct {
 	env      string
 	cloud    string
 	demo     bool
+	// exitDelay is how long `up` waits after a failed start before it stops (see holdError).
+	exitDelay time.Duration
 	// packDir is the directory of the application pack: in the source files, or on this
 	// machine. Empty means the one pack in the directory apps of the source files. app is
 	// the pack that was read from it, packOrigin says where it came from, and packDisk is
@@ -187,6 +194,8 @@ func parse(command string, args []string) (options, error) {
 		"source files or on this machine (default: the one pack in apps)")
 	flags.StringVar(&o.cloud, "cloud", "local", "cloud of the environment")
 	flags.BoolVar(&o.demo, "demo", true, "demo mode: simulator, local mail and webhook sink")
+	flags.DurationVar(&o.exitDelay, "exit-delay", 0, "up: after a failed start, wait this "+
+		"long before the control plane stops, so that the console keeps the error")
 	flags.StringVar(&o.profile, "profile", "", "AWS CLI profile of the account")
 	flags.StringVar(&o.region, "region", "", "AWS region (discover: default the most used one)")
 	flags.StringVar(&o.brokerPrincipal, "broker-principal", "", "ARN of the IAM role that the "+
@@ -217,21 +226,24 @@ func parse(command string, args []string) (options, error) {
 	if err := flags.Parse(args); err != nil {
 		return options{}, err
 	}
+	// The options come back with an error too, so that `up` still has its exit delay.
+	return o, locateFiles(command, &o)
+}
+
+// locateFiles fills in the directories, the source files and the application pack.
+func locateFiles(command string, o *options) error {
 	locator := locate
 	if command == "up" && o.cloud != "local" {
 		locator = locateCore
 	}
-	if err := locator(&o); err != nil {
-		return options{}, err
+	if err := locator(o); err != nil {
+		return err
 	}
 	if _, err := fs.Stat(o.source, "platform/CONTRACT.md"); err != nil {
-		return options{}, fmt.Errorf("the files of this repository are not at %q: run clanker "+
+		return fmt.Errorf("the files of this repository are not at %q: run clanker "+
 			"from the repository root or set --source", o.sourceDir)
 	}
-	if err := locatePack(&o); err != nil {
-		return options{}, err
-	}
-	return o, nil
+	return locatePack(o)
 }
 
 // locatePack reads the application pack of this start. A directory that the source files
@@ -347,6 +359,20 @@ func locate(o *options) error {
 // already set in the environment wins.
 func loadDotEnv(dir string) error { return loadEnvFile(filepath.Join(dir, ".env")) }
 
+// loadEnvFiles reads .env of the source directory and secrets.env of the data directory.
+// The core on a cloud has neither directory.
+func loadEnvFiles(o options) error {
+	if o.sourceDir != "" {
+		if err := loadDotEnv(o.sourceDir); err != nil {
+			return err
+		}
+	}
+	if o.dataDir == "" {
+		return nil
+	}
+	return loadEnvFile(filepath.Join(o.dataDir, "secrets.env"))
+}
+
 func loadEnvFile(path string) error {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
@@ -437,20 +463,15 @@ func run() error {
 		return runToken(args[1:])
 	case "git-credential":
 		return runGitCredential(args[1:])
+	case "up":
+		return runUp(args[1:])
 	}
 	o, err := parse(command, args[1:])
 	if err != nil {
 		return err
 	}
-	if o.sourceDir != "" {
-		if err := loadDotEnv(o.sourceDir); err != nil {
-			return err
-		}
-	}
-	if o.dataDir != "" {
-		if err := loadEnvFile(filepath.Join(o.dataDir, "secrets.env")); err != nil {
-			return err
-		}
+	if err := loadEnvFiles(o); err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -472,20 +493,6 @@ func run() error {
 			}
 		}
 		return bootstrap(ctx, o)
-	case "up":
-		if o.cloud == "local" {
-			if err := preflight(setup.TargetLocal); err != nil {
-				return err
-			}
-		}
-		var err error
-		if o.aws, err = chooseAWSAPIs(o.fakeAWS, os.Getenv); err != nil {
-			return err
-		}
-		if err := loadParameters(ctx, o, o.aws.parameters); err != nil {
-			return err
-		}
-		return up(ctx, o)
 	case "install":
 		return runInstall(ctx, o)
 	case "uninstall":
@@ -509,7 +516,10 @@ func run() error {
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "clanker:", err)
+		var printed printedError
+		if !errors.As(err, &printed) {
+			fmt.Fprintln(os.Stderr, "clanker:", err)
+		}
 		os.Exit(1)
 	}
 }
