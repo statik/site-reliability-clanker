@@ -108,6 +108,10 @@ Flags of install on AWS (each one replaces the value of home.tfvars):
                           profile of home.tfvars, or us.anthropic.claude-haiku-5-5 for triage
                           and explainer and us.anthropic.claude-sonnet-5-5 for the others
   --model-key-file PATH   file with the OpenRouter API key of the core
+  --t3-approvers N        the number of people who must approve a high-risk (T3) change:
+                          1 or 2 (default 1). The core writes it into its runbooks
+                          repository at its first start; after that start the repository
+                          rules, and a new value changes nothing
 `
 
 // options are the settings shared by the commands.
@@ -131,10 +135,12 @@ type options struct {
 	app        pack.Pack
 	packOrigin packstore.Origin
 	packDisk   string
-	// operator is the name of the person who ran the wizard for the local target.
-	operator  string
-	setupAddr string
-	noBrowser bool
+	// operator is the name of the person who ran the wizard for the local target, and
+	// t3Approvers the number of approvers of tier T3 that the person chose there.
+	operator    string
+	t3Approvers string
+	setupAddr   string
+	noBrowser   bool
 	// inApp says that the macOS app started the wizard and shows it in its own window.
 	inApp bool
 	// profile and region are the AWS CLI profile and the region of `clanker discover`, and
@@ -193,6 +199,8 @@ func parse(command string, args []string) (options, error) {
 		"openrouter")
 	flags.Var(&o.install.bedrockModels, "bedrock-model", "install: the inference profile "+
 		"of a role, ROLE=ID; repeat it")
+	flags.StringVar(&o.install.t3Approvers, "t3-approvers", "", "install: 1 or 2 people "+
+		"approve a high-risk (T3) change")
 	flags.BoolVar(&o.fakeAWS, "fake-aws", false, "for the checks only: send the AWS calls of "+
 		"the core to the stand-in at "+testEndpointEnv)
 	if err := flags.Parse(args); err != nil {

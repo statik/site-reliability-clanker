@@ -73,6 +73,12 @@ const checkPrivate = (where, text) => {
 await page.goto(address);
 await heading("Where do you want S.R.C. to run?");
 await page.getByRole("radio", { name: /Your AWS account/ }).check({ force: true });
+// The number of approvers of a high-risk change: 1 unless the person chooses 2.
+const approvers = page.getByRole("radiogroup", { name: "People who must approve a high-risk (T3) change" });
+if (!(await approvers.getByRole("radio", { name: /^1 person/ }).isChecked())) {
+  problems.push("one approver of a high-risk change is not the default on AWS");
+}
+await approvers.getByRole("radio", { name: /^2 people/ }).check({ force: true });
 await shoot("target");
 await press("Continue");
 
@@ -159,7 +165,8 @@ for (const want of ["t4g.small", "auto scaling group of one", "db.t4g.micro", "m
   "Amazon Bedrock in this account, us-west-2: global.anthropic.claude-sonnet-5-5 for the Author",
   "us.anthropic.claude-haiku-5-5 for Triage and the Explainer", "Bedrock bills each token to this account",
   "Access to Amazon Bedrock", "Amazon Bedrock bills to this account for each token",
-  "S.R.C. stops the model calls of a day at 5 USD at list price."]) {
+  "S.R.C. stops the model calls of a day at 5 USD at list price.",
+  "People who must approve a high-risk (T3) change2 people"]) {
   if (!review.includes(want)) problems.push(`the review lacks "${want}"`);
 }
 checkPrivate("the review", review);
@@ -202,6 +209,11 @@ for (const want of ["http://127.0.0.1:7182", "admin@src-clanker-idp.example.com"
 }
 checkPrivate("the page after Create", done);
 const installed = await api("/api/state");
+if (installed.state.t3_approvers !== 2) problems.push(`the state has ${installed.state.t3_approvers} approvers, want 2`);
+// The stand-in of tofu prints home.tfvars as a plan prints it.
+if (!installed.job.lines.some((line) => line.trim() === "~ t3_approvers = 2")) {
+  problems.push("Create did not give the home stack t3_approvers = 2");
+}
 if (!installed.job.lines.some((line) => line.startsWith("Amazon Bedrock in us-west-2 answered with"))) {
   problems.push("Create did not check the Bedrock models");
 }

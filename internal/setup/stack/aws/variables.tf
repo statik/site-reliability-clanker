@@ -132,6 +132,22 @@ variable "application_name" {
   }
 }
 
+variable "t3_approvers" {
+  description = <<-EOT
+    The number of people who must approve a high-risk (T3) change: 1 or 2. It becomes the
+    parameter CLANKER_T3_APPROVERS, which the core writes into its runbooks repository at
+    its first start; after that start the repository rules. null: no parameter, and the
+    core keeps the number of its source files, 2. The installer always gives a number.
+  EOT
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.t3_approvers == null || contains([1, 2], coalesce(var.t3_approvers, 0))
+    error_message = "t3_approvers must be 1 or 2."
+  }
+}
+
 variable "model_api_key" {
   description = <<-EOT
     OpenRouter API key of the core: the parameter OPENROUTER_API_KEY. null: no parameter, and

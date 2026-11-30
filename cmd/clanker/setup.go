@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/setup"
@@ -40,10 +41,13 @@ func runSetup(ctx context.Context, o options) error {
 		DataDir: o.dataDir, Version: version, DashboardURL: "http://" + o.addr,
 		InApp: o.inApp, Application: o.app.Title,
 		Layers: awsLayers{o: o, run: runAWS}, Checkout: checkout,
-		StartLocal: func(ctx context.Context, env, operator string) error {
+		StartLocal: func(ctx context.Context, env, operator string, t3Approvers int) error {
 			local := o
 			local.env, local.cloud, local.demo = env, "local", true
 			local.operator = operator
+			if t3Approvers != 0 {
+				local.t3Approvers = strconv.Itoa(t3Approvers)
+			}
 			go func() {
 				if err := up(ctx, local); err != nil {
 					slog.Error("control plane stopped", "error", err)

@@ -17,7 +17,7 @@ func TestReadHomeVarsReadsTheExampleOfTheStack(t *testing.T) {
 	}
 	want := HomeVars{Env: "prod", Region: "us-west-2", Network: "vpc-0123456789abcdef0",
 		Subnets:     []string{"subnet-0123456789abcdef0", "subnet-0123456789abcdef1"},
-		RouterGroup: "sg-0123456789abcdef0", ZoneID: "Z0EXAMPLE",
+		RouterGroup: "sg-0123456789abcdef0", ZoneID: "Z0EXAMPLE", T3Approvers: 1,
 		Tags: map[string]string{"example:project": "example", "example:owner": "owner@example.com"}}
 	if !reflect.DeepEqual(vars, want) {
 		t.Errorf("vars = %+v, want %+v", vars, want)
@@ -94,6 +94,59 @@ func TestMergeKeepsTheSavedValueOfAnEmptyInput(t *testing.T) {
 	if merged.Env != "e" || merged.ZoneID != "Z2" || merged.Network != "vpc-1" ||
 		merged.ModelKey != "key" || !maps.Equal(merged.Tags, map[string]string{"a": "1", "c": "3"}) {
 		t.Errorf("merged = %+v", merged)
+	}
+}
+
+func TestTheNumberOfT3ApproversSurvivesAWriteAndARead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "home.tfvars")
+	for _, number := range []int{1, 2} {
+		vars := HomeVars{Env: "e", Region: "r", Network: "n", Subnets: []string{"s"},
+			RouterGroup: "g", ZoneID: "z", Tags: map[string]string{}, T3Approvers: number}
+		if err := WriteHomeVars(path, vars); err != nil {
+			t.Fatal(err)
+		}
+		read, _, err := ReadHomeVars(path)
+		if err != nil || !reflect.DeepEqual(read, vars) {
+			t.Errorf("read %+v, %v; want %+v", read, err, vars)
+		}
+	}
+	// A person can write the number with quotes, as a string of HCL.
+	for text, want := range map[string]int{"t3_approvers = 2\n": 2,
+		"t3_approvers = \"1\"\n": 1, "# a comment\nt3_approvers=2 # two\n": 2} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		read, _, err := ReadHomeVars(path)
+		if err != nil || read.T3Approvers != want {
+			t.Errorf("%q: %d approvers and error %v, want %d", text, read.T3Approvers, err,
+				want)
+		}
+	}
+}
+
+func TestReadHomeVarsRefusesANumberOfT3ApproversThatIsNot1Or2(t *testing.T) {
+	for _, text := range []string{"t3_approvers = 3\n", "t3_approvers = 0\n",
+		"t3_approvers = \"two\"\n", "t3_approvers = \"\"\n", "t3_approvers = 01x\n",
+		"t3_approvers = -1\n", "t3_approvers = [1]\n"} {
+		path := filepath.Join(t.TempDir(), "home.tfvars")
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ReadHomeVars(path); err == nil {
+			t.Errorf("%q: no error", text)
+		}
+	}
+}
+
+func TestMergeKeepsTheSavedNumberOfT3ApproversOrGivesOne(t *testing.T) {
+	for _, tc := range []struct{ in, saved, want int }{
+		{0, 0, 1}, {0, 2, 2}, {1, 2, 1}, {2, 1, 2}, {2, 0, 2},
+	} {
+		merged := merge(InstallInput{Env: "e", T3Approvers: tc.in}, HomeVars{T3Approvers: tc.saved})
+		if merged.T3Approvers != tc.want {
+			t.Errorf("input %d, saved %d: %d approvers, want %d", tc.in, tc.saved,
+				merged.T3Approvers, tc.want)
+		}
 	}
 }
 

@@ -55,7 +55,10 @@ func (s *Server) getChecks(r *http.Request) (any, error) {
 }
 
 func (s *Server) postTarget(r *http.Request) (any, error) {
-	var body struct{ Target, Env, Operator string }
+	var body struct {
+		Target, Env, Operator string
+		T3Approvers           int `json:"t3_approvers"`
+	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
@@ -74,6 +77,10 @@ func (s *Server) postTarget(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	approvers, err := t3ApproversFor(body.T3Approvers)
+	if err != nil {
+		return nil, invalid("%v", err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Deployed && (s.state.Target != body.Target || s.state.Env != body.Env) {
@@ -81,12 +88,34 @@ func (s *Server) postTarget(r *http.Request) (any, error) {
 			"you set up another", s.state.Env, s.state.Target)
 	}
 	s.state.Target, s.state.Env = body.Target, body.Env
-	// The users of an environment that exists do not change with a new name here.
+	// The users and the approvals of an environment that exists do not change here: its
+	// runbooks repository holds the number of approvers since its first start.
 	if !s.state.Deployed {
 		s.state.Operator = operator
 	}
+	if !s.state.Deployed && (body.Target != TargetAWS || !s.state.Installed) {
+		s.state.T3Approvers = approvers
+	}
 	s.review = nil
 	return s.state, s.save()
+}
+
+// DefaultT3Approvers is the number of people who must approve a change of tier T3 when
+// the person who sets up an environment does not choose: one person approves alone.
+const DefaultT3Approvers = 1
+
+// t3ApproversFor checks the number of people who must approve a change of tier T3. Zero
+// is no choice and gives the default.
+func t3ApproversFor(value int) (int, error) {
+	switch value {
+	case 0:
+		return DefaultT3Approvers, nil
+	case 1, 2:
+		return value, nil
+	default:
+		return 0, fmt.Errorf("%d people cannot approve a high-risk (T3) change: choose 1 or 2",
+			value)
+	}
 }
 
 // operatorFor returns the name of the person who sets up the target. Only the local
@@ -260,7 +289,7 @@ func (s *Server) deployLocal(ctx context.Context, log func(string)) error {
 	}
 	s.mu.Lock()
 	key, env, choice, chosen := s.key, s.state.Env, s.state.KeyChoice, s.modelChosen
-	operator := s.state.Operator
+	operator, approvers := s.state.Operator, s.state.T3Approvers
 	s.mu.Unlock()
 	if chosen {
 		if err := s.saveModelSettings(choice, key); err != nil {
@@ -272,7 +301,7 @@ func (s *Server) deployLocal(ctx context.Context, log func(string)) error {
 		log("The control plane already runs on this machine.")
 	} else {
 		log("Starting the control plane on this machine.")
-		if err := s.cfg.StartLocal(ctx, env, operator); err != nil {
+		if err := s.cfg.StartLocal(ctx, env, operator, approvers); err != nil {
 			return err
 		}
 		if err := s.waitDashboard(ctx, 2*time.Minute); err != nil {

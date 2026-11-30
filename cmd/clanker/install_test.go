@@ -60,3 +60,23 @@ func TestInstallFlagsChooseTheModel(t *testing.T) {
 		t.Errorf("a model without = gave %v", err)
 	}
 }
+
+func TestTheInstallFlagChoosesTheNumberOfT3Approvers(t *testing.T) {
+	o := options{cloud: setup.TargetAWS, env: "prod-1", profile: "team/operator"}
+	for flag, want := range map[string]int{"": 0, "1": 1, "2": 2} {
+		o.install.t3Approvers = flag
+		in, err := installInput(o)
+		if err != nil || in.T3Approvers != want {
+			t.Errorf("--t3-approvers %q: %d approvers and error %v, want %d", flag,
+				in.T3Approvers, err, want)
+		}
+	}
+	for _, flag := range []string{"0", "3", "two", "-1"} {
+		o.install.t3Approvers = flag
+		_, err := installInput(o)
+		if err == nil || !strings.Contains(err.Error(), "--t3-approvers") ||
+			!strings.Contains(err.Error(), "1 or 2") {
+			t.Errorf("--t3-approvers %q: error %v", flag, err)
+		}
+	}
+}

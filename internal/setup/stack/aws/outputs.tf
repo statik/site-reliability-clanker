@@ -24,7 +24,7 @@ output "admin_email" {
 }
 
 output "approver_email" {
-  description = "Email address of the second user in Keycloak, the second approver of T3."
+  description = "Email address of the second user in Keycloak, an approver of the core."
   value       = local.approver_email
 }
 

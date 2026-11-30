@@ -152,7 +152,7 @@ func (s *Server) installInput() InstallInput {
 	in := InstallInput{Env: state.Env, Profile: state.Profile, Region: state.Region,
 		Network: state.Network, Subnets: state.Subnets, RouterGroup: state.RouterGroup,
 		ZoneID: state.ZoneID, Tags: maps.Clone(s.tags), ModelKey: s.key, Nanos: state.Nanos,
-		Source: state.Source}
+		Source: state.Source, T3Approvers: state.T3Approvers}
 	switch state.KeyChoice {
 	case ModelBedrock:
 		in.ModelProvider, in.BedrockModels = ProviderBedrock, maps.Clone(state.BedrockModels)

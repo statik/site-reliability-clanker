@@ -429,6 +429,41 @@ run "a_model_key_becomes_a_setting_of_the_core" {
   }
 }
 
+run "the_number_of_t3_approvers_becomes_a_setting_of_the_core" {
+  command = apply
+
+  variables {
+    t3_approvers = 1
+  }
+
+  assert {
+    condition = (
+      aws_ssm_parameter.core["CLANKER_T3_APPROVERS"].value == "1" &&
+      aws_ssm_parameter.core["CLANKER_T3_APPROVERS"].name == "/src/test/CLANKER_T3_APPROVERS"
+    )
+    error_message = "t3_approvers must be the parameter CLANKER_T3_APPROVERS below /src/test."
+  }
+
+  assert {
+    condition = (
+      aws_ssm_parameter.core["CLANKER_APPROVER_EMAILS"].value ==
+      "approver@src-test-idp.example.com" &&
+      contains(keys(local.realm_values), "REALM_APPROVER_EMAIL")
+    )
+    error_message = "With one approver the second user of Keycloak must stay an approver."
+  }
+}
+
+run "a_third_t3_approver_fails_the_plan" {
+  command = plan
+
+  variables {
+    t3_approvers = 3
+  }
+
+  expect_failures = [var.t3_approvers]
+}
+
 # A mock gives every profile the same routing: here that of a us. profile from us-west-2.
 run "bedrock_models_become_settings_and_a_statement_of_the_core" {
   command = apply

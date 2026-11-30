@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -98,7 +99,10 @@ type InstallInput struct {
 	// BedrockModels is the inference profile of Amazon Bedrock for some roles. A role
 	// without one keeps the profile of home.tfvars, or gets its default.
 	BedrockModels map[string]string
-	Nanos         string
+	// T3Approvers is the number of people who must approve a change of tier T3: 1 or 2.
+	// Zero keeps the number of home.tfvars, or gives DefaultT3Approvers.
+	T3Approvers int
+	Nanos       string
 	// Source is a checkout of this repository. The runner image, the binary of the core
 	// and the images of the application are built from it.
 	Source string
@@ -245,6 +249,7 @@ func merge(in InstallInput, saved HomeVars) HomeVars {
 	vars.Network = pick(in.Network, saved.Network)
 	vars.RouterGroup = pick(in.RouterGroup, saved.RouterGroup)
 	vars.ZoneID = pick(in.ZoneID, saved.ZoneID)
+	vars.T3Approvers = cmp.Or(in.T3Approvers, saved.T3Approvers, DefaultT3Approvers)
 	mergeModel(in, saved, &vars)
 	if len(in.Subnets) > 0 {
 		vars.Subnets = in.Subnets

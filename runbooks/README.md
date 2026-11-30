@@ -28,9 +28,17 @@ is not valid, no work item is approved and the broker issues no apply grant.
 
 Tier T2 always needs one approver. No other tier has a setting.
 
-The control plane copies this directory into the forge only at the first start. Until a
-pull request on the `runbooks` repository is possible, set the value before the first
-start.
+The control plane copies this directory into the forge only at the first start. The
+setting `CLANKER_T3_APPROVERS` of that start (1 or 2) replaces this file: the forge gets
+`{"t3_approvers": N}` with the number of the setting. The wizard and `clanker install
+--cloud aws --t3-approvers N` give the setting, with 1 as their default. On AWS it is a
+parameter in Parameter Store. Without the setting, as with `make demo`, the forge gets the
+file of this directory, which says 2. A setting that is not 1 or 2 stops each start.
+
+After the first start the file in the forge rules. A new value of the setting changes
+nothing, and the control plane logs a warning when the setting and the file differ. Until a
+pull request on the `runbooks` repository is possible, the number cannot change after the
+first start.
 
 ## The maintenance windows
 

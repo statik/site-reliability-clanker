@@ -25,6 +25,12 @@ required_tags = {
   "example:owner"   = "owner@example.com"
 }
 
+# The number of people who must approve a high-risk (T3) change: 1 or 2. The core writes it
+# into its runbooks repository at its first start. With 1 you can approve such a change
+# alone; with 2 a second person must approve it too. The installer writes 1 unless
+# --t3-approvers or the wizard says 2.
+t3_approvers = 1
+
 # Optional: the OpenRouter API key of the core. Without it, and without bedrock_models, the
 # core uses recorded answers.
 # model_api_key = "sk-or-..."

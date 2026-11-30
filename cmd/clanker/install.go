@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/setup"
@@ -22,6 +23,8 @@ type installFlags struct {
 	modelProvider string
 	bedrockModels roleModels
 	tags          tagFlags
+	// t3Approvers is the number of people who must approve a change of tier T3, as text.
+	t3Approvers string
 }
 
 // roleModels collects --bedrock-model ROLE=ID.
@@ -109,6 +112,10 @@ func installInput(o options) (setup.InstallInput, error) {
 	if err := modelInput(o.install, &in); err != nil {
 		return setup.InstallInput{}, err
 	}
+	var err error
+	if in.T3Approvers, err = t3ApproversFlag(o.install.t3Approvers); err != nil {
+		return setup.InstallInput{}, err
+	}
 	if o.install.modelKeyFile != "" {
 		key, err := os.ReadFile(o.install.modelKeyFile)
 		if err != nil {
@@ -121,6 +128,20 @@ func installInput(o options) (setup.InstallInput, error) {
 		}
 	}
 	return in, nil
+}
+
+// t3ApproversFlag reads --t3-approvers. No value gives zero: the installer keeps the
+// number of home.tfvars.
+func t3ApproversFlag(text string) (int, error) {
+	if text == "" {
+		return 0, nil
+	}
+	number, err := strconv.Atoi(text)
+	if err != nil || (number != 1 && number != 2) {
+		return 0, fmt.Errorf("--t3-approvers %q is not valid: give 1 or 2, the number of "+
+			"people who must approve a high-risk (T3) change", text)
+	}
+	return number, nil
 }
 
 // modelInput reads the choice of the model. A --bedrock-model alone chooses Bedrock, and a

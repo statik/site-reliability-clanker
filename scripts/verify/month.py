@@ -25,6 +25,18 @@ def first_approver():
 def items():
     return {w["id"]: w for w in call("GET", "/work-items")}
 
+# Approvals that did not have the effect that the number of approvers of the item says.
+wrong_approvals = []
+
+def approve(wid, w):
+    """Approve as the people that the item needs, and check that it waits until the last one."""
+    needed = max(call("GET", f"/work-items/{wid}").get("approvers_required", 1), 1)
+    for count, a in enumerate([first_approver(), "bob"][:needed], start=1):
+        r = call("POST", f"/work-items/{wid}/decision", {"decision": "approve", "comment": "scripted month"}, user=a)
+        print(f"  approve {wid} ({w['tier']}, {needed} needed) by {a}: {r.get('state', r)}", flush=True)
+        if (r.get("state") == "AwaitingApproval") != (count < needed):
+            wrong_approvals.append(f"{wid} is {r.get('state', r)} after {count} of {needed} approvals")
+
 def settle(known, timeout=1500):
     """Approve every waiting item and wait until no item is in flight."""
     deadline = time.time() + timeout
@@ -35,10 +47,7 @@ def settle(known, timeout=1500):
         for wid, w in current.items():
             if w["state"] == "AwaitingApproval":
                 busy = True
-                approvers = [first_approver(), "bob"] if w["tier"] == "T3" else [first_approver()]
-                for a in approvers:
-                    r = call("POST", f"/work-items/{wid}/decision", {"decision": "approve", "comment": "scripted month"}, user=a)
-                    print(f"  approve {wid} ({w['tier']}) by {a}: {r.get('state', r)}", flush=True)
+                approve(wid, w)
             elif w["state"] not in TERMINAL:
                 busy = True
         quiet = 0 if busy else quiet + 1
@@ -66,7 +75,8 @@ print("chain:", chain)
 bad = sorted(
     wid for wid, w in known.items() if w["state"] == "Failed" or w["state"] not in TERMINAL
 )
-if bad or not chain.get("ok"):
-    print(f"RESULT: failed. Items not done: {', '.join(bad) or 'none'}; chain ok: {chain.get('ok')}")
+if bad or not chain.get("ok") or wrong_approvals:
+    print(f"RESULT: failed. Items not done: {', '.join(bad) or 'none'}; chain ok: {chain.get('ok')}; "
+          f"wrong approvals: {'; '.join(wrong_approvals) or 'none'}")
     sys.exit(1)
 print(f"RESULT: {len(known)} work items reached an end state and the chain verifies")

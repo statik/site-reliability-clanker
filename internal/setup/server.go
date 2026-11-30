@@ -38,8 +38,9 @@ type Config struct {
 	InApp bool
 	// StartLocal starts the control plane for the local target in this process. It
 	// returns at once; the wizard waits for the dashboard.
-	// The operator is the person who ran the wizard.
-	StartLocal func(ctx context.Context, env, operator string) error
+	// The operator is the person who ran the wizard, and t3Approvers the number of people
+	// who must approve a change of tier T3. Zero keeps the number of the source files.
+	StartLocal func(ctx context.Context, env, operator string, t3Approvers int) error
 	// CLI runs the aws program. Nil means the real program.
 	CLI CLI
 	// OllamaURL is where Ollama answers on this machine. Empty means its usual address.
@@ -59,12 +60,16 @@ type State struct {
 	Env    string `json:"env"`
 	// Operator is the name of the person who sets up the local target. The control
 	// plane there has no sign-in, so this name is its first approver.
-	Operator  string `json:"operator"`
-	Profile   string `json:"profile"`
-	Region    string `json:"region"`
-	Account   string `json:"account"`
-	Principal string `json:"principal"`
-	KeyChoice string `json:"key_choice"`
+	Operator string `json:"operator"`
+	// T3Approvers is the number of people who must approve a change of tier T3: 1 or 2.
+	// The first start of the control plane writes it into its runbooks repository, and
+	// after that start the file there rules.
+	T3Approvers int    `json:"t3_approvers"`
+	Profile     string `json:"profile"`
+	Region      string `json:"region"`
+	Account     string `json:"account"`
+	Principal   string `json:"principal"`
+	KeyChoice   string `json:"key_choice"`
 	// BedrockModels is the inference profile of each role when KeyChoice is ModelBedrock.
 	BedrockModels map[string]string `json:"bedrock_models,omitempty"`
 	Deployed      bool              `json:"deployed"`

@@ -25,7 +25,7 @@ const (
 	clientSecretEnv = "CLANKER_OIDC_CLIENT_SECRET"
 	adminEmailEnv   = "CLANKER_ADMIN_EMAIL"
 	// approverEmailsEnv names more people who can approve, separated by commas. A change
-	// of tier T3 needs two approvers, and the admin is only one.
+	// of tier T3 can need two approvers (CLANKER_T3_APPROVERS), and the admin is only one.
 	approverEmailsEnv = "CLANKER_APPROVER_EMAILS"
 )
 
@@ -122,7 +122,7 @@ func ensureAdmin(db *sql.DB, email string) error {
 }
 
 // ensureApprovers makes the approvers of CLANKER_APPROVER_EMAILS, so that a change of tier
-// T3 can get its second approver on a new control plane. Like ensureAdmin, it changes
+// T3 that needs two approvers can get its second one on a new control plane. Like ensureAdmin, it changes
 // nothing for an email address that a user has: that user keeps the role, and an address
 // that leaves the setting removes nobody.
 func ensureApprovers(db *sql.DB, emails []string) error {

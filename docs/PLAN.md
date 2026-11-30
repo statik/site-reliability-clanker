@@ -490,7 +490,9 @@ Assigned by policy from the plan. A model never lowers a tier. Since 2026-11-17 
 
 The number of approvers for tier T3 comes from the file `policy/approvals.json` of the
 `runbooks` repository: `{"t3_approvers": 2}`. The allowed values are 1 and 2. A repository
-without the file needs two approvers. A file that is not valid is an error: no work item
+without the file needs two approvers. The first start of the control plane writes the file
+from the setting `CLANKER_T3_APPROVERS` when the setting exists; the wizard and the installer
+give it, with 1 as their default. A file that is not valid is an error: no work item
 is approved and the broker issues no apply grant until the file is correct. The
 orchestrator and the broker each read the file when they need the number. No other tier
 has a setting.
