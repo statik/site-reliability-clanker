@@ -95,6 +95,8 @@ reads() {
     echo '["us-west-2","us-east-1"]'
     ;;
   "ec2 describe-instances")
+    # The watch of phase 2 reads the state of the core: an answer of the installer.
+    case "$*" in *StateReason*) return 1 ;; esac
     if "${counts}"; then echo 2; else echo '["vpc-0f1c7e01","vpc-0f1c7e01"]'; fi
     ;;
   "ec2 describe-vpcs")

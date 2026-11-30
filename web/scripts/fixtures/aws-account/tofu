@@ -138,6 +138,40 @@ plan_json() {
   printf '{"format_version":"1.2","resource_changes":[%s]}\n' "${changes}"
 }
 
+# boot_fails stands in for an apply of phase 2 whose core does not boot, with
+# SRC_FIXTURE_CORE_CRASH=1. Once the watch of the installer has read the group, it launches
+# the core, and waits for a healthy core as OpenTofu does, until an interrupt. Then it saves
+# its state and fails. Without an interrupt it fails after 30 seconds, as OpenTofu fails
+# after its wait.
+boot_fails() {
+  local env="$1" file="$2" tries=0 interrupted=no
+  trap 'interrupted=yes' INT
+  home_state "${env}" >"${file}"
+  touch "${state}/home-applied"
+  until [ -f "${state}/core-group-read" ] || [ "${tries}" -ge 150 ]; do
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+  touch "${state}/core-launched"
+  echo "aws_autoscaling_group.core[0]: Still creating..."
+  tries=0
+  while [ "${interrupted}" = no ] && [ "${tries}" -lt 150 ]; do
+    # A sleep in the background, so that the interrupt ends the wait at once.
+    sleep 0.2 >/dev/null 2>&1 &
+    wait "$!" || true
+    tries=$((tries + 1))
+  done
+  rm -f "${state}/core-launched"
+  if [ "${interrupted}" = yes ]; then
+    echo "tofu stack apply interrupted" >>"${state}/calls"
+    echo "Interrupt received. Gracefully shutting down..."
+    echo "Error: waiting for Auto Scaling Group capacity satisfied: context canceled" >&2
+  else
+    echo "Error: want at least 1 healthy instance(s) registered to Load Balancer, have 0" >&2
+  fi
+  exit 1
+}
+
 # home runs a command in the copy of the home stack. A plan writes its arguments into its
 # file, and the apply of that file does what the plan said.
 home() {
@@ -177,10 +211,14 @@ home() {
         "arn:aws:ecs:us-west-2:111122223333:task-definition/clanker-${env}-keycloak:1" \
         >>"${state}/taskdefs"
       ;;
+    *-var=core_image_id=*)
+      if [ "${SRC_FIXTURE_CORE_CRASH:-}" = 1 ]; then boot_fails "${env}" "${file}"; fi
+      home_state "${env}" >"${file}"
+      touch "${state}/home-applied" "${state}/phase2"
+      ;;
     *)
       home_state "${env}" >"${file}"
       touch "${state}/home-applied"
-      case "${plan}" in *-var=core_image_id=*) touch "${state}/phase2" ;; esac
       ;;
     esac
     ;;

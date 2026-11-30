@@ -170,7 +170,8 @@ tfoot td { font-weight: 600; }
 
 .notice { margin-top: 1.5rem; padding: 1rem; max-width: 52rem; background: var(--layer-01);
   border-left: 3px solid var(--interactive); }
-.notice-error { border-left-color: var(--support-error); }
+/* An error of the installer can quote lines of a console. */
+.notice-error { border-left-color: var(--support-error); white-space: pre-line; }
 .notice-warning { border-left-color: var(--support-warning); }
 .notice-success { border-left-color: var(--support-success); }
 .notice strong { display: block; }

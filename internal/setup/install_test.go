@@ -325,6 +325,55 @@ func TestInstallAfterAFailedPhaseTwoRemovesItsCoreFirst(t *testing.T) {
 	}
 }
 
+// A core whose kernel faults in early boot stops phase 2 as soon as the watch reads its
+// console: OpenTofu gets one interrupt, and the error quotes the console. The run after it,
+// with a kernel that boots, removes that core in phase 1 and installs.
+func TestInstallStopsPhaseTwoWhenTheCoreDoesNotBoot(t *testing.T) {
+	s := newInstallStage(t)
+	t.Setenv("SRC_FIXTURE_CORE_CRASH", "1")
+	installer := s.installer()
+	installer.Watch = 20 * time.Millisecond
+	views := []CoreView{}
+	report := s.report()
+	report.Core = func(view CoreView) { views = append(views, view) }
+	started := time.Now()
+	_, err := installer.Install(context.Background(), s.input(), report)
+	if err == nil {
+		t.Fatalf("the run passed with a core that does not boot\n%s", strings.Join(s.lines, "\n"))
+	}
+	if took := time.Since(started); took > 25*time.Second {
+		t.Errorf("the run took %s: the stand-in of OpenTofu waited for its own timeout", took)
+	}
+	checkStoppedPhaseTwo(t, s, err, views)
+	t.Setenv("SRC_FIXTURE_CORE_CRASH", "")
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatalf("the run after the fault: %v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	if applies := s.plans(); len(applies) != 4 || strings.Contains(applies[2], "-var=") {
+		t.Errorf("the run after the fault must apply phase 1 without the core first: %q",
+			applies)
+	}
+}
+
+// checkStoppedPhaseTwo checks a run that the watch of the core stopped in phase 2.
+func checkStoppedPhaseTwo(t *testing.T, s *installStage, err error, views []CoreView) {
+	t.Helper()
+	checkText(t, "the error", err.Error(),
+		"step 9 of 10 (Start the control plane (phase 2)) failed",
+		"the instance i-0f1c7e0000000001 crashed", "  "+bootFault+"\n",
+		"unhealthy (Target.Timeout: Request timed out)", "--nanos", "0.1.55 is the fallback")
+	if interrupts := s.calls("tofu stack apply interrupted"); len(interrupts) != 1 {
+		t.Errorf("OpenTofu got %d interrupts, want 1", len(interrupts))
+	}
+	log := strings.Join(s.lines, "\n")
+	checkText(t, "the step output", log, "console i-0f1c7e0000000001: "+bootFault)
+	if strings.Contains(log, "The installer could not read") || len(views) == 0 ||
+		views[len(views)-1].Instance != "i-0f1c7e0000000001" {
+		t.Errorf("a read of the watch failed, or the wizard got no view: %+v\n%s", views, log)
+	}
+	s.checkPrivate(err)
+}
+
 func TestInstallAgainKeepsPhaseTwo(t *testing.T) {
 	s := newInstallStage(t)
 	if _, err := s.install(s.input()); err != nil {

@@ -1042,6 +1042,28 @@ function plansBlock(job) {
   ];
 }
 
+// coreBlock shows what the installer last saw of the core while phase 2 runs: the instance
+// that the auto scaling group launched, its state in the group and in EC2, its target in the
+// load balancer and the last lines of its console. The installer stops phase 2 when the
+// console shows a crash or the core exits.
+function coreBlock(job) {
+  const core = job?.core;
+  if (!core) return null;
+  const group = core.instance ? [core.lifecycle, core.health].filter(Boolean).join(", ") : "No instance launched yet";
+  return [
+    el("h2", {}, "The core"),
+    el("dl", { class: "facts" },
+      el("div", {}, el("dt", {}, "Instance"), el("dd", {}, core.instance || core.group)),
+      el("div", {}, el("dt", {}, "Auto scaling group"), el("dd", {}, group)),
+      el("div", {}, el("dt", {}, "EC2"), el("dd", {}, core.instance ? core.state : "Not launched")),
+      el("div", {}, el("dt", {}, "Load balancer"), el("dd", {}, core.target || "Not registered")),
+      el("div", {}, el("dt", {}, "Checked"), el("dd", {}, new Date(core.checked).toLocaleTimeString()))),
+    core.console.length > 0
+      ? el("div", { class: "log", tabindex: "0", "aria-label": "Console of the core" }, core.console.join("\n"))
+      : el("p", {}, core.instance ? "The console of the instance is empty so far." : null),
+  ];
+}
+
 // jobSteps shows the steps of the installer or of the removal and how far the job is.
 function jobSteps(job) {
   if (!job || job.steps.length === 0) return null;
@@ -1065,6 +1087,7 @@ function drawCreate() {
           "longest. The wizard goes on when you close this page."),
       jobSteps(view.job),
       plansBlock(view.job),
+      coreBlock(view.job),
       jobBlock(),
       notice(),
       failed ? buttons(button("Back to the review", "secondary", () => go("review")),
