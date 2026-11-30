@@ -256,6 +256,9 @@ func TestBuildImageWritesAConfigurationWithoutASecret(t *testing.T) {
 	if !reflect.DeepEqual(config.Env, wantEnv) {
 		t.Fatalf("Env = %v, want only the parameter path and the region", config.Env)
 	}
+	if !slices.Equal(config.NameServers, []string{"169.254.169.253"}) {
+		t.Fatalf("NameServers = %q, want the Amazon DNS server", config.NameServers)
+	}
 }
 
 func TestBuildImageRefusesInputsBeforeItRunsAnything(t *testing.T) {
