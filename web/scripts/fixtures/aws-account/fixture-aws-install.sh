@@ -40,6 +40,50 @@ left() {
   if applied; then list "$1"; else list; fi
 }
 
+# The instance of the core in the group. With SRC_FIXTURE_CORE_CRASH=1, the apply of phase 2
+# launches it once the watch of the installer has read the group (core-group-read), keeps it
+# in core-launched until an interrupt, and its kernel faults in early boot.
+core_instance="i-0f1c7e0000000001"
+
+# core_members prints the instances of the group of the core, as the watch of phase 2 reads
+# them.
+core_members() {
+  if [ -f "${state}/core-launched" ]; then
+    echo "[{\"id\":\"${core_instance}\",\"lifecycle\":\"InService\",\"health\":\"Healthy\"}]"
+  elif [ -f "${state}/phase2" ] && [ ! -f "${state}/core-stopped" ]; then
+    echo "[{\"id\":\"${core_instance}\",\"lifecycle\":\"InService\",\"health\":\"Healthy\"}]"
+  else
+    touch "${state}/core-group-read"
+    echo '[]'
+  fi
+}
+
+# core_targets prints the health of the targets of the core, as the watch of phase 2 reads it.
+core_targets() {
+  if [ -f "${state}/core-launched" ]; then
+    echo "[{\"id\":\"${core_instance}\",\"state\":\"unhealthy\",\"reason\":\"Target.Timeout\",\"description\":\"Request timed out\"}]"
+  elif [ -f "${state}/phase2" ]; then
+    echo "[{\"id\":\"${core_instance}\",\"state\":\"healthy\",\"reason\":null,\"description\":null}]"
+  else
+    echo '[]'
+  fi
+}
+
+# core_states prints the state of the core in EC2, as the watch of phase 2 reads it.
+core_states() {
+  echo "[{\"id\":\"${core_instance}\",\"state\":\"running\",\"reason\":null,\"message\":null}]"
+}
+
+# core_console prints the latest console of the core as the AWS CLI does: decoded, in a
+# JSON string.
+core_console() {
+  if [ -f "${state}/core-launched" ]; then
+    printf '%s\n' '"UEFI firmware (fixture)\r\nSynchronous Exception at 0x00000000BF7A1C24\r\n"'
+  else
+    printf '%s\n' '"en1: assigned 10.2.0.10\r\nThe core listens on :8080\r\n"'
+  fi
+}
+
 describe_images() {
   local filters
   filters="$*"
@@ -193,8 +237,13 @@ case "${call}" in
   echo '{}'
   ;;
 "elbv2 describe-target-health")
-  if [ -f "${state}/phase2" ]; then echo '["healthy"]'; else echo '[]'; fi
+  case "$*" in
+  *Target.Id*) core_targets ;;
+  *) if [ -f "${state}/phase2" ]; then echo '["healthy"]'; else echo '[]'; fi ;;
+  esac
   ;;
+"ec2 get-console-output") core_console ;;
+"ec2 describe-instances") core_states ;;
 "ssm put-parameter")
   mkdir -p "${state}/parameters"
   value="$(arg --value "$@")"
@@ -210,9 +259,14 @@ case "${call}" in
   if [ -f "${state}/buckets" ]; then echo '{}'; else not_found 404 HeadBucket "Not Found"; fi
   ;;
 "autoscaling describe-auto-scaling-groups")
-  if [ ! -f "${state}/phase2" ]; then echo '[]'; elif [ -f "${state}/core-stopped" ]; then
-    echo '[0]'
-  else echo '[1]'; fi
+  case "$*" in
+  *"length(Instances)"*)
+    if [ ! -f "${state}/phase2" ]; then echo '[]'; elif [ -f "${state}/core-stopped" ]; then
+      echo '[0]'
+    else echo '[1]'; fi
+    ;;
+  *) core_members ;;
+  esac
   ;;
 "autoscaling update-auto-scaling-group")
   touch "${state}/core-stopped"

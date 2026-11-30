@@ -1,0 +1,675 @@
+package setup
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// coreGrace is health_check_grace_period of the group of the core in stack/aws/core.tf:
+// the time that a new instance has to answer /healthz behind the load balancer.
+const coreGrace = 300 * time.Second
+
+// watchEvery is the pause between two looks at the core while phase 2 runs.
+const watchEvery = 15 * time.Second
+
+// fastEvery is the pause between two looks while an instance is young or stops. A kernel
+// that faults does it within about a minute, and a core that exits does it within seconds;
+// its console then shows its last lines only for a few seconds of the stop.
+const fastEvery = 2 * time.Second
+
+// fastFor is how long after the watch first sees an instance it looks every fastEvery.
+const fastFor = 2 * time.Minute
+
+// watchFailures is how many looks in a row may fail to read the group before the watch
+// stops. The apply goes on without the watch: a watch that cannot see stops nothing.
+const watchFailures = 4
+
+// consoleTail is how many lines of a console the wizard shows and a failure quotes.
+const consoleTail = 12
+
+// consoleWidth is the longest line of a console that the step output shows. An error of
+// the core names its cause at the end of a long line.
+const consoleWidth = 1000
+
+// consoleFault is a line of a console that shows a crash. kernel means that the kernel
+// printed it; otherwise the program of the core crashed.
+type consoleFault struct {
+	pattern *regexp.Regexp
+	kernel  bool
+}
+
+// consoleFaults are the lines of a console that show a crash. This is the one list of them.
+var consoleFaults = []consoleFault{
+	// The firmware of an arm64 instance, after a fault of the kernel in early boot.
+	{regexp.MustCompile(`Synchronous Exception at 0x`), true},
+	// The firmware of an x86 instance.
+	{regexp.MustCompile(`X64 Exception Type`), true},
+	// Nanos.
+	{regexp.MustCompile(`\bpage fault\b`), true},
+	{regexp.MustCompile(`kernel instruction fault`), true},
+	{regexp.MustCompile(`no fault handler for`), true},
+	{regexp.MustCompile(`invalid opcode fault`), true},
+	{regexp.MustCompile(`serror exception caught`), true},
+	{regexp.MustCompile(`unhandled demand page failure`), true},
+	{regexp.MustCompile(`Unhandled SIGSEGV`), true},
+	{regexp.MustCompile(`bootstrap heap overflow`), true},
+	{regexp.MustCompile(`^frame trace:`), true},
+	{regexp.MustCompile(`^assertion .+ failed at `), true},
+	// A kernel of Linux.
+	{regexp.MustCompile(`Kernel panic`), true},
+	// The runtime of Go: the core crashed.
+	{regexp.MustCompile(`^panic: `), false},
+	{regexp.MustCompile(`^fatal error: `), false},
+}
+
+var escapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+
+// faultAt returns the index of the first line that shows a crash, or -1, and whether the
+// kernel printed it.
+func faultAt(lines []string) (int, bool) {
+	for index, line := range lines {
+		for _, fault := range consoleFaults {
+			if fault.pattern.MatchString(line) {
+				return index, fault.kernel
+			}
+		}
+	}
+	return -1, false
+}
+
+// consoleLines splits the output of a console into lines that are not empty, without
+// escape sequences and control characters.
+func consoleLines(output string) []string {
+	output = escapePattern.ReplaceAllString(output, "")
+	lines := []string{}
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if r == '\t' {
+				return ' '
+			}
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, line))
+		if runes := []rune(line); len(runes) > consoleWidth {
+			line = string(runes[:consoleWidth]) + "…"
+		}
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// newLines returns the lines of now that before lacks. A console grows at its end; when it
+// does not start with before, its start was cut, and its last lines are new enough.
+func newLines(before, now []string) []string {
+	if len(before) <= len(now) && slices.Equal(before, now[:len(before)]) {
+		return now[len(before):]
+	}
+	return tail(now, consoleTail)
+}
+
+// size is the length of the text of lines.
+func size(lines []string) int {
+	total := 0
+	for _, line := range lines {
+		total += len(line) + 1
+	}
+	return total
+}
+
+// tail returns a copy of the last count lines.
+func tail(lines []string, count int) []string {
+	return slices.Clone(lines[max(0, len(lines)-count):])
+}
+
+// groupMember is an instance of the group of the core, as the group reports it.
+type groupMember struct {
+	ID        string `json:"id"`
+	Lifecycle string `json:"lifecycle"`
+	Health    string `json:"health"`
+}
+
+// targetHealth is the health of one target of the target group of the core.
+type targetHealth struct {
+	ID          string `json:"id"`
+	State       string `json:"state"`
+	Reason      string `json:"reason"`
+	Description string `json:"description"`
+}
+
+func (t targetHealth) String() string {
+	if t.State == "" {
+		return "not registered"
+	}
+	why := strings.Trim(t.Reason+": "+t.Description, ": ")
+	if why == "" {
+		return t.State
+	}
+	return t.State + " (" + why + ")"
+}
+
+// instanceState is the state of an instance in EC2, with the reason of its last change.
+type instanceState struct {
+	ID      string `json:"id"`
+	State   string `json:"state"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+func (s instanceState) String() string {
+	if s.State == "" {
+		return "not known"
+	}
+	if s.Reason == "" {
+		return s.State
+	}
+	return s.State + " (" + s.Reason + ")"
+}
+
+// shutDown is the reason of a stop that the instance made itself. Nanos powers the instance
+// off when the program of the core ends.
+const shutDown = "Client.InstanceInitiatedShutdown"
+
+// stops means that the instance is on its way to stopped or terminated.
+func (s instanceState) stops() bool {
+	return s.State == "stopping" || s.State == "shutting-down"
+}
+
+// exited means that the instance shut itself down and stopped: the program of the core
+// ended.
+func (s instanceState) exited() bool {
+	return s.Reason == shutDown && (s.State == "stopped" || s.State == "terminated")
+}
+
+// writes means that a read of the console of the instance can give new lines: while it
+// starts, runs, and stops. A stopped instance has an empty console.
+func (s instanceState) writes() bool {
+	return s.State == "" || s.State == "pending" || s.State == "running" || s.stops()
+}
+
+// watchedCore is an instance that the group launched after the first look of the watch.
+type watchedCore struct {
+	id     string
+	since  time.Time
+	member groupMember
+	// gone means that the instance left the group.
+	gone   bool
+	state  instanceState
+	target targetHealth
+	// console holds the longest console that a read gave while the instance ran: a stopped
+	// instance has an empty console.
+	console []string
+}
+
+// CoreView is what the installer last saw of the core while phase 2 runs: the instance
+// that the group launched, its state in the group, its target in the load balancer and the
+// last lines of its console. The wizard shows it.
+type CoreView struct {
+	Group     string    `json:"group"`
+	Instance  string    `json:"instance"`
+	Lifecycle string    `json:"lifecycle"`
+	Health    string    `json:"health"`
+	State     string    `json:"state"`
+	Target    string    `json:"target"`
+	Console   []string  `json:"console"`
+	Checked   time.Time `json:"checked"`
+}
+
+// coreFault is why the core does not start, with what the watch saw of it.
+type coreFault struct {
+	core    watchedCore
+	cause   string
+	kernel  bool
+	excerpt []string
+}
+
+// summary is the first sentence of the failure.
+func (f *coreFault) summary() string {
+	return fmt.Sprintf("the core does not start: the instance %s %s", f.core.id, f.cause)
+}
+
+func (f *coreFault) Error() string {
+	var text strings.Builder
+	text.WriteString(f.summary())
+	if len(f.excerpt) == 0 {
+		text.WriteString(". Its console is empty.\n")
+	} else {
+		text.WriteString(". Its console:\n")
+		for _, line := range f.excerpt {
+			fmt.Fprintf(&text, "  %s\n", line)
+		}
+	}
+	fmt.Fprintf(&text, "The load balancer reports its target as %s. The installer stopped the "+
+		"apply of phase 2 with an interrupt, so that OpenTofu saved its state. ", f.core.target)
+	switch {
+	case f.kernel:
+		text.WriteString("The kernel of the image does not boot: choose another release of " +
+			"the Nanos kernel, on Names and tags in the wizard or with --nanos (" + fallbackNanos +
+			" is the fallback). ")
+	case len(f.excerpt) > 0:
+		text.WriteString("The console shows why the core stopped or did not answer /healthz: " +
+			"fix that cause. ")
+	default:
+		text.WriteString("The console holds no line that names the cause. ")
+	}
+	text.WriteString("The next run first returns the home stack to its last apply that passed, " +
+		"which removes this core")
+	return text.String()
+}
+
+// coreWatch looks at the instances that the group of the core launches while phase 2 runs:
+// their state in the group, their target in the load balancer and their console.
+type coreWatch struct {
+	aws AWS
+	// group is the auto scaling group of the core, and targets its target group.
+	group   string
+	targets string
+	every   time.Duration
+	now     func() time.Time
+	// say gets each line of the watch for the step output, whole.
+	say  func(line string)
+	show func(CoreView)
+	// known holds the instances of the group at the first look: an apply before this one
+	// launched them, and an instance refresh can replace them. It is nil until a look
+	// reads the group.
+	known map[string]bool
+	cores []*watchedCore
+	// failed counts the looks in a row that could not read the group. warned holds the
+	// last error of each read that the step output shows.
+	failed int
+	warned map[string]string
+	// targetsRead means that the last read of the targets passed. read is the time of the
+	// last look that read the group.
+	targetsRead bool
+	read        time.Time
+}
+
+func (w *coreWatch) log(format string, args ...any) {
+	w.say(fmt.Sprintf(format, args...))
+}
+
+// warn shows the error of a read once, until the read passes or fails another way.
+func (w *coreWatch) warn(read string, err error) {
+	text := fmt.Sprintf("The installer could not read %s: %v", read, err)
+	if w.warned[read] != text {
+		w.warned[read] = text
+		w.log("%s", text)
+	}
+}
+
+// run looks at the group until an instance that the apply launched is healthy, the core
+// fails, the reads of the group fail too often, or ctx ends. It returns the failure.
+func (w *coreWatch) run(ctx context.Context) *coreFault {
+	for {
+		fault, done := w.look(ctx)
+		if fault != nil || done {
+			return fault
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(w.pause()):
+		}
+	}
+}
+
+// fast means that an instance in the group can crash or exit soon: it is young, or it
+// stops.
+func (w *coreWatch) fast() bool {
+	for _, core := range w.cores {
+		if !core.gone && (core.state.stops() || w.now().Sub(core.since) < fastFor) {
+			return true
+		}
+	}
+	return false
+}
+
+// pause is the time until the next look.
+func (w *coreWatch) pause() time.Duration {
+	if w.fast() {
+		return min(w.every, fastEvery)
+	}
+	return w.every
+}
+
+// look reads what can change and judges it. done means that the watch ends. Between two
+// full looks, a fast look reads only the state and the console of the instances.
+func (w *coreWatch) look(ctx context.Context) (*coreFault, bool) {
+	if w.fast() && w.now().Sub(w.read) < w.every {
+		return w.glance(ctx)
+	}
+	return w.fullLook(ctx)
+}
+
+// glance reads the state and the console of the instances, and judges them.
+func (w *coreWatch) glance(ctx context.Context) (*coreFault, bool) {
+	w.readStates(ctx)
+	w.readConsoles(ctx)
+	if ctx.Err() != nil {
+		return nil, true
+	}
+	w.publish()
+	return w.judge()
+}
+
+// fullLook reads the group, the states, the targets and the consoles, and judges what it
+// read.
+func (w *coreWatch) fullLook(ctx context.Context) (*coreFault, bool) {
+	w.read = w.now()
+	members, err := w.members(ctx)
+	if ctx.Err() != nil {
+		return nil, true
+	}
+	if err != nil {
+		return nil, w.lookFailed(err)
+	}
+	w.failed = 0
+	delete(w.warned, "the group")
+	if w.known == nil {
+		w.remember(members)
+	}
+	w.track(members)
+	if len(w.cores) > 0 {
+		w.readStates(ctx)
+		w.readTargets(ctx)
+		w.readConsoles(ctx)
+	}
+	if ctx.Err() != nil {
+		return nil, true
+	}
+	w.publish()
+	return w.judge()
+}
+
+// lookFailed shows why a read of the group failed, and ends the watch when too many
+// failed in a row.
+func (w *coreWatch) lookFailed(err error) bool {
+	w.failed++
+	w.warn("the group", err)
+	if w.failed < watchFailures {
+		return false
+	}
+	w.log("The installer stops watching the core after %d failed reads of the group in a "+
+		"row. OpenTofu waits up to 15 minutes for the core.", w.failed)
+	return true
+}
+
+// remember holds the instances that the group has at the first look. An apply before this
+// one launched them, and an instance refresh of this apply can replace them.
+func (w *coreWatch) remember(members []groupMember) {
+	w.known = map[string]bool{}
+	ids := []string{}
+	for _, member := range members {
+		w.known[member.ID] = true
+		ids = append(ids, member.ID)
+	}
+	w.log("The installer watches the group %s: it stops the apply when an instance that "+
+		"the group launches crashes, exits, is replaced, or is not healthy after %s.", w.group,
+		coreGrace)
+	if len(ids) > 0 {
+		w.log("The group holds %s of an earlier apply, which the watch leaves out.",
+			strings.Join(ids, ", "))
+	}
+}
+
+func (w *coreWatch) members(ctx context.Context) ([]groupMember, error) {
+	var members []groupMember
+	err := w.aws.query(ctx, w.aws.Region, &members, "autoscaling",
+		"describe-auto-scaling-groups", "--auto-scaling-group-names", w.group, "--query",
+		"AutoScalingGroups[].Instances[].{id:InstanceId,lifecycle:LifecycleState,"+
+			"health:HealthStatus}")
+	return members, err
+}
+
+// track watches the instances that the group launched since the first look, and marks
+// those that left it.
+func (w *coreWatch) track(members []groupMember) {
+	present := map[string]groupMember{}
+	for _, member := range members {
+		present[member.ID] = member
+	}
+	for _, core := range w.cores {
+		member, found := present[core.id]
+		if !found {
+			core.gone = true
+			continue
+		}
+		if member != core.member {
+			w.log("The group reports the instance %s as %s, %s.", core.id, member.Lifecycle,
+				member.Health)
+		}
+		core.member = member
+	}
+	for _, member := range members {
+		watched := slices.ContainsFunc(w.cores, func(core *watchedCore) bool {
+			return core.id == member.ID
+		})
+		if w.known[member.ID] || watched {
+			continue
+		}
+		w.cores = append(w.cores, &watchedCore{id: member.ID, since: w.now(), member: member})
+		w.log("The group launched the instance %s of the core: %s, %s.", member.ID,
+			member.Lifecycle, member.Health)
+	}
+}
+
+// readStates reads the state of each watched instance from EC2. A stopped instance can
+// leave the group before the next look, so the watch reads the instances that left too.
+func (w *coreWatch) readStates(ctx context.Context) {
+	read := "the state of the core in EC2"
+	args := []string{"ec2", "describe-instances", "--instance-ids"}
+	for _, core := range w.cores {
+		args = append(args, core.id)
+	}
+	args = append(args, "--query", "Reservations[].Instances[].{id:InstanceId,"+
+		"state:State.Name,reason:StateReason.Code,message:StateReason.Message}")
+	var states []instanceState
+	if err := w.aws.query(ctx, w.aws.Region, &states, args...); err != nil {
+		if ctx.Err() == nil {
+			w.warn(read, err)
+		}
+		return
+	}
+	delete(w.warned, read)
+	for _, core := range w.cores {
+		for _, state := range states {
+			if state.ID != core.id || state == core.state {
+				continue
+			}
+			w.log("EC2 reports the instance %s as %s.", core.id, state)
+			core.state = state
+		}
+	}
+}
+
+// readTargets reads the health of the targets of the core from the load balancer.
+func (w *coreWatch) readTargets(ctx context.Context) {
+	var targets []targetHealth
+	err := w.aws.query(ctx, w.aws.Region, &targets, "elbv2", "describe-target-health",
+		"--target-group-arn", w.targets, "--query", "TargetHealthDescriptions[].{id:Target.Id,"+
+			"state:TargetHealth.State,reason:TargetHealth.Reason,"+
+			"description:TargetHealth.Description}")
+	w.targetsRead = err == nil
+	if err != nil {
+		if ctx.Err() == nil {
+			w.warn("the health of the core from the load balancer", err)
+		}
+		return
+	}
+	delete(w.warned, "the health of the core from the load balancer")
+	for _, core := range w.cores {
+		target := targetHealth{ID: core.id}
+		for _, found := range targets {
+			if found.ID == core.id {
+				target = found
+			}
+		}
+		if target != core.target {
+			w.log("The load balancer reports the instance %s as %s.", core.id, target)
+		}
+		core.target = target
+	}
+}
+
+// readConsoles reads the latest console of each instance that runs, and shows its new
+// lines. An instance that just started has no console yet, and one that stopped has an
+// empty console, so each instance keeps the longest console that a read gave.
+func (w *coreWatch) readConsoles(ctx context.Context) {
+	for _, core := range w.cores {
+		if core.gone || !core.state.writes() {
+			continue
+		}
+		read := "the console of " + core.id
+		var output string
+		err := w.aws.query(ctx, w.aws.Region, &output, "ec2", "get-console-output",
+			"--instance-id", core.id, "--latest", "--query", "Output")
+		if err != nil {
+			if ctx.Err() == nil {
+				w.warn(read, err)
+			}
+			continue
+		}
+		delete(w.warned, read)
+		lines := consoleLines(output)
+		if size(lines) < size(core.console) {
+			continue
+		}
+		for _, line := range newLines(core.console, lines) {
+			w.log("console %s: %s", core.id, line)
+		}
+		core.console = lines
+	}
+}
+
+// publish gives the wizard what the watch saw of the newest instance.
+func (w *coreWatch) publish() {
+	view := CoreView{Group: w.group, Console: []string{}, Checked: w.now()}
+	if len(w.cores) > 0 {
+		core := w.cores[len(w.cores)-1]
+		view.Instance, view.Lifecycle = core.id, core.member.Lifecycle
+		view.Health, view.Target = core.member.Health, core.target.String()
+		view.State = core.state.String()
+		if core.gone {
+			view.Lifecycle, view.Health = "left the group", ""
+		}
+		view.Console = tail(core.console, consoleTail)
+	}
+	w.show(view)
+}
+
+// judge ends the watch when an instance that the apply launched is healthy, and returns
+// the failure of the first instance that fails.
+func (w *coreWatch) judge() (*coreFault, bool) {
+	for _, core := range w.cores {
+		if core.target.State == "healthy" {
+			w.log("The load balancer reports the instance %s of the core healthy.", core.id)
+			return nil, true
+		}
+	}
+	for _, core := range w.cores {
+		if fault := w.failure(core); fault != nil {
+			return fault, true
+		}
+	}
+	return nil, false
+}
+
+// failure returns why an instance fails, or nil: a crash in its console, an exit of the
+// core, a replacement by the group, or a target that is not healthy after the grace period
+// of the group.
+func (w *coreWatch) failure(core *watchedCore) *coreFault {
+	if fault := crash(core); fault != nil {
+		return fault
+	}
+	var cause string
+	switch {
+	case core.state.exited():
+		cause = fmt.Sprintf("started and exited: EC2 reports it as %s, because Nanos powers "+
+			"the instance off when the program of the core ends", core.state)
+	case core.gone:
+		cause = "left the group: the group replaced it"
+	case strings.HasPrefix(core.member.Lifecycle, "Terminating") ||
+		core.member.Health == "Unhealthy":
+		cause = fmt.Sprintf("is %s and %s in the group: the group replaces it",
+			core.member.Lifecycle, core.member.Health)
+	case w.targetsRead && w.now().Sub(core.since) > coreGrace:
+		cause = fmt.Sprintf("is not healthy behind the load balancer %s after the watch "+
+			"first saw it, past the grace period of the group",
+			w.now().Sub(core.since).Round(time.Second))
+	default:
+		return nil
+	}
+	return &coreFault{core: *core, cause: cause, excerpt: tail(core.console, consoleTail)}
+}
+
+// crash returns the crash that the console of an instance shows, or nil. The excerpt ends a
+// few lines after the first line of the crash.
+func crash(core *watchedCore) *coreFault {
+	at, kernel := faultAt(core.console)
+	if at < 0 {
+		return nil
+	}
+	excerpt := core.console[max(0, at-consoleTail+4):min(len(core.console), at+4)]
+	cause := "crashed: its console shows a fault of the kernel"
+	if !kernel {
+		cause = "crashed: its console shows that the program of the core crashed"
+	}
+	return &coreFault{core: *core, kernel: kernel, excerpt: slices.Clone(excerpt), cause: cause}
+}
+
+// coreWatch returns the watch of the core of this environment.
+func (r *installRun) coreWatch() *coreWatch {
+	group, _, _, _ := r.names()
+	every := r.Watch
+	if every <= 0 {
+		every = watchEvery
+	}
+	return &coreWatch{aws: r.aws, group: group, targets: r.record.Outputs.TargetGroup,
+		every: every, now: time.Now,
+		// A whole line at a time, so that a line of the watch never joins a part of a line of
+		// OpenTofu.
+		say: r.out.line,
+		show: func(view CoreView) {
+			for index, line := range view.Console {
+				view.Console[index] = r.redact.text(line)
+			}
+			r.showCore(view)
+		}, warned: map[string]string{}}
+}
+
+// applyPhaseTwo applies phase 2 while a watch looks at the instances that the group of
+// the core launches. When the watch finds that the core does not start, it interrupts the
+// apply, and the step fails with what the watch saw, in minutes instead of after the 15
+// minutes that OpenTofu waits for a healthy core.
+func (r *installRun) applyPhaseTwo(ctx context.Context, phase phaseVars) error {
+	applyCtx, stopApply := context.WithCancel(ctx)
+	defer stopApply()
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	watch := r.coreWatch()
+	found := make(chan *coreFault, 1)
+	go func() {
+		fault := watch.run(watchCtx)
+		if fault != nil && watchCtx.Err() == nil {
+			watch.log("The watch found that %s. The installer interrupts the apply of phase 2; "+
+				"OpenTofu saves its state and stops.", fault.summary())
+			stopApply()
+		}
+		found <- fault
+	}()
+	err := r.stack.apply(applyCtx, "phase 2", phase)
+	stopWatch()
+	fault := <-found
+	if err != nil && fault != nil && ctx.Err() == nil {
+		return fault
+	}
+	return err
+}

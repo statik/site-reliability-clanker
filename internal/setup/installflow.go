@@ -39,6 +39,8 @@ type installRun struct {
 	account string
 	// app is the application pack of the checkout.
 	app pack.Pack
+	// showCore gets what the watch of phase 2 sees of the core.
+	showCore func(CoreView)
 }
 
 // complete gives a report that lacks a function one that does nothing.
@@ -51,6 +53,9 @@ func (report *Report) complete() {
 	}
 	if report.Plan == nil {
 		report.Plan = func(PlanSummary) {}
+	}
+	if report.Core == nil {
+		report.Core = func(CoreView) {}
 	}
 }
 
@@ -76,7 +81,7 @@ func (i *Installer) begin(in InstallInput, report *Report) (*installRun, error) 
 	}
 	vars := merge(in, saved)
 	r := &installRun{Installer: i, in: in, vars: vars, home: home, record: record,
-		redact: secretsOf(vars)}
+		redact: secretsOf(vars), showCore: report.Core}
 	r.record.Env = in.Env
 	r.out = &lineWriter{send: report.Line, redact: r.redact}
 	run := i.CLI
@@ -450,7 +455,8 @@ func (r *installRun) bootstrap(ctx context.Context) error {
 }
 
 // phaseTwo applies the home stack with the runner image and the image of the core. The
-// apply ends when the core answers /healthz behind the load balancer.
+// apply ends when the core answers /healthz behind the load balancer, or when the watch of
+// the core finds that it does not start.
 func (r *installRun) phaseTwo(ctx context.Context) error {
 	image, found := r.currentImage()
 	if !found || r.record.Runner.Digest == "" {
@@ -458,7 +464,7 @@ func (r *installRun) phaseTwo(ctx context.Context) error {
 			"installation from its first step")
 	}
 	phase := phaseVars{RunnerDigest: r.record.Runner.Digest, CoreImage: image.ID}
-	if err := r.stack.apply(ctx, "phase 2", phase); err != nil {
+	if err := r.applyPhaseTwo(ctx, phase); err != nil {
 		return err
 	}
 	r.record.Applied = phase

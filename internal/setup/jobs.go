@@ -24,6 +24,8 @@ type job struct {
 	current int
 	// plans are the summaries of the plans of the home stack that the job made.
 	plans []PlanSummary
+	// core is what the installer last saw of the core while phase 2 runs.
+	core *CoreView
 }
 
 // JobView is what the page sees of a job.
@@ -41,6 +43,8 @@ type JobView struct {
 	Current int      `json:"current"`
 	// Plans are the summaries of the plans of the home stack, in the order of the job.
 	Plans []PlanSummary `json:"plans"`
+	// Core is what the installer last saw of the core while phase 2 runs, or nil.
+	Core *CoreView `json:"core"`
 }
 
 func (j *job) view() *JobView {
@@ -49,10 +53,16 @@ func (j *job) view() *JobView {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return &JobView{Name: j.name, Status: j.status, Error: j.failed,
+	view := &JobView{Name: j.name, Status: j.status, Error: j.failed,
 		Lines: append([]string{}, j.lines...), Completed: j.completed, Total: j.total,
 		Steps: append([]string{}, j.steps...), Current: j.current,
 		Plans: append([]PlanSummary{}, j.plans...)}
+	if j.core != nil {
+		core := *j.core
+		core.Console = append([]string{}, core.Console...)
+		view.Core = &core
+	}
+	return view
 }
 
 // setProgress records how far the download of the current job is.
@@ -82,6 +92,10 @@ func (j *job) report(steps []string) Report {
 		j.mu.Lock()
 		defer j.mu.Unlock()
 		j.plans = append(j.plans, summary)
+	}, Core: func(view CoreView) {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.core = &view
 	}}
 }
 

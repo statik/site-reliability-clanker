@@ -18,9 +18,12 @@ import (
 	"time"
 )
 
-// DefaultNanos is the Nanos release whose kernel the image of the core boots. 0.1.55 is the
-// fallback when it does not boot on EC2 (#133).
+// DefaultNanos is the Nanos release whose kernel the image of the core boots.
 const DefaultNanos = "0.1.56"
+
+// fallbackNanos is the release of Nanos to choose when the kernel of DefaultNanos does not
+// boot on EC2 (#133).
+const fallbackNanos = "0.1.55"
 
 // InstallSteps are the steps of the installation, in order. The wizard lists them.
 var InstallSteps = []string{
@@ -79,6 +82,9 @@ type Installer struct {
 	Resolve func(ctx context.Context, host string) ([]string, error)
 	// Wait is the pause between two checks. Zero means 10 seconds.
 	Wait time.Duration
+	// Watch is the pause between two looks at the core while phase 2 runs. Zero means 15
+	// seconds.
+	Watch time.Duration
 }
 
 // InstallInput is what the person chooses: in the wizard or with the flags of the command.
@@ -116,12 +122,14 @@ type InstallInput struct {
 	Source string
 }
 
-// Report receives the progress: the start of each step, each line of output and the
-// summary of each plan of the home stack. The lines are redacted.
+// Report receives the progress: the start of each step, each line of output, the summary
+// of each plan of the home stack and what the installer sees of the core while phase 2
+// runs. The lines are redacted.
 type Report struct {
 	Step func(index int, title string)
 	Line func(text string)
 	Plan func(summary PlanSummary)
+	Core func(view CoreView)
 }
 
 // InstallResult is what the person needs after the installation.
