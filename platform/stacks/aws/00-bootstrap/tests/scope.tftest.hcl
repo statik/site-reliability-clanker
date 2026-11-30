@@ -1,0 +1,387 @@
+# The scope of the agent roles: the account is shared, so the agent roles of one environment
+# may not change, delete or read the data of resources of another team or environment. A mock
+# provider cannot render a policy document, so these runs check the statements that the
+# documents render into JSON. scripts/verify/aws-emulator-scope.sh checks the rendered
+# policies against AWS Emulator.
+
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "000000000000" }
+  }
+
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+
+  mock_resource "aws_iam_policy" {
+    defaults = { arn = "arn:aws:iam::000000000000:policy/test-policy" }
+  }
+
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::000000000000:role/clanker/test-role" }
+  }
+}
+
+variables {
+  env_name            = "test-env"
+  broker_principal    = "arn:aws:iam::000000000000:role/test-broker"
+  applier_layers      = ["10-network", "20-cluster", "30-data", "40-platform", "50-app"]
+  state_bucket_arn    = "arn:aws:s3:::clanker-test-env-state-000000000000"
+  evidence_bucket_arn = "arn:aws:s3:::clanker-test-env-evidence-000000000000"
+}
+
+run "every_agent_role_gets_both_scope_policies" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = toset(keys(aws_iam_role_policy_attachment.scope)) == toset(flatten([
+      for role in [
+        "observer", "planner", "debugger", "runbook", "applier-10-network",
+        "applier-20-cluster", "applier-30-data", "applier-40-platform", "applier-50-app",
+      ] : ["${role}/names", "${role}/tags"]
+    ]))
+    error_message = "Each agent role must have the scope policy and the scope-tags policy."
+  }
+
+  assert {
+    condition = (
+      aws_iam_policy.scope["names"].policy == data.aws_iam_policy_document.scope.json &&
+      aws_iam_policy.scope["tags"].policy == data.aws_iam_policy_document.scope_tags.json
+    )
+    error_message = "The scope policies must be the rendered scope documents."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.boundary.statement :
+      s.sid == "NoBoundaryEdit" && toset(s.resources) == toset([
+        "arn:aws:iam::000000000000:policy/clanker-test-env-boundary",
+        "arn:aws:iam::000000000000:policy/clanker-test-env-scope",
+        "arn:aws:iam::000000000000:policy/clanker-test-env-scope-tags",
+      ])
+    ])
+    error_message = "No agent role may edit the boundary or a scope policy."
+  }
+}
+
+run "names_and_paths_keep_the_roles_in_their_environment" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope.statement :
+      s.sid == "BucketsOfThisEnvironmentOnly" && s.effect == "Deny" &&
+      toset(s.actions) == toset(["s3:*"]) && toset(s.not_resources) == toset([
+        "arn:aws:s3:::clanker-test-env-state-000000000000",
+        "arn:aws:s3:::clanker-test-env-state-000000000000/*",
+        "arn:aws:s3:::clanker-test-env-evidence-000000000000",
+        "arn:aws:s3:::clanker-test-env-evidence-000000000000/*",
+        "arn:aws:s3:::clanker-test-env-backup-000000000000",
+        "arn:aws:s3:::clanker-test-env-backup-000000000000/*",
+      ])
+    ])
+    error_message = "S3 must be denied on every bucket but the state, evidence and backup buckets."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope.statement :
+      s.sid == "IamChangesOnlyToTheWorkloadRolesOfThisEnvironment" && s.effect == "Deny" &&
+      contains(s.actions, "iam:Create*") && contains(s.actions, "iam:Pass*") &&
+      contains(s.actions, "iam:Attach*") && toset(s.not_resources) == toset([
+        "arn:aws:iam::000000000000:role/clanker-workload/test-env/*",
+        "arn:aws:iam::000000000000:role/aws-service-role/*",
+      ])
+    ])
+    error_message = "IAM changes must be denied outside the workload roles of this environment."
+  }
+
+  assert {
+    condition     = output.workload_role_path == "/clanker-workload/test-env/"
+    error_message = "20-cluster must create its roles below a path of this environment."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope.statement :
+      s.sid == "ClusterOfThisEnvironmentOnly" && s.effect == "Deny" &&
+      contains(s.actions, "eks:Delete*") && contains(s.actions, "eks:Update*") &&
+      contains(s.not_resources, "arn:aws:eks:*:000000000000:cluster/clanker-test-env") &&
+      contains(s.not_resources, "arn:aws:eks:*:000000000000:nodegroup/clanker-test-env/*") &&
+      contains(s.not_resources, "arn:aws:eks:*:000000000000:access-entry/clanker-test-env/*")
+    ])
+    error_message = "EKS changes must be denied outside the cluster clanker-<env>."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope.statement :
+      s.sid == "DatabaseOfThisEnvironmentOnly" && s.effect == "Deny" &&
+      contains(s.actions, "rds:Modify*") && contains(s.actions, "rds:Delete*") &&
+      toset(s.not_resources) == toset([
+        "arn:aws:rds:*:000000000000:db:clanker-test-env",
+        "arn:aws:rds:*:000000000000:subgrp:clanker-test-env",
+        "arn:aws:rds:*:000000000000:pg:default.*",
+        "arn:aws:rds:*:000000000000:og:default:*",
+      ])
+    ])
+    error_message = "RDS changes must be denied outside the database clanker-<env>."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope.statement :
+      s.sid == "LogsOfThisEnvironmentOnly" && s.effect == "Deny" &&
+      contains(s.actions, "logs:FilterLogEvents") && contains(s.actions, "logs:Get*") &&
+      toset(s.not_resources) == toset([
+        "arn:aws:logs:*:000000000000:log-group:/aws/eks/clanker-test-env/*",
+        "arn:aws:logs:*:000000000000:log-group:/aws/rds/instance/clanker-test-env/*",
+      ])
+    ])
+    error_message = "Log events must be denied outside the log groups of this environment."
+  }
+
+  # A name pattern that ends in a wildcard right after the name of the environment would match
+  # a sibling environment, for example test-env-x.
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.scope.statement : [
+        for pattern in coalesce(s.not_resources, []) :
+        !can(regex("clanker-test-env-?\\*", pattern))
+      ]
+    ]))
+    error_message = "No pattern of the scope may also match a sibling environment."
+  }
+}
+
+run "roles_carry_the_tag_and_keep_it" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope.statement :
+      s.sid == "RolesCarryTheTagOfThisEnvironment" && toset(s.actions) == toset(["iam:CreateRole"]) &&
+      anytrue([
+        for c in s.condition : c.test == "StringNotEquals" &&
+        c.variable == "aws:RequestTag/clanker_env" && toset(c.values) == toset(["test-env"])
+      ])
+    ])
+    error_message = "A role must carry the tag clanker_env of this environment when it is created."
+  }
+
+  assert {
+    condition = alltrue([
+      for doc in [data.aws_iam_policy_document.scope, data.aws_iam_policy_document.scope_tags] :
+      anytrue([
+        for s in doc.statement :
+        s.effect == "Deny" && anytrue([
+          for c in s.condition : c.variable == "aws:TagKeys" && toset(c.values) == toset(["clanker_env"])
+          ]) && anytrue([
+          for c in s.condition : c.test == "Null" &&
+          c.variable == "aws:ResourceTag/clanker_env" && toset(c.values) == toset(["false"])
+        ])
+      ])
+    ])
+    error_message = "Each scope policy must keep the tag clanker_env once a resource has it."
+  }
+}
+
+run "the_tag_decides_for_ec2_and_the_other_tagged_services" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope_tags.statement :
+      s.sid == "Ec2ResourcesOfThisEnvironmentOnly" && s.effect == "Deny" &&
+      contains(s.actions, "ec2:Terminate*") && contains(s.actions, "ec2:Authorize*") &&
+      contains(s.actions, "ec2:CreateTags") && contains(s.actions, "ec2:GetConsoleOutput") &&
+      toset(s.not_resources) == toset(["arn:aws:ec2:*:*:security-group-rule/*"]) &&
+      toset([for c in s.condition : "${c.test} ${c.variable} ${join(",", sort(c.values))}"]) == toset([
+        "StringNotEquals aws:ResourceTag/clanker_env test-env",
+        "StringNotEquals aws:ResourceTag/aws:eks:cluster-name clanker-test-env",
+        "Null ec2:CreateAction true",
+        "BoolIfExists aws:ViaAWSService false",
+      ])
+    ])
+    error_message = "EC2 changes must be denied on resources without the tag of this environment."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope_tags.statement :
+      s.sid == "CreatesCarryTheTagOfThisEnvironment" && s.effect == "Deny" &&
+      alltrue([
+        for action in [
+          "ec2:CreateSecurityGroup", "ec2:CreateLaunchTemplate", "ec2:CreateVpc", "ec2:RunInstances",
+          "eks:CreateCluster", "rds:CreateDBInstance", "elasticfilesystem:CreateFileSystem",
+        ] : contains(s.actions, action)
+        ]) && anytrue([
+        for c in s.condition : c.test == "StringNotEquals" &&
+        c.variable == "aws:RequestTag/clanker_env" && toset(c.values) == toset(["test-env"])
+      ])
+    ])
+    error_message = "A create must carry the tag clanker_env of this environment."
+  }
+
+  # These calls carry no tags, so a rule that asks for the tag on them would stop the layers.
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.scope_tags.statement : alltrue([
+        for action in ["ec2:CreateRoute", "ec2:CreateTags", "ec2:CreateLaunchTemplateVersion"] :
+        !contains(s.actions, action)
+      ]) if s.sid == "CreatesCarryTheTagOfThisEnvironment"
+    ])
+    error_message = "The tag on create must not be asked of a call that cannot carry tags."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope_tags.statement :
+      s.sid == "OtherResourcesOfThisEnvironmentOnly" && s.effect == "Deny" &&
+      contains(s.actions, "elasticloadbalancing:Delete*") &&
+      contains(s.actions, "autoscaling:Update*") && contains(s.actions, "ecr:BatchGetImage") &&
+      contains(s.actions, "elasticfilesystem:Delete*") &&
+      !contains(s.actions, "elasticfilesystem:CreateFileSystem")
+    ])
+    error_message = "ELB, Auto Scaling, ECR and EFS changes must need the tag of this environment."
+  }
+}
+
+run "secrets_and_keys" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope.statement :
+      s.sid == "TheDatabaseSecretOfThisEnvironmentOnly" &&
+      contains(s.actions, "secretsmanager:GetSecretValue") && anytrue([
+        for c in s.condition : c.test == "StringNotLike" &&
+        c.variable == "aws:ResourceTag/aws:rds:primaryDBInstanceArn" &&
+        toset(c.values) == toset(["arn:aws:rds:*:000000000000:db:clanker-test-env"])
+      ])
+    ])
+    error_message = "Only the admin secret of the database of this environment may be read."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope.statement :
+      s.sid == "KeysOnlyThroughAnAwsService" && contains(s.actions, "kms:Decrypt") &&
+      contains(s.actions, "kms:Schedule*") && anytrue([
+        for c in s.condition : c.variable == "aws:ViaAWSService" && toset(c.values) == toset(["false"])
+      ])
+    ])
+    error_message = "An agent role may use or change a key only through an AWS service."
+  }
+}
+
+run "the_planner_reads_configuration_and_the_state_only" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.planner.statement : [
+        for action in s.actions : !contains(["s3:*", "*"], action) && !startswith(action, "ssm:") &&
+        !startswith(action, "logs:") && !startswith(action, "dynamodb:") &&
+        !startswith(action, "sqs:")
+      ]
+    ]))
+    error_message = "The planner must not read parameters, log events, queues or tables."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.planner.statement :
+      toset(s.resources) == toset(["arn:aws:s3:::clanker-test-env-state-000000000000/test-env/*"])
+      if contains(s.actions, "s3:GetObject")
+    ])
+    error_message = "The planner may read objects only in the state of this environment."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.planner.statement :
+      length(coalesce(s.condition, [])) == 1 &&
+      one(s.condition).variable == "aws:ResourceTag/aws:rds:primaryDBInstanceArn"
+      if contains(s.actions, "secretsmanager:GetSecretValue")
+    ])
+    error_message = "The planner may read only the admin secret of the database of this environment."
+  }
+
+  # s3:Get* on a bucket ARN reads its configuration: an object is bucket/key.
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.planner.statement : alltrue([
+        for arn in s.resources : !endswith(arn, "/*")
+      ]) if contains(s.actions, "s3:Get*")
+    ])
+    error_message = "s3:Get* of the planner must name buckets, not objects."
+  }
+}
+
+run "applier_20_cluster_attaches_only_the_managed_policies_of_the_cluster" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.layer_20_cluster.statement :
+      toset(s.actions) == toset(["iam:AttachRolePolicy"]) &&
+      toset(s.resources) == toset(["arn:aws:iam::000000000000:role/clanker-workload/test-env/*"]) &&
+      anytrue([
+        for c in s.condition : c.test == "ArnEquals" && c.variable == "iam:PolicyARN" &&
+        contains(c.values, "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy") &&
+        length(c.values) == 5
+      ])
+    ])
+    error_message = "applier-20-cluster may attach only the five managed policies of the cluster."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.layer_20_cluster.statement :
+      length(coalesce(s.condition, [])) > 0 if contains(s.actions, "iam:AttachRolePolicy")
+    ])
+    error_message = "No statement of applier-20-cluster may allow AttachRolePolicy without a condition."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.boundary.statement : [
+        for action in s.actions : !startswith(action, "ssm:") if s.effect == "Allow"
+      ]
+    ]))
+    error_message = "No layer reads a parameter: the boundary must allow no ssm action."
+  }
+}

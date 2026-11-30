@@ -1,0 +1,310 @@
+#!/usr/bin/env bash
+# Prove against AWS Emulator that the agent roles of an environment stay inside it: they
+# cannot change, delete or read the data of a resource of another team or of another
+# environment in the same account. aws-emulator-check.sh runs it after
+# `clanker bootstrap --cloud aws`; it also runs alone against an emulator that holds
+# 00-bootstrap of the environment.
+#
+# Usage: scripts/verify/aws-emulator-scope.sh ENV ACCOUNT VPC SUBNET_A SUBNET_B BROKER_SESSION
+#
+# The AWS CLI must reach the emulator as its administrator (AWS_ENDPOINT_URL and the profile
+# of the emulator). BROKER_SESSION is a file with the Credentials of an STS session of the
+# broker principal of 00-bootstrap, as `aws sts assume-role --query Credentials` prints them.
+# The check makes the foreign resources as the administrator, asks for the sessions of the
+# agent roles with the broker session, and removes the foreign resources at the end.
+#
+# AWS Emulator 1.0.918 counts each condition of a policy for EC2, EKS, RDS and CloudWatch Logs
+# as true. So for EC2 a refusal shows only that a statement of the scope names the action and
+# the resource; the tag test of the statement is checked by `tofu test` of 00-bootstrap. The
+# statements by name and path, and the tag conditions of IAM and Secrets Manager, are
+# evaluated. scripts/verify/README.md lists the gaps.
+set -euo pipefail
+
+if [ "$#" -ne 6 ]; then
+  echo "usage: $0 ENV ACCOUNT VPC SUBNET_A SUBNET_B BROKER_SESSION" >&2
+  exit 2
+fi
+env_name="$1"
+account="$2"
+vpc="$3"
+subnet_a="$4"
+subnet_b="$5"
+broker="$(cat "$6")"
+work="$(mktemp -d)"
+failures=0
+run="scope$$"
+team_bucket="team-data-${run}-${account}"
+team_role="team-role-${run}"
+other_env_role="clanker-other-node-${run}"
+own_role="clanker-${env_name}-scope-check-${run}"
+backup_bucket="clanker-${env_name}-backup-${account}"
+instance=""
+team_sg=""
+made_backup=""
+
+fail() {
+  echo "FAILED: $1"
+  failures=$((failures + 1))
+}
+
+cleanup() {
+  aws s3 rm "s3://${team_bucket}" --recursive >/dev/null 2>&1 || true
+  aws s3api delete-bucket --bucket "${team_bucket}" >/dev/null 2>&1 || true
+  if [ -n "${made_backup}" ]; then
+    aws s3api delete-bucket --bucket "${backup_bucket}" >/dev/null 2>&1 || true
+  fi
+  if [ -n "${instance}" ]; then
+    aws ec2 terminate-instances --instance-ids "${instance}" >/dev/null 2>&1 || true
+    aws ec2 wait instance-terminated --instance-ids "${instance}" >/dev/null 2>&1 || true
+  fi
+  if [ -n "${team_sg}" ]; then
+    aws ec2 delete-security-group --group-id "${team_sg}" >/dev/null 2>&1 || true
+  fi
+  aws rds delete-db-instance --db-instance-identifier "team-db-${run}" --skip-final-snapshot \
+    >/dev/null 2>&1 || true
+  aws rds wait db-instance-deleted --db-instance-identifier "team-db-${run}" >/dev/null 2>&1 || true
+  aws rds delete-db-subnet-group --db-subnet-group-name "team-db-${run}" >/dev/null 2>&1 || true
+  for role in "${team_role}" "${other_env_role}" "${own_role}"; do
+    for policy in $(aws iam list-attached-role-policies --role-name "${role}" \
+      --query 'AttachedPolicies[].PolicyArn' --output text 2>/dev/null); do
+      aws iam detach-role-policy --role-name "${role}" --policy-arn "${policy}" >/dev/null 2>&1 || true
+    done
+    aws iam delete-role --role-name "${role}" >/dev/null 2>&1 || true
+  done
+  aws secretsmanager delete-secret --secret-id "team-secret-${run}" --force-delete-without-recovery \
+    >/dev/null 2>&1 || true
+  aws logs delete-log-group --log-group-name "/team/app-${run}" >/dev/null 2>&1 || true
+  aws ssm delete-parameter --name "/team/setting-${run}" >/dev/null 2>&1 || true
+  rm -rf "${work}"
+}
+trap cleanup EXIT
+
+keys() {
+  jq -r "$1" <<<"$2"
+}
+
+# with SESSION COMMAND... runs the command with the keys of an STS session.
+with() {
+  local session="$1"
+  shift
+  env -u AWS_PROFILE AWS_ACCESS_KEY_ID="$(keys .AccessKeyId "${session}")" \
+    AWS_SECRET_ACCESS_KEY="$(keys .SecretAccessKey "${session}")" \
+    AWS_SESSION_TOKEN="$(keys .SessionToken "${session}")" "$@"
+}
+
+# session IDENTITY LAYER prints the credentials of an agent role, with the session tags that
+# the broker gives a grant of the layer.
+session() {
+  local tags=("Key=clanker_env,Value=${env_name}" "Key=clanker_grant,Value=G-scope-$1")
+  if [ -n "$2" ]; then tags+=("Key=clanker_layer,Value=$2"); fi
+  with "${broker}" aws sts assume-role \
+    --role-arn "arn:aws:iam::${account}:role/clanker/clanker-${env_name}-$1" \
+    --role-session-name "scope-$1" --tags "${tags[@]}" --query Credentials --output json
+}
+
+# refused WHO SESSION WHAT COMMAND... expects the emulator to refuse the call, and prints
+# why: an explicit deny (the scope or the boundary), or no policy that allows it.
+why=""
+refused() {
+  local who="$1" session="$2" what="$3"
+  shift 3
+  why=""
+  if with "${session}" "$@" >"${work}/out.txt" 2>&1; then
+    fail "${who} was allowed to ${what}"
+    return
+  fi
+  if ! grep -Eq 'AccessDenied|UnauthorizedOperation|not authorized' "${work}/out.txt"; then
+    fail "${who} could not ${what}, but not for want of rights: $(tail -1 "${work}/out.txt")"
+    return
+  fi
+  why="no policy allows it"
+  if grep -q 'explicit deny' "${work}/out.txt"; then why="an explicit deny"; fi
+  echo "refused: ${who} cannot ${what} (${why})"
+}
+
+# scoped WHO SESSION WHAT COMMAND... expects an explicit deny for a call that the policy of
+# the role allows: only the scope can refuse it.
+scoped() {
+  refused "$@"
+  if [ "${why}" = "no policy allows it" ]; then
+    fail "${1} is refused to ${3}, but not by an explicit deny"
+  fi
+}
+
+# allowed WHO SESSION WHAT COMMAND... expects the call to work.
+allowed() {
+  local who="$1" session="$2" what="$3"
+  shift 3
+  if with "${session}" "$@" >"${work}/out.txt" 2>&1; then
+    echo "allowed: ${who} can ${what}"
+  else
+    fail "${who} cannot ${what}: $(tail -1 "${work}/out.txt")"
+  fi
+}
+
+echo "== the resources of another team and of another environment, without the tag of ${env_name}"
+instance="$(aws ec2 run-instances --image-id ami-0123456789abcdef0 --instance-type t4g.micro \
+  --subnet-id "${subnet_a}" --query 'Instances[0].InstanceId' --output text)"
+team_sg="$(aws ec2 create-security-group --group-name "team-${run}" --description "another team" \
+  --vpc-id "${vpc}" --query GroupId --output text)"
+aws s3api create-bucket --bucket "${team_bucket}" >/dev/null
+printf 'the data of another team\n' >"${work}/object.txt"
+aws s3api put-object --bucket "${team_bucket}" --key data.txt --body "${work}/object.txt" >/dev/null
+aws rds create-db-subnet-group --db-subnet-group-name "team-db-${run}" \
+  --db-subnet-group-description "another team" --subnet-ids "${subnet_a}" "${subnet_b}" >/dev/null
+aws rds create-db-instance --db-instance-identifier "team-db-${run}" --engine postgres \
+  --engine-version 18.3 --db-instance-class db.t4g.micro --allocated-storage 20 \
+  --master-username postgres --master-user-password "team-${run}-password" \
+  --db-subnet-group-name "team-db-${run}" --no-publicly-accessible >/dev/null
+printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}' \
+  >"${work}/trust.json"
+aws iam create-role --role-name "${team_role}" --assume-role-policy-document "file://${work}/trust.json" >/dev/null
+aws iam create-role --role-name "${other_env_role}" --path /clanker-workload/other/ \
+  --assume-role-policy-document "file://${work}/trust.json" --tags Key=clanker_env,Value=other >/dev/null
+secret="$(aws secretsmanager create-secret --name "team-secret-${run}" --secret-string team-password \
+  --query ARN --output text)"
+aws logs create-log-group --log-group-name "/team/app-${run}"
+aws logs create-log-stream --log-group-name "/team/app-${run}" --log-stream-name app
+aws logs put-log-events --log-group-name "/team/app-${run}" --log-stream-name app \
+  --log-events "timestamp=$(($(date +%s) * 1000)),message=a line of another team" >/dev/null
+aws ssm put-parameter --name "/team/setting-${run}" --type String --value team-value >/dev/null
+echo "an instance, a security group, a bucket with an object, an RDS instance, two roles (one of" \
+  "the environment other), a secret, a log group and a parameter"
+
+echo "== the sessions of the agent roles"
+# The loops below read each session by its name, as ${!who}.
+planner="$(session planner 10-network)"
+# shellcheck disable=SC2034
+network="$(session applier-10-network 10-network)"
+cluster="$(session applier-20-cluster 20-cluster)"
+data="$(session applier-30-data 30-data)"
+# shellcheck disable=SC2034
+runbook="$(session runbook "")"
+
+echo "== EC2: the instance and the security group"
+for who in network cluster runbook planner; do
+  s="${!who}"
+  check=refused
+  case "${who}" in network | cluster) check=scoped ;; esac
+  "${check}" "${who}" "${s}" "terminate the instance" aws ec2 terminate-instances --instance-ids "${instance}"
+  "${check}" "${who}" "${s}" "tag the instance as its own" aws ec2 create-tags --resources "${instance}" \
+    --tags "Key=clanker_env,Value=${env_name}"
+  "${check}" "${who}" "${s}" "open the security group" aws ec2 authorize-security-group-ingress \
+    --group-id "${team_sg}" --ip-permissions 'IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=0.0.0.0/0}]'
+  "${check}" "${who}" "${s}" "delete the security group" aws ec2 delete-security-group --group-id "${team_sg}"
+done
+scoped data "${data}" "open the security group" aws ec2 authorize-security-group-ingress \
+  --group-id "${team_sg}" --ip-permissions 'IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=0.0.0.0/0}]'
+scoped cluster "${cluster}" "read the console of the instance" aws ec2 get-console-output --instance-id "${instance}"
+allowed planner "${planner}" "describe the instances of the account" aws ec2 describe-instances
+[ "$(aws ec2 describe-instances --instance-ids "${instance}" --query 'Reservations[0].Instances[0].State.Name' \
+  --output text)" != terminated ] || fail "the instance of the other team was terminated"
+[ "$(aws ec2 describe-security-groups --group-ids "${team_sg}" \
+  --query 'length(SecurityGroups[0].IpPermissions)' --output text)" = 0 ] ||
+  fail "the security group of the other team has a new rule"
+
+echo "== S3: the bucket and its object"
+for who in data cluster runbook planner; do
+  s="${!who}"
+  check=refused
+  if [ "${who}" = data ]; then check=scoped; fi
+  "${check}" "${who}" "${s}" "read the object" aws s3api get-object --bucket "${team_bucket}" --key data.txt "${work}/read.txt"
+  "${check}" "${who}" "${s}" "list the bucket" aws s3api list-objects-v2 --bucket "${team_bucket}"
+  "${check}" "${who}" "${s}" "overwrite the object" aws s3api put-object --bucket "${team_bucket}" --key data.txt \
+    --body "${work}/trust.json"
+  "${check}" "${who}" "${s}" "delete the object" aws s3api delete-object --bucket "${team_bucket}" --key data.txt
+  "${check}" "${who}" "${s}" "change the bucket policy" aws s3api put-bucket-policy --bucket "${team_bucket}" \
+    --policy "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::${team_bucket}/*\"}]}"
+  "${check}" "${who}" "${s}" "delete the bucket" aws s3api delete-bucket --bucket "${team_bucket}"
+done
+scoped data "${data}" "make a bucket with another name" aws s3api create-bucket --bucket "team-new-${run}"
+if aws s3api head-bucket --bucket "${backup_bucket}" >/dev/null 2>&1; then
+  echo "the backup bucket of ${env_name} exists already, so the check does not make it"
+else
+  made_backup=yes
+  allowed data "${data}" "make the backup bucket of ${env_name}" aws s3api create-bucket --bucket "${backup_bucket}"
+  allowed data "${data}" "remove the backup bucket of ${env_name}" aws s3api delete-bucket --bucket "${backup_bucket}"
+fi
+aws s3api get-object --bucket "${team_bucket}" --key data.txt "${work}/after.txt" >/dev/null
+cmp -s "${work}/object.txt" "${work}/after.txt" || fail "the object of the other team changed"
+
+echo "== RDS: the database"
+for who in data runbook planner; do
+  s="${!who}"
+  check=refused
+  if [ "${who}" = data ]; then check=scoped; fi
+  "${check}" "${who}" "${s}" "change the database" aws rds modify-db-instance \
+    --db-instance-identifier "team-db-${run}" --master-user-password changed-password --apply-immediately
+  "${check}" "${who}" "${s}" "reboot the database" aws rds reboot-db-instance --db-instance-identifier "team-db-${run}"
+  "${check}" "${who}" "${s}" "delete the database" aws rds delete-db-instance \
+    --db-instance-identifier "team-db-${run}" --skip-final-snapshot
+done
+scoped data "${data}" "make a database with another name" aws rds create-db-instance \
+  --db-instance-identifier "team-new-${run}" --engine postgres --engine-version 18.3 \
+  --db-instance-class db.t4g.micro --allocated-storage 20 --master-username postgres \
+  --master-user-password "new-${run}-password" --db-subnet-group-name "team-db-${run}" \
+  --tags "Key=clanker_env,Value=${env_name}"
+allowed planner "${planner}" "describe the databases of the account" aws rds describe-db-instances
+aws rds describe-db-instances --db-instance-identifier "team-db-${run}" >/dev/null ||
+  fail "the database of the other team is gone"
+
+echo "== IAM: a role of another team and a role of the environment other"
+for role in "${team_role}" "${other_env_role}"; do
+  for who in cluster runbook planner; do
+    s="${!who}"
+    refused "${who}" "${s}" "give ${role} a policy" aws iam attach-role-policy --role-name "${role}" \
+      --policy-arn arn:aws:iam::aws:policy/AdministratorAccess
+    refused "${who}" "${s}" "change who can assume ${role}" aws iam update-assume-role-policy \
+      --role-name "${role}" --policy-document "file://${work}/trust.json"
+    refused "${who}" "${s}" "delete ${role}" aws iam delete-role --role-name "${role}"
+  done
+done
+own_path="/clanker-workload/${env_name}/"
+boundary="arn:aws:iam::${account}:policy/clanker-${env_name}-boundary"
+refused cluster "${cluster}" "make a role below the path of the environment other" aws iam create-role \
+  --role-name "${own_role}" --path /clanker-workload/other/ --permissions-boundary "${boundary}" \
+  --assume-role-policy-document "file://${work}/trust.json" --tags "Key=clanker_env,Value=${env_name}"
+scoped cluster "${cluster}" "make a role without the tag of ${env_name}" aws iam create-role \
+  --role-name "${own_role}" --path "${own_path}" --permissions-boundary "${boundary}" \
+  --assume-role-policy-document "file://${work}/trust.json"
+allowed cluster "${cluster}" "make a role of ${env_name}" aws iam create-role --role-name "${own_role}" \
+  --path "${own_path}" --permissions-boundary "${boundary}" \
+  --assume-role-policy-document "file://${work}/trust.json" --tags "Key=clanker_env,Value=${env_name}"
+allowed cluster "${cluster}" "give it a managed policy of EKS" aws iam attach-role-policy \
+  --role-name "${own_role}" --policy-arn arn:aws:iam::aws:policy/AmazonEKSClusterPolicy
+refused cluster "${cluster}" "give it AdministratorAccess" aws iam attach-role-policy \
+  --role-name "${own_role}" --policy-arn arn:aws:iam::aws:policy/AdministratorAccess
+scoped cluster "${cluster}" "remove the tag of ${env_name} from it" aws iam untag-role \
+  --role-name "${own_role}" --tag-keys clanker_env
+[ "$(aws iam list-attached-role-policies --role-name "${team_role}" --query 'length(AttachedPolicies)' \
+  --output text)" = 0 ] || fail "the role of the other team has a new policy"
+aws iam get-role --role-name "${other_env_role}" >/dev/null || fail "the role of the environment other is gone"
+
+echo "== the data of other services: a secret, log events, a parameter"
+for who in data cluster runbook planner; do
+  s="${!who}"
+  secret_check=refused
+  logs_check=refused
+  if [ "${who}" = data ]; then secret_check=scoped; fi
+  if [ "${who}" = cluster ]; then logs_check=scoped; fi
+  "${secret_check}" "${who}" "${s}" "read the secret" aws secretsmanager get-secret-value --secret-id "${secret}"
+  "${logs_check}" "${who}" "${s}" "read the log events" aws logs get-log-events \
+    --log-group-name "/team/app-${run}" --log-stream-name app
+  "${logs_check}" "${who}" "${s}" "search the log events" aws logs filter-log-events --log-group-name "/team/app-${run}"
+  refused "${who}" "${s}" "read the parameter" aws ssm get-parameter --name "/team/setting-${run}"
+done
+scoped data "${data}" "change the secret" aws secretsmanager put-secret-value --secret-id "${secret}" \
+  --secret-string changed
+scoped cluster "${cluster}" "delete the log group" aws logs delete-log-group --log-group-name "/team/app-${run}"
+
+echo "== the state of ${env_name}"
+state_bucket="clanker-${env_name}-state-${account}"
+allowed planner "${planner}" "read the state of 00-bootstrap" aws s3api get-object --bucket "${state_bucket}" \
+  --key "${env_name}/00-bootstrap.tfstate" "${work}/state.json"
+
+if [ "${failures}" -ne 0 ]; then
+  echo "SCOPE: ${failures} checks failed"
+  exit 1
+fi
+echo "SCOPE: the agent roles of ${env_name} changed, deleted and read nothing of another team or" \
+  "environment"

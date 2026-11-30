@@ -20,7 +20,7 @@ the contract. The next table lists them.
 
 | Layer | Resources |
 |---|---|
-| `00-bootstrap` | S3 state bucket and S3 evidence bucket (versioned, encrypted, no public access, TLS only; with `ttl_hours` above 0 a destroy removes them with their objects). One permission boundary policy. IAM roles `observer`, `planner`, `debugger`, `runbook` and `applier-<layer>` for layers 10 to 50 |
+| `00-bootstrap` | S3 state bucket and S3 evidence bucket (versioned, encrypted, no public access, TLS only; with `ttl_hours` above 0 a destroy removes them with their objects). One permission boundary policy and two scope policies (`clanker-<env>-scope`, `clanker-<env>-scope-tags`) that each agent role has. IAM roles `observer`, `planner`, `debugger`, `runbook` and `applier-<layer>` for layers 10 to 50 |
 | `10-network` | VPC, one public and one private subnet in each of `zone_count` zones, internet gateway, one NAT gateway, route tables. With `existing_network_id`: nothing. The layer reads each subnet and stops the plan if a subnet is not in the VPC |
 | `20-cluster` | EKS control plane, one managed node group (Amazon Linux 2023, arm64 on `t4g.medium` by default) with a launch template that requires IMDSv2 and tags each instance and volume, the EKS Pod Identity agent add-on, the EFS CSI driver add-on with its pod identity role, IAM roles for the cluster and the nodes, EKS access entries for the agent roles and the operator, a rule that lets the address ranges of the VPC reach the private endpoint of the API server on port 443 (the runners of the control plane run in the VPC) |
 | `30-data` | RDS for PostgreSQL (`db.t4g.micro`, one zone, gp3, encrypted, private, admin password in Secrets Manager), EFS file system with one mount target in each private subnet, `StorageClass` `efs-rwx`, S3 backup bucket (removed with its objects when `00-bootstrap` has a TTL) |
@@ -62,6 +62,12 @@ boundary and a maximum session of one hour.
 | `debugger` | No | Session tags `clanker_grant` (not empty) and `clanker_env` |
 | `runbook` | No | Session tags `clanker_grant` (not empty) and `clanker_env` |
 | `applier-<layer>` | No | Session tags `clanker_grant` (not empty), `clanker_env` and `clanker_layer` = `<layer>` |
+
+`planner` has one inline policy with the reads of a plan of layers 10 to 50: the state of
+the environment, `Describe`, `List` and `Get` of the configuration of EC2, EKS, RDS, EFS, Elastic
+Load Balancing and IAM, `kms:DescribeKey`, the configuration of the buckets of the environment,
+and the admin secret of the database of the environment, which the plan of `40-platform`
+reads. It reads no object of another bucket, no parameter, no other secret and no log event.
 
 `runbook` has no IAM policy. Its session only signs the tokens of the cluster. `20-cluster`
 gives it an access entry with the Kubernetes group `clanker-runbook` and no access policy, and
@@ -106,8 +112,9 @@ backend and the roles of the broker) and `CLANKER_AWS_RUNNER` (the runner tasks)
 of them it serves the dashboard, proposes no deployment and logs the missing setting.
 
 The permission boundary allows only the services that the platform uses. It denies IAM users
-and access keys, roles without the boundary, changes to the boundary and to the agent roles,
-changes to the configuration of the state and evidence buckets, and deletion of evidence.
+and access keys, roles without the boundary, changes to the boundary, to the scope policies and
+to the agent roles, changes to the configuration of the state and evidence buckets, and
+deletion of evidence. No layer reads a parameter, so the boundary allows no `ssm` action.
 
 The boundary also denies these reads to every agent role, so that a plan of code from a pull
 request cannot get a secret of the control plane:
@@ -119,6 +126,61 @@ request cannot get a secret of the control plane:
   requested path only, so a recursive read of `/` would return the settings anyway.
 - `ecs:DescribeTasks` and `ecs:ListTasks`. The job token of a runner is an environment
   override of `ecs:RunTask`, and `DescribeTasks` shows it.
+
+### The scope of the agent roles
+
+The account can be shared with other teams. Two managed policies of `Deny` statements keep each
+agent role to the resources of its environment: a wrong or hostile plan cannot change, delete
+or read the data of a resource of another team or of another environment. Each agent role has
+both policies. They are two because a managed policy holds at most 6,144 characters.
+
+`clanker-<env>-scope` works by name and path:
+
+| Service | An agent role can change, delete or read the data of |
+|---|---|
+| S3 | The state bucket, the evidence bucket and `clanker-<env>-backup-<account>`. No other bucket, not even to list it |
+| IAM | Roles below `/clanker-workload/<env>/`, where `20-cluster` makes the roles of the cluster, and service-linked roles. A role must carry the tag `clanker_env` = `<env>` when it is made, and no agent role can change or remove that tag. `applier-20-cluster` can attach only the five AWS managed policies of the cluster module |
+| EKS | The cluster `clanker-<env>` and its node groups, add-ons, access entries and pod identity associations |
+| RDS | The database and the subnet group `clanker-<env>`, with the default parameter group and option group of the engine |
+| CloudWatch Logs | Events and changes only in `/aws/eks/clanker-<env>/` and `/aws/rds/instance/clanker-<env>/` |
+| Secrets Manager | Only the admin secret that RDS made for `clanker-<env>`: RDS tags it with `aws:rds:primaryDBInstanceArn`. No agent role writes a secret |
+| KMS | No key use and no key change, except through an AWS service, for example RDS with the default key |
+
+`clanker-<env>-scope-tags` works by the tag `clanker_env`. Every layer puts it on what it
+makes: the `default_tags` of the provider, the tag specifications of the launch template of the
+nodes, and the annotation `aws-load-balancer-additional-resource-tags` of the Envoy `Service`.
+
+- EC2: a change to a resource that exists, and a read of the console, the password or the
+  launch data of an instance, need the tag on that resource. This covers security group
+  rules, route tables, routes, network interfaces and the attachment of one resource to
+  another, because each of these calls names the group, the table or the interface.
+- EC2, EKS, RDS and EFS: a create must carry the tag in its request.
+- Elastic Load Balancing, Auto Scaling, ECR, EFS and CloudWatch: a change needs the tag on the
+  resource. No layer makes a load balancer, a group, a repository or an alarm, so the agent
+  roles cannot make one.
+- Once a resource has `clanker_env`, no agent role can change or remove that tag.
+
+These calls are not scoped, and why that is acceptable:
+
+- The roles that `20-cluster` makes for EKS, the nodes and the EFS CSI driver have the boundary,
+  not the scope. AWS and the controllers in the cluster use them, and the network interfaces,
+  security group rules, load balancers and access points that they make carry no tag of the
+  environment. Their rights are the five AWS managed policies of the cluster module.
+- The security group of the cluster: EKS makes it with the tag `aws:eks:cluster-name` and not
+  with `clanker_env`. `20-cluster` adds one rule to it. A change to a group with
+  `aws:eks:cluster-name` = `clanker-<env>` is allowed. No caller can set a tag that starts with
+  `aws:`.
+- A create in the existing network names the VPC and the subnets of the account, which it does
+  not change. Only the new resource must carry the tag.
+- A call that an AWS service makes for the role (`aws:ViaAWSService`): EFS makes the network
+  interfaces of its mount targets, and RDS makes its admin secret and uses the default keys.
+  The service acts only on the resource that the scoped call named.
+- Reads of configuration: `Describe` and `List` calls of EC2, EKS, RDS, EFS, Elastic Load
+  Balancing and IAM have no resource-level permissions, so the planner and the observer read
+  the configuration of the whole account. `ec2:DescribeLaunchTemplateVersions` shows the user
+  data of each launch template of the account. The observer keeps the AWS managed policies
+  `ViewOnlyAccess` and `CloudWatchReadOnlyAccess`, inside the scope.
+- `sts:GetCallerIdentity` needs no permission.
 
 ## Bootstrap sequence
 
@@ -186,8 +248,12 @@ Not done:
 
 ## Known limits
 
-- The applier roles have service-level permissions inside the boundary. Make them narrower
-  after the first real plan shows the exact actions.
+- Inside the scope, the applier roles have service-level permissions on the resources of
+  their environment. Make them narrower after the first real plan shows the exact actions.
+- `scripts/verify/aws-emulator-scope.sh` checked the scope in AWS Emulator, which counts
+  each condition of a policy for EC2, EKS, RDS and CloudWatch Logs as true. The tag test of
+  `clanker-<env>-scope-tags` is checked by `tofu test` of `00-bootstrap` only, not by an
+  evaluation of IAM.
 - `applier-30-data`, `applier-40-platform` and `applier-50-app` are cluster administrators in
   Kubernetes.
 - With `existing_network_id`, `10-network` checks that each subnet is in the VPC. It does not

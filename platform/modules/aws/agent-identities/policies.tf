@@ -3,6 +3,22 @@ locals {
   rds_secret_arn     = "arn:${local.partition}:secretsmanager:*:${local.account_id}:secret:rds!*"
   workload_role_arn  = "${local.iam_arn_prefix}:role${local.workload_role_path}*"
   service_linked_arn = "${local.iam_arn_prefix}:role/aws-service-role/*"
+
+  # RDS tags the admin secret that it manages with the ARN of its database. The database of
+  # 30-data is clanker-<env>, so this tag names the one secret of this environment.
+  rds_secret_owner_tag = "aws:ResourceTag/aws:rds:primaryDBInstanceArn"
+
+  # The AWS managed policies that the cluster module attaches to the roles of the cluster, the
+  # nodes and the EFS CSI driver. applier-20-cluster can attach no other policy.
+  cluster_managed_policies = [
+    for name in [
+      "AmazonEKSClusterPolicy",
+      "AmazonEKSWorkerNodePolicy",
+      "AmazonEKS_CNI_Policy",
+      "AmazonEC2ContainerRegistryPullOnly",
+      "service-role/AmazonEFSCSIDriverPolicy",
+    ] : "arn:${local.partition}:iam::aws:policy/${name}"
+  ]
   security_group_edit = [
     "ec2:AuthorizeSecurityGroupEgress",
     "ec2:AuthorizeSecurityGroupIngress",
@@ -33,6 +49,10 @@ data "aws_iam_policy_document" "observer" {
   }
 }
 
+# The planner reads what `tofu plan` of layers 10 to 50 reads: the state of the environment,
+# the configuration of the services of the layers (refresh and data sources), and the admin
+# secret of the database of this environment for the plan of 40-platform. It reads no object
+# of another bucket, no parameter, no other secret and no log event.
 data "aws_iam_policy_document" "planner" {
   statement {
     sid       = "StateLock"
@@ -42,10 +62,51 @@ data "aws_iam_policy_document" "planner" {
   }
 
   statement {
+    sid       = "ReadTheStateOfThisEnvironment"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.state_prefix_arn}/*"]
+  }
+
+  # Bucket ARNs only: s3:Get* on a bucket reads its configuration, not its objects.
+  statement {
+    sid       = "ReadTheConfigurationOfTheBucketsOfThisEnvironment"
+    effect    = "Allow"
+    actions   = ["s3:Get*", "s3:ListBucket", "s3:ListTagsForResource"]
+    resources = local.env_bucket_arns
+  }
+
+  statement {
+    sid    = "ReadTheConfigurationOfTheServicesOfTheLayers"
+    effect = "Allow"
+    actions = [
+      "ec2:Describe*",
+      "eks:Describe*",
+      "eks:List*",
+      "elasticfilesystem:Describe*",
+      "elasticfilesystem:ListTagsForResource",
+      "elasticloadbalancing:Describe*",
+      "iam:Get*",
+      "iam:List*",
+      "kms:DescribeKey",
+      "rds:Describe*",
+      "rds:ListTagsForResource",
+      "sts:GetCallerIdentity",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
     sid       = "DatabaseAdminSecretForThePlatformLayerPlan"
     effect    = "Allow"
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [local.rds_secret_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = local.rds_secret_owner_tag
+      values   = [local.env_database_arn]
+    }
   }
 }
 
@@ -53,8 +114,15 @@ data "aws_iam_policy_document" "debugger" {
   statement {
     sid       = "FindTheCluster"
     effect    = "Allow"
-    actions   = ["eks:DescribeCluster", "eks:ListClusters"]
+    actions   = ["eks:ListClusters"]
     resources = ["*"]
+  }
+
+  statement {
+    sid       = "ReadTheClusterOfThisEnvironment"
+    effect    = "Allow"
+    actions   = ["eks:DescribeCluster"]
+    resources = [local.env_cluster_arn]
   }
 }
 
@@ -107,16 +175,27 @@ data "aws_iam_policy_document" "layer_20_cluster" {
       "iam:GetPolicyVersion",
       "kms:DescribeKey",
       "logs:*",
-      "ssm:GetParameter*",
     ]
     resources = ["*"]
+  }
+
+  statement {
+    sid       = "OnlyTheManagedPoliciesOfTheCluster"
+    effect    = "Allow"
+    actions   = ["iam:AttachRolePolicy"]
+    resources = [local.workload_role_arn]
+
+    condition {
+      test     = "ArnEquals"
+      variable = "iam:PolicyARN"
+      values   = local.cluster_managed_policies
+    }
   }
 
   statement {
     sid    = "RolesForTheClusterNodesAndPods"
     effect = "Allow"
     actions = [
-      "iam:AttachRolePolicy",
       "iam:CreateRole",
       "iam:DeleteRole",
       "iam:DetachRolePolicy",
@@ -190,6 +269,12 @@ data "aws_iam_policy_document" "layer_40_platform" {
     effect    = "Allow"
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [local.rds_secret_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = local.rds_secret_owner_tag
+      values   = [local.env_database_arn]
+    }
   }
 
   statement {
@@ -205,7 +290,7 @@ data "aws_iam_policy_document" "layer_50_app" {
     sid       = "FindTheCluster"
     effect    = "Allow"
     actions   = ["eks:DescribeCluster"]
-    resources = ["*"]
+    resources = [local.env_cluster_arn]
   }
 }
 

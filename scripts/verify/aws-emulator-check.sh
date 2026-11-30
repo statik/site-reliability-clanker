@@ -10,6 +10,10 @@
 # - the policies of IAM and KMS: the emulator evaluates them, so the check reads the
 #   settings of the core with the session of the role of the core, and checks that the
 #   planner cannot read them;
+# - the scope of the agent roles (aws-emulator-scope.sh): the appliers, the runbook role and
+#   the planner cannot change, delete or read the data of an instance, a security group, a
+#   bucket, a database, a role, a secret, log events or a parameter of another team or of
+#   another environment;
 # - the core as a process on this machine (not Nanos: the emulator boots no image), in AWS
 #   mode, with the session of the role of the core. It reads its settings from Parameter
 #   Store and gets STS sessions of the agent roles of 00-bootstrap. The blank-slate work item
@@ -22,7 +26,7 @@
 # runs the runner tasks with Docker and answers Bedrock, a PostgreSQL container is the
 # database of the core, and fakeidp is the identity provider. The blank-slate work item
 # applies 10-network and 20-cluster; the apply of 30-data fails on gaps of the emulator, and
-# the check expects that failure. It applies two workarounds for gaps of the emulator and
+# the check expects that failure. It applies three workarounds for gaps of the emulator and
 # prints each.
 #
 # Usage: scripts/verify/aws-emulator-check.sh
@@ -404,6 +408,37 @@ aws iam create-policy-version --policy-arn "${boundary}" --set-as-default \
   --policy-document "file://${work}/boundary.json" >/dev/null
 workaround "the boundary keeps its condition only for CreateRole and PutRolePermissionsBoundary"
 
+echo "== the size of each policy of 00-bootstrap, without white space (IAM allows 6144)"
+for name in boundary scope scope-tags; do
+  arn="arn:aws:iam::${account}:policy/clanker-${env_name}-${name}"
+  size="$(aws iam get-policy-version --policy-arn "${arn}" --version-id "$(q iam get-policy \
+    --policy-arn "${arn}" --query Policy.DefaultVersionId)" --query PolicyVersion.Document \
+    --output json | jq -c . | tr -d ' \n\t' | wc -c | tr -d ' ')"
+  echo "clanker-${env_name}-${name}: ${size}"
+  [ "${size}" -le 6144 ] || fail "the policy clanker-${env_name}-${name} is larger than IAM allows"
+done
+
+echo "== the scope of the agent roles: resources of another team and of another environment"
+jq -c . <<<"${session}" >"${work}/broker.json"
+if scripts/verify/aws-emulator-scope.sh "${env_name}" "${account}" "${vpc}" "${subnet_a}" \
+  "${subnet_b}" "${work}/broker.json" >"${work}/scope.log" 2>&1; then
+  echo "$(grep -c '^refused:' "${work}/scope.log") calls refused," \
+    "$(grep -c '^allowed:' "${work}/scope.log") calls of the environment allowed; see ${work}/scope.log"
+  tail -1 "${work}/scope.log"
+else
+  grep -E '^(FAILED|SCOPE)' "${work}/scope.log" || tail -20 "${work}/scope.log"
+  fail "the scope of the agent roles; see ${work}/scope.log"
+fi
+# The emulator counts each condition of a policy for EC2, EKS and RDS as true, so the Deny
+# statements of scope-tags, which test the tag clanker_env, would refuse the layers their own
+# resources as well. The scope check above ran with them; the layers run without them.
+tags_policy="arn:aws:iam::${account}:policy/clanker-${env_name}-scope-tags"
+printf '%s' '{"Version": "2012-10-17", "Statement": [{"Sid": "EmulatorCheck", "Effect": "Deny",
+  "Action": "ec2:GetPasswordData", "Resource": "*"}]}' >"${work}/scope-tags.json"
+aws iam create-policy-version --policy-arn "${tags_policy}" --set-as-default \
+  --policy-document "file://${work}/scope-tags.json" >/dev/null
+workaround "the layers run without the tag statements of clanker-${env_name}-scope-tags"
+
 echo "== the settings that the emulator cannot serve: database, identity provider, public URL"
 put() {
   aws ssm put-parameter --name "${path}/$1" --type SecureString --key-id "${key}" \
@@ -513,6 +548,19 @@ for layer in 10-network 20-cluster 30-data; do
 done
 [ "$(q eks describe-cluster --name "clanker-${env_name}" --query cluster.status)" = ACTIVE ] ||
   fail "20-cluster made no active EKS cluster"
+# 30-data made its database and its backup bucket under the scope, which names them. The plan
+# of 40-platform reads the admin secret of that database with the planner.
+db_secret="$(q rds describe-db-instances --db-instance-identifier "clanker-${env_name}" \
+  --query 'DBInstances[0].MasterUserSecret.SecretArn' 2>/dev/null || true)"
+if [ -z "${db_secret}" ] || [ "${db_secret}" = None ]; then
+  fail "30-data made no database clanker-${env_name} with a secret"
+elif ! as_planner aws secretsmanager get-secret-value --secret-id "${db_secret}" >/dev/null; then
+  fail "the planner cannot read the admin secret of the database of ${env_name}"
+else
+  echo "the planner reads the admin secret of the database clanker-${env_name}, which 30-data made"
+fi
+q s3api head-bucket --bucket "clanker-${env_name}-backup-${account}" >/dev/null 2>&1 ||
+  fail "30-data made no backup bucket"
 roles="$(sql "SELECT DISTINCT data::json->>'role_arn' FROM events
   WHERE type = 'credential.issued' ORDER BY 1" | sed 's|.*/||')"
 for want in planner applier-10-network applier-20-cluster applier-30-data; do
@@ -604,6 +652,7 @@ if [ "${failures}" -ne 0 ]; then
 fi
 echo "RESULT: against AWS Emulator ${emulator_version}, the home stack applied in two phases," \
   "clanker bootstrap moved the state of 00-bootstrap into the bucket, the core read its" \
-  "settings and got STS sessions with the role of its instance, the blank-slate work item" \
-  "applied 10-network and 20-cluster in runner tasks and stopped at the known gap of 30-data," \
-  "and two runs of clanker uninstall removed everything"
+  "settings and got STS sessions with the role of its instance, the agent roles were refused" \
+  "each change, deletion and data read of resources of another team or environment, the" \
+  "blank-slate work item applied 10-network and 20-cluster in runner tasks and stopped at the" \
+  "known gap of 30-data, and two runs of clanker uninstall removed everything"
