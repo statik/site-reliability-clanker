@@ -46,12 +46,15 @@ target and Python 3.
   Before it, the check prints 10 STS sessions, 10 runner tasks and 10 `credential.issued`
   events: a plan and an apply for each layer.
 - `fresh-run.sh`: thirteen work items. Twelve end in `Done`. `WI-0005` (the faulty release)
-  ends in `RolledBack`. The last line before the error count is
-  `chain: {'ok': True, 'count': 317, ...}`. The error count is 0.
-  The count depends on the adversarial review, which is a live model: 316 events when it
-  raises no tier, and one more for each second approval of a change that it raises to tier
-  T3. In the first run with the review it raised the faulty release `WI-0005` to T3, which
-  gave 317. Without a model key there is no review and the count is 310.
+  ends in `RolledBack`. `month.py` prints `chain: {'ok': True, ...}` and then
+  `RESULT: 13 work items reached an end state and the chain verifies`. The error count
+  after it is 0. A run that fails ends with `RESULT: the run did not pass`.
+  The number of events in the chain (`count`) is not part of a pass, because it changes:
+  - With a model key the adversarial review is a live model. Each change that it raises to
+    tier T3 needs a second approval, which adds events. Without a key there is no review.
+  - A change to the code can add or remove audit events.
+
+  Runs from 2026-11-25 to 2026-11-30 without a model key ended at 308 to 311 events.
 - `pack_check.py`: the last line is
   `RESULT: every check of the pack <name> passed and the chain verifies`. In replay mode the
   line `explanation:` of the blank slate says `replay` when the pack has a recording of it
