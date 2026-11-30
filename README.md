@@ -29,9 +29,22 @@ The wizard has two targets:
 | Target | What the wizard does | Status |
 |---|---|---|
 | This machine | Checks the tools, takes the model key, starts the control plane. The control plane then plans the first deployment and waits for approval | Runs end to end |
-| Your AWS account | Not available yet. See "Direction for the cloud control plane" in `docs/HANDOFF.md` | Not built |
+| Your AWS account | Signs in with your AWS profile, surveys the account and asks for the network, the names and the tags, the language model and the number of approvers. It shows what it creates and the price of one week. Create builds the images and applies the home of the control plane and `00-bootstrap`. Remove takes everything away and lists what is left | Built. It ran only against stand-ins of AWS on one machine. It has not run in an AWS account yet |
 
 The wizard never approves a change. To build the binaries yourself, run `make release`.
+
+The command line has the same AWS flow:
+
+```
+./bin/clanker install --cloud aws --env NAME --profile PROFILE
+./bin/clanker uninstall --cloud aws --env NAME --profile PROFILE
+```
+
+The AWS flow builds the runner, the core and the application images from a checkout: the
+checkout that the program runs from, `--source DIR`, or the checkout field of the wizard. The
+release v0.4.0 is older than the AWS flow, so build the binary from the main branch
+(`make build`). The network must exist and have a Tailscale subnet router. What the flow
+creates, and how it is removed, is in `internal/setup/stack/aws/README.md`.
 
 ## Run the local demo
 
@@ -96,8 +109,8 @@ OPENROUTER_API_KEY=sk-or-...
 
 Without a key, the agent runs in replay mode with recorded responses. To force replay mode
 with a key present, set `CLANKER_AGENT_MODE=replay`. The recorded responses pass the eval
-scorers, but nobody ran the full demo in replay mode yet: every run so far used the live
-model. The runtime stops model calls for the day after 5 USD.
+scorers, and `scripts/verify/fresh-run.sh` runs the scripted month in replay mode when
+`.env` has no key. The runtime stops model calls for the day after 5 USD.
 
 The agent can also use an OpenAI-compatible chat endpoint, for example a model server on the
 same host. These settings are environment variables of `clanker up`:
@@ -194,5 +207,11 @@ make lint
 
 ## Status of the cloud targets
 
-Only the `local` target was applied and tested. The `aws`, `gcp` and `azure` stacks pass
-`tofu validate`. Nobody applied them: that needs credentials and an approved budget.
+Only the `local` target was applied and tested in a real environment.
+
+On AWS, the installer, the wizard, the home stack, `clanker bootstrap --cloud aws`,
+`clanker destroy --cloud aws` and the core in AWS mode ran only against stand-ins of AWS on
+one machine (see `scripts/verify/README.md`). They have not run in an AWS account yet. The
+owner runs the first installation.
+
+The `gcp` and `azure` stacks pass `tofu validate`. `clanker bootstrap` refuses those clouds.

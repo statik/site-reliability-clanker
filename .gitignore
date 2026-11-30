@@ -8,6 +8,7 @@ bin/
 *.tfplan
 .env
 .DS_Store
+__pycache__/
 site/out/
 internal/bundle/bundle.tar*
 web/test-results/
