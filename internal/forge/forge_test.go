@@ -504,6 +504,29 @@ func TestArchiveHoldsTheTreeOfACommit(t *testing.T) {
 	}
 }
 
+func TestFilesHoldTheFilesBelowADirectoryOfACommit(t *testing.T) {
+	f, _ := seeded(t)
+	head, _ := f.Head(repo, "main")
+	files, err := f.Files(repo, head, "platform/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := fs.Glob(files, "platform/*/*")
+	if err != nil || strings.Join(names, ",") != "platform/app/main.tf,platform/app/terraform.tfvars" {
+		t.Fatalf("files = %v, %v; want the two files of platform/app", names, err)
+	}
+	content, err := fs.ReadFile(files, "platform/app/main.tf")
+	if err != nil || string(content) != "module \"app\" {}\n" {
+		t.Errorf("main.tf = %q, %v", content, err)
+	}
+	if _, err := fs.Stat(files, "platform/run.sh"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a file outside the directory: %v, want none", err)
+	}
+	if _, err := f.Files(repo, "no-such-branch", "platform"); err == nil {
+		t.Error("no error for a ref that does not exist")
+	}
+}
+
 func TestReadFileSaysWhenOnlyTheFileIsMissing(t *testing.T) {
 	f, _ := seeded(t)
 	for _, path := range []string{"platform/app/absent.json", "platform/absent/file.json",

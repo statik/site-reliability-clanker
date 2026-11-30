@@ -104,14 +104,14 @@ func (o *Orchestrator) AttachPull(id string, prID int64, actor string) (WorkItem
 func (o *Orchestrator) layerJob(wi WorkItem, kind, layer string) (jobspec.Job, error) {
 	env := o.Envs[wi.Env]
 	spec := jobspec.Spec{Kind: kind, Env: wi.Env, Cloud: env.Cloud, Layer: layer,
-		CheckoutID: wi.ID + "/" + wi.Commit, Variables: o.JobVariables}
+		CheckoutID: wi.ID + "/" + wi.Commit, Variables: o.layerInputs(env)}
 	if env.OnCloud() {
 		if len(env.Backend) == 0 {
 			return jobspec.Job{}, fmt.Errorf("%s of environment %s on %s: the control plane "+
 				"has no state backend for the environment. Give it the outputs of layer "+
 				"00-bootstrap", layer, wi.Env, env.Cloud)
 		}
-		spec.Backend, spec.Variables = cloudState(env, layer, o.JobVariables)
+		spec.Backend = cloudBackend(env, layer)
 	}
 	archive, err := o.Forge.Archive(PlatformRepo, wi.Commit)
 	if err != nil {
@@ -120,15 +120,29 @@ func (o *Orchestrator) layerJob(wi WorkItem, kind, layer string) (jobspec.Job, e
 	return jobspec.Job{Spec: spec, Checkout: archive}, nil
 }
 
-// cloudState returns the backend settings and the variables of a job for a layer of an
-// environment on a cloud. The state key and the inputs are those of the platform contract:
-// the layers above read layer 00-bootstrap at <env>/00-bootstrap.tfstate in the bucket
-// state_location of the region. The variables of the account of the environment come
-// between the shared variables and the inputs of the contract.
-func cloudState(env EnvConfig, layer string, shared map[string]string) (
-	map[string]string, map[string]string) {
+// cloudBackend returns the backend settings of a job for a layer of an environment on a
+// cloud. The state key is that of the platform contract: the layers above read layer
+// 00-bootstrap at <env>/00-bootstrap.tfstate in the bucket state_location of the region.
+func cloudBackend(env EnvConfig, layer string) map[string]string {
 	backend := maps.Clone(env.Backend)
 	backend["key"] = env.Name + "/" + layer + ".tfstate"
+	return backend
+}
+
+// layerInputs returns the variables that a job of a layer of the environment gets. On the
+// local target they are the shared variables, and the terraform.tfvars files of the
+// stacks hold the inputs of the platform contract.
+func (o *Orchestrator) layerInputs(env EnvConfig) map[string]string {
+	if !env.OnCloud() {
+		return o.JobVariables
+	}
+	return cloudVariables(env, o.JobVariables)
+}
+
+// cloudVariables returns the variables of a job for a layer of an environment on a cloud:
+// the shared variables, then the variables of the account of the environment, then the
+// inputs of the platform contract.
+func cloudVariables(env EnvConfig, shared map[string]string) map[string]string {
 	variables := maps.Clone(shared)
 	if variables == nil {
 		variables = map[string]string{}
@@ -137,7 +151,7 @@ func cloudState(env EnvConfig, layer string, shared map[string]string) (
 	variables["TF_VAR_env_name"] = env.Name
 	variables["TF_VAR_state_location"] = env.Backend["bucket"]
 	variables["TF_VAR_region"] = env.Region
-	return backend, variables
+	return variables
 }
 
 // run gives the job to a runner and records the tool versions that the runner reports.
@@ -497,7 +511,8 @@ type planned struct {
 	changes bool
 }
 
-// planLayers plans every layer of the work item that can be planned now.
+// planLayers plans every layer of the work item that can be planned now, and stores a
+// preview of each layer that is planned at apply time.
 func (o *Orchestrator) planLayers(ctx context.Context, wi WorkItem) (planned, error) {
 	result := planned{tier: "T0", rule: "no-changes", deferred: []string{}}
 	for _, layer := range wi.Layers {
@@ -517,7 +532,7 @@ func (o *Orchestrator) planLayers(ctx context.Context, wi WorkItem) (planned, er
 	if len(result.deferred) > 0 && result.tier < "T3" {
 		result.tier, result.rule = "T3", "deferred-layers"
 	}
-	return result, nil
+	return result, o.previewLayers(wi, result.deferred)
 }
 
 // PlanWorkItem plans every layer of the work item that can be planned now, assigns the tier

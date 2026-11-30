@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing/fstest"
 	"time"
 
 	git "github.com/go-git/go-git/v5"
@@ -531,22 +532,55 @@ func (f *Forge) UpdateBranch(repo, branch, author string) (string, error) {
 	return commit.String(), nil
 }
 
-// Archive returns the tree of commit as a gzip-compressed tar file. A runner unpacks it
-// to work on the commit.
-func (f *Forge) Archive(repo, commit string) ([]byte, error) {
+// snapshot returns the storage of repo, the commit at ref and the files of that commit.
+func (f *Forge) snapshot(repo, ref string) (*sqlStorage, *object.Commit, map[string]file,
+	error) {
 	s, err := f.storage(repo)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	repository, err := open(s)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	at, err := commitAt(repository, repo, commit)
+	at, err := commitAt(repository, repo, ref)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	files, err := filesAt(at)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return s, at, files, nil
+}
+
+// Files returns the files below the directory dir at ref of repo, as a read-only file
+// system in memory with the paths of the repository. It leaves out links and submodules.
+func (f *Forge) Files(repo, ref, dir string) (fs.FS, error) {
+	s, _, files, err := f.snapshot(repo, ref)
 	if err != nil {
 		return nil, err
 	}
-	files, err := filesAt(at)
+	prefix := cleanPath(dir) + "/"
+	tree := fstest.MapFS{}
+	for name, entry := range files {
+		regular := entry.Mode == filemode.Regular || entry.Mode == filemode.Executable
+		if !regular || !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		content, err := s.readBlob(entry.Hash)
+		if err != nil {
+			return nil, fmt.Errorf("read %s of %s: %w", name, repo, err)
+		}
+		tree[name] = &fstest.MapFile{Data: content, Mode: 0o644}
+	}
+	return tree, nil
+}
+
+// Archive returns the tree of commit as a gzip-compressed tar file. A runner unpacks it
+// to work on the commit.
+func (f *Forge) Archive(repo, commit string) ([]byte, error) {
+	s, at, files, err := f.snapshot(repo, commit)
 	if err != nil {
 		return nil, err
 	}
