@@ -805,6 +805,60 @@ function priceTable(plan) {
   ];
 }
 
+// preflightBlock shows what the review found in the account: the free addresses of the
+// chosen subnets, the quotas of the region and the names of the run.
+function preflightBlock(preflight, reviewed) {
+  if (!reviewed) {
+    return el("p", { class: "block" }, el("span", { class: "spinner" }),
+      "Checking the account: the free addresses of the subnets, the quotas and the names.");
+  }
+  if (!preflight) return null;
+  const mark = (ok, text) => el("td", { class: ok ? "num ok" : "num bad" }, text);
+  const rooms = preflight.skipped ? [el("p", { class: "block" }, preflight.skipped)] : [
+    el("h2", {}, "Free addresses"),
+    el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Subnet"), el("th", {}, "Zone"),
+        el("th", { class: "num" }, "Free"), el("th", { class: "num" }, "Each subnet needs"))),
+      el("tbody", {}, preflight.subnets.map((subnet) => el("tr", {},
+        el("td", {}, el("code", {}, subnet.id)), el("td", {}, subnet.zone),
+        mark(subnet.free >= preflight.need_each, String(subnet.free)),
+        el("td", { class: "num" }, String(preflight.need_each))))),
+      el("tfoot", {}, el("tr", {}, el("td", { colspan: "2" }, "Together"),
+        mark(preflight.free_total >= preflight.need_total, String(preflight.free_total)),
+        el("td", { class: "num" }, `${preflight.need_total} in all`)))),
+    el("details", { class: "block" }, el("summary", {}, "How the run uses addresses"),
+      el("table", {},
+        el("thead", {}, el("tr", {}, el("th", {}, "Part"), el("th", { class: "num" }, "In each subnet"),
+          el("th", { class: "num" }, "In one subnet"))),
+        el("tbody", {}, preflight.uses.map((use) => el("tr", {}, el("td", {}, use.what),
+          el("td", { class: "num" }, String(use.each_subnet)), el("td", { class: "num" }, String(use.anywhere))))))),
+    el("h2", {}, "Quotas of the region"),
+    el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Quota"), el("th", { class: "num" }, "In use"),
+        el("th", { class: "num" }, "Quota"), el("th", { class: "num" }, "The run adds"))),
+      el("tbody", {}, preflight.quotas.map((quota) => el("tr", {},
+        el("td", {}, `${quota.name} `, el("code", {}, quota.code)),
+        mark(quota.used + quota.need <= quota.limit, String(quota.used)),
+        el("td", { class: "num" }, String(quota.limit)), el("td", { class: "num" }, String(quota.need)))))),
+  ];
+  return [
+    ...rooms,
+    ...preflight.notes.map((text) => el("p", { class: "help" }, text)),
+    el("h2", {}, "Names"),
+    el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Kind"), el("th", {}, "Name"), el("th", {}, "State"))),
+      el("tbody", {}, preflight.names.map((name) => el("tr", {},
+        el("td", {}, name.what), el("td", {}, el("code", {}, name.name)),
+        el("td", { class: name.state === "taken" ? "bad" : "ok" }, NAME_STATES[name.state] ?? name.state))))),
+    preflight.blocked.length > 0 ? el("div", { class: "notice notice-warning", role: "alert" },
+      el("strong", {}, "The account has no room for the run. Create cannot start."),
+      el("ul", {}, preflight.blocked.map((reason) => el("li", {}, reason)))) : null,
+    preflight.blocked.length > 0 ? buttons(button("Check again", "secondary", startReview, jobRunning())) : null,
+  ];
+}
+
+const NAME_STATES = { free: "Free", ours: "Made by this environment", taken: "Taken" };
+
 function drawAwsReview() {
   const plan = view.aws_plan;
   if (!plan) {
@@ -833,7 +887,9 @@ function drawAwsReview() {
       el("tbody", {}, plan.creates.map((item) => el("tr", {},
         el("td", {}, item.what), el("td", {}, item.detail))))),
     el("p", { class: "block" }, "Every resource carries the tag ", el("code", {}, `${plan.tag_key}=${plan.tag_value}`),
-      ". Remove, on the last page, deletes everything that Create made and checks that nothing is left."),
+      ". Create shows each plan of the home stack before it applies it, and refuses a plan that imports a " +
+      "resource or changes one without this tag. Remove, on the last page, deletes everything that Create made " +
+      "and checks that nothing is left."),
     priceTable(plan),
     el("h2", {}, "What Create does"),
     el("ol", { class: "steps job-steps" }, view.install_steps.map((title) => el("li", {}, title))),
@@ -841,10 +897,12 @@ function drawAwsReview() {
       "goes on from that step. Nothing starts before you press Create."),
     plan.blocked.length > 0 ? el("div", { class: "notice notice-warning" },
       el("strong", {}, "Create cannot start yet."), plan.blocked.join("; "), ".") : null,
+    plan.blocked.length > 0 ? null : preflightBlock(view.preflight, reviewed),
     notice(),
     buttons(
       button("Back", "secondary", () => go("details")),
-      button("Create", "primary", startDeploy, !reviewed || plan.blocked.length > 0 || jobRunning())),
+      button("Create", "primary", startDeploy, !reviewed || plan.blocked.length > 0 || !view.preflight ||
+        view.preflight.blocked.length > 0 || jobRunning())),
   ];
 }
 
@@ -857,6 +915,22 @@ async function startDeploy() {
     go("create");
     watchJob(async () => go(targetOf() === "aws" ? "done" : "handover"));
   } catch (error) { fail(error); }
+}
+
+// plansBlock shows the summary of each plan of the home stack that the job made. The
+// installer shows each one before it applies it, and refuses a plan that changes a resource
+// that this environment did not create.
+function plansBlock(job) {
+  if (!job || (job.plans ?? []).length === 0) return null;
+  return [
+    el("h2", {}, "Plans of the home stack"),
+    el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Plan"), el("th", { class: "num" }, "To add"),
+        el("th", { class: "num" }, "To change"), el("th", { class: "num" }, "To destroy"))),
+      el("tbody", {}, job.plans.map((plan) => el("tr", {}, el("td", {}, plan.title),
+        el("td", { class: "num" }, String(plan.add)), el("td", { class: "num" }, String(plan.change)),
+        el("td", { class: "num" }, String(plan.destroy)))))),
+  ];
 }
 
 // jobSteps shows the steps of the installer or of the removal and how far the job is.
@@ -881,6 +955,7 @@ function drawCreate() {
         : "This takes a while: the database, the images and the first start of the control plane take the " +
           "longest. The wizard goes on when you close this page."),
       jobSteps(view.job),
+      plansBlock(view.job),
       jobBlock(),
       notice(),
       failed ? buttons(button("Back to the review", "secondary", () => go("review")),
@@ -964,6 +1039,7 @@ function drawRemove() {
       ? "Fix the cause that the log names, then remove again. Each step checks before it reports."
       : "Each step checks that its part is gone before the next one starts."),
     jobSteps(view.job),
+    plansBlock(view.job),
     jobBlock(),
     notice(),
     status === "failed" ? buttons(button("Remove again", "danger", async () => {

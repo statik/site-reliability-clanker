@@ -4,9 +4,9 @@
 # calls nothing.
 #
 # In the copy of the home stack (a directory named stack) it checks the inputs that the
-# installer gives, prints the lines of the tfvars file as a plan prints the tags (so that a
-# test sees whether the installer hides them), and writes markers that the aws stand-in
-# reads. In a layer it keeps the state of the backend as the real program does: init records
+# installer gives to a plan, prints the lines of the tfvars file as a plan prints the tags
+# (so that a test sees whether the installer hides them), shows the plan as JSON, and at
+# the apply of the plan writes markers that the aws stand-in reads. In a layer it keeps the state of the backend as the real program does: init records
 # the backend in the directory of the working data, a state in s3 is a file in
 # SRC_FIXTURE_STATE/s3, and a local state is the file of its path.
 set -euo pipefail
@@ -84,42 +84,107 @@ home_outputs() {
 EOF
 }
 
-# home runs a command in the copy of the home stack.
+# home_state prints the state of the home stack after an apply: a load balancer and the
+# two names of the zone, which the preflight of the installer finds as its own.
+home_state() {
+  local env="$1"
+  cat <<EOF
+{"version":4,"resources":[
+  {"mode":"managed","type":"aws_lb","name":"this","instances":[{"attributes":{"id":"arn:aws:elasticloadbalancing:us-west-2:111122223333:loadbalancer/app/clanker-${env}/1"}}]},
+  {"mode":"managed","type":"aws_route53_record","name":"alias","instances":[
+    {"index_key":"core","attributes":{"fqdn":"src-${env}.example.com"}},
+    {"index_key":"idp","attributes":{"fqdn":"src-${env}-idp.example.com"}}]}]}
+EOF
+}
+
+# change prints one entry of resource_changes of a plan.
+change() {
+  printf '{"address":"%s","mode":"managed","type":"%s","change":{"actions":%s,"before":%s}}' \
+    "$1" "${1%%.*}" "$2" "$3"
+}
+
+# plan_json prints the plan of a plan file as `tofu show -json` prints it. A destroy
+# deletes the load balancer, which carries the tag of the environment. An apply creates it,
+# and the core with phase 2. SRC_FIXTURE_FOREIGN names a resource that the plan also
+# changes, and whose state lacks the tag of the environment.
+plan_json() {
+  local plan env tagged changes
+  plan="$(cat "$1")"
+  env="$(sed -n 's/^env_name = "\(.*\)"$/\1/p' "${state}/home.tfvars")"
+  tagged="{\"id\":\"arn:lb\",\"tags_all\":{\"clanker_env\":\"${env}\"}}"
+  case "${plan}" in
+  *-destroy*) changes="$(change aws_lb.this '["delete"]' "${tagged}")" ;;
+  *)
+    if applied; then
+      changes="$(change aws_lb.this '["no-op"]' "${tagged}")"
+    else
+      changes="$(change aws_lb.this '["create"]' null)"
+    fi
+    case "${plan}" in
+    *-var=core_image_id=*)
+      changes="${changes},$(change aws_autoscaling_group.core '["create"]' null)"
+      ;;
+    esac
+    ;;
+  esac
+  if [ -n "${SRC_FIXTURE_FOREIGN:-}" ]; then
+    changes="${changes},$(change "${SRC_FIXTURE_FOREIGN}" '["update"]' \
+      '{"id":"sg-0f1c7e99","tags_all":{"team":"another"}}')"
+  fi
+  printf '{"format_version":"1.2","resource_changes":[%s]}\n' "${changes}"
+}
+
+# home runs a command in the copy of the home stack. A plan writes its arguments into its
+# file, and the apply of that file does what the plan said.
 home() {
   local file
   file="$(state_file "${current}")"
   case "$1" in
   init) init "$@" ;;
-  apply | destroy)
-    local vars
+  plan)
+    local vars plan
     vars="$(option_value -var-file= "$@")"
-    if [ ! -f "${vars}" ] || [ -z "${TF_VAR_keycloak_realm:-}" ] || [ -z "${AWS_PROFILE:-}" ] ||
-      [ -n "${AWS_ACCESS_KEY_ID:-}" ]; then
-      echo "Error: the stand-in needs -var-file, the realm and the profile, and no keys" >&2
+    plan="$(option_value -out= "$@")"
+    if [ ! -f "${vars}" ] || [ -z "${plan}" ] || [ -z "${TF_VAR_keycloak_realm:-}" ] ||
+      [ -z "${AWS_PROFILE:-}" ] || [ -n "${AWS_ACCESS_KEY_ID:-}" ]; then
+      echo "Error: the stand-in needs -out, -var-file, the realm and the profile, and no keys" >&2
       exit 1
     fi
     cp "${vars}" "${state}/home.tfvars"
     sed 's/^/  ~ /' "${vars}"
-    if [ "$1" = apply ]; then
-      echo '{"version":4,"resources":["aws_lb.this","aws_db_instance.this"]}' >"${file}"
-      touch "${state}/home-applied"
-      if [ -n "$(option_value -var=core_image_id= "$@")" ]; then touch "${state}/phase2"; fi
-    else
+    local kept=() option
+    for option in "$@"; do
+      case "${option}" in -out=*) ;; *) kept+=("${option}") ;; esac
+    done
+    echo "${kept[*]}" >"${plan}"
+    ;;
+  show) plan_json "${@: -1}" ;;
+  apply)
+    local plan env
+    plan="$(cat "${@: -1}")"
+    fail_once "tofu stack apply ${plan#plan }"
+    env="$(sed -n 's/^env_name = "\(.*\)"$/\1/p' "${state}/home.tfvars")"
+    case "${plan}" in
+    *-destroy*)
       echo '{"version":4,"resources":[]}' >"${file}"
       rm -f "${state}/home-applied" "${state}/phase2" "${state}/core-stopped"
-      local env
-      env="$(sed -n 's/^env_name = "\(.*\)"$/\1/p' "${vars}")"
       printf '%s INACTIVE\n' \
         "arn:aws:ecs:us-west-2:111122223333:task-definition/clanker-${env}-runner:1" \
         "arn:aws:ecs:us-west-2:111122223333:task-definition/clanker-${env}-keycloak:1" \
         >>"${state}/taskdefs"
-    fi
+      ;;
+    *)
+      home_state "${env}" >"${file}"
+      touch "${state}/home-applied"
+      case "${plan}" in *-var=core_image_id=*) touch "${state}/phase2" ;; esac
+      ;;
+    esac
     ;;
   output)
     if applied; then home_outputs; else echo '{}'; fi
     ;;
   state)
-    if applied; then printf '%s\n' aws_lb.this aws_db_instance.this; fi
+    if applied; then printf '%s\n' aws_lb.this aws_route53_record.alias; fi
     ;;
   *)
     echo "the tofu stand-in has no answer for: tofu $*" >&2

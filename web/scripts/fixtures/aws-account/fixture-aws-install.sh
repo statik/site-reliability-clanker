@@ -10,6 +10,11 @@ images="${state}/images"
 snapshots="${state}/snapshots"
 touch "${images}" "${snapshots}" "${state}/taskdefs"
 
+# environment prints the name of the environment of the last plan of the home stack.
+environment() {
+  sed -n 's/^env_name = "\(.*\)"$/\1/p' "${state}/home.tfvars"
+}
+
 not_found() {
   refuse "An error occurred ($1) when calling the $2 operation: $3"
 }
@@ -55,6 +60,12 @@ describe_images() {
       $3 == name {if (n++) printf ","; printf "{\"id\":\"%s\",\"snapshot\":\"%s\"}", $1, $2}
       END{print "]"}' "${images}"
     ;;
+  *"Name=name,Values="*)
+    local prefix
+    prefix="${filters##*Name=name,Values=}"
+    prefix="${prefix%%\**}"
+    awk -v prefix="${prefix}" 'index($3, prefix) == 1 { print $1 }' "${images}" | lines
+    ;;
   *"Images[].ImageId"*)
     awk '$4 == "tagged" { print $1 }' "${images}" | lines
     ;;
@@ -91,7 +102,13 @@ ecr_images() {
 }
 
 case "${call}" in
-"ec2 describe-security-groups") echo '["vpc-0f1c7e01"]' ;;
+"ec2 describe-security-groups")
+  case "$*" in
+  *"Name=tag"*) list ;;
+  *) echo '["vpc-0f1c7e01"]' ;;
+  esac
+  ;;
+"ec2 describe-network-interfaces") list ;;
 "route53 list-hosted-zones")
   echo '[{"id":"/hostedzone/Z0F1C7E1","name":"example.com."},{"id":"/hostedzone/Z0F1C7E2","name":"example.com."}]'
   ;;
@@ -153,6 +170,12 @@ case "${call}" in
     id="${id##*Name=snapshot-id,Values=}"
     id="${id%% *}"
     awk -v id="${id}" '$1 == id { print $1 }' "${snapshots}" | lines
+    ;;
+  *"Name=tag:Name,Values="*)
+    prefix="$*"
+    prefix="${prefix##*Name=tag:Name,Values=}"
+    prefix="${prefix%%\**}"
+    awk -v prefix="${prefix}" 'index($2, prefix) == 1 { print $1 }' "${snapshots}" | lines
     ;;
   *) awk '$3 == "tagged" { print $1 }' "${snapshots}" | lines ;;
   esac
@@ -216,8 +239,24 @@ case "${call}" in
   done
   echo '{}'
   ;;
-"iam list-roles") left "clanker-fixture-core" ;;
-"iam list-policies") left "clanker-fixture-boundary" ;;
+"iam list-roles")
+  case "$*" in
+  *--path-prefix*) if applied; then echo '[["clanker-fixture-core","clanker-fixture-core"]]'; else list; fi ;;
+  *) left "clanker-fixture-core" ;;
+  esac
+  ;;
+"iam list-policies")
+  case "$*" in
+  *--path-prefix*) list ;;
+  *) left "clanker-fixture-boundary" ;;
+  esac
+  ;;
+"iam list-role-tags") printf '"%s"\n' "$(environment)" ;;
+"s3api get-bucket-tagging")
+  if [ -f "${state}/buckets" ]; then printf '"%s"\n' "$(environment)"; else
+    not_found NoSuchBucket GetBucketTagging "The specified bucket does not exist"
+  fi
+  ;;
 "iam list-instance-profiles") left "clanker-fixture-core" ;;
 "logs describe-log-groups") left "/clanker/fixture/runner" ;;
 "ssm get-parameters-by-path") left "/src/fixture/CLANKER_DATABASE_URL" ;;

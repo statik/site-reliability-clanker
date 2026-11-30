@@ -108,11 +108,12 @@ type InstallInput struct {
 	Source string
 }
 
-// Report receives the progress: the start of each step and each line of output. The lines
-// are redacted.
+// Report receives the progress: the start of each step, each line of output and the
+// summary of each plan of the home stack. The lines are redacted.
 type Report struct {
 	Step func(index int, title string)
 	Line func(text string)
+	Plan func(summary PlanSummary)
 }
 
 // InstallResult is what the person needs after the installation.

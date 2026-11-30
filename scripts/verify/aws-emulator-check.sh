@@ -15,7 +15,10 @@
 #   Store and gets STS sessions of the agent roles of 00-bootstrap. The blank-slate work item
 #   plans and applies the real stacks of platform/stacks/aws in runner tasks, with the state
 #   in the bucket of the emulator;
-# - `clanker uninstall --cloud aws`, twice, and then a list of what the emulator holds.
+# - `clanker uninstall --cloud aws`: first with the tag of the environment removed from a
+#   security group of the home stack, which the guard of the plan must refuse, and then
+#   twice with the tag back, each run ending with the proof that nothing is left; then a
+#   list of what the emulator holds.
 #
 # What does not: see "aws-emulator-check.sh" in scripts/verify/README.md. In short, the
 # emulator runs no real container or Kubernetes data plane and no language model, so fakeaws
@@ -529,6 +532,26 @@ while read -r token; do
 done <"${work}/tokens.txt"
 if grep -qF -- "${team_tag}" "${work}/up.log"; then fail "a value of the account is in the log"; fi
 
+echo "== the guard of the removal: a group of the home stack that lacks the tag is refused"
+# A resource in the state without the tag of the environment stands for one that this
+# environment did not create. The plan of the removal reads its tags back from the emulator.
+foreign="$(q ec2 describe-security-groups --filters "Name=group-name,Values=clanker-${env_name}-core" \
+  --query 'SecurityGroups[0].GroupId')"
+aws ec2 delete-tags --resources "${foreign}" --tags "Key=clanker_env"
+if with_s3_control "${work}/bin/clanker" uninstall --cloud aws --env "${env_name}" \
+  --profile emulator --region "${region}" --source "${repo}" >"${work}/uninstall-refused.log" 2>&1; then
+  fail "the removal destroyed a group without the tag of the environment"
+fi
+grep -q "the installer refused the plan of the home stack (removal), and nothing of it was applied" \
+  "${work}/uninstall-refused.log" ||
+  fail "the removal did not refuse its plan; see ${work}/uninstall-refused.log"
+grep -q "it would delete aws_security_group.core (${foreign}), which does not carry the tag clanker_env" \
+  "${work}/uninstall-refused.log" || fail "the refusal does not name the group ${foreign}"
+q ec2 describe-security-groups --group-ids "${foreign}" --query 'SecurityGroups[0].GroupId' |
+  grep -qx "${foreign}" || fail "the group ${foreign} is gone after the refusal"
+grep "refused the plan" "${work}/uninstall-refused.log" | head -1 | cut -c1-240
+aws ec2 create-tags --resources "${foreign}" --tags "Key=clanker_env,Value=${env_name}"
+
 echo "== clanker uninstall --cloud aws, and a second run"
 for run in 1 2; do
   if [ "${run}" = 2 ]; then
@@ -545,6 +568,11 @@ for run in 1 2; do
   fi
   grep -q "The environment ${env_name} is removed" "${work}/uninstall-${run}.log" ||
     fail "removal ${run} did not report the removal"
+  grep -q "^Nothing is left: no resource with the tag clanker_env=${env_name}" \
+    "${work}/uninstall-${run}.log" || fail "removal ${run} did not end with a clean proof"
+  if grep -q "^Left: " "${work}/uninstall-${run}.log"; then
+    fail "removal ${run} found parts left: $(grep '^Left: ' "${work}/uninstall-${run}.log" | tr '\n' ' ')"
+  fi
 done
 grep -q "No layer exists: the state bucket ${bucket} does not exist" "${work}/uninstall-2.log" ||
   fail "the second removal did not find that no layer exists"
@@ -606,4 +634,5 @@ echo "RESULT: against AWS Emulator ${emulator_version}, the home stack applied i
   "clanker bootstrap moved the state of 00-bootstrap into the bucket, the core read its" \
   "settings and got STS sessions with the role of its instance, the blank-slate work item" \
   "applied 10-network and 20-cluster in runner tasks and stopped at the known gap of 30-data," \
-  "and two runs of clanker uninstall removed everything"
+  "the guard refused to destroy a group without the tag of the environment, and two runs of" \
+  "clanker uninstall removed everything and proved that nothing is left"

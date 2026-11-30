@@ -40,13 +40,21 @@ type installRun struct {
 	app pack.Pack
 }
 
-func (i *Installer) begin(in InstallInput, report *Report) (*installRun, error) {
+// complete gives a report that lacks a function one that does nothing.
+func (report *Report) complete() {
 	if report.Step == nil {
 		report.Step = func(int, string) {}
 	}
 	if report.Line == nil {
 		report.Line = func(string) {}
 	}
+	if report.Plan == nil {
+		report.Plan = func(PlanSummary) {}
+	}
+}
+
+func (i *Installer) begin(in InstallInput, report *Report) (*installRun, error) {
+	report.complete()
 	home, err := i.home(in.Env)
 	if err != nil {
 		return nil, err
@@ -75,8 +83,8 @@ func (i *Installer) begin(in InstallInput, report *Report) (*installRun, error) 
 		run = realCLI
 	}
 	r.aws = AWS{Profile: in.Profile, Region: vars.Region, Env: in.Env, Run: run}
-	r.stack = homeStack{home: home, profile: in.Profile, region: vars.Region, out: r.out,
-		redact: r.redact}
+	r.stack = homeStack{home: home, env: in.Env, profile: in.Profile, region: vars.Region,
+		out: r.out, redact: r.redact, planned: report.Plan}
 	r.program = program{out: r.out, redact: r.redact}
 	return r, nil
 }
@@ -212,17 +220,16 @@ func (r *installRun) checkInputs(ctx context.Context) error {
 	}
 	r.log("The names go into the zone %s: src-%s.%s and src-%s-idp.%s.", zone.Name, r.in.Env,
 		zone.Name, r.in.Env, zone.Name)
-	if r.in.Nanos == "" {
-		r.in.Nanos = DefaultNanos
-	}
-	if !nanosVersionPattern.MatchString(r.in.Nanos) {
-		return fmt.Errorf("the Nanos version %q is not valid: use the version of a release, "+
-			"for example %s", r.in.Nanos, DefaultNanos)
+	if err := r.checkNanos(); err != nil {
+		return err
 	}
 	if err := r.checkTags(ctx); err != nil {
 		return err
 	}
 	if err := r.checkModel(ctx); err != nil {
+		return err
+	}
+	if err := r.checkRoom(ctx, zone); err != nil {
 		return err
 	}
 	if err := WriteHomeVars(r.home.vars(), r.vars); err != nil {
@@ -286,6 +293,38 @@ func (r *installRun) checkNetwork(ctx context.Context) error {
 	return nil
 }
 
+// checkNanos takes the default release of Nanos when none is chosen, and checks the
+// version.
+func (r *installRun) checkNanos() error {
+	if r.in.Nanos == "" {
+		r.in.Nanos = DefaultNanos
+	}
+	if !nanosVersionPattern.MatchString(r.in.Nanos) {
+		return fmt.Errorf("the Nanos version %q is not valid: use the version of a release, "+
+			"for example %s", r.in.Nanos, DefaultNanos)
+	}
+	return nil
+}
+
+// checkRoom runs the preflight of the account and stops the run when the addresses, a
+// quota or a name does not fit.
+func (r *installRun) checkRoom(ctx context.Context, zone Zone) error {
+	found, err := r.aws.preflight(ctx, preflightInput{env: r.in.Env, account: r.account,
+		subnets: r.vars.Subnets, zoneID: zone.ID, zoneName: zone.Name,
+		state: r.home.state()})
+	if err != nil {
+		return err
+	}
+	for _, line := range found.lines() {
+		r.log("%s", line)
+	}
+	if len(found.Blocked) > 0 {
+		return fmt.Errorf("the account has no room for the run: %s",
+			strings.Join(found.Blocked, "; "))
+	}
+	return nil
+}
+
 // checkTags checks the required tags with a dry run of a launch. A rule that names a tag
 // that the input lacks stops the run. A refusal for another reason does not: the dry run
 // uses a public image, which a rule of the organization can refuse by itself.
@@ -329,7 +368,7 @@ func (r *installRun) phaseOne(ctx context.Context) error {
 	if err := r.stack.prepare(ctx); err != nil {
 		return err
 	}
-	if err := r.stack.apply(ctx, r.record.Applied); err != nil {
+	if err := r.stack.apply(ctx, "phase 1", r.record.Applied); err != nil {
 		return err
 	}
 	return r.readOutputs(ctx)
@@ -365,7 +404,7 @@ func (r *installRun) phaseTwo(ctx context.Context) error {
 			"installation from its first step")
 	}
 	phase := phaseVars{RunnerDigest: r.record.Runner.Digest, CoreImage: image.ID}
-	if err := r.stack.apply(ctx, phase); err != nil {
+	if err := r.stack.apply(ctx, "phase 2", phase); err != nil {
 		return err
 	}
 	r.record.Applied = phase

@@ -22,6 +22,8 @@ type job struct {
 	// step that runs, or that failed.
 	steps   []string
 	current int
+	// plans are the summaries of the plans of the home stack that the job made.
+	plans []PlanSummary
 }
 
 // JobView is what the page sees of a job.
@@ -37,6 +39,8 @@ type JobView struct {
 	// one that runs, or that failed.
 	Steps   []string `json:"steps"`
 	Current int      `json:"current"`
+	// Plans are the summaries of the plans of the home stack, in the order of the job.
+	Plans []PlanSummary `json:"plans"`
 }
 
 func (j *job) view() *JobView {
@@ -47,7 +51,8 @@ func (j *job) view() *JobView {
 	defer j.mu.Unlock()
 	return &JobView{Name: j.name, Status: j.status, Error: j.failed,
 		Lines: append([]string{}, j.lines...), Completed: j.completed, Total: j.total,
-		Steps: append([]string{}, j.steps...), Current: j.current}
+		Steps: append([]string{}, j.steps...), Current: j.current,
+		Plans: append([]PlanSummary{}, j.plans...)}
 }
 
 // setProgress records how far the download of the current job is.
@@ -63,7 +68,8 @@ func (s *Server) setProgress(completed, total int64) {
 	current.completed, current.total = completed, total
 }
 
-// report returns the report of the installer for the job: its steps and its lines.
+// report returns the report of the installer for the job: its steps, its lines and the
+// summaries of its plans.
 func (j *job) report(steps []string) Report {
 	j.mu.Lock()
 	j.steps, j.current = steps, -1
@@ -72,7 +78,11 @@ func (j *job) report(steps []string) Report {
 		j.mu.Lock()
 		defer j.mu.Unlock()
 		j.current = index
-	}, Line: j.log}
+	}, Line: j.log, Plan: func(summary PlanSummary) {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.plans = append(j.plans, summary)
+	}}
 }
 
 func (j *job) log(line string) {

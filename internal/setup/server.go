@@ -109,6 +109,8 @@ type Server struct {
 	// does the start of the control plane write the model settings.
 	modelChosen bool
 	review      []Change
+	// preflight is the check of the account that the last review of AWS made.
+	preflight *Preflight
 	// found is the last survey of the account. A placement must come from it.
 	found   *Discovery
 	job     *job
