@@ -1052,12 +1052,12 @@ function coreBlock(job) {
   const group = core.instance ? [core.lifecycle, core.health].filter(Boolean).join(", ") : "No instance launched yet";
   return [
     el("h2", {}, "The core"),
+    el("p", {}, `The installer looked at ${new Date(core.checked).toLocaleTimeString()}.`),
     el("dl", { class: "facts" },
       el("div", {}, el("dt", {}, "Instance"), el("dd", {}, core.instance || core.group)),
       el("div", {}, el("dt", {}, "Auto scaling group"), el("dd", {}, group)),
       el("div", {}, el("dt", {}, "EC2"), el("dd", {}, core.instance ? core.state : "Not launched")),
-      el("div", {}, el("dt", {}, "Load balancer"), el("dd", {}, core.target || "Not registered")),
-      el("div", {}, el("dt", {}, "Checked"), el("dd", {}, new Date(core.checked).toLocaleTimeString()))),
+      el("div", {}, el("dt", {}, "Load balancer"), el("dd", {}, core.target || "Not registered"))),
     core.console.length > 0
       ? el("div", { class: "log", tabindex: "0", "aria-label": "Console of the core" }, core.console.join("\n"))
       : el("p", {}, core.instance ? "The console of the instance is empty so far." : null),

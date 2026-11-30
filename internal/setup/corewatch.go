@@ -377,7 +377,7 @@ func (w *coreWatch) remember(members []groupMember) {
 		ids = append(ids, member.ID)
 	}
 	w.log("The installer watches the group %s: it stops the apply when an instance that "+
-		"the group launches crashes, is replaced, or is not healthy after %s.", w.group,
+		"the group launches crashes, exits, is replaced, or is not healthy after %s.", w.group,
 		coreGrace)
 	if len(ids) > 0 {
 		w.log("The group holds %s of an earlier apply, which the watch leaves out.",
@@ -566,9 +566,9 @@ func (w *coreWatch) failure(core *watchedCore) *coreFault {
 		cause = fmt.Sprintf("is %s and %s in the group: the group replaces it",
 			core.member.Lifecycle, core.member.Health)
 	case w.targetsRead && w.now().Sub(core.since) > coreGrace:
-		cause = fmt.Sprintf("is not healthy behind the load balancer %s after the group "+
-			"launched it, past the grace period of the group", w.now().Sub(core.since).Round(
-			time.Second))
+		cause = fmt.Sprintf("is not healthy behind the load balancer %s after the watch "+
+			"first saw it, past the grace period of the group",
+			w.now().Sub(core.since).Round(time.Second))
 	default:
 		return nil
 	}

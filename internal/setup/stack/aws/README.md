@@ -157,7 +157,17 @@ By hand:
    <region> --broker-principal <core_role_arn> --parameter-path <parameter_path> --kms-key
    <parameter_key_arn>`.
 6. **Phase 2.** Apply with `runner_image_digest` and `core_image_id`. The apply waits until
-   the core answers `/healthz` behind the load balancer (up to 15 minutes).
+   the core answers `/healthz` behind the load balancer (up to 15 minutes). While it waits,
+   the installer looks every 15 seconds at each instance that the group launches: its state
+   in the group and in EC2, its target and its latest console (`ec2 get-console-output
+   --latest`). It interrupts the apply, so that OpenTofu saves its state, and fails the step
+   with the console and the target state when the console shows a crash, the instance shuts
+   itself down (the core exited), the group replaces the instance, or the target is not
+   healthy after the grace period of 300 seconds. The next run returns to the last apply
+   that passed, which removes that core. The watch needs `ec2:DescribeInstances`,
+   `ec2:GetConsoleOutput`, `autoscaling:DescribeAutoScalingGroups` and
+   `elasticloadbalancing:DescribeTargetHealth`; when its reads fail, the apply goes on
+   without it.
 
 The core reads its settings and the discovery document of Keycloak only when it starts, and
 stops when one of them is missing. Phase 2 therefore comes after step 5, and the auto
