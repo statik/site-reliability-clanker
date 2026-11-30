@@ -3,13 +3,15 @@ package setup
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
 
 // ErrNeedsLogin means that the sign-in has no valid session: the person must sign in again.
@@ -81,6 +83,8 @@ type AWS struct {
 	Region string
 	Env    string
 	Run    CLI
+	// SDK makes the clients of the AWS SDK. Without it, a call of the SDK fails.
+	SDK *SDK
 }
 
 // Validate checks the sign-in and the names before they go into a command line.
@@ -107,47 +111,28 @@ func (a AWS) cli(ctx context.Context, args ...string) ([]byte, error) {
 	return a.Run(ctx, env, full...)
 }
 
-// Profiles lists the profiles of the AWS CLI on this machine.
-func Profiles(ctx context.Context, run CLI) ([]string, error) {
-	out, err := run(ctx, nil, "configure", "list-profiles")
-	if err != nil {
-		return nil, err
-	}
-	profiles := []string{}
-	for _, line := range strings.Split(string(out), "\n") {
-		if name := strings.TrimSpace(line); name != "" {
-			profiles = append(profiles, name)
-		}
-	}
-	return profiles, nil
-}
-
 // Identity is the answer of AWS to "who am I".
 type Identity struct {
 	Account string `json:"Account"`
 	Arn     string `json:"Arn"`
 }
 
-// WhoAmI returns the account and principal of the profile, or ErrNeedsLogin.
+// WhoAmI returns the account and principal of the sign-in with STS, or an error that
+// ErrNeedsLogin matches when the person must sign in again.
 func (a AWS) WhoAmI(ctx context.Context) (Identity, error) {
-	out, err := a.cli(ctx, "sts", "get-caller-identity")
-	if errors.Is(err, ErrNeedsLogin) {
-		return Identity{}, err
-	}
+	cfg, err := a.config(ctx, a.Region)
 	if err != nil {
-		text := strings.ToLower(err.Error())
-		for _, sign := range []string{"sso", "expired", "token", "credentials"} {
-			if strings.Contains(text, sign) {
-				return Identity{}, fmt.Errorf("%w: %v", ErrNeedsLogin, err)
-			}
+		return Identity{}, signInFailure(err)
+	}
+	answer, err := a.SDK.clients.STS(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+	if err != nil {
+		err = signInFailure(fmt.Errorf("ask STS who signed in: %w", err))
+		if errors.Is(err, ErrNeedsLogin) && !a.usesKeys() {
+			a.SDK.forget(a.Profile)
 		}
 		return Identity{}, err
 	}
-	var id Identity
-	if err := json.Unmarshal(out, &id); err != nil {
-		return Identity{}, fmt.Errorf("decode the answer of sts get-caller-identity: %w", err)
-	}
-	return id, nil
+	return Identity{Account: aws.ToString(answer.Account), Arn: aws.ToString(answer.Arn)}, nil
 }
 
 // Login starts the browser sign-in of the profile and waits for it.

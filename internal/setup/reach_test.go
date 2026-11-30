@@ -132,7 +132,8 @@ func TestTheWizardTestsANetworkAndTheReviewShowsTheResult(t *testing.T) {
 		{"ip":"10.2.0.10","type":"vpc_endpoint","description":"","subnet":"subnet-a"}]`
 	dial, dialed := fakeDial(map[string]error{"10.2.0.10:443": timedOut()})
 	server, err := New(context.Background(), Config{DataDir: t.TempDir(), Version: "v9.9.9",
-		DashboardURL: "http://127.0.0.1:1", CLI: cli.run, Dial: dial})
+		DashboardURL: "http://127.0.0.1:1", CLI: cli.run, Dial: dial,
+		Clients: &fakeClients{cli: cli}})
 	if err != nil {
 		t.Fatal(err)
 	}

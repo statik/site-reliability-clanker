@@ -7,15 +7,18 @@
 // summaries of the plans of the home stack. During Create again the sign-in ends: the step waits, the person signs in
 // again on the portal, and the step goes on. The walk runs against the stand-ins of scripts/fixtures/aws-account for aws,
 // tofu, docker, ops, make and pnpm, never against an account. It serves /healthz for the stand-in of the load balancer,
-// and a stand-in of IAM Identity Center at 127.0.0.1:7183.
+// and a stand-in of IAM Identity Center and of STS at 127.0.0.1:7183.
 // Usage: node scripts/setup-aws-survey-check.mjs <wizard address with token> <fixture log> [screenshot directory]
-// Start the wizard first, from the root of the repository, with an empty home and data
-// directory and no AWS variables:
-//   env -i HOME=<empty directory> PATH="$PWD/web/scripts/fixtures/aws-account:/usr/bin:/bin" \
+// Start the wizard first, from the root of the repository, with an empty home whose AWS credentials file has the
+// profile fixture-operator, an empty data directory and no other AWS variables:
+//   mkdir -p <home>/.aws && printf '[fixture-operator]\naws_access_key_id = AKIAWALKPROFILE00001\naws_secret_access_key = walk-profile-secret\n' >
+//     <home>/.aws/credentials
+//   env -i HOME=<home> PATH="$PWD/web/scripts/fixtures/aws-account:/usr/bin:/bin" \
 //     SRC_FIXTURE_LOG=<fixture log> SRC_FIXTURE_STATE=<empty directory> \
 //     SRC_FIXTURE_CORE_URL=http://127.0.0.1:7182 SRC_FIXTURE_FAIL="ops image create" \
 //     SRC_FIXTURE_SMALL_SUBNET=subnet-0b SRC_FIXTURE_SHARED=1 SRC_FIXTURE_IDP_URL=http://127.0.0.1:7182 \
 //     AWS_ENDPOINT_URL_SSO_OIDC=http://127.0.0.1:7183 AWS_ENDPOINT_URL_SSO=http://127.0.0.1:7183 \
+//     AWS_ENDPOINT_URL_STS=http://127.0.0.1:7183 \
 //     clanker setup --no-browser --region us-west-2 --data <empty directory> --source "$PWD"
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -67,7 +70,14 @@ await new Promise((resolve) => health.listen(7182, "127.0.0.1", resolve));
 // gets new ones for each program. After the call of the credentials number revokeAt, the portal refuses the token and
 // its refresh, as when the session of the person ends, until a new sign-in.
 const portalURL = "http://127.0.0.1:7183";
-const sso = { approved: false, revoked: false, credentials: 0, revokeAt: Infinity, signIns: 0 };
+const sso = { approved: false, revoked: false, credentials: 0, revokeAt: Infinity, signIns: 0, stsKeys: [] };
+// stsIdentity answers GetCallerIdentity of STS, in its XML, and records the access key ID that signed the request.
+const stsIdentity = (request, response) => {
+  sso.stsKeys.push(/Credential=([A-Z0-9]+)\//.exec(request.headers.authorization ?? "")?.[1] ?? "unsigned");
+  response.writeHead(200, { "Content-Type": "text/xml" }).end("<GetCallerIdentityResponse><GetCallerIdentityResult>" +
+    "<Account>111122223333</Account><Arn>arn:aws:sts::111122223333:assumed-role/Operator/fixture</Arn>" +
+    "<UserId>AROAWALK:fixture</UserId></GetCallerIdentityResult></GetCallerIdentityResponse>");
+};
 const ssoAnswer = (response, status, value, kind) => {
   const headers = { "Content-Type": "application/json" };
   if (kind) headers["X-Amzn-ErrorType"] = kind;
@@ -111,6 +121,9 @@ const identityCenter = createServer((request, response) => {
   request.on("data", (chunk) => { data += chunk; });
   request.on("end", () => {
     const url = new URL(request.url, portalURL);
+    if (url.pathname === "/" && new URLSearchParams(data).get("Action") === "GetCallerIdentity") {
+      return stsIdentity(request, response);
+    }
     const body = data ? JSON.parse(data) : {};
     if (url.pathname === "/client/register") {
       return ssoAnswer(response, 200, { clientId: "walk-client", clientSecret: portalSecrets[2],
@@ -162,6 +175,11 @@ const shoot = async (name) => {
 };
 const heading = (text, timeout = 15000) => page.getByRole("heading", { level: 1, name: text }).waitFor({ timeout });
 const press = (name) => page.getByRole("button", { name, exact: true }).click();
+// fixtureCalls returns the calls of the aws program so far. The sign-in makes none, so the log may not exist yet.
+const fixtureCalls = async () => {
+  const text = await readFile(fixtureLog, "utf8").catch((error) => (error.code === "ENOENT" ? "" : Promise.reject(error)));
+  return text.trim() === "" ? [] : text.trim().split("\n");
+};
 const checkPrivate = (where, text) => {
   for (const value of [tagValue, modelKey, "fixture-admin-password", "fixture-registry-token", ...portalSecrets]) {
     if (text.includes(value)) problems.push(`${where} shows a private value`);
@@ -227,7 +245,11 @@ const signedInState = (await api("/api/state")).state;
 if (signedInState.sign_in !== "portal" || signedInState.profile !== "" || signedInState.role !== "Operator") {
   problems.push(`the state after the sign-in on the portal is ${JSON.stringify(signedInState)}`);
 }
-const callsBeforePortal = (await readFile(fixtureLog, "utf8")).trim().split("\n").length;
+const callsBeforePortal = (await fixtureCalls()).length;
+// STS answered the sign-ins: first with the keys of the profile, then with those of the role of the portal.
+if (sso.stsKeys[0] !== "AKIAWALKPROFILE00001" || sso.stsKeys.at(-1) !== portalSecrets[6]) {
+  problems.push(`STS saw the keys ${sso.stsKeys.join(", ")}, want those of the profile, then those of the role`);
+}
 await shoot("portal-signed-in");
 await press("Continue");
 
@@ -345,9 +367,9 @@ checkPrivate("the review", review);
 await shoot("review");
 
 // Until Create, every call reads, or makes a dry run.
-const beforeCreate = (await readFile(fixtureLog, "utf8")).trim().split("\n");
+const beforeCreate = await fixtureCalls();
 // The one small call of each Bedrock model changes nothing either.
-const reads = /^(configure list-profiles|sts (get-caller-identity|decode-authorization-message)|(ec2|ecs) (describe|list)-[a-z-]+|iam (get-role|simulate-principal-policy|list-roles|list-role-tags)|route53 (list-hosted-zones|get-hosted-zone|list-resource-record-sets)|ssm get-parameter|ec2 run-instances .*--dry-run|bedrock (list|get)-inference-profiles?|bedrock-runtime converse|service-quotas get-service-quota|elbv2 describe-load-balancers|eks list-clusters|cloudwatch get-metric-statistics|s3api (head-bucket|get-bucket-tagging)) /;
+const reads = /^(sts decode-authorization-message|(ec2|ecs) (describe|list)-[a-z-]+|iam (get-role|simulate-principal-policy|list-roles|list-role-tags)|route53 (list-hosted-zones|get-hosted-zone|list-resource-record-sets)|ssm get-parameter|ec2 run-instances .*--dry-run|bedrock (list|get)-inference-profiles?|bedrock-runtime converse|service-quotas get-service-quota|elbv2 describe-load-balancers|eks list-clusters|cloudwatch get-metric-statistics|s3api (head-bucket|get-bucket-tagging)) /;
 const converse = beforeCreate.filter((call) => call.startsWith("bedrock-runtime converse")).length;
 if (converse !== 2) problems.push(`the wizard called Converse ${converse} times, want once for each of the 2 models`);
 for (const call of beforeCreate) {
@@ -446,7 +468,7 @@ identityCenter.close();
 if (sso.signIns !== 2) problems.push(`the person signed in ${sso.signIns} times on the portal, want 2`);
 
 // No launch: every call of ec2 run-instances is a dry run.
-const calls = (await readFile(fixtureLog, "utf8")).trim().split("\n");
+const calls = await fixtureCalls();
 if (calls.slice(callsBeforePortal).some((call) => call.includes("--profile"))) {
   problems.push("a call after the sign-in on the portal names a profile");
 }

@@ -110,7 +110,8 @@ func (l awsLayers) Destroy(ctx context.Context, request setup.LayerRequest) erro
 }
 
 func installer(o options) *setup.Installer {
-	return &setup.Installer{Layers: awsLayers{o: o, run: runAWS}, Version: version}
+	return &setup.Installer{Layers: awsLayers{o: o, run: runAWS}, Version: version,
+		SDK: setup.NewSDK(o.awsClients)}
 }
 
 // installInput turns the flags into the input of the installer.

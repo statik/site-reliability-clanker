@@ -179,6 +179,9 @@ type options struct {
 	// keys replaces profile for the installer when the person signed in with IAM Identity
 	// Center, or with the keys of the environment.
 	keys setup.Keys
+	// awsClients makes the clients of the AWS SDK of bootstrap and destroy on AWS. Nil means
+	// the real ones; tests replace them.
+	awsClients setup.Clients
 	// brokerPrincipal, parameterPath and kmsKey come from the home stack of the control
 	// plane on AWS. Bootstrap and destroy on AWS use them.
 	brokerPrincipal string

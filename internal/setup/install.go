@@ -70,6 +70,9 @@ type Layers interface {
 type Installer struct {
 	// CLI runs the aws program. Nil means the real program.
 	CLI CLI
+	// SDK makes the clients of the AWS SDK. Without it, the installer cannot check the
+	// sign-in.
+	SDK *SDK
 	// Layers applies 00-bootstrap and destroys the layers.
 	Layers Layers
 	// Root holds a directory for each environment. Empty means ~/.clanker/aws.

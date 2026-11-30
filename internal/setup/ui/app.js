@@ -664,7 +664,8 @@ function wayChoice(value, title, text) {
 function profileBlock() {
   return [
     form.profiles.length === 0 ? el("div", { class: "notice notice-warning" },
-      "This machine has no profile of the AWS command line. Sign in with IAM Identity Center instead.") : null,
+      "This machine has no AWS profile in ~/.aws/config or ~/.aws/credentials. Sign in with IAM Identity Center " +
+        "instead.") : null,
     el("label", { class: "field" }, "Profile",
       el("select", { onchange: (event) => { form.profile = event.target.value; draw(); } },
         form.profiles.map((name) => el("option", { value: name, selected: name === form.profile }, name)))),

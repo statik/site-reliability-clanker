@@ -3,10 +3,8 @@ package setup
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"strings"
 	"time"
 	"unicode"
@@ -178,17 +176,11 @@ func (s *Server) postModel(r *http.Request) (any, error) {
 	}
 }
 
-// getProfiles lists the ways to sign in: the profiles of the AWS command line, the access
-// portals that the AWS configuration names, and whether the environment has keys.
-func (s *Server) getProfiles(r *http.Request) (any, error) {
-	run := s.cfg.CLI
-	if run == nil {
-		run = realCLI
-	}
-	profiles, err := Profiles(r.Context(), run)
-	if errors.Is(err, exec.ErrNotFound) {
-		profiles, err = []string{}, nil
-	}
+// getProfiles lists the ways to sign in: the profiles of the AWS configuration and
+// credentials files, the access portals that the AWS configuration names, and whether the
+// environment has keys. It needs no AWS command line.
+func (s *Server) getProfiles(*http.Request) (any, error) {
+	profiles, err := localProfiles()
 	if err != nil {
 		return nil, err
 	}

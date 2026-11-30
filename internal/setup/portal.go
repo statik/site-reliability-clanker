@@ -110,6 +110,19 @@ func portals() []awssso.Portal {
 	return found
 }
 
+// localProfiles returns the profiles of the AWS configuration and credentials files.
+func localProfiles() ([]string, error) {
+	configPath, err := awssso.ConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	credentialsPath, err := awssso.CredentialsPath()
+	if err != nil {
+		return nil, err
+	}
+	return awssso.Profiles(configPath, credentialsPath)
+}
+
 // postPortal starts a sign-in with IAM Identity Center: the device authorization, the page
 // of the portal in the browser, and a wait for the approval in the background.
 func (s *Server) postPortal(r *http.Request) (any, error) {
@@ -373,7 +386,8 @@ func (s *Server) signInWithEnvironment(ctx context.Context, region string) (any,
 func (s *Server) candidate(keys Keys, region string) AWS {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return AWS{Keys: keys, Region: cmpRegion(region), Env: s.state.Env, Run: s.cfg.CLI}
+	return AWS{Keys: keys, Region: cmpRegion(region), Env: s.state.Env, Run: s.cfg.CLI,
+		SDK: s.sdk}
 }
 
 // waiting reports whether a job waits for a new sign-in.

@@ -79,7 +79,7 @@ func openAWSTarget(ctx context.Context, o options, run setup.CLI, out io.Writer)
 			"environment: --profile NAME --region NAME")
 	}
 	session := setup.AWS{Profile: o.profile, Keys: o.keys, Region: o.region, Env: o.env,
-		Run: run}
+		Run: run, SDK: setup.NewSDK(o.awsClients)}
 	if err := session.Validate(); err != nil {
 		return awsTarget{}, err
 	}

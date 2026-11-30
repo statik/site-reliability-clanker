@@ -39,7 +39,7 @@ case " $* " in
   echo "The config profile () could not be found" >&2
   exit 253
   ;;
-*" --profile "* | " configure list-profiles ") ;;
+*" --profile "*) ;;
 *)
   if [ -n "${AWS_PROFILE:-}" ] || [ -z "${AWS_ACCESS_KEY_ID:-}" ] ||
     [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
@@ -105,12 +105,6 @@ free_of() {
 
 reads() {
   case "${call}" in
-  "configure list-profiles")
-    echo "fixture-operator"
-    ;;
-  "sts get-caller-identity")
-    echo '{"Account":"111122223333","Arn":"arn:aws:sts::111122223333:assumed-role/Operator/fixture"}'
-    ;;
   "ec2 describe-regions")
     echo '["us-west-2","us-east-1"]'
     ;;

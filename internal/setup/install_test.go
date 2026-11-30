@@ -66,6 +66,8 @@ type installStage struct {
 	repo    string
 	awsLog  string
 	healthz *httptest.Server
+	// clients stand in for the AWS SDK.
+	clients *fakeClients
 }
 
 func newInstallStage(t *testing.T) *installStage {
@@ -74,7 +76,9 @@ func newInstallStage(t *testing.T) *installStage {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &installStage{t: t, root: t.TempDir(), state: t.TempDir(), repo: repo}
+	s := &installStage{t: t, root: t.TempDir(), state: t.TempDir(), repo: repo,
+		clients: &fakeClients{identity: `{"Account":"111122223333",` +
+			`"Arn":"arn:aws:sts::111122223333:assumed-role/Operator/fixture"}`}}
 	s.awsLog = filepath.Join(s.state, "aws.log")
 	s.layers = &fakeLayers{state: s.state}
 	fixtures := filepath.Join(repo, "web", "scripts", "fixtures", "aws-account")
@@ -117,7 +121,8 @@ func newInstallStage(t *testing.T) *installStage {
 }
 
 func (s *installStage) installer() *Installer {
-	return &Installer{Layers: s.layers, Root: s.root, Version: "dev", Wait: time.Millisecond}
+	return &Installer{Layers: s.layers, Root: s.root, Version: "dev", Wait: time.Millisecond,
+		SDK: NewSDK(s.clients)}
 }
 
 func (s *installStage) input() InstallInput {

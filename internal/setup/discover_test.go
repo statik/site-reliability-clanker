@@ -175,7 +175,7 @@ func sharedCLI() *fakeCLI {
 
 func TestTheSurveyOffersANetworkThatAnotherAccountSharesWithoutARouter(t *testing.T) {
 	cli := sharedCLI()
-	account := AWS{Profile: "team/operator", Run: cli.run}
+	account := AWS{Profile: "team/operator", Run: cli.run, SDK: NewSDK(&fakeClients{cli: cli})}
 	found, err := account.Discover(context.Background(), "us-east-1", "eu-west-1")
 	if err != nil {
 		t.Fatal(err)
@@ -200,7 +200,7 @@ func TestTheSurveyOffersANetworkThatAnotherAccountSharesWithoutARouter(t *testin
 	}
 	own := accountCLI()
 	own.answers["ec2 describe-regions"] = `[]`
-	found, err = AWS{Profile: "team/operator", Run: own.run}.Discover(context.Background(),
+	found, err = AWS{Profile: "team/operator", Run: own.run, SDK: NewSDK(&fakeClients{cli: own})}.Discover(context.Background(),
 		"us-east-1", "eu-west-1")
 	if err != nil || found.Networks[0].Shared {
 		t.Fatalf("a network without an owner of another account is shared: %+v, %v",
@@ -412,7 +412,7 @@ func TestDiscoverKeepsTheNetworksWhenTheRightsAreNotKnown(t *testing.T) {
 	cli.answers["ec2 describe-regions"] = `["eu-west-1"]`
 	cli.errors = map[string]error{"iam simulate-principal-policy": errors.New("AccessDenied")}
 	cli.onCall = countsForLengthQueries(cli)
-	found, err := AWS{Profile: "p", Run: cli.run}.Discover(context.Background(), "us-east-1", "")
+	found, err := AWS{Profile: "p", Run: cli.run, SDK: NewSDK(&fakeClients{cli: cli})}.Discover(context.Background(), "us-east-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +431,7 @@ func TestDiscoverKeepsTheNetworksWhenTheRightsAreNotKnown(t *testing.T) {
 func TestDiscoverStopsWhenTheSessionExpired(t *testing.T) {
 	cli := &fakeCLI{errors: map[string]error{
 		"sts get-caller-identity": errors.New("the SSO session has expired")}}
-	_, err := AWS{Profile: "p", Run: cli.run}.Discover(context.Background(), "us-east-1", "")
+	_, err := AWS{Profile: "p", Run: cli.run, SDK: NewSDK(&fakeClients{cli: cli})}.Discover(context.Background(), "us-east-1", "")
 	if !errors.Is(err, ErrNeedsLogin) {
 		t.Fatalf("error = %v, want ErrNeedsLogin", err)
 	}
@@ -442,7 +442,7 @@ func TestDiscoverRefusesNamesThatAreNotNames(t *testing.T) {
 	cases := []struct{ profile, region string }{
 		{"--endpoint-url=http://evil", ""}, {"", ""}, {"p", "us-east-1; rm"}, {"-p", "us-east-1"}}
 	for _, c := range cases {
-		account := AWS{Profile: c.profile, Run: cli.run}
+		account := AWS{Profile: c.profile, Run: cli.run, SDK: NewSDK(&fakeClients{cli: cli})}
 		_, err := account.Discover(context.Background(), "us-east-1", c.region)
 		if err == nil {
 			t.Errorf("profile %q, region %q: no error", c.profile, c.region)
