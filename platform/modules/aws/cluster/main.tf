@@ -46,6 +46,12 @@ resource "aws_launch_template" "node" {
   name_prefix            = "${var.name}-node-"
   update_default_version = true
 
+  # In a VPC that another account shares, EKS refuses a node group whose template names no
+  # security group: the default group of the VPC belongs to the owner. The cluster security
+  # group belongs to the account of the cluster. When the template names a group, EKS adds no
+  # group of its own, so the template names the cluster security group.
+  vpc_security_group_ids = [aws_eks_cluster.this.vpc_config[0].cluster_security_group_id]
+
   # With a launch template, EKS takes the disk size from the template only.
   block_device_mappings {
     device_name = "/dev/xvda"

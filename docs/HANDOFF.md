@@ -93,7 +93,9 @@ ran on the local target.
   its programs and waits for them (#181).
 - **EKS layers.** `10-network` uses the existing VPC and changes nothing in it.
   `20-cluster` has Graviton nodes (`t4g.medium`) with a launch template that carries the
-  required tags, and an access entry for the operator. `40-platform` puts Envoy Gateway
+  required tags, and an access entry for the operator. The launch template names the
+  cluster security group, because a participant of a shared VPC cannot use its default
+  security group (#248). `40-platform` puts Envoy Gateway
   behind an internal NLB in the private subnets (#150, #161, #176). The broker gives debug
   and runbook jobs a kubeconfig that uses `aws eks get-token` (#176). The debugger is bound
   to the Kubernetes role `view` (#180).
