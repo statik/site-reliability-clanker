@@ -28,11 +28,26 @@ func ConfigPath() (string, error) {
 	return filepath.Join(home, ".aws", "config"), nil
 }
 
-// section is one section of the AWS configuration file, with its keys in lowercase.
+// CredentialsPath returns the path of the AWS credentials file:
+// AWS_SHARED_CREDENTIALS_FILE, or ~/.aws/credentials.
+func CredentialsPath() (string, error) {
+	if path := os.Getenv("AWS_SHARED_CREDENTIALS_FILE"); path != "" {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("find the home directory: %w", err)
+	}
+	return filepath.Join(home, ".aws", "credentials"), nil
+}
+
+// section is one section of the AWS configuration file, with its keys in lowercase. header
+// is the text between the brackets.
 type section struct {
-	kind string
-	name string
-	keys map[string]string
+	header string
+	kind   string
+	name   string
+	keys   map[string]string
 }
 
 // readSections reads the sections of an AWS configuration file: [default], [profile NAME]
@@ -53,8 +68,9 @@ func readSections(path string) ([]section, error) {
 		switch {
 		case line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";"):
 		case strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]"):
-			fields := strings.Fields(strings.Trim(line, "[]"))
-			next := section{keys: map[string]string{}}
+			header := strings.TrimSpace(strings.Trim(line, "[]"))
+			fields := strings.Fields(header)
+			next := section{header: header, keys: map[string]string{}}
 			if len(fields) > 0 {
 				next.kind, next.name = fields[0], strings.Join(fields[1:], " ")
 			}
@@ -112,6 +128,35 @@ func Configured(path string) ([]Portal, error) {
 		return strings.Compare(a.StartURL, b.StartURL)
 	})
 	return portals, nil
+}
+
+// Profiles returns the names of the profiles of the AWS configuration file and of the
+// credentials file, in the order of their names: what `aws configure list-profiles` lists.
+func Profiles(configPath, credentialsPath string) ([]string, error) {
+	configured, err := readSections(configPath)
+	if err != nil {
+		return nil, err
+	}
+	credentials, err := readSections(credentialsPath)
+	if err != nil {
+		return nil, err
+	}
+	names := []string{}
+	for _, one := range configured {
+		switch {
+		case one.header == "default":
+			names = append(names, "default")
+		case one.kind == "profile" && one.name != "":
+			names = append(names, one.name)
+		}
+	}
+	for _, one := range credentials {
+		if one.header != "" {
+			names = append(names, one.header)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
 }
 
 // cachedToken is a token in the cache of the AWS command line and the AWS SDKs.

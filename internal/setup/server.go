@@ -44,6 +44,8 @@ type Config struct {
 	StartLocal func(ctx context.Context, env, operator string, t3Approvers int) error
 	// CLI runs the aws program. Nil means the real program.
 	CLI CLI
+	// Clients makes the clients of the AWS SDK. Nil means the real ones.
+	Clients Clients
 	// Portal makes the clients of IAM Identity Center of a region. Nil means the real ones.
 	Portal func(region string) awssso.Clients
 	// OpenURL shows the page of an access portal that approves a sign-in in the browser of
@@ -145,6 +147,8 @@ type Server struct {
 	// tags are the values of the required tags that the person gave in this start.
 	tags      map[string]string
 	installer *Installer
+	// sdk holds the clients of the AWS SDK and the configuration of each profile.
+	sdk *SDK
 	// portal is the sign-in with IAM Identity Center of this start, and keys the
 	// credentials of a sign-in that is not a profile. Both live in memory only.
 	portal *portalSignIn
@@ -169,9 +173,10 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("the region %q is not valid: use a name such as us-east-1",
 			cfg.Region)
 	}
-	s := &Server{cfg: cfg, token: hex.EncodeToString(raw), baseCtx: ctx,
+	sdk := NewSDK(cfg.Clients)
+	s := &Server{cfg: cfg, token: hex.EncodeToString(raw), baseCtx: ctx, sdk: sdk,
 		installer: &Installer{CLI: cfg.CLI, Layers: cfg.Layers, Version: cfg.Version,
-			Root: cfg.AWSRoot, Dial: cfg.Dial}}
+			Root: cfg.AWSRoot, Dial: cfg.Dial, SDK: sdk}}
 	if err := loadState(s.statePath(), &s.state); err != nil {
 		return nil, err
 	}
@@ -217,7 +222,7 @@ func (s *Server) save() error {
 // aws returns the session of the sign-in. The caller holds the lock.
 func (s *Server) aws() AWS {
 	session := AWS{Profile: s.state.Profile, Region: s.state.Region, Env: s.state.Env,
-		Run: s.cfg.CLI}
+		Run: s.cfg.CLI, SDK: s.sdk}
 	if s.state.SignIn == SignInPortal || s.state.SignIn == SignInEnvironment {
 		session.Profile, session.Keys = "", s.keys
 	}

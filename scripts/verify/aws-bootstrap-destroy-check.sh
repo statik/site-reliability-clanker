@@ -2,16 +2,18 @@
 # Run `clanker bootstrap --cloud aws` and `clanker destroy --cloud aws` against a MinIO
 # container that stands in for S3. The source files are the fixture in
 # scripts/verify/awsfixture: the six AWS layers with terraform_data resources and an s3
-# backend. A stub of the aws program answers sts and ssm and gives every other call to the
-# AWS CLI, which talks to MinIO. Nothing reaches AWS: the check removes the AWS variables of
-# the shell, the AWS CLI reads temporary configuration files, and every endpoint is MinIO.
+# backend. A stub of the aws program answers ssm and gives every other call to the AWS CLI,
+# which talks to MinIO. clanker asks STS who signed in with the AWS SDK; a stand-in on this
+# machine answers it and records the key that signed each call. Nothing reaches AWS: the check
+# removes the AWS variables of the shell, the AWS CLI and the SDK read temporary
+# configuration files, and every endpoint is MinIO or the stand-in.
 #
 # Then the local target: two bootstraps with two data directories from this checkout, which
 # must stay as it is (#140), and a local destroy of one of them. They touch no kind cluster.
 #
 # Usage: scripts/verify/aws-bootstrap-destroy-check.sh
 #
-# It needs Docker, Go, OpenTofu, the AWS CLI v2 and jq.
+# It needs Docker, Go, OpenTofu, the AWS CLI v2, jq and Python 3.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -29,6 +31,7 @@ failures=0
 
 cleanup() {
   docker rm -f "${minio}" >/dev/null 2>&1 || true
+  if [ -n "${sts_pid:-}" ]; then kill "${sts_pid}" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
 
@@ -80,14 +83,52 @@ export AWS_ENDPOINT_URL_S3="http://127.0.0.1:${port}"
 export AWS_EC2_METADATA_DISABLED=true
 export REAL_AWS="${real_aws}" STUB_RECORD="${work}/record"
 
+# The stand-in of STS: GetCallerIdentity in its XML. It writes the access key ID of each
+# signed call to the record.
+python3 -I - "${work}/sts-port" "${work}/record/sts-keys" <<'STS' &
+import http.server
+import re
+import sys
+
+ANSWER = (b"<GetCallerIdentityResponse><GetCallerIdentityResult><Account>000000000000"
+          b"</Account><Arn>arn:aws:iam::000000000000:user/check</Arn><UserId>AIDACHECK</UserId>"
+          b"</GetCallerIdentityResult></GetCallerIdentityResponse>")
+
+
+class STS(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        found = re.search(r"Credential=([^/]+)/", self.headers.get("Authorization", ""))
+        with open(sys.argv[2], "a") as record:
+            record.write((found.group(1) if found else "unsigned") + "\n")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/xml")
+        self.send_header("Content-Length", str(len(ANSWER)))
+        self.end_headers()
+        self.wfile.write(ANSWER)
+
+    def log_message(self, *args):
+        pass
+
+
+server = http.server.HTTPServer(("127.0.0.1", 0), STS)
+with open(sys.argv[1], "w") as port:
+    port.write(str(server.server_address[1]))
+server.serve_forever()
+STS
+sts_pid=$!
+for _ in $(seq 1 50); do
+  if [ -s "${work}/sts-port" ]; then break; fi
+  sleep 0.1
+done
+sts_port="$(cat "${work}/sts-port")"
+export AWS_ENDPOINT_URL_STS="http://127.0.0.1:${sts_port}"
+
 cat >"${work}/bin/aws" <<'STUB'
 #!/usr/bin/env bash
-# The aws program of the check: sts and ssm answer here, the rest goes to MinIO.
+# The aws program of the check: ssm answers here, the rest goes to MinIO.
 set -euo pipefail
 case "$1 $2" in
-"sts get-caller-identity")
-  echo '{"Account":"000000000000","Arn":"arn:aws:iam::000000000000:user/check"}'
-  ;;
 "ssm put-parameter")
   printf '%s\n' "$@" >"${STUB_RECORD}/put-arguments"
   value=""
@@ -195,6 +236,10 @@ expect "put-parameter wrote a SecureString with the key: ${arguments}" \
   grep -q -- "${want_put} .*--overwrite" <<<"${arguments}"
 expect "the bootstrap left no file in the source files" \
   test "$(cd "${work}/source" && find . | sort)" = "${source_files}"
+
+signers="$(sort -u "${work}/record/sts-keys" 2>/dev/null | tr '\n' ' ')"
+expect "STS saw only the keys of the profile, not those of the shell (${signers})" \
+  test "${signers}" = "${access_key} "
 
 echo "== a second bootstrap applies with the state in the bucket"
 if ! clanker_aws bootstrap "${common[@]}" --parameter-path /src/check \

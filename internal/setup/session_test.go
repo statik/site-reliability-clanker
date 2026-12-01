@@ -120,7 +120,7 @@ func TestKeysReplaceTheSignInOfTheEnvironmentOfEachProgram(t *testing.T) {
 
 func TestAnEndedSignInNeedsANewOne(t *testing.T) {
 	session := AWS{Keys: &fakeKeys{endAfter: 1}, Region: "us-west-2", Env: "prod",
-		Run: (&keysCLI{}).run}
+		Run: newKeysCLI().run, SDK: NewSDK(newKeysCLI().clients)}
 	_, err := session.WhoAmI(context.Background())
 	if !errors.Is(err, ErrNeedsLogin) {
 		t.Fatalf("error = %v, want ErrNeedsLogin", err)
@@ -361,7 +361,7 @@ func TestAStepThatMeetsAnExpiredTokenRunsAgainWithNewCredentials(t *testing.T) {
 
 func TestAProfileWhoseSessionEndedWaitsForTheSignInBeforeTheStep(t *testing.T) {
 	s := newInstallStage(t)
-	t.Setenv("SRC_FIXTURE_EXPIRE", "aws sts get-caller-identity")
+	s.clients.expire = 1
 	report := s.report()
 	signIns := 0
 	report.SignIn = func(context.Context) error {

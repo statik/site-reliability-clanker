@@ -443,10 +443,11 @@ func mostUsed(regions []RegionUse, fallback string) string {
 // startRegion answers for the list of the regions of an account.
 const startRegion = "us-east-1"
 
-// DiscoverAccount runs the discovery with the AWS CLI of this machine. With an empty region
+// DiscoverAccount runs the discovery with a profile of this machine. With an empty region
 // it surveys the region that is used most.
 func DiscoverAccount(ctx context.Context, profile, region string) (Discovery, error) {
-	return AWS{Profile: profile, Run: realCLI}.Discover(ctx, startRegion, region)
+	return AWS{Profile: profile, Run: realCLI, SDK: NewSDK(nil)}.Discover(ctx, startRegion,
+		region)
 }
 
 // prefix parses an address range. An answer of AWS that is not a range is not in a result.

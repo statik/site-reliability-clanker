@@ -114,8 +114,10 @@ ran on the local target.
   environment. The token and the role credentials stay in memory; the cache of the AWS
   command line gets the token only when the person asks. Each program gets the keys in its
   environment. Before each step the installer renews the keys or checks the profile; a
-  sign-in that ends makes the step wait for a new one and then go on (#220). The other AWS
-  calls of the installer still use the AWS command line.
+  sign-in that ends makes the step wait for a new one and then go on (#220). The check of
+  the sign-in calls STS through the SDK, and the profiles come from `~/.aws/config` and
+  `~/.aws/credentials`, so the step Sign in needs no AWS command line. The other AWS calls
+  of the installer still use the AWS command line; #220 lists them by area.
 - **Amazon Bedrock.** The core calls the Converse API with the role of its instance (#195).
   The home stack gives that role `bedrock:InvokeModel` on the chosen inference profiles, and
   the installer and the wizard check each model with one call before anything is created

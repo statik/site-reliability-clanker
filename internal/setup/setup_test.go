@@ -45,7 +45,7 @@ func (f *fakeCLI) called(key string) bool {
 func newServer(t *testing.T, cli *fakeCLI) (*Server, http.Handler) {
 	t.Helper()
 	server, err := New(context.Background(), Config{DataDir: t.TempDir(), Version: "v9.9.9",
-		DashboardURL: "http://127.0.0.1:1", CLI: cli.run})
+		DashboardURL: "http://127.0.0.1:1", CLI: cli.run, Clients: &fakeClients{cli: cli}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,9 @@ func TestKeyThatIsNotAKeyIsRefused(t *testing.T) {
 
 func TestSignInAsksForLoginWhenTheSessionExpired(t *testing.T) {
 	cli := &fakeCLI{errors: map[string]error{
-		"sts get-caller-identity": errors.New("Error when retrieving token from sso: Token has expired")}}
+		"sts get-caller-identity": errors.New("operation error STS: GetCallerIdentity, failed " +
+			"to sign request: failed to retrieve credentials: failed to refresh cached " +
+			"credentials, refresh cached SSO token failed")}}
 	server, handler := newServer(t, cli)
 	request(t, handler, server.Token(), http.MethodPost, "/api/target", `{"target":"aws","env":"prod-1"}`)
 	status, _ := request(t, handler, server.Token(), http.MethodPost, "/api/aws/signin",

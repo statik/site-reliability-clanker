@@ -15,22 +15,24 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/awssso/ssotest"
 )
 
-// keysCLI records the environment of each call of the aws program and answers who the
-// caller is.
+// keysCLI records the environment of each call of the aws program.
 type keysCLI struct {
 	mu    sync.Mutex
 	calls [][]string
 	envs  [][]string
+	// clients stand in for the AWS SDK, whose STS answers who the caller is.
+	clients *fakeClients
+}
+
+func newKeysCLI() *keysCLI {
+	return &keysCLI{clients: &fakeClients{identity: `{"Account":"111122223333","Arn":` +
+		`"arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Operator_0f1c/person@example.com"}`}}
 }
 
 func (k *keysCLI) run(_ context.Context, env []string, args ...string) ([]byte, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.calls, k.envs = append(k.calls, args), append(k.envs, env)
-	if args[0]+" "+args[1] == "sts get-caller-identity" {
-		return []byte(`{"Account":"111122223333","Arn":"arn:aws:sts::111122223333:` +
-			`assumed-role/AWSReservedSSO_Operator_0f1c/person@example.com"}`), nil
-	}
 	return []byte("{}"), nil
 }
 
@@ -40,11 +42,12 @@ func portalServer(t *testing.T) (*Server, http.Handler, *keysCLI, *[]string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AWS_CONFIG_FILE", "")
-	cli := &keysCLI{}
+	cli := newKeysCLI()
 	opened := &[]string{}
 	var lock sync.Mutex
 	server, err := New(context.Background(), Config{DataDir: t.TempDir(), Version: "v9.9.9",
-		DashboardURL: "http://127.0.0.1:1", CLI: cli.run, OpenURL: func(address string) {
+		DashboardURL: "http://127.0.0.1:1", CLI: cli.run, Clients: cli.clients,
+		OpenURL: func(address string) {
 			lock.Lock()
 			defer lock.Unlock()
 			*opened = append(*opened, address)
@@ -148,12 +151,11 @@ func TestTheWizardSignsInWithIAMIdentityCenterAndKeepsTheKeysInMemory(t *testing
 		server.state.Role != "Operator" || server.state.Account != "111122223333" {
 		t.Errorf("state = %+v", server.state)
 	}
-	call := cli.calls[len(cli.calls)-1]
-	env := strings.Join(cli.envs[len(cli.envs)-1], "\n")
-	if strings.Contains(strings.Join(call, " "), "--profile") ||
-		!strings.Contains(env, "AWS_ACCESS_KEY_ID="+ssotest.KeyID) ||
-		!strings.Contains(env, "AWS_SESSION_TOKEN="+ssotest.SessionToken) {
-		t.Errorf("the aws program got %v without the keys in its environment", call)
+	if seen := cli.clients.seen(); len(seen) != 1 || seen[0] != ssotest.KeyID {
+		t.Errorf("STS saw the keys %v, want those of the role", seen)
+	}
+	if len(cli.calls) != 0 {
+		t.Errorf("the sign-in ran the aws program: %v", cli.calls)
 	}
 	_, view := request(t, handler, server.Token(), http.MethodGet, "/api/state", "")
 	if view["signed_in"] != true {
@@ -356,9 +358,8 @@ func TestTheKeysOfTheEnvironmentAreAWayToSignIn(t *testing.T) {
 	if code != http.StatusOK || server.state.SignIn != SignInEnvironment {
 		t.Fatalf("status %d, %v, state %+v", code, body, server.state)
 	}
-	env := strings.Join(cli.envs[len(cli.envs)-1], "\n")
-	if !strings.Contains(env, "AWS_SECRET_ACCESS_KEY=fixture-environment-secret") {
-		t.Errorf("the aws program did not get the keys of the environment")
+	if seen := cli.clients.seen(); len(seen) != 1 || seen[0] != "ASIAFIXTUREENV000001" {
+		t.Errorf("STS saw the keys %v, want those of the environment", seen)
 	}
 	ended := server.waitForSignIn(&job{})(context.Background())
 	if !strings.Contains(fmt.Sprint(ended), "Start the wizard again with new keys") {

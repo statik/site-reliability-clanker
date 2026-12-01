@@ -66,6 +66,43 @@ func TestConfiguredFindsEachPortalOnce(t *testing.T) {
 	}
 }
 
+func TestProfilesListsTheProfilesOfBothFilesOnce(t *testing.T) {
+	dir := t.TempDir()
+	configPath, credentialsPath := filepath.Join(dir, "config"), filepath.Join(dir, "credentials")
+	if err := os.WriteFile(configPath, []byte(exampleConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	credentials := "[ci]\naws_access_key_id = AKIAFIXTURECI0000001\n\n[sandbox]\nregion = us-west-2\n"
+	if err := os.WriteFile(credentialsPath, []byte(credentials), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := Profiles(configPath, credentialsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[again ci default granted legacy no-region sandbox]"
+	if fmt.Sprint(profiles) != want {
+		t.Errorf("profiles = %v, want %s: no sso-session, each name once", profiles, want)
+	}
+	if none, err := Profiles(filepath.Join(dir, "missing"), filepath.Join(dir, "none")); err != nil ||
+		len(none) != 0 {
+		t.Errorf("without files: %v, %v; want no profile and no error", none, err)
+	}
+}
+
+func TestCredentialsPathFollowsAWSSharedCredentialsFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "")
+	if path, _ := CredentialsPath(); path != filepath.Join(home, ".aws", "credentials") {
+		t.Errorf("path = %s, want the file in the home directory", path)
+	}
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/elsewhere/credentials")
+	if path, _ := CredentialsPath(); path != "/elsewhere/credentials" {
+		t.Errorf("path = %s, want AWS_SHARED_CREDENTIALS_FILE", path)
+	}
+}
+
 func TestConfiguredWithoutAFileFindsNone(t *testing.T) {
 	portals, err := Configured(filepath.Join(t.TempDir(), "missing"))
 	if err != nil || len(portals) != 0 {

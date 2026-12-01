@@ -8,6 +8,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/statik/site-reliability-clanker/internal/setup"
 )
 
 // fakeTofu stands in for tofu in the tests of bootstrap and destroy. It keeps state: init
@@ -154,15 +159,32 @@ func (f *operatorFake) options() options {
 	return options{dataDir: f.dataDir, sourceDir: f.source, source: os.DirFS(f.source),
 		env: "test-env", cloud: "aws", profile: "test-profile", region: "us-east-1",
 		brokerPrincipal: "arn:aws:iam::000000000000:role/test-core",
-		parameterPath:   "/src/test", kmsKey: "alias/test"}
+		parameterPath:   "/src/test", kmsKey: "alias/test", awsClients: identityClients{}}
+}
+
+// identityClients stand in for the AWS SDK: a profile has fixed keys, and STS answers with
+// the account of the fake.
+type identityClients struct{}
+
+func (identityClients) Profile(_ context.Context, _, region string) (aws.Config, error) {
+	return aws.Config{Region: region, Credentials: credentials.NewStaticCredentialsProvider(
+		"AKIAFIXTUREOPERATOR1", "fixture-operator-secret", "")}, nil
+}
+
+func (identityClients) STS(aws.Config) setup.STSAPI { return identitySTS{} }
+
+type identitySTS struct{}
+
+func (identitySTS) GetCallerIdentity(context.Context, *sts.GetCallerIdentityInput,
+	...func(*sts.Options)) (*sts.GetCallerIdentityOutput, error) {
+	return &sts.GetCallerIdentityOutput{Account: aws.String("000000000000"),
+		Arn: aws.String("arn:aws:iam::000000000000:user/t")}, nil
 }
 
 // aws stands in for the aws program.
 func (f *operatorFake) aws(_ context.Context, _ []string, args ...string) ([]byte, error) {
 	f.awsCalls = append(f.awsCalls, strings.Join(args, " "))
 	switch args[0] + " " + args[1] {
-	case "sts get-caller-identity":
-		return []byte(`{"Account":"000000000000","Arn":"arn:aws:iam::000000000000:user/t"}`), nil
 	case "s3api head-object":
 		if f.stateInBucket {
 			return []byte(`{}`), nil
