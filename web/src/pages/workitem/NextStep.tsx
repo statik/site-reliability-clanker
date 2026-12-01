@@ -74,12 +74,14 @@ function ActionButton({ action, detail }: { action: NextAction; detail: WorkItem
 export function NextStep({ detail }: { detail: WorkItemDetail }) {
   const step = nextStep(detail);
   return (
-    <Tile className="app-stack-tight" aria-label="What happened and what comes next">
-      <InlineNotification kind={step.kind} lowContrast hideCloseButton className="app-note"
-        title={step.title} subtitle={step.happened} />
-      {step.next !== "" && <p className="app-prose">{step.next}</p>}
-      {step.link !== undefined && <AppLink to={step.link.to}>{step.link.label}</AppLink>}
-      {step.action !== undefined && <ActionButton action={step.action} detail={detail} />}
-    </Tile>
+    <section className="app-section" aria-label="What happened and what comes next">
+      <Tile className="app-stack-tight">
+        <InlineNotification kind={step.kind} lowContrast hideCloseButton className="app-note"
+          title={step.title} subtitle={step.happened} />
+        {step.next !== "" && <p className="app-prose">{step.next}</p>}
+        {step.link !== undefined && <AppLink to={step.link.to}>{step.link.label}</AppLink>}
+        {step.action !== undefined && <ActionButton action={step.action} detail={detail} />}
+      </Tile>
+    </section>
   );
 }

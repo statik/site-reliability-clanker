@@ -22,6 +22,9 @@ function ApproverProgress({ detail }: { detail: WorkItemDetail }) {
   const names = detail.valid_approvers ?? [];
   const needed = detail.approvers_required;
   const { users } = useSession();
+  if (detail.work_item.tier === "") {
+    return <p>The tier, and with it the number of approvers, is set when the plan is saved.</p>;
+  }
   if (needed === 0) {
     return <p>Policy requires no approver for this tier.</p>;
   }

@@ -83,6 +83,8 @@ describe("the decision buttons", () => {
     expect(enabled()).toEqual([]);
     expect(host.textContent).toContain("The plan is still running.");
     expect(host.textContent).toContain("Job 7 plans 10-network now.");
+    expect(host.textContent).toContain("number of approvers, is set when the plan is saved");
+    expect(host.textContent).not.toContain("Policy requires no approver");
   });
 
   it("are on while the work item waits for approval", () => {
