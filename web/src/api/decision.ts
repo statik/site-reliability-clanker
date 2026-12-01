@@ -1,6 +1,6 @@
 import { serverTime } from "@/api/urls";
 import { formatTime } from "@/lib/time";
-import type { Approval, WorkItem } from "@/api/types";
+import type { WorkItem } from "@/api/types";
 
 export type DecisionAction = "approve" | "schedule" | "request_changes" | "reject";
 
@@ -79,15 +79,4 @@ export function waitNote(
     return note;
   }
   return `${note}; the apply starts at ${formatTime(item.scheduled_for)}`;
-}
-
-/** Lists the distinct approvers whose approval is for the current commit of the work item. */
-export function validApprovers(workItem: WorkItem, approvals: Approval[]): string[] {
-  const names = new Set<string>();
-  for (const approval of approvals) {
-    if (approval.decision === "approve" && approval.commit === workItem.commit) {
-      names.add(approval.approver);
-    }
-  }
-  return [...names].toSorted();
 }

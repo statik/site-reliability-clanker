@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  Button,
   ClickableTile,
   Link,
   StructuredListBody,
@@ -73,6 +74,46 @@ function healthOf(env: EnvironmentSummary) {
   );
 }
 
+/**
+ * Offers the first deployment of an environment that has no deployment and no open work
+ * item. The server starts a blank-slate work item, which plans and then waits for approval.
+ */
+export function StartDeployment({ env }: { env: EnvironmentSummary }) {
+  const { user, asOf } = useSession();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (env.deployed || env.open_work_items > 0) {
+    return null;
+  }
+  const refusal = asOf !== null ? "You are viewing a past time."
+    : user !== null && user.role !== "admin"
+      ? `You have the role ${user.role}. Only an admin can start a deployment.` : "";
+  const start = () => {
+    setBusy(true);
+    setError(null);
+    apiPost<WorkItem>(`/environments/${encodeURIComponent(env.name)}/blank-slate`, {}).then(
+      (created) => navigate(`/work/${encodeURIComponent(created.id)}`),
+      (failure: unknown) => setError(errorMessage(failure)),
+    ).finally(() => setBusy(false));
+  };
+  return (
+    <div className="app-stack-tight">
+      <p className="app-secondary">
+        Nothing is deployed and no work item is open. A deployment plans every layer and then
+        waits for approval.
+      </p>
+      <div className="app-row">
+        <Button kind="primary" size="md" disabled={busy || refusal !== ""} onClick={start}>
+          Start a deployment
+        </Button>
+        {refusal !== "" && <span className="app-secondary">{refusal}</span>}
+      </div>
+      {error !== null && <ErrorNote title="The deployment did not start." message={error} />}
+    </div>
+  );
+}
+
 function EnvironmentTile({ env }: { env: EnvironmentSummary }) {
   const layers = Object.values(env.layers);
   return (
@@ -101,6 +142,7 @@ function EnvironmentTile({ env }: { env: EnvironmentSummary }) {
           </Link>
         )}
       </div>
+      <StartDeployment env={env} />
     </Tile>
   );
 }
