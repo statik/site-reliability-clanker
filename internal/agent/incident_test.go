@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/statik/site-reliability-clanker/internal/audit"
+	"github.com/statik/site-reliability-clanker/internal/detect"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
@@ -154,5 +157,56 @@ func TestTheInvestigatorPromptOffersOnlyMitigationsThatExist(t *testing.T) {
 	}
 	if mitigations == 0 {
 		t.Error("no runbook is a mitigation for an incident")
+	}
+}
+
+// investigatorModel answers with a diagnosis and keeps the input of the Investigator.
+type investigatorModel struct{ input string }
+
+func (*investigatorModel) Mode() string { return "test" }
+
+func (m *investigatorModel) Complete(_ context.Context, req Request) (Response, error) {
+	m.input = req.Messages[1].Content
+	return Response{Model: "test-model", Message: ChatMessage{Role: "assistant",
+		Content: `{"diagnosis":"d","evidence":"e","proposed_runbook":"none"}`}}, nil
+}
+
+// The Investigator gets the reasons why the cloud denied access to the failed changes of the
+// environment, and no such key when no change was denied.
+func TestTheInvestigatorGetsTheReasonsOfTheDenialsOfTheCloud(t *testing.T) {
+	db := storetest.Open(t)
+	log := audit.New(db, fixedClock{})
+	model := &investigatorModel{}
+	a := &Agent{DB: db, Audit: log, Clock: fixedClock{}, LLM: model, App: packtest.Example(t),
+		Models: map[string]string{RoleInvestigator: "test-model"},
+		Orch:   &orchestrator.Orchestrator{DB: db}}
+	wi := orchestrator.WorkItem{ID: "WI-0003", Env: "aws-sandbox"}
+	finding := detect.Finding{Env: "aws-sandbox", Title: "errors"}
+	if _, _, err := a.diagnose(context.Background(), wi, finding, "transcript"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(model.input, "cloud_access_denials") {
+		t.Errorf("the input names denials when there are none: %s", model.input)
+	}
+	reason := "AWS refused iam:TagRole (authorization abcdefghijklmnopqrstuvwxy in us-east-1):"
+	for _, event := range []audit.Event{
+		{Type: "apply.failed", Env: "aws-sandbox", WorkItem: "WI-0001",
+			Summary: "Apply of 20-cluster failed", Data: map[string]any{"denials": []string{reason}}},
+		{Type: "plan.failed", Env: "aws-sandbox", WorkItem: "WI-0002",
+			Summary: "Plan of 30-data failed", Data: map[string]any{"error": "no denial"}},
+		{Type: "apply.failed", Env: "other", WorkItem: "WI-0009",
+			Summary: "Apply of 10-network failed", Data: map[string]any{"denials": []string{"x"}}},
+	} {
+		event.Actor = "runner"
+		if _, err := log.Append(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := a.diagnose(context.Background(), wi, finding, "transcript"); err != nil {
+		t.Fatal(err)
+	}
+	want := `"cloud_access_denials":["WI-0001 Apply of 20-cluster failed: ` + reason + `"]`
+	if !strings.Contains(model.input, want) {
+		t.Errorf("the input lacks %s: %s", want, model.input)
 	}
 }

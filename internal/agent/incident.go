@@ -29,13 +29,21 @@ func (a *Agent) diagnose(ctx context.Context, wi orchestrator.WorkItem, f detect
 	if err != nil {
 		return diagnosis{}, "", err
 	}
+	evidence := map[string]any{"alert": f, "change_history": strings.Split(history, "\n"),
+		"debug_session": truncate(transcript, 14000)}
+	denials, err := a.recentDenials(wi.Env)
+	if err != nil {
+		return diagnosis{}, "", err
+	}
+	// Only a failed change on a cloud has denials; the input of the other runs stays the same.
+	if len(denials) > 0 {
+		evidence["cloud_access_denials"] = denials
+	}
 	resp, err := a.complete(ctx, RoleInvestigator, wi.ID, Request{
 		ReplayKey: "investigate_incident",
 		Messages: []ChatMessage{
 			{Role: "system", Content: a.App.Render(investigatorSystem)},
-			{Role: "user", Content: frame(map[string]any{"alert": f,
-				"change_history": strings.Split(history, "\n"),
-				"debug_session":  truncate(transcript, 14000)})},
+			{Role: "user", Content: frame(evidence)},
 		}})
 	if errors.Is(err, ErrNoRecording) {
 		return a.templateDiagnosis(), "template", nil
@@ -89,6 +97,30 @@ func (a *Agent) recentChanges(env string) (string, error) {
 		return "no change is on record", nil
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// maxDenials is the number of reasons of access denials that the Investigator gets.
+const maxDenials = 3
+
+// recentDenials returns the reasons why the cloud denied access to the last failed plans and
+// applies of an environment, newest first, each after the work item and the failed job.
+func (a *Agent) recentDenials(env string) ([]string, error) {
+	events, err := a.Audit.Query(audit.Filter{Env: env, Types: []string{"plan.failed",
+		"apply.failed"}, Descending: true, Limit: 20})
+	if err != nil {
+		return nil, err
+	}
+	reasons := []string{}
+	for _, event := range events {
+		listed, _ := event.Data["denials"].([]any)
+		for _, reason := range listed {
+			if text, ok := reason.(string); ok && len(reasons) < maxDenials {
+				reasons = append(reasons, fmt.Sprintf("%s %s: %s", event.WorkItem,
+					event.Summary, text))
+			}
+		}
+	}
+	return reasons, nil
 }
 
 // mitigationParams are the parameters of the runbook that the Investigator proposes.

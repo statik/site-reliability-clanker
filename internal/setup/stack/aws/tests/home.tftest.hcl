@@ -585,8 +585,8 @@ run "bedrock_models_become_settings_and_a_statement_of_the_core" {
   }
 
   assert {
-    condition     = length(data.aws_iam_policy_document.core.statement) == 7
-    error_message = "With Bedrock the role of the core has its six statements and the one for the models."
+    condition     = length(data.aws_iam_policy_document.core.statement) == 8
+    error_message = "With Bedrock the role of the core has its seven statements and the one for the models."
   }
 
   assert {
@@ -787,8 +787,12 @@ run "the_core_role_has_only_its_statements" {
         actions   = toset(["iam:PassRole"])
         resources = toset(["arn:aws:iam::123456789012:role/clanker-test-runner-execution"])
       }
+      ReadTheReasonsOfDenials = {
+        actions   = toset(["iam:GetRequestAuthorizationDetails", "sts:DecodeAuthorizationMessage"])
+        resources = toset(["*"])
+      }
     }
-    error_message = "The role of the core must have exactly its six statements."
+    error_message = "The role of the core must have exactly its seven statements."
   }
 
   assert {

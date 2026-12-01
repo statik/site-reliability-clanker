@@ -370,11 +370,15 @@ func (o *Orchestrator) planLayer(ctx context.Context, wi WorkItem, layer string)
 	}
 	spec.KubeConfig, spec.AWS, spec.Log = cred.KubeConfig, cred.AWS, logFile
 	plan, err := o.runPlan(ctx, wi, layer, spec, &job, logFile)
+	denials := o.denials(ctx, job, logFile, err)
 	o.endJob(job, logFile, err)
 	if err != nil {
+		data := map[string]any{"job": job.ID, "error": err.Error()}
+		if len(denials) > 0 {
+			data["denials"] = denials
+		}
 		o.emit(audit.Event{Type: "plan.failed", Actor: "runner", Env: wi.Env, Layer: layer,
-			WorkItem: wi.ID, Summary: fmt.Sprintf("Plan of %s failed", layer),
-			Data: map[string]any{"job": job.ID, "error": err.Error()}})
+			WorkItem: wi.ID, Summary: fmt.Sprintf("Plan of %s failed", layer), Data: data})
 		return Plan{}, err
 	}
 	return plan, nil
