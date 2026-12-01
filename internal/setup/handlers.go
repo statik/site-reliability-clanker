@@ -24,6 +24,11 @@ func (s *Server) localCreates() []Change {
 	}
 }
 
+// getState returns the state of the wizard. review holds the lines of the last review, each
+// with an action: Add and Continue for a first installation; Build, Replace, Change, Keep
+// and Add for a run on an installation on AWS that exists, which the record of the
+// installer shows. upgrade says that the review is of such a run: the page names its
+// button Apply changes, not Create.
 func (s *Server) getState(r *http.Request) (any, error) {
 	s.mu.Lock()
 	state, review, current, preflight := s.state, s.review, s.job, s.preflight
@@ -33,6 +38,7 @@ func (s *Server) getState(r *http.Request) (any, error) {
 		"version":        s.cfg.Version,
 		"state":          state,
 		"review":         review,
+		"upgrade":        upgrades(review),
 		"job":            current.view(),
 		"key_held":       keyHeld,
 		"dashboard_url":  s.cfg.DashboardURL,

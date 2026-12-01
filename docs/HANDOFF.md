@@ -116,6 +116,11 @@ ran on the local target.
 - **Wizard.** The AWS path of `clanker setup` has the steps Where to run, Check this
   machine, Sign in, Network, Language model, Names and tags, Review, Create and Done, with
   Remove after Done or after a failure (#177, #198). The macOS app shows the same wizard.
+  When the record of the environment shows a finished installation, the review compares it
+  with the run, from this machine alone: the images that the run builds, the replacement of
+  the instance of the core, the inputs that differ from home.tfvars, and the parts that stay.
+  The button and the step after the review say Apply changes, and `/api/state` has
+  `upgrade: true`. Done leads back to the steps with Change or upgrade (#254).
 - **AWS sign-in.** The wizard and `clanker install` sign in with IAM Identity Center through
   the device code flow of the AWS SDK, with a profile, or with the AWS keys of the
   environment. The token and the role credentials stay in memory; the cache of the AWS
@@ -150,8 +155,9 @@ ran on the local target.
   - `tofu test` of the home stack: 19 runs (#201).
   - `web/scripts/setup-aws-survey-check.mjs`: the AWS wizard in a real browser against the
     stand-ins of `web/scripts/fixtures/aws-account`, with Create, Create again after a
-    failure, Done and Remove (#177, #198, #201), and a sign-in with a stand-in of IAM
-    Identity Center that ends during Create again and goes on after a new sign-in (#220).
+    failure, Done and Remove (#177, #198, #201), a sign-in with a stand-in of IAM
+    Identity Center that ends during Create again and goes on after a new sign-in (#220),
+    and the review of a second run of the same checkout under Apply changes (#254).
   - `scripts/verify/aws-emulator-check.sh` on 2026-11-30 (#208), 0 failed checks. See the
     next section.
 - Ran against the real account, read calls only: the survey of the step Network

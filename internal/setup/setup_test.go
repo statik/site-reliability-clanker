@@ -45,7 +45,8 @@ func (f *fakeCLI) called(key string) bool {
 func newServer(t *testing.T, cli *fakeCLI) (*Server, http.Handler) {
 	t.Helper()
 	server, err := New(context.Background(), Config{DataDir: t.TempDir(), Version: "v9.9.9",
-		DashboardURL: "http://127.0.0.1:1", CLI: cli.run, Clients: &fakeClients{cli: cli}})
+		DashboardURL: "http://127.0.0.1:1", CLI: cli.run, Clients: &fakeClients{cli: cli},
+		AWSRoot: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
