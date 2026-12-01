@@ -216,14 +216,26 @@ func (s *Server) postSignIn(r *http.Request) (any, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.keepChoicesFor(identity.Account, body.Region)
 	s.keys = nil
 	s.state.SignIn, s.state.Portal, s.state.Role = SignInProfile, nil, ""
 	s.state.Profile, s.state.Region = body.Profile, body.Region
 	s.state.Account, s.state.Principal = identity.Account, RoleOf(identity.Arn)
+	return s.state, s.save()
+}
+
+// keepChoicesFor keeps the choices of the steps after the sign-in when a new sign-in, in any
+// way, reaches the account and the region of the saved choices: the network, the model and
+// the review belong to the account and the region, not to the way of signing in. A person
+// whose session ended signs in again, or in another way, and goes on. Another account or
+// region clears them. The caller holds the lock.
+func (s *Server) keepChoicesFor(account, region string) {
+	if s.state.Account == account && s.state.Region == region {
+		return
+	}
 	s.review, s.found = nil, nil
 	s.clearPlacement()
 	s.clearBedrock()
-	return s.state, s.save()
 }
 
 func (s *Server) postLogin(r *http.Request) (any, error) {
