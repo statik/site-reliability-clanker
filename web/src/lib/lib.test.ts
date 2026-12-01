@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AuditEvent, TimelineLane, TimelineMarker, Topology, TopologyNode }
   from "@/api/types";
+import { counted, waitingText } from "@/lib/count";
 import { splitDiff } from "@/lib/diff";
 import { stateSteps } from "@/lib/stateDurations";
 import { formatDuration } from "@/lib/time";
@@ -28,6 +29,20 @@ function change(seq: number, minutes: number, to: string): AuditEvent {
   return { seq, ts: at(minutes).toISOString(), type: "workitem.state_changed",
     data: { to } } as unknown as AuditEvent;
 }
+
+describe("counted and waitingText", () => {
+  it("writes the singular for one and the plural for zero and for many", () => {
+    expect([0, 1, 2, 10].map((count) => counted(count, "open work item"))).toEqual([
+      "0 open work items", "1 open work item", "2 open work items", "10 open work items"]);
+    expect(counted(1, "branch", "branches")).toBe("1 branch");
+    expect(counted(3, "branch", "branches")).toBe("3 branches");
+  });
+
+  it("makes the verb agree with the count", () => {
+    expect([0, 1, 2].map(waitingText)).toEqual(["0 work items wait for a decision",
+      "1 work item waits for a decision", "2 work items wait for a decision"]);
+  });
+});
 
 describe("stateSteps", () => {
   it("measures each state and marks a state that the machine skipped", () => {

@@ -173,6 +173,18 @@ body {
   }
 }
 
+// The link of the notice at the top of the Overview goes on a line of its own.
+.app-notice-action {
+  flex-basis: 100%;
+  margin-block-start: spacing.$spacing-03;
+}
+
+// The count of work items that wait for a decision, after the label of Approvals.
+.app-nav-count {
+  margin-block: 0;
+  margin-inline: spacing.$spacing-03 0;
+}
+
 .app-header-name {
   flex: none;
   white-space: nowrap;

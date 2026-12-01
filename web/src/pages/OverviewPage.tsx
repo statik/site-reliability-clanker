@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
   Button,
-  ClickableTile,
+  Callout,
   Link,
   StructuredListBody,
   StructuredListCell,
@@ -11,14 +11,15 @@ import {
   Tag,
   Tile,
 } from "@carbon/react";
-import { CloudOffline, Launch, TaskComplete } from "@carbon/icons-react";
-import { useNavigate } from "react-router-dom";
+import { CloudOffline, Launch, TaskComplete, UserAvatar } from "@carbon/icons-react";
+import { Link as RouterLink, useNavigate } from "react-router-dom";
 import { apiPost, errorMessage } from "@/api/client";
 import type { CatchUp, EnvironmentSummary, Overview, Posture, WorkItem } from "@/api/types";
 import { AiMark, AppLink, Empty, ErrorNote,
   Loaded, PageHeader, ScrollRegion, Section } from "@/components/common";
 import { IconTag, StatusTag, TierTag } from "@/components/status";
 import { anyEvent, useApi } from "@/hooks/useApi";
+import { counted, waitingText } from "@/lib/count";
 import { formatTime, shortHash } from "@/lib/time";
 import { ComponentsPanel } from "@/pages/overview/ComponentsPanel";
 import { HealthChart } from "@/pages/overview/HealthChart";
@@ -31,16 +32,20 @@ const COMPONENT_LABEL: Record<string, string> = {
   paperboat: "Paperboat",
 };
 
-function Count({ label, value }: { label: string; value: number }) {
+function Count({ label, value, to }: { label: string; value: number; to?: string }) {
   return (
     <div>
       <p className="app-big">{value}</p>
-      <p className="app-label">{label}</p>
+      <p className="app-label">{to === undefined ? label : <AppLink to={to}>{label}</AppLink>}</p>
     </div>
   );
 }
 
-function CatchUpPanel({ catchUp }: { catchUp: CatchUp }) {
+/**
+ * The catch-up of this visit. Its counts stay as they were when the visit started, except the
+ * count of decisions that wait: that count is live, and it links to Approvals.
+ */
+export function CatchUpPanel({ catchUp, waiting }: { catchUp: CatchUp; waiting: number }) {
   return (
     <Tile className="app-stack" decorator={
       <AiMark source="template" what="catch-up narrative" />
@@ -48,11 +53,11 @@ function CatchUpPanel({ catchUp }: { catchUp: CatchUp }) {
       <p className="app-label">Since your last visit, {formatTime(catchUp.since)}</p>
       <p className="app-prose">{catchUp.narrative}</p>
       <div className="app-row app-spread">
+        <Count label="Decisions waiting" value={waiting} to="/approvals" />
         <Count label="Changes applied" value={catchUp.applied} />
         <Count label="Failed" value={catchUp.failed} />
         <Count label="Rolled back" value={catchUp.rolled_back} />
         <Count label="Incidents" value={catchUp.incidents} />
-        <Count label="Decisions waiting" value={catchUp.waiting} />
       </div>
       <p className="app-label">Source of the narrative: {catchUp.narrative_source}.</p>
     </Tile>
@@ -115,7 +120,7 @@ export function StartDeployment({ env }: { env: EnvironmentSummary }) {
   );
 }
 
-function EnvironmentTile({ env }: { env: EnvironmentSummary }) {
+export function EnvironmentTile({ env }: { env: EnvironmentSummary }) {
   const layers = Object.values(env.layers);
   return (
     <Tile className="app-stack-tight">
@@ -136,7 +141,7 @@ function EnvironmentTile({ env }: { env: EnvironmentSummary }) {
         ))}
       </div>
       <div className="app-row app-spread">
-        <AppLink to="/activity">{env.open_work_items} open work items</AppLink>
+        <AppLink to="/activity">{counted(env.open_work_items, "open work item")}</AppLink>
         {env.app_url !== "" && (
           <Link href={env.app_url} target="_blank" rel="noreferrer" renderIcon={Launch}>
             Open the application
@@ -163,22 +168,65 @@ function PlannedCloud({ cloud }: { cloud: string }) {
   );
 }
 
-function NeedsYou({ waiting }: { waiting: WorkItem[] }) {
-  const navigate = useNavigate();
+/** Reports whether the signed-in person can decide. Before the users load, it says yes. */
+function useDecides(): boolean {
+  const { user } = useSession();
+  return user?.role !== "viewer";
+}
+
+/**
+ * The notice at the top of the Overview while work items wait for a decision. It opens the
+ * work item when there is one, and Approvals when there are more.
+ */
+export function WaitingNotice({ waiting }: { waiting: WorkItem[] }) {
+  const decides = useDecides();
+  const titleId = useId();
+  const first = waiting[0];
+  if (first === undefined) {
+    return null;
+  }
+  const one = waiting.length === 1;
+  const action = decides ? "Review and decide" : "Review";
+  return (
+    <Callout kind="info" lowContrast className="app-note" titleId={titleId}
+      title={`${waitingText(waiting.length)}.`}
+      subtitle={one ? `${first.id}: ${first.title}.`
+        : `${waiting.map((item) => item.id).join(", ")}.`}>
+      <div className="app-notice-action">
+        <Link as={RouterLink} to={one ? `/work/${first.id}` : "/approvals"}
+          aria-describedby={titleId}>
+          {one ? action : "Open Approvals"}
+        </Link>
+      </div>
+    </Callout>
+  );
+}
+
+/** The work items that wait for a decision, each with the action that opens it. */
+export function NeedsYou({ waiting }: { waiting: WorkItem[] }) {
+  const decides = useDecides();
   if (waiting.length === 0) {
     return <Empty icon={<TaskComplete size={32} />}>Nothing waits for a decision.</Empty>;
   }
   return (
     <div className="app-stack-tight">
       {waiting.map((item) => (
-        <ClickableTile key={item.id} onClick={() => navigate(`/work/${item.id}`)}>
+        <Tile key={item.id} className="app-stack-tight">
           <div className="app-row">
             <TierTag tier={item.tier} size="sm" />
             <Tag type="outline" size="sm">{item.env}</Tag>
             <strong>{item.id} · {item.title}</strong>
           </div>
           <p>{item.explanation.sentence || item.summary}</p>
-        </ClickableTile>
+          <div className="app-row app-spread">
+            <IconTag type="purple" icon={UserAvatar} size="sm">
+              {decides ? "Waits for your decision" : "Waits for an approver"}
+            </IconTag>
+            <Button kind="primary" size="sm" as={RouterLink} to={`/work/${item.id}`}>
+              {decides ? "Review and decide" : "Review"}
+            </Button>
+          </div>
+        </Tile>
       ))}
     </div>
   );
@@ -258,7 +306,10 @@ function Body({ overview }: { overview: Overview }) {
     .map((env) => env.name), [overview.environments]);
   return (
     <div className="app-stack">
-      <Section title="Catch-up"><CatchUpPanel catchUp={catchUp} /></Section>
+      <WaitingNotice waiting={overview.waiting} />
+      <Section title="Catch-up">
+        <CatchUpPanel catchUp={catchUp} waiting={overview.waiting.length} />
+      </Section>
       {seenError !== null && (
         <ErrorNote title="Could not record this visit." message={seenError} />
       )}
