@@ -35,6 +35,13 @@ describe("decisionGate", () => {
     expect(gate.note?.title).toMatch(/^Scheduled for /);
   });
 
+  it("does not say that a plan runs for a work item that has no plan", () => {
+    const gate = decisionGate(testDetail({ state: "Detected", kind: "debug-session",
+      layers: [] }), "admin");
+    expect(gate.open).toEqual([]);
+    expect(gate.note?.title).toBe("This work item does not wait for approval: Detected.");
+  });
+
   it("says that a work item that went on no longer waits", () => {
     for (const [state, label] of [["Failed", "Failed"], ["Applying", "Applying"],
       ["Done", "Done"], ["ChangesRequested", "Changes requested"]] as const) {
@@ -145,6 +152,13 @@ describe("nextStep", () => {
       valid_approvers: ["bob"], approvals: [testApproval("alice"), testApproval("bob")] }));
     expect(step.happened).toBe("1 of 2 approvers. The approval of alice was for an older " +
       "plan and no longer counts.");
+  });
+
+  it("says what runs for a work item that has no plan", () => {
+    expect(nextStep(testDetail({ state: "Drafting", kind: "incident", layers: [] })).title)
+      .toBe("The investigator works on this incident.");
+    expect(nextStep(testDetail({ state: "Detected", kind: "debug-session", layers: null })).title)
+      .toBe("The debug session runs.");
   });
 
   it("says what runs while the change is applied", () => {

@@ -30,6 +30,15 @@ function sentence(text: string): string {
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 }
 
+/**
+ * Reports whether the core still plans the work item. A work item without layers, such as
+ * an incident or a debug session, has no plan: it is in Detected or Drafting while it runs.
+ */
+function planning(detail: WorkItemDetail): boolean {
+  const item = detail.work_item;
+  return PLANNING_STATES.includes(item.state) && (item.layers ?? []).length > 0;
+}
+
 /** Says what the plan of a work item did so far, from its saved plans and its jobs. */
 export function planProgress(detail: WorkItemDetail): string {
   const item = detail.work_item;
@@ -57,7 +66,7 @@ export function planProgress(detail: WorkItemDetail): string {
  */
 export function decisionGate(detail: WorkItemDetail, role: Role | undefined): DecisionGate {
   const item = detail.work_item;
-  if (PLANNING_STATES.includes(item.state)) {
+  if (planning(detail)) {
     return { open: [], note: { title: "The plan is still running.",
       subtitle: `${planProgress(detail)} The buttons turn on when the work item waits for ` +
         "approval. The page follows it by itself." } };
@@ -65,8 +74,9 @@ export function decisionGate(detail: WorkItemDetail, role: Role | undefined): De
   const open: DecisionAction[] = item.state === "AwaitingApproval" ? ALL_ACTIONS
     : item.state === "Scheduled" ? ["reject"] : [];
   if (open.length === 0) {
+    const waits = (item.layers ?? []).length === 0 ? "does not wait" : "no longer waits";
     return { open, note: {
-      title: `This work item no longer waits for approval: ${stateLabel(item.state)}.`,
+      title: `This work item ${waits} for approval: ${stateLabel(item.state)}.`,
       subtitle: "The server refuses a decision now. The top of the page says what comes next." } };
   }
   if (role === "viewer") {
@@ -180,13 +190,26 @@ function approvalStep(detail: WorkItemDetail): NextStep {
     next: "An approver or an admin decides in section 9." };
 }
 
+/** Says what a work item does while it moves on by itself. */
+function movingTitle(item: WorkItemDetail["work_item"]): string {
+  if (item.state === "Verifying") {
+    return "The change is being verified.";
+  }
+  if (item.state === "Applying" || item.state === "Approved") {
+    return "The change is being applied.";
+  }
+  if (item.kind === "incident") {
+    return "The investigator works on this incident.";
+  }
+  return item.kind === "debug-session" ? "The debug session runs." : "This work item runs.";
+}
+
 function movingStep(detail: WorkItemDetail): NextStep {
-  const item = detail.work_item;
   const running = (detail.jobs ?? []).find((job) => job.ended_at === "");
   const job = running === undefined ? "" : `Job ${running.id} runs ${running.kind}` +
     `${running.layer === "" ? "" : ` of ${running.layer}`} now.`;
-  return { kind: "info", title: item.state === "Verifying" ? "The change is being verified."
-    : "The change is being applied.", happened: job, next: "The page follows it by itself." };
+  return { kind: "info", title: movingTitle(detail.work_item), happened: job,
+    next: "The page follows it by itself." };
 }
 
 function closedStep(detail: WorkItemDetail): NextStep {
@@ -213,7 +236,7 @@ function closedStep(detail: WorkItemDetail): NextStep {
 /** Says what happened to a work item and what a person can do next, for each state. */
 export function nextStep(detail: WorkItemDetail): NextStep {
   const item = detail.work_item;
-  if (PLANNING_STATES.includes(item.state)) {
+  if (planning(detail)) {
     return { kind: "info", title: "The plan is still running.", happened: planProgress(detail),
       next: "The decision opens when the work item waits for approval." };
   }
