@@ -114,13 +114,32 @@ func (s *Server) catchUp(user orchestrator.User, items []orchestrator.WorkItem) 
 			waiting++
 		}
 	}
-	narrative := fmt.Sprintf("Since %s: %d changes applied, %d failed, %d rolled back, "+
-		"%d incidents. %d decisions wait for an approver.", since[:10], counts["applied"],
-		counts["failed"], counts["rolled_back"], counts["incidents"], waiting)
 	return map[string]any{"since": since, "applied": counts["applied"],
 		"failed": counts["failed"], "rolled_back": counts["rolled_back"],
-		"incidents": counts["incidents"], "waiting": waiting, "narrative": narrative,
+		"incidents": counts["incidents"], "waiting": waiting,
+		"narrative":        catchUpNarrative(since[:10], counts, waiting),
 		"narrative_source": "counts from the audit log"}, nil
+}
+
+// counted writes a count with the singular noun for 1 and the plural noun for each other count.
+func counted(count int, singular, plural string) string {
+	if count == 1 {
+		return fmt.Sprintf("%d %s", count, singular)
+	}
+	return fmt.Sprintf("%d %s", count, plural)
+}
+
+// catchUpNarrative is the text of the catch-up panel: what happened since the day of the
+// last visit, and how many decisions wait. Each count agrees with its noun and its verb.
+func catchUpNarrative(day string, counts map[string]int, waiting int) string {
+	verb := "wait"
+	if waiting == 1 {
+		verb = "waits"
+	}
+	return fmt.Sprintf("Since %s: %s applied, %d failed, %d rolled back, %s. %s %s for an "+
+		"approver.", day, counted(counts["applied"], "change", "changes"), counts["failed"],
+		counts["rolled_back"], counted(counts["incidents"], "incident", "incidents"),
+		counted(waiting, "decision", "decisions"), verb)
 }
 
 // environmentSummary is the tile of one environment on the overview: its layers, versions

@@ -8,12 +8,11 @@ import { Empty, Loaded, PageHeader, WorkItemLink } from "@/components/common";
 import { SimpleTable } from "@/components/SimpleTable";
 import type { Column } from "@/components/SimpleTable";
 import { StateTag, stateLabel, TierTag } from "@/components/status";
-import { useApi } from "@/hooks/useApi";
+import { useApi, workItemEvent } from "@/hooks/useApi";
 import { formatRelative, formatTime } from "@/lib/time";
 import { useServerNow } from "@/state/clock";
 
 const ALL = "All";
-const workItemEvent = (event: { type: string }) => event.type.startsWith("workitem.");
 
 function ApprovalTile({ item }: { item: WorkItem }) {
   const navigate = useNavigate();

@@ -16,6 +16,7 @@ import {
   Switcher,
   SwitcherDivider,
   SwitcherItem,
+  Tag,
 } from "@carbon/react";
 import {
   Activity,
@@ -35,11 +36,14 @@ import {
   UserAvatar,
 } from "@carbon/icons-react";
 import { signOut } from "@/api/client";
+import type { WorkItem } from "@/api/types";
 import mark from "@/assets/icon.svg";
 import { AsOfBanner, AsOfControl } from "@/components/AsOf";
 import { ErrorNote } from "@/components/common";
 import { IconTag, StatusTag } from "@/components/status";
 import { UnverifiedTag } from "@/components/Unverified";
+import { useApi, workItemEvent } from "@/hooks/useApi";
+import { waitingText } from "@/lib/count";
 import { useClockError } from "@/state/clock";
 import { useLive } from "@/state/live";
 import { useSession } from "@/state/session";
@@ -75,6 +79,28 @@ function isActive(pathname: string, to: string): boolean {
     return true;
   }
   return pathname === to || pathname.startsWith(`${to}/`);
+}
+
+/**
+ * Counts the work items that wait for a decision. It loads the same list as the Approvals
+ * page, and loads it again when a live event changes a work item.
+ */
+function useWaitingCount(): number {
+  const items = useApi<WorkItem[]>("/work-items", { live: workItemEvent });
+  return (items.data ?? []).filter((item) => item.state === "AwaitingApproval").length;
+}
+
+/** The count next to Approvals in the navigation. A screen reader reads it as a sentence. */
+function WaitingCount({ count }: { count: number }) {
+  if (count === 0) {
+    return null;
+  }
+  return (
+    <>
+      <Tag type="purple" size="sm" className="app-nav-count" aria-hidden="true">{count}</Tag>
+      <span className="cds--visually-hidden">: {waitingText(count)}</span>
+    </>
+  );
 }
 
 function UserPanel({ expanded, onPick }: { expanded: boolean; onPick: () => void }) {
@@ -192,6 +218,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   const { usersError } = useSession();
   const clockError = useClockError();
+  const waiting = useWaitingCount();
   const { open, close, toggle, button, navigation } = useDrawer();
   return (
     <>
@@ -216,6 +243,7 @@ export function Shell({ children }: { children: ReactNode }) {
               isActive={isActive(pathname, entry.to)} onClick={close}
               {...(isActive(pathname, entry.to) ? { "aria-current": "page" as const } : {})}>
               {entry.label}
+              {entry.to === "/approvals" && <WaitingCount count={waiting} />}
             </SideNavLink>
           ))}
         </SideNavItems>

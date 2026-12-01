@@ -10,7 +10,7 @@ import { stateLabel } from "@/components/status";
 import { formatTime, toLocalInput } from "@/lib/time";
 import { useServerNow } from "@/state/clock";
 import { UnverifiedTag } from "@/components/Unverified";
-import { decisionGate } from "@/pages/workitem/guide";
+import { decisionGate, shownApprovers } from "@/pages/workitem/guide";
 import { useSession } from "@/state/session";
 
 interface Pending {
@@ -19,7 +19,7 @@ interface Pending {
 }
 
 function ApproverProgress({ detail }: { detail: WorkItemDetail }) {
-  const names = detail.valid_approvers ?? [];
+  const names = shownApprovers(detail);
   const needed = detail.approvers_required;
   const { users } = useSession();
   if (detail.work_item.tier === "") {

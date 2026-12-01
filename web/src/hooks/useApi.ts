@@ -35,6 +35,9 @@ interface Settled<T> {
 
 export const anyEvent = () => true;
 
+/** Passes the events that change a work item, such as a change of its state. */
+export const workItemEvent = (event: { type: string }) => event.type.startsWith("workitem.");
+
 /**
  * Loads an API path and keeps it current. It sends the as-of time to the endpoints that honour
  * it, keeps the last good data when a reload fails, and reports the server's error text.

@@ -4,7 +4,19 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AuditEvent, WorkItem } from "@/api/types";
 import { Shell } from "@/components/Shell";
+import { testDetail } from "@/pages/workitem/testDetail";
+
+const server = vi.hoisted(() => ({ items: [] as WorkItem[],
+  listeners: new Set<(event: unknown) => void>() }));
+
+vi.mock("@/api/client", () => ({
+  ApiError: class extends Error {},
+  apiGet: () => Promise.resolve(server.items),
+  errorMessage: (error: unknown) => String(error),
+  signOut: () => Promise.resolve(),
+}));
 
 vi.mock("@/state/session", () => ({
   useSession: () => ({
@@ -18,7 +30,11 @@ vi.mock("@/state/session", () => ({
     setAsOf: () => undefined,
   }),
 }));
-vi.mock("@/state/live", () => ({ useLive: () => ({ connected: true, notice: null }) }));
+vi.mock("@/state/live", () => ({ useLive: () => ({ connected: true,
+  subscribe: (listener: (event: unknown) => void) => {
+    server.listeners.add(listener);
+    return () => server.listeners.delete(listener);
+  } }) }));
 vi.mock("@/state/clock", () => ({
   useServerNow: () => new Date("2026-11-17T12:00:00Z"),
   useClockError: () => null,
@@ -75,16 +91,7 @@ function press(key: string): void {
   });
 }
 
-beforeEach(() => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("matchMedia", () => ({
-    matches: false,
-    addEventListener: (_type: string, listener: WidthListener) => wideListeners.add(listener),
-    removeEventListener: (_type: string, listener: WidthListener) => wideListeners.delete(listener),
-  }));
-  host = document.createElement("div");
-  document.body.append(host);
-  root = createRoot(host);
+function show(): void {
   act(() => {
     root.render(
       <MemoryRouter initialEntries={["/audit"]}>
@@ -94,16 +101,33 @@ beforeEach(() => {
       </MemoryRouter>,
     );
   });
+}
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener: (_type: string, listener: WidthListener) => wideListeners.add(listener),
+    removeEventListener: (_type: string, listener: WidthListener) => wideListeners.delete(listener),
+  }));
+  server.items = [];
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
 });
 
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
   wideListeners.clear();
+  server.listeners.clear();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("the navigation of a narrow window", () => {
+  beforeEach(show);
+
   it("starts closed, with the page in use", () => {
     expect(menuButton().getAttribute("aria-expanded")).toBe("false");
     expect(menuButton().getAttribute("aria-label")).toBe("Open the navigation");
@@ -159,5 +183,66 @@ describe("the navigation of a narrow window", () => {
   it("marks the page of the address as the current one", () => {
     const current = navigation().querySelector("a[aria-current='page']");
     expect(current?.getAttribute("href")).toBe("/audit");
+  });
+});
+
+function item(id: string, state: string): WorkItem {
+  return { ...testDetail().work_item, id, state };
+}
+
+function approvalsLink(): HTMLElement {
+  const link = navigation().querySelector<HTMLElement>("a[href='/approvals']");
+  if (link === null) {
+    throw new Error("the navigation has no link to Approvals");
+  }
+  return link;
+}
+
+async function showLoaded(): Promise<void> {
+  show();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+describe("the count of Approvals in the navigation", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("is not there when nothing waits for a decision", async () => {
+    server.items = [item("WI-0001", "Applying"), item("WI-0002", "Done")];
+    await showLoaded();
+    expect(approvalsLink().querySelector(".app-nav-count")).toBeNull();
+    expect(approvalsLink().textContent).toBe("Approvals");
+  });
+
+  it("says that one work item waits", async () => {
+    server.items = [item("WI-0001", "AwaitingApproval"), item("WI-0002", "Failed")];
+    await showLoaded();
+    expect(approvalsLink().querySelector(".app-nav-count")?.textContent).toBe("1");
+    expect(approvalsLink().textContent).toBe("Approvals1: 1 work item waits for a decision");
+  });
+
+  it("counts only the work items that wait for a decision", async () => {
+    server.items = [item("WI-0001", "AwaitingApproval"), item("WI-0002", "Scheduled"),
+      item("WI-0003", "AwaitingApproval"), item("WI-0004", "AwaitingApproval")];
+    await showLoaded();
+    expect(approvalsLink().querySelector(".app-nav-count")?.textContent).toBe("3");
+    expect(approvalsLink().textContent).toContain("3 work items wait for a decision");
+  });
+
+  it("follows a change of state without a reload of the page", async () => {
+    server.items = [item("WI-0001", "AwaitingApproval")];
+    await showLoaded();
+    server.items = [item("WI-0001", "Approved")];
+    const event = { type: "workitem.state_changed" } as AuditEvent;
+    await act(async () => {
+      for (const listener of server.listeners) {
+        listener(event);
+      }
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(approvalsLink().querySelector(".app-nav-count")).toBeNull();
   });
 });
