@@ -346,8 +346,8 @@ func (r *Runner) tofu(ctx context.Context, p run, log, capture io.Writer, args .
 	cmd.Dir = p.stack
 	cmd.Env = p.environ
 	interruptOnStop(cmd, r.stopGrace())
-	var tail bytes.Buffer
-	writers := []io.Writer{&tail}
+	var output bytes.Buffer
+	writers := []io.Writer{&output}
 	if log != nil {
 		fmt.Fprintf(log, "$ tofu %s\n", strings.Join(args, " "))
 		writers = append(writers, log)
@@ -360,18 +360,18 @@ func (r *Runner) tofu(ctx context.Context, p run, log, capture io.Writer, args .
 	}
 	err := cmd.Run()
 	killLeftovers(cmd)
-	if err != nil {
-		text := tail.String()
-		if strings.Contains(text, "Saved plan is stale") {
-			return fmt.Errorf("%w: tofu %s for %s/%s", ErrStalePlan, args[0], p.job.Env, p.job.Layer)
-		}
-		if len(text) > 1500 {
-			text = text[len(text)-1500:]
-		}
-		return fmt.Errorf("tofu %s for %s/%s: %w: %s", args[0], p.job.Env, p.job.Layer, err,
-			strings.TrimSpace(text))
+	if err == nil {
+		return nil
 	}
-	return nil
+	text := output.String()
+	if strings.Contains(text, "Saved plan is stale") {
+		return fmt.Errorf("%w: tofu %s for %s/%s", ErrStalePlan, args[0], p.job.Env, p.job.Layer)
+	}
+	reason := failureReason(text)
+	if reason == "" {
+		return fmt.Errorf("tofu %s for %s/%s: %w", args[0], p.job.Env, p.job.Layer, err)
+	}
+	return fmt.Errorf("tofu %s for %s/%s: %w: %s", args[0], p.job.Env, p.job.Layer, err, reason)
 }
 
 // backendConfig returns the arguments of `tofu init` that say where the state of the job is.
