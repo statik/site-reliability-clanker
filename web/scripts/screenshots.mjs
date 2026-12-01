@@ -62,13 +62,16 @@ async function workItemShots(page, items) {
     return;
   }
   await visit(page, "work-item", `/work/${target.id}`);
-  await page.getByRole("button", { name: "Request changes" }).click();
-  await shot(page, "work-item-comment-required");
-  await page.getByRole("button", { name: "Approve", exact: true }).click();
-  await page.getByRole("dialog").waitFor();
-  await shot(page, "work-item-confirm");
-  await page.getByRole("dialog").getByRole("button", { name: "Approve" }).click();
-  await shot(page, "work-item-refused");
+  // The decision buttons are on only while the work item waits for approval.
+  if (target.state === "AwaitingApproval") {
+    await page.getByRole("button", { name: "Request changes" }).click();
+    await shot(page, "work-item-comment-required");
+    await page.getByRole("button", { name: "Approve", exact: true }).click();
+    await page.getByRole("dialog").waitFor();
+    await shot(page, "work-item-confirm");
+    await page.getByRole("dialog").getByRole("button", { name: "Approve" }).click();
+    await shot(page, "work-item-refused");
+  }
   await page.getByRole("tab", { name: /Jobs and logs/ }).click();
   const job = page.locator(".cds--accordion__heading", { hasText: /^.*Job \d+/ }).first();
   if (await job.count() > 0) {
