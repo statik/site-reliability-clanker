@@ -1283,6 +1283,13 @@ function continueNotice(review) {
 
 // ---------------------------------------------------------------- 8. create
 
+// reviewAgain goes back to the review after a run that stopped. The page makes a new review,
+// because the record of the installer holds what the run finished.
+function reviewAgain() {
+  view.review = null;
+  go("review");
+}
+
 async function startDeploy() {
   try {
     await call("POST", "/api/deploy");
@@ -1362,7 +1369,7 @@ function drawCreate() {
       coreBlock(view.job),
       jobBlock(),
       notice(),
-      failed ? buttons(button("Back to the review", "secondary", () => go("review")),
+      failed ? buttons(button("Back to the review", "secondary", reviewAgain),
         button(`${label} again`, "primary", startDeploy, jobRunning())) : null,
       failed ? removeBlock("Or remove what Create made so far") : null,
     ];
