@@ -189,12 +189,17 @@ func (o *Orchestrator) RunAgain(id string, actor User) (WorkItem, error) {
 	o.emit(audit.Event{Type: "workitem.run_again", Actor: actor.Name, Env: old.Env,
 		WorkItem: old.ID, Summary: fmt.Sprintf("%s runs again as %s", old.ID, wi.ID),
 		Data: map[string]any{"run_again_as": wi.ID, "state": old.State}})
+	return o.carryOver(wi, old, actor.Name)
+}
+
+// carryOver gives a work item that runs again what it needs of the old one: the work item
+// that a rollback rolls back, so that its verification does not start another rollback,
+// and the pull request, which it then attaches. The new work item holds the pull request
+// before the attach, so that a failed attach leaves a work item that runs again with it.
+func (o *Orchestrator) carryOver(wi, old WorkItem, actor string) (WorkItem, error) {
 	if old.RollbackOf == "" && old.PRID == 0 {
 		return wi, nil
 	}
-	// A run again of a rollback is a rollback too, so its verification does not start
-	// another rollback. The new work item holds the pull request before the attach, so that
-	// a failed attach leaves a work item that runs again with that pull request.
 	wi.RollbackOf, wi.PRID = old.RollbackOf, old.PRID
 	if err := o.save(wi); err != nil {
 		return WorkItem{}, err
@@ -202,7 +207,7 @@ func (o *Orchestrator) RunAgain(id string, actor User) (WorkItem, error) {
 	if old.PRID == 0 {
 		return wi, nil
 	}
-	return o.attachAgain(wi, old.PRID, actor.Name)
+	return o.attachAgain(wi, old.PRID, actor)
 }
 
 // attachAgain brings the pull request of a work item that runs again up to date with main
