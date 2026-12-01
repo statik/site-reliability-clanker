@@ -20,9 +20,17 @@ export interface Note {
   subtitle: string;
 }
 
+/**
+ * How the decision section shows its form, with the comment, the window and the buttons:
+ * hidden when nobody can decide any more, disabled when a decision is still to come but this
+ * person cannot make it now, and open when the buttons in `open` are on.
+ */
+export type DecisionForm = "hidden" | "disabled" | "open";
+
 /** The decisions that a person can make now, and why the other buttons are off. */
 export interface DecisionGate {
   open: DecisionAction[];
+  form: DecisionForm;
   note: Note | null;
 }
 
@@ -255,33 +263,34 @@ function closedNote(detail: WorkItemDetail): Note {
 
 /**
  * Says which decision buttons are on. They are on only while the work item waits for
- * approval, and Reject also while it waits for its window. A viewer gets none. When nobody
- * can decide, the note says what happened to the work item and who decided.
+ * approval, and Reject also while it waits for its window. A viewer gets none. While the plan
+ * runs, or for a viewer, the form shows with its buttons off. When nobody can decide any more,
+ * the form is hidden and the note says what happened to the work item and who decided.
  *
  * @param role The role of the person, or undefined while the users are not loaded.
  */
 export function decisionGate(detail: WorkItemDetail, role: Role | undefined): DecisionGate {
   const item = detail.work_item;
   if (planning(detail)) {
-    return { open: [], note: { title: "The plan is still running.",
+    return { open: [], form: "disabled", note: { title: "The plan is still running.",
       subtitle: `${planProgress(detail)} The buttons turn on when the work item waits for ` +
         "approval. The page follows it by itself." } };
   }
   const open: DecisionAction[] = item.state === "AwaitingApproval" ? ALL_ACTIONS
     : item.state === "Scheduled" ? ["reject"] : [];
   if (open.length === 0) {
-    return { open, note: closedNote(detail) };
+    return { open, form: "hidden", note: closedNote(detail) };
   }
   if (role === "viewer") {
-    return { open: [], note: { title: "You are signed in as a viewer.",
+    return { open: [], form: "disabled", note: { title: "You are signed in as a viewer.",
       subtitle: "Only an approver or an admin can decide. The server refuses a viewer." } };
   }
   if (item.state === "Scheduled") {
-    return { open, note: { title: sentence(waitNote(item)),
+    return { open, form: "open", note: { title: sentence(waitNote(item)),
       subtitle: join(approvedText(detail) || "The change is approved.", "To cancel the " +
         "apply, an approver or an admin can reject it. The other decisions are off.") } };
   }
-  return { open, note: null };
+  return { open, form: "open", note: null };
 }
 
 /** Lists the people whose approval was for an older plan of the work item and no longer counts. */

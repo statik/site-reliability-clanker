@@ -76,11 +76,35 @@ function enabled(): string[] {
   return DECISIONS.filter((label) => !button(label).disabled);
 }
 
+const FIELDS = ["decision-comment", "decision-schedule"];
+
+/** The fields and the buttons of the decision form that the page shows. */
+function formParts(): string[] {
+  const labels = [...host.querySelectorAll("button")].map((found) => found.textContent?.trim());
+  return [...FIELDS.filter((id) => host.querySelector(`#${id}`) !== null),
+    ...DECISIONS.filter((label) => labels.includes(label))];
+}
+
+function fieldsEnabled(): string[] {
+  return FIELDS.filter((id) => {
+    const found = host.querySelector(`#${id}`);
+    if (!(found instanceof HTMLTextAreaElement || found instanceof HTMLInputElement)) {
+      throw new Error(`the page has no field ${id}`);
+    }
+    return !found.disabled;
+  });
+}
+
+const DEFERRED = { ...testDetail().work_item.explanation,
+  if_deferred: "The certificate expires on Friday." };
+
 describe("the decision buttons", () => {
-  it("are off while the plan runs, and the page says why", () => {
+  it("are shown but off while the plan runs, and the page says why", () => {
     show(<Decide detail={testDetail({ state: "Detected" }, { jobs: [testJob()] })}
       onDecided={() => undefined} />);
+    expect(formParts()).toEqual([...FIELDS, ...DECISIONS]);
     expect(enabled()).toEqual([]);
+    expect(fieldsEnabled()).toEqual([]);
     expect(host.textContent).toContain("The plan is still running.");
     expect(host.textContent).toContain("Job 7 plans 10-network now.");
     expect(host.textContent).toContain("number of approvers, is set when the plan is saved");
@@ -88,18 +112,31 @@ describe("the decision buttons", () => {
   });
 
   it("are on while the work item waits for approval", () => {
-    show(<Decide detail={testDetail({ state: "AwaitingApproval" })}
+    show(<Decide detail={testDetail({ state: "AwaitingApproval", explanation: DEFERRED })}
       onDecided={() => undefined} />);
     expect(enabled()).toEqual(DECISIONS);
+    expect(fieldsEnabled()).toEqual(FIELDS);
+    expect(host.textContent).toContain("If you leave it: The certificate expires on Friday.");
+  });
+
+  it("are shown but off for a viewer while the work item waits for approval", () => {
+    session.user = person("viewer");
+    show(<Decide detail={testDetail({ state: "AwaitingApproval" })}
+      onDecided={() => undefined} />);
+    expect(formParts()).toEqual([...FIELDS, ...DECISIONS]);
+    expect(enabled()).toEqual([]);
+    expect(fieldsEnabled()).toEqual([]);
+    expect(host.textContent).toContain("Only an approver or an admin can decide.");
   });
 
   it("leave only Reject on while the work item waits for its window", () => {
     show(<Decide detail={testDetail({ state: "Scheduled",
       scheduled_for: "2026-11-22T02:00:00.000Z" })} onDecided={() => undefined} />);
     expect(enabled()).toEqual(["Reject"]);
+    expect(fieldsEnabled()).toEqual(FIELDS);
   });
 
-  it("are off after the approval, and the page says who approved and what runs now", () => {
+  it("are hidden after the approval, and the page says who approved and what runs now", () => {
     // A layer that is planned at apply time adds a plan, so no approval covers the current
     // plans: valid_approvers is empty while the approved change applies.
     show(<Decide detail={testDetail({ state: "Applying", tier: "T2" }, {
@@ -107,7 +144,7 @@ describe("the decision buttons", () => {
       outcome: { state: "Applying", from: "Approved", by: "orchestrator",
         reason: "apply started", at: "2026-11-21T02:06:00.000Z" } })}
     onDecided={() => undefined} />);
-    expect(enabled()).toEqual([]);
+    expect(formParts()).toEqual([]);
     expect(host.textContent).toContain("This work item has been approved.");
     expect(host.textContent).toContain("Approved by alice. It applies now.");
     expect(host.textContent).toContain("1 of 1 approvers");
@@ -124,12 +161,54 @@ describe("the decision buttons", () => {
     expect(host.textContent).toContain("No approver yet");
   });
 
-  it("are off for a work item that failed after the approval, and offer Run again", () => {
+  it("are hidden for a work item that failed after the approval, and offer Run again", () => {
     show(<Decide detail={testDetail({ state: "Failed" }, {
       approvals: [testApproval("alice")], ...FAILED })} onDecided={() => undefined} />);
-    expect(enabled()).toEqual([]);
+    expect(formParts()).toEqual([]);
     expect(host.textContent).toContain("This work item was approved, then it failed.");
     expect(host.textContent).toContain("To try again, use Run again at the top of the page.");
+  });
+});
+
+describe("the decision form", () => {
+  it.each([
+    ["in Applying", { state: "Applying" }, "This work item has been approved."],
+    ["in Done", { state: "Done" }, "This work item has been approved."],
+    ["in Failed", { state: "Failed" },
+      "This work item failed before a decision. No decision is possible."],
+    ["in RolledBack", { state: "RolledBack" }, "This work item was approved, then rolled back."],
+    ["in Rejected", { state: "Rejected" }, "This work item was rejected."],
+    ["in ChangesRequested", { state: "ChangesRequested" }, "Changes were requested."],
+    ["without layers", { state: "Detected", kind: "debug-session", layers: [] },
+      "This work item does not need approval."],
+  ])("is hidden for a work item %s, with only the approvers and the note", (_name, item,
+    title) => {
+    show(<Decide detail={testDetail({ tier: "T2", explanation: DEFERRED, ...item })}
+      onDecided={() => undefined} />);
+    expect(formParts()).toEqual([]);
+    expect(host.textContent).toContain(title);
+    expect(host.textContent).toContain("approvers");
+    expect(host.textContent).not.toContain("If you leave it");
+  });
+
+  it("keeps the confirmation of a decision when it hides", async () => {
+    client.post.mockResolvedValue({ ...testDetail().work_item, state: "Approved" });
+    const onDecided = vi.fn();
+    show(<Decide detail={testDetail({ state: "AwaitingApproval" })} onDecided={onDecided} />);
+    act(() => button("Approve").click());
+    const confirm = [...document.querySelectorAll(".cds--modal button")]
+      .find((found) => found.textContent?.trim() === "Approve");
+    if (!(confirm instanceof HTMLButtonElement)) {
+      throw new Error("the confirmation has no button Approve");
+    }
+    await act(async () => {
+      confirm.click();
+    });
+    expect(onDecided).toHaveBeenCalledOnce();
+    show(<Decide detail={testDetail({ state: "Approved", tier: "T2" })}
+      onDecided={onDecided} />);
+    expect(formParts()).toEqual([]);
+    expect(host.textContent).toContain("Recorded: Approve. State: Approved.");
   });
 });
 
