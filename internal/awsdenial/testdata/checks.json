@@ -1,0 +1,111 @@
+{
+  "evaluations": [
+    {
+      "action": "ec2:CreateLaunchTemplate",
+      "resource": "arn:aws:ec2:us-west-2:000000000000:launch-template/*",
+      "context": {
+        "ec2:Region": "us-west-2"
+      },
+      "evaluatedEffect": "EXPLICIT_DENY",
+      "checks": [
+        {
+          "checkType": "SERVICE_CONTROL_POLICY",
+          "evaluatedEffect": "ALLOW",
+          "targetArn": "arn:aws:organizations::111111111111:root/o-example/r-example",
+          "relevantPolicyTypes": ["SERVICE_CONTROL_POLICY"],
+          "matchedPolicies": [
+            {
+              "uri": "arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess",
+              "matchedStatements": [{"sid": "<Statement1>", "evaluatedEffect": "ALLOW"}]
+            }
+          ]
+        },
+        {
+          "checkType": "SERVICE_CONTROL_POLICY",
+          "evaluatedEffect": "EXPLICIT_DENY",
+          "targetArn": "arn:aws:organizations::111111111111:ou/o-example/ou-example-1",
+          "relevantPolicyTypes": ["SERVICE_CONTROL_POLICY"],
+          "matchedPolicies": [
+            {
+              "uri": "arn:aws:organizations::111111111111:policy/o-example/service_control_policy/p-example1",
+              "matchedStatements": [{"sid": "DenyUntaggedLaunchTemplates", "evaluatedEffect": "DENY"}]
+            }
+          ]
+        },
+        {
+          "checkType": "PRINCIPAL",
+          "evaluatedEffect": "ALLOW",
+          "relevantPolicyTypes": ["IDENTITY_BASED_POLICY", "RESOURCE_BASED_POLICY"],
+          "matchedPolicies": [
+            {
+              "uri": "arn:aws:iam::000000000000:policy/clanker-test-env-scope",
+              "matchedStatements": [{"sid": "LaunchTemplates", "evaluatedEffect": "ALLOW"}]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "action": "iam:PassRole",
+      "resource": "arn:aws:iam::000000000000:role/clanker-workload/test-env/clanker-test-env-node",
+      "context": {
+        "iam:PassedToService": "ec2.amazonaws.com",
+        "aws:UserAgent": "fixture-agent/1.0"
+      },
+      "evaluatedEffect": "IMPLICIT_DENY",
+      "checks": [
+        {
+          "checkType": "PRINCIPAL",
+          "evaluatedEffect": "ALLOW",
+          "relevantPolicyTypes": ["IDENTITY_BASED_POLICY", "RESOURCE_BASED_POLICY"],
+          "matchedPolicies": [
+            {
+              "uri": "arn:aws:iam::000000000000:policy/clanker-test-env-scope",
+              "matchedStatements": [{"sid": "PassTheNodeRole", "evaluatedEffect": "ALLOW"}]
+            }
+          ]
+        },
+        {
+          "checkType": "PERMISSIONS_BOUNDARY",
+          "evaluatedEffect": "IMPLICIT_DENY",
+          "relevantPolicyTypes": ["PERMISSIONS_BOUNDARY"],
+          "matchedPolicies": []
+        }
+      ]
+    }
+  ],
+  "requestContext": {
+    "aws:PrincipalTag/clanker_env": "test-env",
+    "aws:RequestTag/clanker_env": "test-env",
+    "aws:RequestedRegion": "us-west-2",
+    "aws:SourceIp": "192.0.2.10",
+    "aws:UserAgent": "fixture-agent/1.0",
+    "aws:PrincipalAccount": "000000000000"
+  },
+  "policies": [
+    {
+      "type": "SERVICE_CONTROL_POLICY",
+      "inline": false,
+      "uri": "arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess",
+      "attachedTo": [{"arn": "arn:aws:organizations::111111111111:root/o-example/r-example"}]
+    },
+    {
+      "type": "SERVICE_CONTROL_POLICY",
+      "inline": false,
+      "uri": "arn:aws:organizations::111111111111:policy/o-example/service_control_policy/p-example1",
+      "attachedTo": [{"arn": "arn:aws:organizations::111111111111:ou/o-example/ou-example-1"}]
+    },
+    {
+      "type": "IDENTITY_BASED_POLICY",
+      "inline": false,
+      "uri": "arn:aws:iam::000000000000:policy/clanker-test-env-scope",
+      "attachedTo": [{"arn": "arn:aws:iam::000000000000:role/clanker/clanker-test-env-applier-20-cluster"}]
+    },
+    {
+      "type": "PERMISSIONS_BOUNDARY",
+      "inline": false,
+      "uri": "arn:aws:iam::000000000000:policy/clanker-test-env-boundary",
+      "attachedTo": [{"arn": "arn:aws:iam::000000000000:role/clanker/clanker-test-env-applier-20-cluster"}]
+    }
+  ]
+}
