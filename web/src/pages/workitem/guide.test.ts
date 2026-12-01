@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { decisionGate, nextStep, outdatedApprovers, planProgress } from "@/pages/workitem/guide";
+import type { Approval, Outcome, WorkItemDetail } from "@/api/types";
+import { approvedBy, decisionGate, nextStep, outdatedApprovers, planProgress }
+  from "@/pages/workitem/guide";
 import { testApproval, testDetail, testJob, testPlan } from "@/pages/workitem/testDetail";
 
 const FAILED = { state: "Failed", from: "Applying", by: "runner",
@@ -28,27 +30,209 @@ describe("decisionGate", () => {
     expect(gate.note?.title).toBe("You are signed in as a viewer.");
   });
 
-  it("keeps Reject on while the work item waits for its window", () => {
+  it("keeps Reject on while the work item waits for its window and names the approver", () => {
     const gate = decisionGate(testDetail({ state: "Scheduled",
-      scheduled_for: "2026-11-22T02:00:00.000Z" }), "approver");
+      scheduled_for: "2026-11-22T02:00:00.000Z" }, { approvals: [testApproval("alice")] }),
+    "approver");
     expect(gate.open).toEqual(["reject"]);
     expect(gate.note?.title).toMatch(/^Scheduled for /);
+    expect(gate.note?.subtitle).toMatch(/^Approved by alice\. To cancel the apply/);
   });
 
-  it("does not say that a plan runs for a work item that has no plan", () => {
-    const gate = decisionGate(testDetail({ state: "Detected", kind: "debug-session",
-      layers: [] }), "admin");
-    expect(gate.open).toEqual([]);
-    expect(gate.note?.title).toBe("This work item does not wait for approval: Detected.");
+  it("says that a scheduled work item is approved when the approvals are not known", () => {
+    const gate = decisionGate(testDetail({ state: "Scheduled",
+      scheduled_for: "2026-11-22T02:00:00.000Z" }), "approver");
+    expect(gate.note?.subtitle).toMatch(/^The change is approved\. To cancel the apply/);
   });
 
-  it("says that a work item that went on no longer waits", () => {
-    for (const [state, label] of [["Failed", "Failed"], ["Applying", "Applying"],
-      ["Done", "Done"], ["ChangesRequested", "Changes requested"]] as const) {
-      const gate = decisionGate(testDetail({ state }), "admin");
-      expect(gate.open).toEqual([]);
-      expect(gate.note?.title).toBe(`This work item no longer waits for approval: ${label}.`);
+  it("says that a work item without layers does not need approval, in each state", () => {
+    for (const state of ["Detected", "Drafting", "Done", "Failed"]) {
+      for (const layers of [[], null]) {
+        const gate = decisionGate(testDetail({ state, kind: "debug-session", layers }), "admin");
+        expect(gate.open).toEqual([]);
+        expect(gate.note).toEqual({ title: "This work item does not need approval.",
+          subtitle: "It changes no layer of the environment, so there is nothing to decide." });
+      }
     }
+  });
+});
+
+const AT = "2026-11-21T02:10:00.000Z";
+
+function outcome(state: string, from: string, by = "orchestrator", reason = ""): Outcome {
+  return { state, from, by, reason, at: AT };
+}
+
+function decided(state: string, change: Partial<WorkItemDetail>): WorkItemDetail {
+  return testDetail({ state }, { approvals: [testApproval("alice")], ...change });
+}
+
+const APPLY_FAILED = outcome("Failed", "Applying", "runner", "the apply of 20-cluster failed");
+const PLAN_FAILED = outcome("Failed", "Drafting", "runner", "the plan of 20-cluster failed");
+const RUNS_AGAIN = { possible: true, roles: ["admin" as const] };
+const CANNOT_RUN_AGAIN = { possible: false, reason: "it failed in its verification",
+  roles: ["admin" as const] };
+
+describe("the note after the decision", () => {
+  const cases: [string, WorkItemDetail, string, string][] = [
+    ["approved, before the apply",
+      decided("Approved", { outcome: outcome("Approved", "AwaitingApproval", "alice") }),
+      "This work item has been approved.", "Approved by alice. It applies now."],
+    ["approved and applying",
+      decided("Applying", { outcome: outcome("Applying", "Approved") }),
+      "This work item has been approved.", "Approved by alice. It applies now."],
+    ["approved and verifying",
+      decided("Verifying", { outcome: outcome("Verifying", "Applying") }),
+      "This work item has been approved.",
+      "Approved by alice. It was applied. The verification runs now."],
+    ["approved and done",
+      decided("Done", { outcome: outcome("Done", "Verifying", "orchestrator", "verified") }),
+      "This work item has been approved.", "Approved by alice. It was applied and verified."],
+    ["done because the plans change nothing",
+      testDetail({ state: "Done" }, { outcome: outcome("Done", "Planned", "orchestrator",
+        "the plans change nothing") }),
+      "This work item needed no approval.", "Its plans change nothing, so nothing was applied."],
+    ["approved, then failed in the apply",
+      decided("Failed", { outcome: APPLY_FAILED, run_again: RUNS_AGAIN }),
+      "This work item was approved, then it failed.",
+      "Approved by alice. It failed during Applying: the apply of 20-cluster failed. To try " +
+        "again, use Run again at the top of the page."],
+    ["approved, then failed, and already run again",
+      decided("Failed", { outcome: APPLY_FAILED, run_again: CANNOT_RUN_AGAIN,
+        links: { retried_by: "WI-0002", rolled_back_by: "" } }),
+      "This work item was approved, then it failed.",
+      "Approved by alice. It failed during Applying: the apply of 20-cluster failed. It runs " +
+        "again as WI-0002."],
+    ["approved, then failed in the verification",
+      decided("Failed", { outcome: outcome("Failed", "Verifying", "verifier",
+        "the health check failed."), run_again: CANNOT_RUN_AGAIN }),
+      "This work item was approved, then it failed.",
+      "Approved by alice. It failed during Verifying: the health check failed. The top of the " +
+        "page says what to do next."],
+    ["failed in the plan, before any approval",
+      testDetail({ state: "Failed" }, { outcome: PLAN_FAILED, run_again: RUNS_AGAIN }),
+      "The plan failed. No decision is possible.",
+      "It failed during Drafting: the plan of 20-cluster failed. To try again, use Run again " +
+        "at the top of the page."],
+    ["failed in a new plan after an older plan was approved",
+      decided("Failed", { outcome: outcome("Failed", "Planned", "runner", "the plan failed"),
+        run_again: RUNS_AGAIN }),
+      "The plan failed. No decision is possible.",
+      "It failed during Planned: the plan failed. To try again, use Run again at the top of " +
+        "the page."],
+    ["failed while it waited for a decision",
+      testDetail({ state: "Failed" }, { outcome: outcome("Failed", "AwaitingApproval", "forge",
+        "the pull request was closed"), run_again: CANNOT_RUN_AGAIN }),
+      "This work item failed before a decision. No decision is possible.",
+      "It failed during Awaiting approval: the pull request was closed. The top of the page " +
+        "says what to do next."],
+    ["failed with no recorded change of state",
+      testDetail({ state: "Failed" }, { outcome: outcome("Failed", "", "", "") }),
+      "This work item failed before a decision. No decision is possible.",
+      "It failed. The top of the page says what to do next."],
+    ["approved, then rolled back",
+      decided("RolledBack", { outcome: outcome("RolledBack", "Verifying", "orchestrator",
+        "the canary check failed"), links: { retried_by: "", rolled_back_by: "WI-0003" } }),
+      "This work item was approved, then rolled back.",
+      "Approved by alice. It was applied, but the verification failed. The change was rolled " +
+        "back. The top of the page says what to do next."],
+    ["rejected",
+      testDetail({ state: "Rejected" }, { approvals: [testApproval("bob", "reject")],
+        outcome: outcome("Rejected", "AwaitingApproval", "bob", "") }),
+      "This work item was rejected.", "Rejected by bob. Nothing was applied."],
+    ["rejected, with the comment of the person",
+      testDetail({ state: "Rejected" }, { approvals: [{ ...testApproval("bob", "reject"),
+        comment: "not this week." }],
+      outcome: outcome("Rejected", "AwaitingApproval", "bob", "not this week.") }),
+      "This work item was rejected.", "Rejected by bob: not this week. Nothing was applied."],
+    ["rejected, with no recorded decision",
+      testDetail({ state: "Rejected" }, { outcome: outcome("Rejected", "AwaitingApproval",
+        "alice", "not now") }),
+      "This work item was rejected.", "Rejected by alice: not now. Nothing was applied."],
+    ["approved, then rejected while it waited for its window",
+      testDetail({ state: "Rejected" }, { approvals: [testApproval("alice"),
+        { ...testApproval("bob", "reject"), comment: "not this week" }],
+      outcome: outcome("Rejected", "Scheduled", "bob", "not this week") }),
+      "This work item was approved, then rejected.",
+      "Approved by alice. Rejected by bob: not this week. The apply did not start, so nothing " +
+        "was applied."],
+    ["changes requested by a person",
+      testDetail({ state: "ChangesRequested" }, { approvals: [{
+        ...testApproval("carol", "request_changes"), comment: "pin the version" }],
+      outcome: outcome("ChangesRequested", "AwaitingApproval", "carol", "pin the version"),
+      run_again: RUNS_AGAIN }),
+      "Changes were requested.",
+      "Requested by carol: pin the version. Nothing was applied. To try again, use Run again " +
+        "at the top of the page."],
+    ["changes requested by the forge",
+      testDetail({ state: "ChangesRequested" }, { outcome: outcome("ChangesRequested",
+        "Planned", "forge", "bring pull request #3 up to date with main: conflict"),
+      run_again: CANNOT_RUN_AGAIN }),
+      "Changes were requested.",
+      "Requested by forge: bring pull request #3 up to date with main: conflict. Nothing was " +
+        "applied. The top of the page says what to do next."],
+    ["a rollback that applies",
+      testDetail({ state: "Applying", kind: "rollback", rollback_of: "WI-0001" }),
+      "This rollback needs no new approval.", "The approval of WI-0001 covers it. It applies now."],
+    ["a rollback that is done",
+      testDetail({ state: "Done", kind: "rollback", rollback_of: "WI-0001" },
+        { outcome: outcome("Done", "Applying", "orchestrator", "rollback verified") }),
+      "This rollback needs no new approval.",
+      "The approval of WI-0001 covers it. It was applied and verified."],
+    ["a rollback that failed",
+      testDetail({ state: "Failed", kind: "rollback", rollback_of: "WI-0001" },
+        { outcome: APPLY_FAILED }),
+      "This rollback needs no new approval.",
+      "The approval of WI-0001 covers it. It failed during Applying: the apply of 20-cluster " +
+        "failed. The top of the page says what to do next."],
+  ];
+
+  it.each(cases)("says what happened to a work item that was %s", (_name, detail, title,
+    subtitle) => {
+    const gate = decisionGate(detail, "admin");
+    expect(gate.open).toEqual([]);
+    expect(gate.note).toEqual({ title, subtitle });
+  });
+
+  it("never says that a work item no longer waits, or that the server refuses", () => {
+    const states = ["Detected", "Drafting", "Planned", "AwaitingApproval", "ChangesRequested",
+      "Approved", "Scheduled", "Applying", "Verifying", "Done", "Failed", "RolledBack",
+      "Rejected"];
+    const histories: Partial<WorkItemDetail>[] = [{}, { approvals: [testApproval("alice")] },
+      { outcome: APPLY_FAILED }, { outcome: PLAN_FAILED }];
+    for (const state of states) {
+      for (const history of histories) {
+        const note = decisionGate(testDetail({ state }, history), "admin").note;
+        const text = `${note?.title ?? ""} ${note?.subtitle ?? ""}`;
+        expect(text).not.toMatch(/no longer waits|refuses a decision|^State: |Approved by \./);
+      }
+    }
+  });
+});
+
+function approval(approver: string, hashes: Record<string, string>,
+  decision = "approve"): Approval {
+  return { ...testApproval(approver, decision), plan_hashes: hashes };
+}
+
+describe("approvedBy", () => {
+  it("is empty with no approval", () => {
+    expect(approvedBy([])).toEqual([]);
+    expect(approvedBy([approval("dave", {}, "reject")])).toEqual([]);
+  });
+
+  it("names each approver of the newest approved plan once, in the order of the approvals", () => {
+    const approvals = [approval("alice", { "10-network": "old" }),
+      approval("bob", { "10-network": "new", "20-cluster": "x" }),
+      approval("carol", { "20-cluster": "x", "10-network": "new" }),
+      approval("bob", { "10-network": "new", "20-cluster": "x" }),
+      approval("dave", { "10-network": "new", "20-cluster": "x" }, "reject")];
+    expect(approvedBy(approvals)).toEqual(["bob", "carol"]);
+  });
+
+  it("does not count an approval of an older commit", () => {
+    const approvals = [{ ...approval("alice", {}), commit: "older" }, approval("bob", {})];
+    expect(approvedBy(approvals)).toEqual(["bob"]);
   });
 });
 

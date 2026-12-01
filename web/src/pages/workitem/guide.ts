@@ -57,10 +57,172 @@ export function planProgress(detail: WorkItemDetail): string {
     "plans or applies.";
 }
 
+/** The states after the approval and before the end of the apply and the verification. */
+const APPROVED_STATES = ["Approved", "Scheduled", "Applying", "Verifying"];
+
+/** What an approved work item does now, or did, for each state that follows the approval. */
+const AFTER_APPROVAL: Record<string, string> = {
+  Approved: "It applies now.",
+  Applying: "It applies now.",
+  Verifying: "It was applied. The verification runs now.",
+  Done: "It was applied and verified.",
+};
+
+function join(...sentences: string[]): string {
+  return sentences.filter((text) => text !== "").join(" ");
+}
+
+/** Ends a clause with the reason when there is one, and with one full stop. */
+function because(clause: string, reason: string): string {
+  const shown = reason.trim().replace(/\.+$/, "");
+  return shown === "" ? `${clause}.` : `${clause}: ${shown}.`;
+}
+
+/** What an approval covers: the commit and the hash of each plan. */
+function coverage(approval: Approval): string {
+  const hashes = Object.entries(approval.plan_hashes ?? {})
+    .toSorted(([left], [right]) => left.localeCompare(right));
+  return JSON.stringify([approval.commit, hashes]);
+}
+
+/**
+ * Lists the people whose approval let the work item go on: the approvers of the commit and the
+ * plans that the newest approval covers. The field valid_approvers cannot tell this after the
+ * approval, because a layer that is planned at apply time adds a plan that no approval covers.
+ */
+export function approvedBy(approvals: Approval[]): string[] {
+  const approved = approvals.filter((approval) => approval.decision === "approve");
+  const newest = approved.at(-1);
+  if (newest === undefined) {
+    return [];
+  }
+  const covered = approved.filter((approval) => coverage(approval) === coverage(newest));
+  return [...new Set(covered.map((approval) => approval.approver))];
+}
+
+/**
+ * The approvers that the decision section shows. Until the decision they are the approvers of
+ * the current plan. After it they are the people who approved the work item.
+ */
+export function shownApprovers(detail: WorkItemDetail): string[] {
+  const state = detail.work_item.state;
+  return state === "AwaitingApproval" || PLANNING_STATES.includes(state)
+    ? detail.valid_approvers ?? [] : approvedBy(detail.approvals ?? []);
+}
+
+function approvedText(detail: WorkItemDetail): string {
+  const names = approvedBy(detail.approvals ?? []);
+  return names.length === 0 ? "" : `Approved by ${names.join(", ")}.`;
+}
+
+/** The person who made the last decision of this kind, with the comment. */
+function lastDecision(detail: WorkItemDetail, decision: string): { by: string; comment: string } {
+  const found = (detail.approvals ?? []).filter((approval) => approval.decision === decision)
+    .at(-1);
+  return found === undefined ? { by: detail.outcome.by, comment: detail.outcome.reason }
+    : { by: found.approver, comment: found.comment };
+}
+
+function failedText(outcome: Outcome): string {
+  const during = outcome.from === "" ? "" : ` during ${stateLabel(outcome.from)}`;
+  return because(`It failed${during}`, outcome.reason);
+}
+
+/** Says how a work item that stopped can go on. */
+function againText(detail: WorkItemDetail): string {
+  if (detail.links.retried_by !== "") {
+    return `It runs again as ${detail.links.retried_by}.`;
+  }
+  return detail.run_again.possible ? "To try again, use Run again at the top of the page."
+    : "The top of the page says what to do next.";
+}
+
+function failedNote(detail: WorkItemDetail): Note {
+  const from = detail.outcome.from;
+  const failed = failedText(detail.outcome);
+  if (APPROVED_STATES.includes(from)) {
+    return { title: "This work item was approved, then it failed.",
+      subtitle: join(approvedText(detail), failed, againText(detail)) };
+  }
+  const title = PLANNING_STATES.includes(from) ? "The plan failed. No decision is possible."
+    : "This work item failed before a decision. No decision is possible.";
+  return { title, subtitle: join(failed, againText(detail)) };
+}
+
+function rejectedNote(detail: WorkItemDetail): Note {
+  const { by, comment } = lastDecision(detail, "reject");
+  const rejected = because(by === "" ? "Rejected" : `Rejected by ${by}`, comment);
+  if (detail.outcome.from === "Scheduled") {
+    return { title: "This work item was approved, then rejected.",
+      subtitle: join(approvedText(detail), rejected,
+        "The apply did not start, so nothing was applied.") };
+  }
+  return { title: "This work item was rejected.", subtitle: join(rejected, "Nothing was applied.") };
+}
+
+function changesNote(detail: WorkItemDetail): Note {
+  const { by, comment } = lastDecision(detail, "request_changes");
+  return { title: "Changes were requested.",
+    subtitle: join(because(by === "" ? "Requested" : `Requested by ${by}`, comment),
+      "Nothing was applied.", againText(detail)) };
+}
+
+/** A rollback runs under the approval of the change that it rolls back. */
+function rollbackNote(detail: WorkItemDetail): Note {
+  const item = detail.work_item;
+  const now = item.state === "Failed"
+    ? join(failedText(detail.outcome), "The top of the page says what to do next.")
+    : AFTER_APPROVAL[item.state] ?? "";
+  return { title: "This rollback needs no new approval.",
+    subtitle: join(`The approval of ${item.rollback_of} covers it.`, now) };
+}
+
+/** Says what happened to a work item with layers after the decision, for each state. */
+function afterDecisionNote(detail: WorkItemDetail): Note {
+  const state = detail.work_item.state;
+  switch (state) {
+    case "Approved":
+    case "Applying":
+    case "Verifying":
+      return { title: "This work item has been approved.",
+        subtitle: join(approvedText(detail), AFTER_APPROVAL[state] ?? "") };
+    case "Done":
+      if (PLANNING_STATES.includes(detail.outcome.from)) {
+        return { title: "This work item needed no approval.",
+          subtitle: "Its plans change nothing, so nothing was applied." };
+      }
+      return { title: "This work item has been approved.",
+        subtitle: join(approvedText(detail), AFTER_APPROVAL[state] ?? "") };
+    case "Failed":
+      return failedNote(detail);
+    case "RolledBack":
+      return { title: "This work item was approved, then rolled back.",
+        subtitle: join(approvedText(detail), "It was applied, but the verification failed. " +
+          "The change was rolled back.", againText(detail)) };
+    case "Rejected":
+      return rejectedNote(detail);
+    case "ChangesRequested":
+      return changesNote(detail);
+    default:
+      return { title: `State: ${stateLabel(state)}.`,
+        subtitle: "No decision is possible in this state." };
+  }
+}
+
+/** Says what happened to a work item that nobody can decide on now. */
+function closedNote(detail: WorkItemDetail): Note {
+  const item = detail.work_item;
+  if ((item.layers ?? []).length === 0) {
+    return { title: "This work item does not need approval.",
+      subtitle: "It changes no layer of the environment, so there is nothing to decide." };
+  }
+  return item.rollback_of === "" ? afterDecisionNote(detail) : rollbackNote(detail);
+}
+
 /**
  * Says which decision buttons are on. They are on only while the work item waits for
- * approval, and Reject also while it waits for its window. A viewer gets none. The server
- * refuses the same decisions; the page says why before anyone presses a button.
+ * approval, and Reject also while it waits for its window. A viewer gets none. When nobody
+ * can decide, the note says what happened to the work item and who decided.
  *
  * @param role The role of the person, or undefined while the users are not loaded.
  */
@@ -74,10 +236,7 @@ export function decisionGate(detail: WorkItemDetail, role: Role | undefined): De
   const open: DecisionAction[] = item.state === "AwaitingApproval" ? ALL_ACTIONS
     : item.state === "Scheduled" ? ["reject"] : [];
   if (open.length === 0) {
-    const waits = (item.layers ?? []).length === 0 ? "does not wait" : "no longer waits";
-    return { open, note: {
-      title: `This work item ${waits} for approval: ${stateLabel(item.state)}.`,
-      subtitle: "The server refuses a decision now. The top of the page says what comes next." } };
+    return { open, note: closedNote(detail) };
   }
   if (role === "viewer") {
     return { open: [], note: { title: "You are signed in as a viewer.",
@@ -85,8 +244,8 @@ export function decisionGate(detail: WorkItemDetail, role: Role | undefined): De
   }
   if (item.state === "Scheduled") {
     return { open, note: { title: sentence(waitNote(item)),
-      subtitle: "The change is approved. To cancel the apply, an approver or an admin can " +
-        "reject it. The other decisions are off." } };
+      subtitle: join(approvedText(detail) || "The change is approved.", "To cancel the " +
+        "apply, an approver or an admin can reject it. The other decisions are off.") } };
   }
   return { open, note: null };
 }

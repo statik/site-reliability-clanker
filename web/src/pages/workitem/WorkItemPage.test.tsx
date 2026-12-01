@@ -9,7 +9,7 @@ import type { Role, User, WorkItemDetail } from "@/api/types";
 import { Decide } from "@/pages/workitem/Decide";
 import { NextStep } from "@/pages/workitem/NextStep";
 import { MOVING_POLL_MS, WorkItemPage } from "@/pages/workitem/WorkItemPage";
-import { testDetail, testJob } from "@/pages/workitem/testDetail";
+import { testApproval, testDetail, testJob } from "@/pages/workitem/testDetail";
 
 const client = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const session = vi.hoisted(() => ({ user: null as unknown }));
@@ -99,10 +99,37 @@ describe("the decision buttons", () => {
     expect(enabled()).toEqual(["Reject"]);
   });
 
-  it("are off for a work item that failed, and the page says its state", () => {
-    show(<Decide detail={testDetail({ state: "Failed" })} onDecided={() => undefined} />);
+  it("are off after the approval, and the page says who approved and what runs now", () => {
+    // A layer that is planned at apply time adds a plan, so no approval covers the current
+    // plans: valid_approvers is empty while the approved change applies.
+    show(<Decide detail={testDetail({ state: "Applying", tier: "T2" }, {
+      approvals: [testApproval("alice")], valid_approvers: [],
+      outcome: { state: "Applying", from: "Approved", by: "orchestrator",
+        reason: "apply started", at: "2026-11-21T02:06:00.000Z" } })}
+    onDecided={() => undefined} />);
     expect(enabled()).toEqual([]);
-    expect(host.textContent).toContain("This work item no longer waits for approval: Failed.");
+    expect(host.textContent).toContain("This work item has been approved.");
+    expect(host.textContent).toContain("Approved by alice. It applies now.");
+    expect(host.textContent).toContain("1 of 1 approvers");
+    expect(host.textContent).not.toContain("No approver yet");
+    expect(host.textContent).not.toContain("no longer waits");
+  });
+
+  it("are on while the work item waits, and only the current plan's approvers count", () => {
+    show(<Decide detail={testDetail({ state: "AwaitingApproval", tier: "T2" }, {
+      approvers_required: 2, approvals: [testApproval("alice")], valid_approvers: [] })}
+    onDecided={() => undefined} />);
+    expect(enabled()).toEqual(DECISIONS);
+    expect(host.textContent).toContain("0 of 2 approvers");
+    expect(host.textContent).toContain("No approver yet");
+  });
+
+  it("are off for a work item that failed after the approval, and offer Run again", () => {
+    show(<Decide detail={testDetail({ state: "Failed" }, {
+      approvals: [testApproval("alice")], ...FAILED })} onDecided={() => undefined} />);
+    expect(enabled()).toEqual([]);
+    expect(host.textContent).toContain("This work item was approved, then it failed.");
+    expect(host.textContent).toContain("To try again, use Run again at the top of the page.");
   });
 });
 
