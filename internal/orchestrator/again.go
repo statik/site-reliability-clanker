@@ -55,17 +55,24 @@ func OpenWorkIn(items []WorkItem, env string, layers []string) (other WorkItem, 
 // empty when it can: an active work item changes one of its layers, as StartWork refuses,
 // or the layer of the application is applied already, so a new plan would change nothing.
 func (o *Orchestrator) StartBlocker(env string, items []WorkItem) (string, error) {
-	outputs, err := store.LayerOutputs(o.DB, env, o.App.Layer)
-	if err != nil {
-		return "", err
-	}
-	if len(outputs) > 0 {
-		return fmt.Sprintf("layer %s of %s is applied", o.App.Layer, env), nil
+	deployed, err := o.deployed(env)
+	if err != nil || deployed != "" {
+		return deployed, err
 	}
 	if other, layer, found := OpenWorkIn(items, env, o.Envs[env].BlankSlateLayers()); found {
 		return busy(other, layer), nil
 	}
 	return "", nil
+}
+
+// deployed says that the layer of the application of the environment is applied, or is
+// empty when it is not. A first deployment of such an environment would change nothing.
+func (o *Orchestrator) deployed(env string) (string, error) {
+	outputs, err := store.LayerOutputs(o.DB, env, o.App.Layer)
+	if err != nil || len(outputs) == 0 {
+		return "", err
+	}
+	return fmt.Sprintf("layer %s of %s is applied", o.App.Layer, env), nil
 }
 
 // busy says that an open work item changes a layer, so new work on that layer must wait.
@@ -117,7 +124,7 @@ var possible = RunAgainCheck{Possible: true}
 // run again. The error is for a failure to read the records.
 func (o *Orchestrator) CheckRunAgain(wi WorkItem) (RunAgainCheck, error) {
 	checks := []func(WorkItem) (RunAgainCheck, error){checkStopped, o.checkFollowed,
-		o.checkVerified, o.checkPull, o.checkOpenWork}
+		o.checkVerified, o.checkDeployed, o.checkPull, o.checkOpenWork}
 	for _, check := range checks {
 		result, err := check(wi)
 		if err != nil || !result.Possible {
@@ -125,6 +132,20 @@ func (o *Orchestrator) CheckRunAgain(wi WorkItem) (RunAgainCheck, error) {
 		}
 	}
 	return possible, nil
+}
+
+// checkDeployed refuses a blank slate of an environment that another work item deployed
+// since: a new plan would change nothing.
+func (o *Orchestrator) checkDeployed(wi WorkItem) (RunAgainCheck, error) {
+	if wi.Kind != KindBlankSlate {
+		return possible, nil
+	}
+	deployed, err := o.deployed(wi.Env)
+	if err != nil || deployed == "" {
+		return possible, err
+	}
+	return cannot(ErrConflict, "", "%s, so a first deployment would change nothing", deployed),
+		nil
 }
 
 // checkStopped refuses a work item that changes no layer, or that did not stop.

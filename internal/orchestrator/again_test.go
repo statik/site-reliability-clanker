@@ -403,6 +403,28 @@ func TestAFirstDeploymentStartsOnlyWithNoOpenWorkAndNoApplication(t *testing.T) 
 	}
 }
 
+func TestAFailedBlankSlateDoesNotRunAgainOnceTheEnvironmentIsDeployed(t *testing.T) {
+	o, _ := cloudOrchestrator(t, localEnv, nil)
+	blankSlate := storeItem(t, o, "WI-0001", KindBlankSlate, StateFailed, "local",
+		`["10-network","50-app"]`)
+	drift := storeItem(t, o, "WI-0002", "drift", StateFailed, "local", `["50-app"]`)
+	if check, err := o.CheckRunAgain(blankSlate); err != nil || !check.Possible {
+		t.Fatalf("check before the deployment = %+v, %v; want possible", check, err)
+	}
+	// Another work item deployed the environment since.
+	if err := store.SetLayerOutputs(o.DB, "local", o.App.Layer, map[string]any{"url": "x"},
+		"then"); err != nil {
+		t.Fatal(err)
+	}
+	check, err := o.CheckRunAgain(blankSlate)
+	if err != nil || check.Possible || !strings.Contains(check.Reason, "would change nothing") {
+		t.Errorf("check of the blank slate = %+v, %v; want a refusal", check, err)
+	}
+	if check, err := o.CheckRunAgain(drift); err != nil || !check.Possible {
+		t.Errorf("check of the drift = %+v, %v; want possible", check, err)
+	}
+}
+
 func TestAPullRequestThatTouchesNoLayerFailsTheWorkItem(t *testing.T) {
 	o, _ := cloudOrchestrator(t, localEnv, nil)
 	pr := pullOn(t, o, "docs", map[string]string{"NOTES.md": "Only notes\n"})
