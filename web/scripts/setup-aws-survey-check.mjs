@@ -3,12 +3,13 @@
 // network that another account shares and that no router of this account serves, the test of the path from this
 // machine, an access range, Amazon Bedrock as the
 // language model, the names and tags, the review with the preflight of the account (Create blocked by a small subnet,
-// then Check again), a Create that fails at the image of the core, Create again, a reload, and Remove with the
-// summaries of the plans of the home stack. During Create again the sign-in ends: the step waits, the person signs in
-// again on the portal, and the step goes on. The walk runs against the stand-ins of scripts/fixtures/aws-account for aws,
-// tofu, docker, ops, make and pnpm, never against an account. The failed Create ends with the reason of an access
-// denial, which the wizard reads with the IAM toolbox. It serves /healthz for the stand-in of the load balancer, and a
-// stand-in of IAM Identity Center, of STS and of the IAM toolbox at 127.0.0.1:7183.
+// then Check again), a Create that fails at the image of the core, Create again, a reload, the review of a second run
+// of the same checkout, and Remove with the summaries of the plans of the home stack. During Create again the sign-in
+// ends: the step waits, the person signs in again on the portal, and the step goes on. The walk runs against the
+// stand-ins of scripts/fixtures/aws-account for aws, tofu, docker, ops, make and pnpm, never against an account. The
+// failed Create ends with the reason of an access denial, which the wizard reads with the IAM toolbox. It serves
+// /healthz for the stand-in of the load balancer, and a stand-in of IAM Identity Center, of STS and of the IAM toolbox
+// at 127.0.0.1:7183.
 // Usage: node scripts/setup-aws-survey-check.mjs <wizard address with token> <fixture log> [screenshot directory]
 // Start the wizard first, from the root of the repository, with an empty home whose AWS credentials file has the
 // profile fixture-operator, an empty data directory and no other AWS variables:
@@ -500,6 +501,35 @@ if (!installed.job.lines.some((line) => line.includes('"example:owner" = "(hidde
   problems.push("the log of Create does not show the tag hidden");
 }
 
+// A second run of the same checkout: the review compares the record with the run, says that the run changes nothing,
+// and names its button and the step after it Apply changes.
+await press("Change or upgrade");
+await heading("Choose the names and the tags.", 60000);
+await press("Continue");
+await heading("This is what the run changes in your AWS account.", 60000);
+const nothing = /^Everything\. The images of .* run, and the inputs are those of the last run: the run changes nothing/;
+await page.getByText(nothing).waitFor({ timeout: 60000 });
+if (await page.getByRole("button", { name: "Apply changes", exact: true }).isDisabled()) {
+  problems.push("Apply changes is disabled on the review of the installation");
+}
+const again = await page.locator("main").textContent();
+const applyTexts = ["What Apply changes does", "Apply changes shows each plan of the home stack before it applies it"];
+for (const want of applyTexts) {
+  if (!again.includes(want)) problems.push(`the review of the installation lacks "${want}"`);
+}
+const stepsAgain = await page.locator("#steps li").allTextContents();
+if (!stepsAgain.includes("Apply changes") || stepsAgain.includes("Create")) {
+  problems.push(`the steps of the review of the installation are ${stepsAgain.join(", ")}`);
+}
+const reviewedAgain = await api("/api/state");
+if (reviewedAgain.upgrade !== true || reviewedAgain.review.length !== 1 || reviewedAgain.review[0].action !== "Keep") {
+  problems.push(`the review of the installation is ${JSON.stringify(reviewedAgain.review)}`);
+}
+checkPrivate("the review of the installation", again);
+await shoot("review-again");
+await page.reload();
+await heading("S.R.C. runs in your AWS account.");
+
 const remove = page.getByRole("button", { name: "Remove clanker" });
 if (!(await remove.isDisabled())) problems.push("Remove is possible without the name of the environment");
 // Typing keeps the focus in the field, and the button follows the text.
@@ -556,4 +586,5 @@ console.log("RESULT: the wizard signed in with the region of --region and showed
   "allowed it after Check again, stopped " +
   "Create at the image of the core with the reason of the access denial, went on from there, reached Keycloak through the stand-in of the load balancer, " +
   "created the control plane with the stand-ins in 10 steps, " +
-  "kept Done after a reload, removed it in 7 steps, and showed no private value");
+  "kept Done after a reload, showed that a second run of the same checkout changes nothing under Apply changes, " +
+  "removed it in 7 steps, and showed no private value");

@@ -112,8 +112,12 @@ function drawSteps() {
   stepList.replaceChildren(...list.map((item, index) => el("li", {
     class: index < current ? "is-done" : index === current ? "is-current" : "",
     "aria-current": index === current ? "step" : null,
-  }, item.title)));
+  }, item.id === "create" ? runLabel() : item.title)));
 }
+
+// runLabel names the button of the review and the step after it: Create for a first
+// installation, Apply changes for a run on an installation on AWS that exists.
+const runLabel = () => (view?.upgrade ? "Apply changes" : "Create");
 
 function notice() {
   if (!message) return null;
@@ -1202,7 +1206,7 @@ function preflightBlock(preflight, reviewed) {
         el("td", {}, name.what), el("td", {}, el("code", {}, name.name)),
         el("td", { class: name.state === "taken" ? "bad" : "ok" }, NAME_STATES[name.state] ?? name.state))))),
     preflight.blocked.length > 0 ? el("div", { class: "notice notice-warning", role: "alert" },
-      el("strong", {}, "The account has no room for the run. Create cannot start."),
+      el("strong", {}, `The account has no room for the run. ${runLabel()} cannot start.`),
       el("ul", {}, preflight.blocked.map((reason) => el("li", {}, reason)))) : null,
     preflight.blocked.length > 0 ? buttons(button("Check again", "secondary", startReview, jobRunning())) : null,
   ];
@@ -1221,8 +1225,10 @@ function drawAwsReview() {
   if (!reviewed && !message) startReview();
   const state = view.state;
   const tags = (state.tag_keys ?? []).length > 0 ? `${state.tag_keys.join(", ")} (values not shown)` : "None";
+  const label = runLabel();
   return [
-    el("h1", {}, "This is what S.R.C. creates in your AWS account."),
+    el("h1", {}, view.upgrade ? "This is what the run changes in your AWS account." :
+      "This is what S.R.C. creates in your AWS account."),
     el("p", { class: "lead" }, `${plan.network} ${plan.access}`),
     el("dl", { class: "facts" },
       el("div", {}, el("dt", {}, "Account"), el("dd", {}, state.account)),
@@ -1233,31 +1239,56 @@ function drawAwsReview() {
       approversFact(),
       el("div", {}, el("dt", {}, "Nanos kernel"), el("dd", {}, state.nanos || "Not chosen"))),
     el("p", { class: "block" }, el("strong", {}, "Language model. "), plan.model),
-    el("table", {},
-      el("thead", {}, el("tr", {}, el("th", {}, "Resource"), el("th", {}, "What it is"))),
-      el("tbody", {}, plan.creates.map((item) => el("tr", {},
-        el("td", {}, item.what), el("td", {}, item.detail))))),
+    view.upgrade ? reviewTable(view.review) : [continueNotice(view.review),
+      el("table", {},
+        el("thead", {}, el("tr", {}, el("th", {}, "Resource"), el("th", {}, "What it is"))),
+        el("tbody", {}, plan.creates.map((item) => el("tr", {},
+          el("td", {}, item.what), el("td", {}, item.detail)))))],
     el("p", { class: "block" }, "Every resource carries the tag ", el("code", {}, `${plan.tag_key}=${plan.tag_value}`),
-      ". Create shows each plan of the home stack before it applies it, and refuses a plan that imports a " +
+      `. ${label} shows each plan of the home stack before it applies it, and refuses a plan that imports a ` +
       "resource or changes one without this tag. Remove, on the last page, deletes everything that Create made " +
       "and checks that nothing is left."),
     priceTable(plan),
-    el("h2", {}, "What Create does"),
+    el("h2", {}, `What ${label} does`),
     el("ol", { class: "steps job-steps" }, view.install_steps.map((title) => el("li", {}, title))),
-    el("p", { class: "help" }, "Each step can run again. When one fails, fix the cause and press Create again: it " +
-      "goes on from that step. Nothing starts before you press Create."),
+    el("p", { class: "help" }, `Each step can run again. When one fails, fix the cause and press ${label} again: it ` +
+      `goes on from that step. Nothing starts before you press ${label}.`),
     plan.blocked.length > 0 ? el("div", { class: "notice notice-warning" },
-      el("strong", {}, "Create cannot start yet."), plan.blocked.join("; "), ".") : null,
+      el("strong", {}, `${label} cannot start yet.`), plan.blocked.join("; "), ".") : null,
     plan.blocked.length > 0 ? null : preflightBlock(view.preflight, reviewed),
     notice(),
     buttons(
       button("Back", "secondary", () => go("details")),
-      button("Create", "primary", startDeploy, !reviewed || plan.blocked.length > 0 || !view.preflight ||
+      button(label, "primary", startDeploy, !reviewed || plan.blocked.length > 0 || !view.preflight ||
         view.preflight.blocked.length > 0 || jobRunning())),
   ];
 }
 
+// reviewTable shows what a run on an installation that exists does to each part: the
+// images that it builds, the instance of the core that it replaces, the inputs that it
+// changes and the parts that it keeps.
+function reviewTable(review) {
+  return el("table", {},
+    el("thead", {}, el("tr", {}, el("th", {}, "Action"), el("th", {}, "Part"))),
+    el("tbody", {}, review.map((change) => el("tr", {},
+      el("td", {}, el("span", { class: `action action-${change.action.toLowerCase()}` }, change.action)),
+      el("td", {}, change.id)))));
+}
+
+// continueNotice says what an earlier run that stopped finished, when the record shows it.
+function continueNotice(review) {
+  const line = (review ?? []).find((change) => change.action === "Continue");
+  return line ? el("div", { class: "notice" }, el("strong", {}, "Continue"), line.id) : null;
+}
+
 // ---------------------------------------------------------------- 8. create
+
+// reviewAgain goes back to the review after a run that stopped. The page makes a new review,
+// because the record of the installer holds what the run finished.
+function reviewAgain() {
+  view.review = null;
+  go("review");
+}
 
 async function startDeploy() {
   try {
@@ -1321,20 +1352,25 @@ function jobSteps(job) {
 function drawCreate() {
   const failed = view.job?.status === "failed";
   if (targetOf() === "aws") {
+    const label = runLabel();
+    const running = view.upgrade ? "Applying the changes in your AWS account" : "Creating S.R.C. in your AWS account";
     return [
-      el("h1", {}, failed ? "The installation stopped." : "Creating S.R.C. in your AWS account"),
+      el("h1", {}, failed ? "The installation stopped." : running),
       el("p", { class: "lead" }, failed
-        ? "Fix the cause that the log names, then press Create again. It goes on from the step that failed."
-        : "This takes a while: the database, the images and the first start of the control plane take the " +
-          "longest. The wizard goes on when you close this page."),
+        ? `Fix the cause that the log names, then press ${label} again. It goes on from the step that failed.`
+        : view.upgrade
+          ? "This takes a while: the images and the start of the new core take the longest. The wizard goes on " +
+            "when you close this page."
+          : "This takes a while: the database, the images and the first start of the control plane take the " +
+            "longest. The wizard goes on when you close this page."),
       jobSteps(view.job),
       signInAgainBlock(),
       plansBlock(view.job),
       coreBlock(view.job),
       jobBlock(),
       notice(),
-      failed ? buttons(button("Back to the review", "secondary", () => go("review")),
-        button("Create again", "primary", startDeploy, jobRunning())) : null,
+      failed ? buttons(button("Back to the review", "secondary", reviewAgain),
+        button(`${label} again`, "primary", startDeploy, jobRunning())) : null,
       failed ? removeBlock("Or remove what Create made so far") : null,
     ];
   }
@@ -1371,6 +1407,11 @@ function drawDone() {
       "terminal:"),
     el("pre", { class: "log" }, result.passwords),
     notice(),
+    el("h2", {}, "Change or upgrade"),
+    el("p", { class: "help" }, "To build from a newer checkout or another Nanos kernel, or to change an input, go " +
+      "through the steps again. The review then says what the run builds, replaces, changes and keeps. Nothing " +
+      "starts before you press Apply changes."),
+    buttons(button("Change or upgrade", "secondary", () => go("details"), jobRunning())),
     removeBlock("Remove"),
   ];
 }

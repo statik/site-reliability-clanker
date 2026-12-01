@@ -170,6 +170,14 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tfoot td { font-weight: 600; }
 .ok { color: var(--support-success); }
 .bad { color: var(--support-error); }
+/* The action of a line of the review: what the run does to the part. */
+.action { display: inline-block; min-width: 4.5rem; padding: 0 0.5rem; border-left: 3px solid
+  var(--border-strong); font-weight: 600; }
+.action-add { border-left-color: var(--support-success); color: var(--support-success); }
+.action-build { border-left-color: var(--interactive); color: var(--interactive); }
+.action-replace { border-left-color: var(--support-warning); color: var(--support-warning); }
+.action-change { border-left-color: var(--honey-deep); color: var(--text-primary); }
+.action-keep { color: var(--text-helper); font-weight: 400; }
 
 .notice { margin-top: 1.5rem; padding: 1rem; max-width: 52rem; background: var(--layer-01);
   border-left: 3px solid var(--interactive); }

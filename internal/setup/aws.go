@@ -146,7 +146,8 @@ func (a AWS) Login(ctx context.Context) error {
 	return nil
 }
 
-// Change is one part that the review lists.
+// Change is one part that the review lists, with what the run does to it: one of the
+// actions of installreview.go for AWS, or Add on this machine.
 type Change struct {
 	Action string `json:"action"`
 	ID     string `json:"id"`
