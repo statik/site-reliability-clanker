@@ -114,6 +114,16 @@ data "aws_iam_policy_document" "core" {
     }
   }
 
+  # The core reads why AWS denied a call of a failed job: the details of an authorization ID
+  # and an encoded authorization failure message. Neither action has a resource type. The
+  # documents of the policies (iam:GetRequestAuthorizationPolicy) stay out of reach.
+  statement {
+    sid       = "ReadTheReasonsOfDenials"
+    effect    = "Allow"
+    actions   = ["iam:GetRequestAuthorizationDetails", "sts:DecodeAuthorizationMessage"]
+    resources = ["*"]
+  }
+
   # Converse needs bedrock:InvokeModel; the stream of an answer needs the second action.
   dynamic "statement" {
     for_each = var.bedrock_models == null ? [] : ["bedrock"]

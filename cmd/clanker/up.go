@@ -22,6 +22,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/api"
 	"github.com/statik/site-reliability-clanker/internal/applayer"
 	"github.com/statik/site-reliability-clanker/internal/audit"
+	"github.com/statik/site-reliability-clanker/internal/awsdenial"
 	"github.com/statik/site-reliability-clanker/internal/broker"
 	"github.com/statik/site-reliability-clanker/internal/detect"
 	"github.com/statik/site-reliability-clanker/internal/dispatch"
@@ -510,7 +511,18 @@ func orchestratorHooks(c *components, o options) orchestrator.Hooks {
 			if _, err := c.monitor.TakeSnapshot(ctx, wi.Env, "after "+wi.ID); err != nil {
 				slog.Error("take snapshot", "work_item", wi.ID, "error", err)
 			}
-		}}
+		},
+		Denials: denialsHook(o, c.orch.Envs[o.env].Region)}
+}
+
+// denialsHook explains the access denials of AWS in the output of a failed job with the
+// role of the core, in the region of the environment by default. The local target has none.
+func denialsHook(o options, region string) func(context.Context, string) []string {
+	if o.cloud != "aws" {
+		return nil
+	}
+	return awsdenial.Decoder{Toolbox: o.aws.toolbox, STS: o.aws.decode, Region: region,
+		Caller: "the role of the core"}.Explain
 }
 
 // publishImages builds the releases of the application and pushes them to the registry of

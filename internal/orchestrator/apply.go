@@ -577,6 +577,7 @@ func (o *Orchestrator) applyPlan(ctx context.Context, wi WorkItem, plan Plan,
 		return err
 	}
 	applyErr := o.runApply(ctx, wi, plan, grant, &job, logFile)
+	denials := o.denials(ctx, job, logFile, applyErr)
 	o.endJob(job, logFile, applyErr)
 	outcome := "used"
 	if applyErr != nil {
@@ -596,6 +597,9 @@ func (o *Orchestrator) applyPlan(ctx context.Context, wi WorkItem, plan Plan,
 	if applyErr != nil {
 		eventType, summary = "apply.failed", fmt.Sprintf("Apply of %s failed", layer)
 		data["error"] = applyErr.Error()
+	}
+	if len(denials) > 0 {
+		data["denials"] = denials
 	}
 	o.emit(audit.Event{Type: eventType, Actor: "runner", Env: wi.Env, Layer: layer,
 		WorkItem: wi.ID, Summary: summary, Data: data})

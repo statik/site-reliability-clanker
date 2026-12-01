@@ -10,6 +10,8 @@
 //     StopTask stops the container as Fargate stops a task: SIGTERM, and SIGKILL after the
 //     stop timeout of the runner task definition;
 //   - Bedrock Converse, with a fixed answer for the Explainer and the Reviewer (bedrock.go);
+//   - GetRequestAuthorizationDetails of the IAM toolbox, with the details of the one denial
+//     of the check (toolbox.go);
 //   - S3 Control, with MethodNotAllowed for each call, for OpenTofu through HTTP_PROXY.
 //
 // It also takes the webhook of a chat platform at /hooks/<name>, and serves a stand-in for the
@@ -175,6 +177,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/v20180820/"):
 		s.s3Control(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/authorization-details/"):
+		s.authorizationDetails(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/model/") &&
 		strings.HasSuffix(r.URL.Path, "/converse"):
 		s.converse(w, r)

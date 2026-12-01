@@ -10,16 +10,16 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/statik/site-reliability-clanker/internal/awsdenial"
 )
 
 // dryRunImage names a public arm64 image, so that a dry run of a launch needs no image of
 // the installer.
 const dryRunImage = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
 
-var (
-	encodedMessage = regexp.MustCompile(`Encoded authorization failure message: (\S+)`)
-	requestTag     = regexp.MustCompile(`aws:RequestTag/([^"\\\s]+)`)
-)
+// requestTag finds the keys of the tags of the request in a decoded authorization message.
+var requestTag = regexp.MustCompile(`aws:RequestTag/([^"\\\s]+)`)
 
 // LaunchCheck is the answer of a dry run of ec2:RunInstances in a subnet.
 type LaunchCheck struct {
@@ -30,6 +30,9 @@ type LaunchCheck struct {
 	RequiredTags []string `json:"required_tags"`
 	// Reason says why the launch would fail, when no rule names a tag.
 	Reason string `json:"reason,omitempty"`
+	// Denial says why AWS refused the launch, for the log of the installer, which redacts
+	// it. It can hold the values of the tags, so the page does not get it.
+	Denial []string `json:"-"`
 }
 
 // CheckLaunch makes a dry run of a launch of the instance type of the core, with the tags
@@ -126,18 +129,26 @@ func (a AWS) launchPlacement(ctx context.Context, account, subnet string) ([]str
 // that its rules name.
 func (a AWS) refusal(ctx context.Context, answer string) (LaunchCheck, error) {
 	check := LaunchCheck{RequiredTags: []string{}}
-	match := encodedMessage.FindStringSubmatch(answer)
-	if match == nil {
-		check.Reason = "the organization refused the launch and gave no reason"
+	decoder := a.decoder(ctx)
+	encoded := ""
+	for _, ref := range awsdenial.Find(answer) {
+		if ref.Encoded != "" {
+			encoded = ref.Encoded
+			break
+		}
+	}
+	if encoded == "" {
+		check.Reason = "the organization refused the launch and gave no encoded message"
+		check.Denial = decoder.Explain(ctx, answer)
 		return check, nil
 	}
-	var decoded string
-	if err := a.query(ctx, a.Region, &decoded, "sts", "decode-authorization-message",
-		"--encoded-message", match[1], "--query", "DecodedMessage"); err != nil {
+	decoded, err := decoder.Decode(ctx, a.Region, encoded)
+	if err != nil {
 		check.Reason = "the organization refused the launch, and its message could not be " +
 			"decoded: " + err.Error()
 		return check, nil
 	}
+	check.Denial = []string{awsdenial.ExplainDecoded(decoded)}
 	found := map[string]bool{}
 	for _, key := range requestTag.FindAllStringSubmatch(decoded, -1) {
 		found[key[1]] = true

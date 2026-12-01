@@ -17,12 +17,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/aws-sdk-go-v2/service/ssm/types"
+
+	"github.com/statik/site-reliability-clanker/internal/awsdenial/denialtest"
 )
 
 func TestTheCoreUsesTheRealAWSWithoutTheFlagAndTheSetting(t *testing.T) {
 	apis, err := chooseAWSAPIs(false, environment(nil))
 	if err != nil || apis.sts == nil || apis.ecs == nil || apis.parameters == nil ||
-		apis.metadata == nil {
+		apis.metadata == nil || apis.toolbox == nil || apis.decode == nil {
 		t.Fatalf("clients %+v, error %v; want the clients of AWS", apis, err)
 	}
 }
@@ -89,9 +91,36 @@ func TestTheFlagSendsTheCallsToTheStandIn(t *testing.T) {
 	}
 }
 
+// With --fake-aws the reasons of the access denials of a failed job come from the stand-in,
+// and on the local target the core reads none.
+func TestTheCoreReadsTheReasonsOfDenialsFromTheStandInWithTheFlag(t *testing.T) {
+	standIn := denialtest.New(t)
+	getenv := environment(map[string]string{testEndpointEnv: "http://127.0.0.1:9",
+		testEndpointEnv + "_IAM_TOOLBOX": standIn.URL, testEndpointEnv + "_STS": standIn.URL})
+	apis, err := chooseAWSAPIs(true, getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	explain := denialsHook(options{cloud: "aws", aws: apis}, "eu-west-1")
+	reasons := explain(context.Background(), denialtest.TagRoleError+"\n"+
+		denialtest.EncodedError)
+	if len(reasons) != 2 || !strings.Contains(reasons[0], "explicit deny: iam:TagRole") ||
+		!strings.Contains(reasons[1], "explicit deny: ec2:RunInstances") {
+		t.Fatalf("reasons %q, want the reasons of the stand-in", reasons)
+	}
+	want := []string{"details " + denialtest.TagRoleID + " us-east-1", "decode eu-west-1"}
+	if got := standIn.Recorded(); !reflect.DeepEqual(got, want) {
+		t.Errorf("calls %q, want %q", got, want)
+	}
+	if denialsHook(options{cloud: "local", aws: apis}, "") != nil {
+		t.Error("the local target reads reasons of denials")
+	}
+}
+
 func TestEachSettingOfTheChecksNeedsTheFlag(t *testing.T) {
 	for _, name := range []string{testCAEnv, testEndpointEnv + "_ECS",
-		testEndpointEnv + "_BEDROCK", testEndpointEnv + "_SSM", testEndpointEnv + "_STS"} {
+		testEndpointEnv + "_BEDROCK", testEndpointEnv + "_SSM", testEndpointEnv + "_STS",
+		testEndpointEnv + "_IAM_TOOLBOX"} {
 		getenv := environment(map[string]string{name: "http://127.0.0.1:7290"})
 		if _, err := chooseAWSAPIs(false, getenv); err == nil ||
 			!strings.Contains(err.Error(), name+" is set, and it is for the checks only") {
