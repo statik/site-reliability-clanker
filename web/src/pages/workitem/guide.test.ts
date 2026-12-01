@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Approval, Outcome, WorkItemDetail } from "@/api/types";
-import { approvedBy, decisionGate, nextStep, outdatedApprovers, planProgress }
+import { approvedBy, decisionGate, nextStep, outdatedApprovers, planProgress, shownApprovers }
   from "@/pages/workitem/guide";
 import { testApproval, testDetail, testJob, testPlan } from "@/pages/workitem/testDetail";
 
@@ -69,6 +69,7 @@ function decided(state: string, change: Partial<WorkItemDetail>): WorkItemDetail
 
 const APPLY_FAILED = outcome("Failed", "Applying", "runner", "the apply of 20-cluster failed");
 const PLAN_FAILED = outcome("Failed", "Drafting", "runner", "the plan of 20-cluster failed");
+const APPLIED = testJob({ kind: "apply", status: "succeeded", ended_at: AT });
 const RUNS_AGAIN = { possible: true, roles: ["admin" as const] };
 const CANNOT_RUN_AGAIN = { possible: false, reason: "it failed in its verification",
   roles: ["admin" as const] };
@@ -154,8 +155,28 @@ describe("the note after the decision", () => {
         { ...testApproval("bob", "reject"), comment: "not this week" }],
       outcome: outcome("Rejected", "Scheduled", "bob", "not this week") }),
       "This work item was approved, then rejected.",
-      "Approved by alice. Rejected by bob: not this week. The apply did not start, so nothing " +
+      "Approved by alice. Rejected by bob: not this week. The apply did not start. Nothing " +
         "was applied."],
+    ["rejected after an apply that stopped for a new plan",
+      testDetail({ state: "Rejected" }, { approvals: [testApproval("alice"),
+        { ...testApproval("bob", "reject"), comment: "not now" }], jobs: [APPLIED],
+      outcome: outcome("Rejected", "AwaitingApproval", "bob", "not now") }),
+      "This work item was rejected.",
+      "Rejected by bob: not now. The layers that were applied before stay applied."],
+    ["approved again, then rejected while it waited, after an earlier apply",
+      testDetail({ state: "Rejected" }, { approvals: [testApproval("alice"),
+        { ...testApproval("bob", "reject"), comment: "not now" }],
+      jobs: [APPLIED, testJob({ kind: "apply", layer: "20-cluster", status: "failed",
+        ended_at: AT })],
+      outcome: outcome("Rejected", "Scheduled", "bob", "not now") }),
+      "This work item was approved, then rejected.",
+      "Approved by alice. Rejected by bob: not now. The apply did not start. The layers that " +
+        "were applied before stay applied."],
+    ["rejected after an apply that failed",
+      testDetail({ state: "Rejected" }, { approvals: [testApproval("bob", "reject")],
+        jobs: [testJob({ kind: "apply", status: "failed", ended_at: AT })],
+        outcome: outcome("Rejected", "AwaitingApproval", "bob", "") }),
+      "This work item was rejected.", "Rejected by bob."],
     ["changes requested by a person",
       testDetail({ state: "ChangesRequested" }, { approvals: [{
         ...testApproval("carol", "request_changes"), comment: "pin the version" }],
@@ -164,13 +185,14 @@ describe("the note after the decision", () => {
       "Changes were requested.",
       "Requested by carol: pin the version. Nothing was applied. To try again, use Run again " +
         "at the top of the page."],
-    ["changes requested by the forge",
-      testDetail({ state: "ChangesRequested" }, { outcome: outcome("ChangesRequested",
-        "Planned", "forge", "bring pull request #3 up to date with main: conflict"),
-      run_again: CANNOT_RUN_AGAIN }),
+    ["changes requested by the forge, after an apply that stopped for a new plan",
+      testDetail({ state: "ChangesRequested" }, { jobs: [APPLIED],
+        outcome: outcome("ChangesRequested", "Planned", "forge",
+          "bring pull request #3 up to date with main: conflict"),
+        run_again: CANNOT_RUN_AGAIN }),
       "Changes were requested.",
-      "Requested by forge: bring pull request #3 up to date with main: conflict. Nothing was " +
-        "applied. The top of the page says what to do next."],
+      "Requested by forge: bring pull request #3 up to date with main: conflict. The layers " +
+        "that were applied before stay applied. The top of the page says what to do next."],
     ["a rollback that applies",
       testDetail({ state: "Applying", kind: "rollback", rollback_of: "WI-0001" }),
       "This rollback needs no new approval.", "The approval of WI-0001 covers it. It applies now."],
@@ -233,6 +255,34 @@ describe("approvedBy", () => {
   it("does not count an approval of an older commit", () => {
     const approvals = [{ ...approval("alice", {}), commit: "older" }, approval("bob", {})];
     expect(approvedBy(approvals)).toEqual(["bob"]);
+  });
+});
+
+describe("shownApprovers", () => {
+  const approvals = [testApproval("alice")];
+
+  it("shows the approvers of the current plan until the work item goes on to its apply", () => {
+    expect(shownApprovers(testDetail({ state: "AwaitingApproval" },
+      { approvals, valid_approvers: ["carol"] }))).toEqual(["carol"]);
+    expect(shownApprovers(testDetail({ state: "Planned" }, { approvals,
+      valid_approvers: [] }))).toEqual([]);
+  });
+
+  it("shows who approved the work item after its apply started", () => {
+    for (const [state, from] of [["Applying", "Approved"], ["Verifying", "Applying"],
+      ["Done", "Verifying"], ["Failed", "Applying"], ["RolledBack", "Verifying"],
+      ["Rejected", "Scheduled"]] as const) {
+      expect(shownApprovers(testDetail({ state }, { approvals,
+        valid_approvers: [], outcome: outcome(state, from) }))).toEqual(["alice"]);
+    }
+  });
+
+  it("does not show an approval of an older plan after the work item stopped", () => {
+    for (const [state, from] of [["Failed", "Planned"], ["Rejected", "AwaitingApproval"],
+      ["ChangesRequested", "AwaitingApproval"], ["Done", "Planned"]] as const) {
+      expect(shownApprovers(testDetail({ state }, { approvals,
+        valid_approvers: [], outcome: outcome(state, from) }))).toEqual([]);
+    }
   });
 });
 

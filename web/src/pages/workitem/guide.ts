@@ -100,14 +100,47 @@ export function approvedBy(approvals: Approval[]): string[] {
   return [...new Set(covered.map((approval) => approval.approver))];
 }
 
+/** Reports whether the work item went on to its apply after the approval of its current plan. */
+function approvedToApply(detail: WorkItemDetail): boolean {
+  const from = detail.outcome.from;
+  switch (detail.work_item.state) {
+    case "Approved":
+    case "Scheduled":
+    case "Applying":
+    case "Verifying":
+    case "RolledBack":
+      return true;
+    case "Done":
+      return !PLANNING_STATES.includes(from);
+    case "Failed":
+      return APPROVED_STATES.includes(from);
+    case "Rejected":
+      return from === "Scheduled";
+    default:
+      return false;
+  }
+}
+
 /**
- * The approvers that the decision section shows. Until the decision they are the approvers of
- * the current plan. After it they are the people who approved the work item.
+ * The approvers that the decision section shows: the people who approved the work item when it
+ * went on to its apply, and else the approvers of its current plan.
  */
 export function shownApprovers(detail: WorkItemDetail): string[] {
-  const state = detail.work_item.state;
-  return state === "AwaitingApproval" || PLANNING_STATES.includes(state)
-    ? detail.valid_approvers ?? [] : approvedBy(detail.approvals ?? []);
+  return approvedToApply(detail) ? approvedBy(detail.approvals ?? [])
+    : detail.valid_approvers ?? [];
+}
+
+/**
+ * Says what the applies of a work item that stopped left in the environment. An apply can stop
+ * after some layers, when a later layer needs a new plan and a new approval.
+ */
+function appliedText(detail: WorkItemDetail): string {
+  const applies = (detail.jobs ?? []).filter((job) => job.kind === "apply");
+  if (applies.length === 0) {
+    return "Nothing was applied.";
+  }
+  return applies.some((job) => job.status === "succeeded")
+    ? "The layers that were applied before stay applied." : "";
 }
 
 function approvedText(detail: WorkItemDetail): string {
@@ -154,17 +187,18 @@ function rejectedNote(detail: WorkItemDetail): Note {
   const rejected = because(by === "" ? "Rejected" : `Rejected by ${by}`, comment);
   if (detail.outcome.from === "Scheduled") {
     return { title: "This work item was approved, then rejected.",
-      subtitle: join(approvedText(detail), rejected,
-        "The apply did not start, so nothing was applied.") };
+      subtitle: join(approvedText(detail), rejected, "The apply did not start.",
+        appliedText(detail)) };
   }
-  return { title: "This work item was rejected.", subtitle: join(rejected, "Nothing was applied.") };
+  return { title: "This work item was rejected.",
+    subtitle: join(rejected, appliedText(detail)) };
 }
 
 function changesNote(detail: WorkItemDetail): Note {
   const { by, comment } = lastDecision(detail, "request_changes");
   return { title: "Changes were requested.",
     subtitle: join(because(by === "" ? "Requested" : `Requested by ${by}`, comment),
-      "Nothing was applied.", againText(detail)) };
+      appliedText(detail), againText(detail)) };
 }
 
 /** A rollback runs under the approval of the change that it rolls back. */
