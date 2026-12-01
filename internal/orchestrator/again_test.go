@@ -312,6 +312,36 @@ func TestAChangeRunsAgainWithItsOpenPullRequestBroughtUpToDate(t *testing.T) {
 	}
 }
 
+func TestARunAgainWhoseBranchConflictsKeepsThePullRequest(t *testing.T) {
+	o, _ := cloudOrchestrator(t, localEnv, nil)
+	path := "platform/stacks/local/50-app/terraform.tfvars"
+	old := failedChange(t, o, pullOn(t, o, "upgrade", map[string]string{path: "version = \"2\"\n"}))
+	if _, err := o.Forge.Commit(forge.CommitRequest{Repo: PlatformRepo, Branch: "main",
+		Author: "test", Message: "Another version",
+		Files: map[string]string{path: "version = \"3\"\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Each run again fails to bring the branch up to date, and must keep the pull request:
+	// without it, the next run again would plan main and find nothing to change.
+	for range 2 {
+		again, err := o.RunAgain(old.ID, carol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outcome, err := o.Outcome(again)
+		if err != nil || again.State != StateFailed || again.PRID != old.PRID ||
+			outcome.By != "forge" {
+			t.Fatalf("run again of %s = %+v, outcome %+v, %v; want Failed by the forge with "+
+				"pull request #%d", old.ID, again, outcome, err, old.PRID)
+		}
+		check, err := o.CheckRunAgain(again)
+		if err != nil || !check.Possible {
+			t.Fatalf("check of %s = %+v, %v; want it to run again", again.ID, check, err)
+		}
+		old = again
+	}
+}
+
 func TestStartWorkRefusesWhileOpenWorkChangesTheSameLayers(t *testing.T) {
 	o := approvalOrchestrator(t, noSettingsFile)
 	o.Envs = map[string]EnvConfig{"local": localEnv}

@@ -189,13 +189,15 @@ func (o *Orchestrator) RunAgain(id string, actor User) (WorkItem, error) {
 	o.emit(audit.Event{Type: "workitem.run_again", Actor: actor.Name, Env: old.Env,
 		WorkItem: old.ID, Summary: fmt.Sprintf("%s runs again as %s", old.ID, wi.ID),
 		Data: map[string]any{"run_again_as": wi.ID, "state": old.State}})
-	if old.RollbackOf != "" {
-		// A run again of a rollback is a rollback too, so its verification does not start
-		// another rollback.
-		wi.RollbackOf = old.RollbackOf
-		if err := o.save(wi); err != nil {
-			return WorkItem{}, err
-		}
+	if old.RollbackOf == "" && old.PRID == 0 {
+		return wi, nil
+	}
+	// A run again of a rollback is a rollback too, so its verification does not start
+	// another rollback. The new work item holds the pull request before the attach, so that
+	// a failed attach leaves a work item that runs again with that pull request.
+	wi.RollbackOf, wi.PRID = old.RollbackOf, old.PRID
+	if err := o.save(wi); err != nil {
+		return WorkItem{}, err
 	}
 	if old.PRID == 0 {
 		return wi, nil
