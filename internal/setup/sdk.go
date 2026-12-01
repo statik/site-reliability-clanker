@@ -7,9 +7,11 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials/processcreds"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 	"github.com/statik/site-reliability-clanker/internal/awssso"
@@ -29,6 +31,9 @@ type Clients interface {
 	// STS returns a client of STS with a configuration.
 	STS(cfg aws.Config) STSAPI
 }
+
+// processTimeout is how long the credential process of a profile may run.
+const processTimeout = 5 * time.Minute
 
 // RealClients are the clients of the AWS SDK. As for the AWS SDKs, AWS_ENDPOINT_URL_<SERVICE>
 // replaces the endpoint of a service, for a sign-in with keys too.
@@ -50,7 +55,12 @@ func (RealClients) Profile(ctx context.Context, profile, region string) (aws.Con
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region),
 		config.WithSharedConfigProfile(profile),
 		config.WithSharedConfigFiles([]string{configPath}),
-		config.WithSharedCredentialsFiles([]string{credentialsPath}))
+		config.WithSharedCredentialsFiles([]string{credentialsPath}),
+		// The tool of a credential process, such as Granted, can wait for a sign-in in the
+		// browser; the SDK would stop it after one minute.
+		config.WithProcessCredentialOptions(func(o *processcreds.Options) {
+			o.Timeout = processTimeout
+		}))
 	if err != nil {
 		return aws.Config{}, fmt.Errorf("load the AWS profile %s: %w", profile, err)
 	}
