@@ -107,7 +107,8 @@ ran on the local target.
   image, `00-bootstrap`, phase 2, health. On an upgrade, phase 2 waits for the instance
   refresh that replaces the core, and fails with its reason when it fails. Health passes
   when a healthy target of the load balancer is an instance of the launch template version
-  of the group, and `/healthz` answers from this machine (#255).
+  of the group, and `/healthz` answers from this machine (#255; tested with the stand-ins,
+  not yet on AWS).
   `clanker uninstall --cloud aws` runs seven steps and reports success only when nothing with
   the tag of the environment is left (#173, #203). A run after a failure goes on from the
   failed step. Inputs and state are in `~/.clanker/aws/<env>/`. The images are built from a
