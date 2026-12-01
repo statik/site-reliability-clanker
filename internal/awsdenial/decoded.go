@@ -43,10 +43,10 @@ type conditions struct {
 // maxRaw is the length of a decoded message that is not JSON that a reason shows.
 const maxRaw = 500
 
-// renderDecoded writes a decoded authorization failure message: the action and the
+// ExplainDecoded writes a decoded authorization failure message: the action and the
 // resource, the result, the statements that matched with the keys of their conditions, and
 // the context keys that matter.
-func renderDecoded(decoded string) string {
+func ExplainDecoded(decoded string) string {
 	var message decodedMessage
 	if err := json.Unmarshal([]byte(decoded), &message); err != nil {
 		if len(decoded) > maxRaw {

@@ -110,10 +110,13 @@ func (d details) reasons(evaluation types.Evaluation) []string {
 	if len(evaluation.Checks) > 0 {
 		return d.checkReasons(evaluation.Checks)
 	}
-	if evaluation.EvaluatedEffect == types.EvaluatedEffectExplicitDeny {
-		return d.denyingStatements(evaluation.MatchedPolicies)
+	if evaluation.EvaluatedEffect != types.EvaluatedEffectExplicitDeny {
+		return []string{d.missingAllow(evaluation.MatchedPolicies)}
 	}
-	return []string{d.missingAllow(evaluation.MatchedPolicies)}
+	if found := d.denyingStatements(evaluation.MatchedPolicies); len(found) > 0 {
+		return found
+	}
+	return []string{"a deny statement that the details do not name"}
 }
 
 // checkReasons names each check that denied: the statements of an explicit deny, or the

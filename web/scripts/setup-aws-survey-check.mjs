@@ -6,8 +6,9 @@
 // then Check again), a Create that fails at the image of the core, Create again, a reload, and Remove with the
 // summaries of the plans of the home stack. During Create again the sign-in ends: the step waits, the person signs in
 // again on the portal, and the step goes on. The walk runs against the stand-ins of scripts/fixtures/aws-account for aws,
-// tofu, docker, ops, make and pnpm, never against an account. It serves /healthz for the stand-in of the load balancer,
-// and a stand-in of IAM Identity Center and of STS at 127.0.0.1:7183.
+// tofu, docker, ops, make and pnpm, never against an account. The failed Create ends with the reason of an access
+// denial, which the wizard reads with the IAM toolbox. It serves /healthz for the stand-in of the load balancer, and a
+// stand-in of IAM Identity Center, of STS and of the IAM toolbox at 127.0.0.1:7183.
 // Usage: node scripts/setup-aws-survey-check.mjs <wizard address with token> <fixture log> [screenshot directory]
 // Start the wizard first, from the root of the repository, with an empty home whose AWS credentials file has the
 // profile fixture-operator, an empty data directory and no other AWS variables:
@@ -16,9 +17,10 @@
 //   env -i HOME=<home> PATH="$PWD/web/scripts/fixtures/aws-account:/usr/bin:/bin" \
 //     SRC_FIXTURE_LOG=<fixture log> SRC_FIXTURE_STATE=<empty directory> \
 //     SRC_FIXTURE_CORE_URL=http://127.0.0.1:7182 SRC_FIXTURE_FAIL="ops image create" \
+//     SRC_FIXTURE_DENIED=d0e1f2g3h4i5j6k7l8m9n0o1p \
 //     SRC_FIXTURE_SMALL_SUBNET=subnet-0b SRC_FIXTURE_SHARED=1 SRC_FIXTURE_IDP_URL=http://127.0.0.1:7182 \
 //     AWS_ENDPOINT_URL_SSO_OIDC=http://127.0.0.1:7183 AWS_ENDPOINT_URL_SSO=http://127.0.0.1:7183 \
-//     AWS_ENDPOINT_URL_STS=http://127.0.0.1:7183 \
+//     AWS_ENDPOINT_URL_STS=http://127.0.0.1:7183 AWS_ENDPOINT_URL_IAM_TOOLBOX=http://127.0.0.1:7183 \
 //     clanker setup --no-browser --region us-west-2 --data <empty directory> --source "$PWD"
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -70,13 +72,44 @@ await new Promise((resolve) => health.listen(7182, "127.0.0.1", resolve));
 // gets new ones for each program. After the call of the credentials number revokeAt, the portal refuses the token and
 // its refresh, as when the session of the person ends, until a new sign-in.
 const portalURL = "http://127.0.0.1:7183";
-const sso = { approved: false, revoked: false, credentials: 0, revokeAt: Infinity, signIns: 0, stsKeys: [] };
+const sso = { approved: false, revoked: false, credentials: 0, revokeAt: Infinity, signIns: 0, stsKeys: [],
+  decoded: 0, details: [] };
 // stsIdentity answers GetCallerIdentity of STS, in its XML, and records the access key ID that signed the request.
 const stsIdentity = (request, response) => {
   sso.stsKeys.push(/Credential=([A-Z0-9]+)\//.exec(request.headers.authorization ?? "")?.[1] ?? "unsigned");
   response.writeHead(200, { "Content-Type": "text/xml" }).end("<GetCallerIdentityResponse><GetCallerIdentityResult>" +
     "<Account>111122223333</Account><Arn>arn:aws:sts::111122223333:assumed-role/Operator/fixture</Arn>" +
     "<UserId>AROAWALK:fixture</UserId></GetCallerIdentityResult></GetCallerIdentityResponse>");
+};
+// The refusal of a dry run of a launch without the required tag, decoded: a statement whose condition names the tag.
+const decodedRefusal = JSON.stringify({ allowed: false, explicitDeny: true, matchedStatements: { items: [{
+  statementId: "DenyLaunchWithoutOwner", effect: "DENY", conditions: { items: [{ key: "aws:RequestTag/example:owner",
+    values: { items: [{ value: "true" }] } }] } }] }, context: { action: "ec2:RunInstances",
+  resource: "arn:aws:ec2:us-west-2:111122223333:instance/*", conditions: { items: [] } } });
+// stsDecode answers DecodeAuthorizationMessage of STS, in its XML.
+const stsDecode = (response) => {
+  sso.decoded += 1;
+  const escaped = decodedRefusal.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  response.writeHead(200, { "Content-Type": "text/xml" }).end("<DecodeAuthorizationMessageResponse>" +
+    `<DecodeAuthorizationMessageResult><DecodedMessage>${escaped}</DecodedMessage>` +
+    "</DecodeAuthorizationMessageResult></DecodeAuthorizationMessageResponse>");
+};
+// The authorization ID of the denial of the stand-in of ops (SRC_FIXTURE_DENIED), and its details as the IAM toolbox
+// gives them in us-east-1, where IAM records its denials: a service control policy denies to pass the role of the
+// import of a snapshot, for a request with the tag of the person.
+const deniedID = "d0e1f2g3h4i5j6k7l8m9n0o1p";
+const deniedDetails = {
+  evaluations: [{ action: "iam:PassRole", resource: "arn:aws:iam::111122223333:role/vmimport",
+    evaluatedEffect: "EXPLICIT_DENY", context: {}, checks: [{ checkType: "SERVICE_CONTROL_POLICY",
+      evaluatedEffect: "EXPLICIT_DENY", targetArn: "arn:aws:organizations::999999999999:ou/o-walk/ou-walk-1",
+      relevantPolicyTypes: ["SERVICE_CONTROL_POLICY"], matchedPolicies: [{
+        uri: "arn:aws:organizations::999999999999:policy/o-walk/service_control_policy/p-walk1",
+        matchedStatements: [{ sid: "DenyPassingTheImportRole", evaluatedEffect: "DENY" }] }] }] }],
+  requestContext: { "aws:RequestTag/example:owner": tagValue, "aws:RequestedRegion": "us-west-2",
+    "aws:SourceIp": "198.51.100.77" },
+  policies: [{ type: "SERVICE_CONTROL_POLICY", inline: false,
+    uri: "arn:aws:organizations::999999999999:policy/o-walk/service_control_policy/p-walk1",
+    attachedTo: [{ arn: "arn:aws:organizations::999999999999:ou/o-walk/ou-walk-1" }] }],
 };
 const ssoAnswer = (response, status, value, kind) => {
   const headers = { "Content-Type": "application/json" };
@@ -123,6 +156,15 @@ const identityCenter = createServer((request, response) => {
     const url = new URL(request.url, portalURL);
     if (url.pathname === "/" && new URLSearchParams(data).get("Action") === "GetCallerIdentity") {
       return stsIdentity(request, response);
+    }
+    if (url.pathname === "/" && new URLSearchParams(data).get("Action") === "DecodeAuthorizationMessage") {
+      return stsDecode(response);
+    }
+    if (url.pathname.startsWith("/authorization-details/")) {
+      const id = url.pathname.slice("/authorization-details/".length);
+      sso.details.push(`${id} ${/Credential=[^/]+\/[0-9]+\/([a-z0-9-]+)\//.exec(request.headers.authorization ?? "")?.[1]}`);
+      return id === deniedID ? ssoAnswer(response, 200, deniedDetails)
+        : ssoAnswer(response, 404, null, "ResourceNotFoundException");
     }
     const body = data ? JSON.parse(data) : {};
     if (url.pathname === "/client/register") {
@@ -322,6 +364,7 @@ if (!(await page.getByRole("radio", { name: /not delegated/ }).isDisabled())) {
 if ((await page.getByRole("radio", { checked: true }).count()) !== 1) problems.push("no zone is chosen");
 const details = await page.locator("main").textContent();
 if (!details.includes("The rule names the tags example:owner")) problems.push("the page does not name the required tag");
+if (sso.decoded === 0) problems.push("the refusal of the dry run was not decoded with STS");
 await page.getByLabel("example:owner").fill(tagValue);
 await press("Continue");
 
@@ -369,7 +412,7 @@ await shoot("review");
 // Until Create, every call reads, or makes a dry run.
 const beforeCreate = await fixtureCalls();
 // The one small call of each Bedrock model changes nothing either.
-const reads = /^(sts decode-authorization-message|(ec2|ecs) (describe|list)-[a-z-]+|iam (get-role|simulate-principal-policy|list-roles|list-role-tags)|route53 (list-hosted-zones|get-hosted-zone|list-resource-record-sets)|ssm get-parameter|ec2 run-instances .*--dry-run|bedrock (list|get)-inference-profiles?|bedrock-runtime converse|service-quotas get-service-quota|elbv2 describe-load-balancers|eks list-clusters|cloudwatch get-metric-statistics|s3api (head-bucket|get-bucket-tagging)) /;
+const reads = /^((ec2|ecs) (describe|list)-[a-z-]+|iam (get-role|simulate-principal-policy|list-roles|list-role-tags)|route53 (list-hosted-zones|get-hosted-zone|list-resource-record-sets)|ssm get-parameter|ec2 run-instances .*--dry-run|bedrock (list|get)-inference-profiles?|bedrock-runtime converse|service-quotas get-service-quota|elbv2 describe-load-balancers|eks list-clusters|cloudwatch get-metric-statistics|s3api (head-bucket|get-bucket-tagging)) /;
 const converse = beforeCreate.filter((call) => call.startsWith("bedrock-runtime converse")).length;
 if (converse !== 2) problems.push(`the wizard called Converse ${converse} times, want once for each of the 2 models`);
 for (const call of beforeCreate) {
@@ -387,6 +430,23 @@ if (await finished.isVisible()) {
   await shoot("create-stopped");
   const failedStep = await page.locator(".job-steps li.is-failed").textContent();
   if (failedStep !== "Build the machine image of the core") problems.push(`the failed step is "${failedStep}"`);
+  // The failed step ends with the reason of the access denial, which names the statement, and hides the tag value.
+  const stoppedLines = (await api("/api/state")).job.lines;
+  const stoppedLog = stoppedLines.join("\n");
+  for (const want of ["Why AWS denied access:",
+    `AWS refused iam:PassRole (authorization ${deniedID} in us-east-1):`,
+    "  explicit deny: iam:PassRole on arn:aws:iam::111122223333:role/vmimport",
+    "    denied by statement DenyPassingTheImportRole of the service control policy p-walk1 attached to ou/o-walk/ou-walk-1",
+    "  tags of the request (aws:RequestTag): example:owner=(hidden)", "aws:RequestedRegion=us-west-2"]) {
+    if (!stoppedLog.includes(want)) problems.push(`the log of the failed Create lacks "${want}": start the wizard with SRC_FIXTURE_DENIED=${deniedID} and AWS_ENDPOINT_URL_IAM_TOOLBOX`);
+  }
+  if (stoppedLog.includes("198.51.100.77")) problems.push("the reason of the denial shows the source address");
+  if (!(await page.locator(".log").textContent()).includes("denied by statement DenyPassingTheImportRole")) {
+    problems.push("the page does not show the reason of the denial");
+  }
+  checkPrivate("the log of the failed Create", stoppedLog);
+  // The link of the error names the region of the denial, which is not the region of the session.
+  if (sso.details.join(",") !== `${deniedID} us-east-1`) problems.push(`the IAM toolbox got ${sso.details.join(", ")}`);
   if (!(await page.getByRole("button", { name: "Remove clanker" }).isDisabled())) {
     problems.push("Remove after a failed Create is possible without the name of the environment");
   }
@@ -490,9 +550,10 @@ console.log("RESULT: the wizard signed in with the region of --region and showed
   "waited in Create again when the sign-in ended and went on after a new sign-in, " +
   `surveyed the fixture account with ${beforeCreate.length} calls that read, offered the network that another account ` +
   "shares with no router of this account, warned that this machine does not reach it and let the person go on with " +
-  "an access range, checked the required tags without the default group of the owner, chose " +
+  "an access range, checked the required tags without the default group of the owner and decoded the refusal " +
+  "with STS, chose " +
   "Amazon Bedrock after one call of each model, blocked Create while a subnet had too few free addresses and " +
   "allowed it after Check again, stopped " +
-  "Create at the image of the core, went on from there, reached Keycloak through the stand-in of the load balancer, " +
+  "Create at the image of the core with the reason of the access denial, went on from there, reached Keycloak through the stand-in of the load balancer, " +
   "created the control plane with the stand-ins in 10 steps, " +
   "kept Done after a reload, removed it in 7 steps, and showed no private value");

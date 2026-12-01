@@ -1,6 +1,7 @@
 package awsdenial
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -92,7 +93,7 @@ func (d Decoder) explain(ctx context.Context, ref Ref) string {
 			return d.failure("decode the encoded authorization failure message", region,
 				"sts:DecodeAuthorizationMessage", err)
 		}
-		return renderDecoded(decoded)
+		return ExplainDecoded(decoded)
 	}
 	details, err := d.Details(ctx, region, ref.ID)
 	if err != nil {
@@ -103,14 +104,7 @@ func (d Decoder) explain(ctx context.Context, ref Ref) string {
 }
 
 func (d Decoder) regionOf(ref Ref) string {
-	switch {
-	case ref.Region != "":
-		return ref.Region
-	case d.Region != "":
-		return d.Region
-	default:
-		return defaultRegion
-	}
+	return cmp.Or(ref.Region, d.Region, defaultRegion)
 }
 
 // Details returns the authorization details of an ID in a region, with every page of its

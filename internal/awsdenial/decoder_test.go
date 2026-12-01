@@ -180,6 +180,21 @@ func TestEveryPageOfEvaluationsIsRead(t *testing.T) {
 			"the policies of type: permissions boundary", "team=platform")
 }
 
+func TestAnExplicitDenyWhoseStatementTheDetailsDoNotNameSaysSo(t *testing.T) {
+	s := denialtest.New(t)
+	s.Change(func(s *denialtest.Server) {
+		s.Details[denialtest.ChecksID] = `{"evaluations": [{"action": "kms:Decrypt", ` +
+			`"resource": "arn:aws:kms:us-west-2:000000000000:key/k", "evaluatedEffect": ` +
+			`"EXPLICIT_DENY", "matchedPolicies": []}], "policies": [], "requestContext": {}}`
+	})
+	blocks := explain(t, s, "authorization id: "+denialtest.ChecksID)
+	if len(blocks) != 1 || !strings.Contains(blocks[0], "  explicit deny: kms:Decrypt on "+
+		"arn:aws:kms:us-west-2:000000000000:key/k\n    a deny statement that the details do "+
+		"not name") {
+		t.Fatalf("Explain = %q", blocks)
+	}
+}
+
 func TestAnEncodedMessageIsDecodedWithTheKeysOfItsConditions(t *testing.T) {
 	s := denialtest.New(t)
 	blocks := explain(t, s, denialtest.EncodedError)

@@ -40,9 +40,10 @@ var (
 		`Encoded authorization failure message:[\s│]*([A-Za-z0-9_+/=-]+)`)
 	// regionPattern is the form of a region, such as us-east-1 or us-gov-west-1.
 	regionPattern = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]$`)
-	// refusalText matches the text of a refusal of AWS.
+	// refusalText matches the text of a refusal of AWS, and not the reasons that this package
+	// writes.
 	refusalText = regexp.MustCompile(`AccessDenied|UnauthorizedOperation|not authorized to ` +
-		`perform|explicit deny`)
+		`perform`)
 )
 
 // ID lengths that Find accepts. The IDs of AWS have 25 lowercase letters and digits.

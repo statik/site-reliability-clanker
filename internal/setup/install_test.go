@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/statik/site-reliability-clanker/internal/awsdenial/denialtest"
 )
 
 // The private values of the stand-in account. No output of the installer may show them.
@@ -33,6 +35,9 @@ type fakeLayers struct {
 	destroys  []LayerRequest
 	failBoot  bool
 	atDestroy []string
+	// denied makes the next bootstrap fail as OpenTofu fails when AWS denies a call: the
+	// denial early in its output, and only the end of the output in its error.
+	denied bool
 }
 
 func (f *fakeLayers) Bootstrap(_ context.Context, request LayerRequest) error {
@@ -40,6 +45,12 @@ func (f *fakeLayers) Bootstrap(_ context.Context, request LayerRequest) error {
 	if f.failBoot {
 		f.failBoot = false
 		return errors.New("the fake bootstrap fails once")
+	}
+	if f.denied {
+		f.denied = false
+		fmt.Fprintf(request.Log, "│ %s\n%s", denialtest.TagRoleError,
+			strings.Repeat("aws_iam_role.other: Still creating...\n", 200))
+		return errors.New("tofu apply in 00-bootstrap: exit status 1: Still creating...")
 	}
 	return os.WriteFile(filepath.Join(f.state, "buckets"), nil, 0o600)
 }
@@ -66,8 +77,10 @@ type installStage struct {
 	repo    string
 	awsLog  string
 	healthz *httptest.Server
-	// clients stand in for the AWS SDK.
+	// clients stand in for the AWS SDK, and denials for its IAM toolbox and the decode of
+	// STS.
 	clients *fakeClients
+	denials *denialtest.Server
 }
 
 func newInstallStage(t *testing.T) *installStage {
@@ -79,6 +92,11 @@ func newInstallStage(t *testing.T) *installStage {
 	s := &installStage{t: t, root: t.TempDir(), state: t.TempDir(), repo: repo,
 		clients: &fakeClients{identity: `{"Account":"111122223333",` +
 			`"Arn":"arn:aws:sts::111122223333:assumed-role/Operator/fixture"}`}}
+	s.denials = denialtest.New(t)
+	// The stand-in aws program refuses a launch with this encoded message.
+	s.denials.Decoded["ENCODED-FIXTURE-MESSAGE-"+strings.Repeat("0", 900)] =
+		denialtest.DecodedMessage
+	s.clients.denials = s.denials
 	s.awsLog = filepath.Join(s.state, "aws.log")
 	s.layers = &fakeLayers{state: s.state}
 	fixtures := filepath.Join(repo, "web", "scripts", "fixtures", "aws-account")
@@ -438,6 +456,47 @@ func TestInstallNeedsTheTagsThatTheOrganizationRequires(t *testing.T) {
 	_, err := s.install(in)
 	if err == nil || !strings.Contains(err.Error(), "requires the tags example:owner") {
 		t.Fatalf("err = %v, want the tag that the decoded message names", err)
+	}
+	log := strings.Join(s.lines, "\n")
+	if !strings.Contains(log, "Why AWS denied access:\nAWS refused ec2:RunInstances (encoded "+
+		"message, decoded by STS):") || !strings.Contains(log, "with conditions on "+
+		"aws:RequestTag/example:owner") || strings.Contains(log, "AWS gave no authorization") {
+		t.Errorf("the log lacks the decoded reason of the dry run, once:\n%s", log)
+	}
+}
+
+// A step that AWS denied ends with the reason of the denial, which names the statement and
+// the tags, and hides the values of the required tags.
+func TestAFailedStepExplainsWhyAWSDeniedAccess(t *testing.T) {
+	s := newInstallStage(t)
+	s.denials.Change(func(d *denialtest.Server) {
+		d.Details[denialtest.TagRoleID] = strings.Replace(d.Details[denialtest.TagRoleID],
+			`"aws:RequestTag/clanker_ttl": "168"`,
+			`"aws:RequestTag/example:owner": "`+fixtureTagValue+`"`, 1)
+	})
+	s.layers.denied = true
+	_, err := s.install(s.input())
+	if err == nil || !strings.Contains(err.Error(), "step 8 of 10") ||
+		!strings.Contains(err.Error(), "Still creating") {
+		t.Fatalf("err = %v, want the raw failure of the bootstrap", err)
+	}
+	log := strings.Join(s.lines, "\n")
+	for _, want := range []string{"Why AWS denied access:",
+		"AWS refused iam:TagRole (authorization " + denialtest.TagRoleID + " in us-east-1):",
+		"  allowed: iam:CreateRole on ", "  explicit deny: iam:TagRole on ",
+		"denied by statement TheTagOfTheEnvironmentStaysOnRoles of the identity-based policy " +
+			"clanker-test-env-scope", "example:owner=(hidden)"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log lacks %q:\n%s", want, log[max(0, len(log)-3000):])
+		}
+	}
+	if strings.Index(log, "Why AWS denied access:") < strings.Index(log, "Still creating") {
+		t.Error("the reason is not after the output of the step")
+	}
+	s.checkPrivate(err)
+	if calls := s.denials.Recorded(); len(calls) == 0 || calls[len(calls)-1] !=
+		"details "+denialtest.TagRoleID+" us-east-1" {
+		t.Errorf("calls %q, want the details of the denial", calls)
 	}
 }
 

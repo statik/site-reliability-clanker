@@ -6,12 +6,22 @@
 mkdir -p "${state}"
 
 # fail_once fails the call once when it starts with the text of SRC_FIXTURE_FAIL, so that
-# a test can stop a run at one step and check that the next run goes on from there.
+# a test can stop a run at one step and check that the next run goes on from there. With
+# SRC_FIXTURE_DENIED it fails as AWS denies a call, with that authorization ID.
 fail_once() {
-  local fail="${SRC_FIXTURE_FAIL:-}"
+  local fail="${SRC_FIXTURE_FAIL:-}" denied="${SRC_FIXTURE_DENIED:-}"
   if [ -n "${fail}" ] && [ "${1#"${fail}"}" != "$1" ] && [ ! -f "${state}/failed-once" ]; then
     touch "${state}/failed-once"
     echo "the stand-in fails once: $1" >&2
+    if [ -n "${denied}" ]; then
+      local link="https://us-east-1.console.aws.amazon.com/iam/home?region=us-east-1"
+      echo "An error occurred (AccessDenied) when calling the ImportSnapshot operation:" \
+        "User: arn:aws:sts::111122223333:assumed-role/Operator/fixture is not authorized" \
+        "to perform: iam:PassRole on resource: arn:aws:iam::111122223333:role/vmimport" \
+        "with an explicit deny in a service control policy. Go to" \
+        "${link}#/authorization-details/${denied} for complete details, or call the" \
+        "GetRequestAuthorizationDetails API with the following authorization id: ${denied}" >&2
+    fi
     exit 1
   fi
 }
