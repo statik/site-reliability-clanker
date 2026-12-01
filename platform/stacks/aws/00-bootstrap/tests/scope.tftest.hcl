@@ -195,12 +195,26 @@ run "roles_carry_the_tag_and_keep_it" {
           for c in s.condition :
           c.variable == "aws:TagKeys" && toset(c.values) == toset(["clanker_env"])
           ]) && anytrue([
-          for c in s.condition : c.test == "Null" &&
-          c.variable == "aws:ResourceTag/clanker_env" && toset(c.values) == toset(["false"])
+          for c in s.condition : c.test == "StringNotEquals" &&
+          c.variable == "aws:RequestTag/clanker_env" && toset(c.values) == toset(["test-env"])
         ])
       ])
     ])
-    error_message = "Each scope policy must keep the tag clanker_env once a resource has it."
+    error_message = "Each scope policy must refuse a tag clanker_env of another value, or its removal."
+  }
+
+  # AWS checks the tag action of a create with the tags of the request as the resource tags
+  # of the new resource, so a rule on aws:ResourceTag/clanker_env refuses every tagged create.
+  assert {
+    condition = alltrue(flatten([
+      for doc in [data.aws_iam_policy_document.scope, data.aws_iam_policy_document.scope_tags] : [
+        for s in doc.statement : !(
+          anytrue([for c in s.condition : c.variable == "aws:TagKeys"]) &&
+          anytrue([for c in s.condition : c.variable == "aws:ResourceTag/clanker_env"])
+        )
+      ]
+    ]))
+    error_message = "A rule on the tag keys must not test the resource tag clanker_env."
   }
 }
 
@@ -272,18 +286,22 @@ run "the_tag_decides_for_ec2_and_the_other_tagged_services" {
             ] : !(contains(s.actions, named[0]) &&
           contains(s.resources, "arn:aws:ec2:*:000000000000:${named[1]}/*"))
         ],
-      ) if anytrue([for c in s.condition : c.variable == "aws:RequestTag/clanker_env"])
+      ) if anytrue([for c in s.condition : c.variable == "aws:RequestTag/clanker_env"]) &&
+      !anytrue([for c in s.condition : c.variable == "aws:TagKeys"])
     ]))
     error_message = "The tag on create must be tested on the new resource only."
   }
 
   # These calls carry no tags, so a rule that asks for the tag on them would stop the layers.
+  # The rule on the tag keys (TheTagOfTheEnvironmentStays) tests the request tag only when the
+  # call names the key clanker_env, so it asks nothing of a call without tags.
   assert {
     condition = alltrue([
       for s in data.aws_iam_policy_document.scope_tags.statement : alltrue([
         for action in ["ec2:CreateRoute", "ec2:CreateTags", "ec2:CreateLaunchTemplateVersion"] :
         !contains(s.actions, action)
-      ]) if anytrue([for c in s.condition : c.variable == "aws:RequestTag/clanker_env"])
+      ]) if anytrue([for c in s.condition : c.variable == "aws:RequestTag/clanker_env"]) &&
+      !anytrue([for c in s.condition : c.variable == "aws:TagKeys"])
     ])
     error_message = "The tag on create must not be asked of a call that cannot carry tags."
   }

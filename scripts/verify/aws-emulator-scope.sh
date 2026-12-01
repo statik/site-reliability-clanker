@@ -348,6 +348,8 @@ refused cluster "${cluster}" "give it AdministratorAccess" \
   aws iam attach-role-policy --role-name "${own_role}" --policy-arn "${admin_policy}"
 scoped cluster "${cluster}" "remove the tag of ${env_name} from it" \
   aws iam untag-role --role-name "${own_role}" --tag-keys clanker_env
+scoped cluster "${cluster}" "give it the tag of the environment other" \
+  aws iam tag-role --role-name "${own_role}" --tags Key=clanker_env,Value=other
 [ "$(aws iam list-attached-role-policies --role-name "${team_role}" \
   --query 'length(AttachedPolicies)' --output text)" = 0 ] ||
   fail "the role of the other team has a new policy"

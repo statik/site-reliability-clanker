@@ -115,6 +115,8 @@ data "aws_iam_policy_document" "scope" {
     }
   }
 
+  # See TheTagOfTheEnvironmentStays in scope_tags: the tag clanker_env of a role can only take
+  # the name of this environment.
   statement {
     sid       = "TheTagOfTheEnvironmentStaysOnRoles"
     effect    = "Deny"
@@ -128,9 +130,9 @@ data "aws_iam_policy_document" "scope" {
     }
 
     condition {
-      test     = "Null"
-      variable = "aws:ResourceTag/clanker_env"
-      values   = ["false"]
+      test     = "StringNotEquals"
+      variable = "aws:RequestTag/clanker_env"
+      values   = [var.env_name]
     }
   }
 
@@ -368,8 +370,12 @@ data "aws_iam_policy_document" "scope_tags" {
     }
   }
 
-  # Once a resource has the tag clanker_env, no agent role can change it or remove it. A tag
-  # on create meets a resource with no tags yet.
+  # No agent role can remove the tag clanker_env or give it a value other than the name of
+  # this environment. The rule tests the request, not the resource: when a create carries
+  # tags, AWS also checks the tag action, and in that check the new resource already has the
+  # tags of the request as its resource tags. A rule on aws:ResourceTag refused every create
+  # with the tag (iam:CreateRole in 20-cluster). Which resources a tag action may touch at all
+  # is decided by the statements above.
   statement {
     sid    = "TheTagOfTheEnvironmentStays"
     effect = "Deny"
@@ -390,9 +396,9 @@ data "aws_iam_policy_document" "scope_tags" {
     }
 
     condition {
-      test     = "Null"
-      variable = "aws:ResourceTag/clanker_env"
-      values   = ["false"]
+      test     = "StringNotEquals"
+      variable = "aws:RequestTag/clanker_env"
+      values   = [var.env_name]
     }
   }
 }
