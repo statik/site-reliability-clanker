@@ -10,6 +10,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
+	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 // applyFailsOnce answers as outputRunners do, except that the first apply fails.
@@ -360,6 +361,45 @@ func TestStartWorkRefusesWhileOpenWorkChangesTheSameLayers(t *testing.T) {
 	}
 	if _, err := o.StartWork(start); err != nil {
 		t.Errorf("a start after %s failed: %v", first.ID, err)
+	}
+}
+
+func TestAFirstDeploymentStartsOnlyWithNoOpenWorkAndNoApplication(t *testing.T) {
+	o, _ := cloudOrchestrator(t, localEnv, nil)
+	blocker := func() string {
+		t.Helper()
+		items, err := o.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := o.StartBlocker("local", items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	if got := blocker(); got != "" {
+		t.Fatalf("blocker of an empty environment = %q, want none", got)
+	}
+	// Work that stopped, and work that changes no layer, does not block.
+	storeItem(t, o, "WI-0001", KindBlankSlate, StateChangesRequested, "local", `["10-network"]`)
+	storeItem(t, o, "WI-0002", "incident", StateDrafting, "local", `[]`)
+	if got := blocker(); got != "" {
+		t.Errorf("blocker = %q, want none", got)
+	}
+	storeItem(t, o, "WI-0003", "drift", StateAwaitingApproval, "local", `["30-data"]`)
+	if got := blocker(); !strings.HasPrefix(got, "WI-0003 is open") {
+		t.Errorf("blocker = %q, want WI-0003", got)
+	}
+	if _, err := o.Transition("WI-0003", StateRejected, "alice", "not now"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetLayerOutputs(o.DB, "local", o.App.Layer, map[string]any{"url": "x"},
+		"then"); err != nil {
+		t.Fatal(err)
+	}
+	if got := blocker(); got != "layer "+o.App.Layer+" of local is applied" {
+		t.Errorf("blocker = %q, want the applied application layer", got)
 	}
 }
 

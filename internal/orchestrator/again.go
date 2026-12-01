@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
+	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 // activeStates are the states of a work item that moves on by itself or waits for a
@@ -28,17 +29,43 @@ func (o *Orchestrator) openWork(env string, layers []string) (other WorkItem, la
 	if err != nil {
 		return WorkItem{}, "", false, err
 	}
+	other, layer, found = OpenWorkIn(items, env, layers)
+	return other, layer, found, nil
+}
+
+// OpenWorkIn returns the active work item among items that belongs to the environment and
+// changes one of the layers, and the first layer that they share. found is false when
+// there is none. Such a work item blocks new work on those layers.
+func OpenWorkIn(items []WorkItem, env string, layers []string) (other WorkItem, layer string,
+	found bool) {
 	for _, wi := range items {
 		if wi.Env != env || !Active(wi.State) {
 			continue
 		}
 		for _, layer := range wi.Layers {
 			if slices.Contains(layers, layer) {
-				return wi, layer, true, nil
+				return wi, layer, true
 			}
 		}
 	}
-	return WorkItem{}, "", false, nil
+	return WorkItem{}, "", false
+}
+
+// StartBlocker says why a first deployment of the environment cannot start now, or is
+// empty when it can: an active work item changes one of its layers, as StartWork refuses,
+// or the layer of the application is applied already, so a new plan would change nothing.
+func (o *Orchestrator) StartBlocker(env string, items []WorkItem) (string, error) {
+	outputs, err := store.LayerOutputs(o.DB, env, o.App.Layer)
+	if err != nil {
+		return "", err
+	}
+	if len(outputs) > 0 {
+		return fmt.Sprintf("layer %s of %s is applied", o.App.Layer, env), nil
+	}
+	if other, layer, found := OpenWorkIn(items, env, o.Envs[env].BlankSlateLayers()); found {
+		return busy(other, layer), nil
+	}
+	return "", nil
 }
 
 // busy says that an open work item changes a layer, so new work on that layer must wait.

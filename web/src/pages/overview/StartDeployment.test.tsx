@@ -20,7 +20,7 @@ vi.mock("@/state/session", () => ({
 
 function environment(change: Partial<EnvironmentSummary> = {}): EnvironmentSummary {
   return { name: "aws-dev", cloud: "aws", layers: {}, versions: {}, health: null, app_url: "",
-    open_work_items: 0, deployed: false, snapshot_ts: "", ...change };
+    open_work_items: 0, deployed: false, snapshot_ts: "", start_blocker: "", ...change };
 }
 
 let host: HTMLElement;
@@ -63,9 +63,15 @@ it("starts a deployment of an environment with none and opens its work item", as
   expect(host.textContent).toContain("Page of the new work item");
 });
 
-it("offers nothing while a work item is open or when the environment is deployed", () => {
-  expect(show(environment({ open_work_items: 1 }))).toBeUndefined();
-  expect(show(environment({ deployed: true }))).toBeUndefined();
+it("offers nothing when the server says why a deployment cannot start", () => {
+  expect(show(environment({ open_work_items: 1,
+    start_blocker: "WI-0002 is open (state Detected)" }))).toBeUndefined();
+  expect(show(environment({ deployed: true,
+    start_blocker: "layer 50-app of aws-dev is applied" }))).toBeUndefined();
+});
+
+it("offers a deployment while only work that does not block it is open", () => {
+  expect(show(environment({ open_work_items: 1 }))?.disabled).toBe(false);
 });
 
 it("is off for a role that may not start a deployment, and says why", () => {

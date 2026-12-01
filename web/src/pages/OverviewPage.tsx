@@ -75,15 +75,16 @@ function healthOf(env: EnvironmentSummary) {
 }
 
 /**
- * Offers the first deployment of an environment that has no deployment and no open work
- * item. The server starts a blank-slate work item, which plans and then waits for approval.
+ * Offers the first deployment of an environment that has none, unless an open work item
+ * changes its layers: the server says so in `start_blocker`. The server starts a
+ * blank-slate work item, which plans and then waits for approval.
  */
 export function StartDeployment({ env }: { env: EnvironmentSummary }) {
   const { user, asOf } = useSession();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (env.deployed || env.open_work_items > 0) {
+  if (env.start_blocker !== "") {
     return null;
   }
   const refusal = asOf !== null ? "You are viewing a past time."
@@ -100,8 +101,8 @@ export function StartDeployment({ env }: { env: EnvironmentSummary }) {
   return (
     <div className="app-stack-tight">
       <p className="app-secondary">
-        Nothing is deployed and no work item is open. A deployment plans every layer and then
-        waits for approval.
+        Nothing is deployed and no open work item changes the layers. A deployment plans
+        every layer and then waits for approval.
       </p>
       <div className="app-row">
         <Button kind="primary" size="md" disabled={busy || refusal !== ""} onClick={start}>

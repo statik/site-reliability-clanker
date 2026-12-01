@@ -263,6 +263,8 @@ export interface EnvironmentSummary {
   open_work_items: number;
   deployed: boolean;
   snapshot_ts: string;
+  /** Why a first deployment cannot start now, or "" when it can. */
+  start_blocker: string;
 }
 
 export interface CatchUp {
