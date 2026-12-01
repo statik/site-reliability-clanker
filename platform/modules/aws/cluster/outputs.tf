@@ -33,6 +33,9 @@ output "node_image_version" {
 }
 
 output "node_security_group_id" {
-  description = "Security group of the nodes. EKS creates it and attaches it to each node."
+  description = <<-EOT
+    Security group of the nodes. EKS creates it as the cluster security group, and the launch
+    template of the node group gives it to each node.
+  EOT
   value       = aws_eks_cluster.this.vpc_config[0].cluster_security_group_id
 }

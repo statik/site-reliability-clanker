@@ -114,6 +114,29 @@ run "launch_template_carries_the_instance_tags" {
   }
 }
 
+# In a VPC that another account shares, the default security group belongs to the owner and
+# EKS refuses a node group that would use it.
+run "launch_template_names_the_cluster_security_group" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/cluster"
+  }
+
+  assert {
+    condition = (
+      aws_launch_template.node.vpc_security_group_ids
+      == toset([aws_eks_cluster.this.vpc_config[0].cluster_security_group_id])
+    )
+    error_message = "The launch template must name the cluster security group, and no other."
+  }
+
+  assert {
+    condition     = length(aws_launch_template.node.network_interfaces) == 0
+    error_message = "The security group must not be on a network interface of the template."
+  }
+}
+
 run "launch_template_tags_without_instance_tags" {
   command = plan
 
