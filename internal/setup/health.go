@@ -2,35 +2,40 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 )
 
 // checkHealth asks the load balancer for the health of the core, then calls /healthz
 // from this machine. The two are separate: this machine reaches the internal load balancer
-// only through a private path into the network.
+// only through a private path into the network. The first check passes only for an
+// instance of the launch template version that the group uses: after an upgrade, the
+// instance of the old image can answer until the group replaced it.
 func (r *installRun) checkHealth(ctx context.Context) error {
-	group := r.record.Outputs.TargetGroup
-	var states []string
+	group := r.record.Outputs.AutoScalingGroup
+	if group == "" {
+		return errors.New("the home stack has no group of the core in its outputs: run the " +
+			"installation again")
+	}
+	var health coreHealth
 	healthy, err := r.poll(ctx, 30, func() (bool, error) {
-		if err := r.aws.query(ctx, r.aws.Region, &states, "elbv2", "describe-target-health",
-			"--target-group-arn", group, "--query",
-			"TargetHealthDescriptions[].TargetHealth.State"); err != nil {
-			return false, fmt.Errorf("read the health of the core from the load balancer: %w",
-				err)
-		}
-		return slices.Contains(states, "healthy"), nil
+		var readErr error
+		health, readErr = r.readCoreHealth(ctx, group)
+		return health.current() != "", readErr
 	})
 	if err != nil {
 		return err
 	}
 	if !healthy {
-		return fmt.Errorf("the load balancer reports the core as %v, not healthy. The log "+
-			"of the instance is in the console of EC2 (Get system log)", states)
+		return health.failure()
 	}
-	r.log("The load balancer reports the core healthy.")
+	r.log("The load balancer reports the core healthy: the instance %s, of version %s of the "+
+		"launch template, the version of the group.", health.current(), health.version)
 	url := r.record.Outputs.CoreURL + "/healthz"
 	var last error
 	reached, err := r.poll(ctx, 12, func() (bool, error) {
@@ -47,6 +52,103 @@ func (r *installRun) checkHealth(ctx context.Context) error {
 	}
 	r.log("%s answers from this machine.", url)
 	return nil
+}
+
+// coreHealth is what the check of the core read: the launch template version that the
+// group uses, the version of each instance of the group, and the targets of the core.
+type coreHealth struct {
+	group   string
+	version string
+	// instances maps the ID of each instance of the group to its launch template version.
+	instances map[string]string
+	targets   []targetHealth
+}
+
+// readCoreHealth reads the group of the core and the health of its targets.
+func (r *installRun) readCoreHealth(ctx context.Context, group string) (coreHealth, error) {
+	var groups []struct {
+		Version   string `json:"version"`
+		Instances []struct {
+			ID      string `json:"id"`
+			Version string `json:"version"`
+		} `json:"instances"`
+	}
+	if err := r.aws.query(ctx, r.aws.Region, &groups, "autoscaling",
+		"describe-auto-scaling-groups", "--auto-scaling-group-names", group, "--query",
+		"AutoScalingGroups[].{version:LaunchTemplate.Version,"+
+			"instances:Instances[].{id:InstanceId,version:LaunchTemplate.Version}}"); err != nil {
+		return coreHealth{}, fmt.Errorf("read the group %s of the core: %w", group, err)
+	}
+	if len(groups) != 1 {
+		return coreHealth{}, fmt.Errorf("the group %s of the core does not exist: run the "+
+			"installation again", group)
+	}
+	health := coreHealth{group: group, version: groups[0].Version,
+		instances: map[string]string{}}
+	for _, instance := range groups[0].Instances {
+		health.instances[instance.ID] = instance.Version
+	}
+	targets, err := r.aws.targetHealth(ctx, r.record.Outputs.TargetGroup)
+	if err != nil {
+		return coreHealth{}, fmt.Errorf("read the health of the core from the load balancer: "+
+			"%w", err)
+	}
+	health.targets = targets
+	return health, nil
+}
+
+// current returns the ID of a healthy target that is an instance of the version of the
+// group, or "".
+func (h coreHealth) current() string {
+	for _, target := range h.targets {
+		version, member := h.instances[target.ID]
+		if target.State == "healthy" && member && version == h.version {
+			return target.ID
+		}
+	}
+	return ""
+}
+
+// failure says why no instance of the version of the group is healthy.
+func (h coreHealth) failure() error {
+	for _, target := range h.targets {
+		if target.State == "healthy" {
+			return fmt.Errorf("the load balancer reports healthy only instances that are not "+
+				"of version %s of the launch template, which the group %s uses: %s. No "+
+				"instance refresh replaced them. The log of a new instance is in the console "+
+				"of EC2 (Get system log). Start an instance refresh of the group in the "+
+				"console of EC2 Auto Scaling, then run the installation again: it waits for "+
+				"the refresh", h.version, h.group, h.describe())
+		}
+	}
+	return fmt.Errorf("the load balancer reports no healthy instance of the core: %s. The "+
+		"log of the instance is in the console of EC2 (Get system log)", h.describe())
+}
+
+// describe lists each target with the launch template version of its instance and its
+// health, then the instances of the group that are no target.
+func (h coreHealth) describe() string {
+	parts := []string{}
+	targets := map[string]bool{}
+	for _, target := range h.targets {
+		targets[target.ID] = true
+		version, member := h.instances[target.ID]
+		of := "version " + version
+		if !member {
+			of = "not in the group"
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s) is %s", target.ID, of, target))
+	}
+	for _, id := range slices.Sorted(maps.Keys(h.instances)) {
+		if !targets[id] {
+			parts = append(parts, fmt.Sprintf("%s (version %s) is not registered", id,
+				h.instances[id]))
+		}
+	}
+	if len(parts) == 0 {
+		return "the group has no instance and the load balancer no target"
+	}
+	return strings.Join(parts, "; ")
 }
 
 func (r *installRun) get(ctx context.Context, url string) error {

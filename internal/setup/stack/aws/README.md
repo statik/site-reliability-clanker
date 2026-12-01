@@ -175,6 +175,15 @@ By hand:
    removes that core. The watch needs `ec2:DescribeInstances`, `ec2:GetConsoleOutput`,
    `autoscaling:DescribeAutoScalingGroups` and `elasticloadbalancing:DescribeTargetHealth`;
    when its reads fail, the apply goes on without it.
+7. **Upgrade.** When the group already runs a core, a new image only changes the launch
+   template: the apply starts an instance refresh and ends before the old instance stops.
+   The installer then reads the instance refreshes of the group
+   (`autoscaling:DescribeInstanceRefreshes`) and waits up to 15 minutes for a refresh that
+   the apply started or that still runs. The dashboard is away while the one instance is
+   replaced. A refresh that ends `Failed`, `Cancelled`, `RollbackSuccessful` or
+   `RollbackFailed` fails the step with its reason. The check after phase 2 passes only
+   when a healthy target of the load balancer is an instance of the launch template
+   version that the group uses.
 
 The core reads its settings and the discovery document of Keycloak only when it starts, and
 stops when one of them is missing. Phase 2 therefore comes after step 5, and the auto

@@ -548,7 +548,10 @@ func (r *installRun) bootstrap(ctx context.Context) error {
 
 // phaseTwo applies the home stack with the runner image and the image of the core. The
 // apply ends when the core answers /healthz behind the load balancer, or when the watch of
-// the core finds that it does not start.
+// the core finds that it does not start. When the group of the core already runs an
+// instance, a new image starts an instance refresh that ends after the apply: the step
+// waits for it. The record keeps the inputs before the wait, so that a run after an
+// interrupted wait waits for the same refresh instead of a return to the old image.
 func (r *installRun) phaseTwo(ctx context.Context) error {
 	image, found := r.currentImage()
 	if !found || r.record.Runner.Digest == "" {
@@ -556,6 +559,10 @@ func (r *installRun) phaseTwo(ctx context.Context) error {
 			"installation from its first step")
 	}
 	phase := phaseVars{RunnerDigest: r.record.Runner.Digest, CoreImage: image.ID}
+	before, err := r.refreshBefore(ctx)
+	if err != nil {
+		return err
+	}
 	if err := r.applyPhaseTwo(ctx, phase); err != nil {
 		return err
 	}
@@ -563,5 +570,8 @@ func (r *installRun) phaseTwo(ctx context.Context) error {
 	if err := r.save(); err != nil {
 		return err
 	}
-	return r.readOutputs(ctx)
+	if err := r.readOutputs(ctx); err != nil {
+		return err
+	}
+	return r.waitForRefresh(ctx, before, refreshTimeout)
 }
