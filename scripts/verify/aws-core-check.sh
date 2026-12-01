@@ -23,6 +23,9 @@
 # applied in runner tasks with STS sessions and state in the bucket. The variables of the
 # collector must reach 40-platform. Then a debug session must reach the stand-in cluster
 # with the kubeconfig of the broker and the keys of the session of the debugger role.
+# Last, a core with its own database and a 10-network whose plan fails as when AWS denies a
+# call must read the reason of the denial from the stand-in for the IAM toolbox, with the
+# keys of --fake-aws, and put it in the plan.failed event and at the end of the job log.
 #
 # Usage: scripts/verify/aws-core-check.sh
 #
@@ -84,8 +87,9 @@ status() {
   curl -s -o /dev/null -w '%{http_code}' "$@"
 }
 
+# sql runs $1 in the database $2, by default clanker.
 sql() {
-  docker exec "${database}" psql -U postgres -d clanker -At -c "$1"
+  docker exec "${database}" psql -U postgres -d "${2:-clanker}" -At -c "$1"
 }
 
 # aws_cli runs the AWS CLI of the runner image against MinIO, as the MinIO user.
@@ -104,12 +108,13 @@ sign_in() {
   curl -s -b "$2" "${base}/api/v1/me" | jq -r .role
 }
 
-# start_core starts the core with the parameter path $1 and the log file $2.
+# start_core starts the core with the parameter path $1, the log file $2 and the source files
+# $3, by default those of the stand-in stacks.
 start_core() {
   env -i PATH=/usr/bin:/bin HOME="${work}/home-that-does-not-exist" TMPDIR="${work}/tmp" \
     CLANKER_PARAMETER_PATH="$1" AWS_REGION="${region}" CLANKER_TEST_AWS_ENDPOINT="${aws}" \
     "${work}/clanker" up --cloud aws --env "${env_name}" --demo=false --fake-aws \
-    --addr "127.0.0.1:${port}" --source "${work}/source" >"$2" 2>&1 &
+    --addr "127.0.0.1:${port}" --source "${3:-${work}/source}" >"$2" 2>&1 &
   core=$!
   for _ in $(seq 1 30); do
     if curl -fs -o /dev/null "http://127.0.0.1:${port}/healthz"; then return 0; fi
@@ -227,6 +232,7 @@ variables="$(jq -n --arg network "${network_id}" --arg team "${team_tag}" \
   operator_principal_arn: "arn:aws:iam::111122223333:role/check-operator",
   fake_cluster_endpoint: $endpoint, fake_cluster_ca_data: $ca}')"
 jq -n --arg db "postgres://postgres:check@${db_address}/clanker?sslmode=disable" \
+  --arg denied_db "postgres://postgres:check@${db_address}/denied?sslmode=disable" \
   --arg key "$("${repo}/scripts/verify/signing-key.sh")" --arg idp "${idp}" \
   --arg base "${base}" --arg core "http://host.docker.internal:${port}" \
   --arg bootstrap "${bootstrap}" --arg runner "${runner}" --arg variables "${variables}" \
@@ -238,7 +244,8 @@ jq -n --arg db "postgres://postgres:check@${db_address}/clanker?sslmode=disable"
   CLANKER_AWS_LAYER_VARIABLES: $variables, CLANKER_SLACK_WEBHOOK: $slack,
   CLANKER_LLM_PROVIDER: "bedrock", CLANKER_LLM_MODEL: "global.anthropic.claude-sonnet-5-5",
   CLANKER_LLM_MODEL_EXPLAINER: "us.anthropic.claude-haiku-5-5"} |
-  {"/src/check": ., "/src/standby": del(.CLANKER_AWS_RUNNER)}' >"${work}/parameters.json"
+  {"/src/check": ., "/src/standby": del(.CLANKER_AWS_RUNNER),
+    "/src/denied": (.CLANKER_DATABASE_URL = $denied_db)}' >"${work}/parameters.json"
 
 echo "== start the stand-ins"
 "${work}/fakeidp" --addr "127.0.0.1:${idp_port}" >"${work}/idp.log" 2>&1 &
@@ -445,6 +452,52 @@ if [ -n "$(ls -A "${work}/cwd")" ]; then fail "files in the working directory of
 if [ -n "$(ls -A "${work}/tmp")" ]; then fail "files in the temporary directory of the core"; fi
 if [ -e "${work}/home-that-does-not-exist" ]; then fail "the core made its home directory"; fi
 
+echo "== a plan that AWS denies ends with the reason of the denial"
+# The ID is the one whose details the stand-in gives (scripts/verify/fakeaws/toolbox.go). The
+# link of the console names us-east-1, as for a denial of IAM.
+denied_id="c0r1e2d3e4n5i6a7l8c9h0e1c"
+cp -R "${work}/source" "${work}/denied-source"
+cat >>"${work}/denied-source/platform/stacks/aws/10-network/main.tf" <<EOF
+
+resource "terraform_data" "denied" {
+  lifecycle {
+    precondition {
+      condition     = var.env_name == ""
+      error_message = "creating IAM Role (clanker-check-efs-csi): operation error IAM: CreateRole, https response error StatusCode: 403, api error AccessDenied: User: arn:aws:sts::111122223333:assumed-role/clanker-check-applier-10-network/WI-0001 is not authorized to perform: iam:TagRole on resource: arn:aws:iam::111122223333:role/clanker-workload/check/clanker-check-efs-csi with an explicit deny in an identity-based policy: arn:aws:iam::111122223333:policy/clanker-check-scope. Go to https://us-east-1.console.aws.amazon.com/iam/home?region=us-east-1#/authorization-details/${denied_id} for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: ${denied_id}"
+    }
+  }
+}
+EOF
+sql "CREATE DATABASE denied" >/dev/null
+start_core /src/denied "${work}/denied.log" "${work}/denied-source"
+if [ "$(sign_in admin@example.com "${work}/admin.jar")" != admin ]; then
+  echo "FAILED: the admin could not sign in to the core of the denial; see ${work}/denied.log"
+  exit 1
+fi
+denied_item="$(curl -fs -b "${work}/admin.jar" "${base}/api/v1/work-items" | jq -r '.[0].id')"
+wait_state "${denied_item}" Failed 600
+# The dashboard reads the reasons from the events of the work item and from the job log.
+denied_detail="$(curl -fs -b "${work}/admin.jar" "${base}/api/v1/work-items/${denied_item}")"
+denials="$(jq -r '[.events[] | select(.type == "plan.failed")] | last | .data.denials[0] // ""' \
+  <<<"${denied_detail}")"
+for want in "AWS refused iam:TagRole (authorization ${denied_id} in us-east-1):" \
+  "  allowed: iam:CreateRole on arn:aws:iam::111122223333:role/clanker-workload/check/clanker-check-efs-csi" \
+  "    denied by statement TheTagOfTheEnvironmentStaysOnRoles of the identity-based policy clanker-check-scope attached to role/clanker/clanker-check-applier-10-network" \
+  "  tags of the resource (aws:ResourceTag): clanker_env=check"; do
+  grep -qF -- "${want}" <<<"${denials}" || fail "the reason of the denial lacks: ${want}"
+done
+if grep -qF "198.51.100.77" <<<"${denials}"; then fail "the reason of the denial shows the source address"; fi
+denied_job="$(jq -r '.jobs[] | select(.kind == "plan" and .layer == "10-network") | .id' \
+  <<<"${denied_detail}")"
+denied_log="$(curl -fs -b "${work}/admin.jar" "${base}/api/v1/jobs/${denied_job}/log" | jq -r .log)"
+grep -q "^Why the cloud denied access:" <<<"${denied_log}" ||
+  fail "the log of the failed plan does not end with the reason of the denial: ${denied_log: -2000}"
+toolbox="$(jq -cs '[.[] | select(.service == "iam-toolbox") | [.access_key, .detail.id,
+  .detail.region]]' "${record}")"
+[ "${toolbox}" = "[[\"fake-aws\",\"${denied_id}\",\"us-east-1\"]]" ] ||
+  fail "the core did not read the details of the denial once with its keys in us-east-1: ${toolbox}"
+stop_core
+
 if [ "${failures}" -ne 0 ]; then
   echo "RESULT: ${failures} checks failed. The files are in ${work}"
   exit 1
@@ -452,5 +505,6 @@ fi
 echo "RESULT: the core on AWS read its settings from Parameter Store, explained and" \
   "reviewed the first deployment with Bedrock, planned 10-network in" \
   "a runner task with an STS session and S3 state, applied layers 10 to 50 after the one" \
-  "approval that CLANKER_T3_APPROVERS=1 asks for, with the variables of the collector, and ran a debug session against the" \
-  "stand-in cluster with the kubeconfig of the broker and the session of the debugger"
+  "approval that CLANKER_T3_APPROVERS=1 asks for, with the variables of the collector, ran a debug session against the" \
+  "stand-in cluster with the kubeconfig of the broker and the session of the debugger, and explained a denied plan" \
+  "with the details of the stand-in for the IAM toolbox"

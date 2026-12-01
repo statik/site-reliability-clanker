@@ -1,0 +1,278 @@
+{
+    "evaluations": [
+        {
+            "action": "iam:CreateRole",
+            "resource": "arn:aws:iam::000000000000:role/clanker-workload/test-env/clanker-test-env-efs-csi",
+            "context": {
+                "iam:PermissionsBoundary": "arn:aws:iam::000000000000:policy/clanker-test-env-boundary"
+            },
+            "evaluatedEffect": "ALLOW",
+            "matchedPolicies": [
+                {
+                    "uri": "inline:0000000000000001",
+                    "matchedStatements": [
+                        {
+                            "sid": "RolesForTheClusterNodesAndPods",
+                            "evaluatedEffect": "ALLOW"
+                        }
+                    ]
+                },
+                {
+                    "uri": "arn:aws:iam::000000000000:policy/clanker-test-env-boundary",
+                    "matchedStatements": [
+                        {
+                            "sid": "ServicesThatThePlatformUses",
+                            "evaluatedEffect": "ALLOW"
+                        }
+                    ]
+                },
+                {
+                    "uri": "arn:aws:organizations::aws:policy/resource_control_policy/p-RCPFullAWSAccess",
+                    "matchedStatements": [
+                        {
+                            "sid": "<Statement1>",
+                            "evaluatedEffect": "ALLOW"
+                        }
+                    ]
+                },
+                {
+                    "uri": "arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess",
+                    "matchedStatements": [
+                        {
+                            "sid": "<Statement1>",
+                            "evaluatedEffect": "ALLOW"
+                        }
+                    ]
+                },
+                {
+                    "uri": "inline:0000000000000002",
+                    "matchedStatements": [
+                        {
+                            "sid": "<Statement1>",
+                            "evaluatedEffect": "ALLOW"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "action": "iam:TagRole",
+            "resource": "arn:aws:iam::000000000000:role/clanker-workload/test-env/clanker-test-env-efs-csi",
+            "context": {},
+            "evaluatedEffect": "EXPLICIT_DENY",
+            "matchedPolicies": [
+                {
+                    "uri": "arn:aws:iam::000000000000:policy/clanker-test-env-scope",
+                    "matchedStatements": [
+                        {
+                            "sid": "TheTagOfTheEnvironmentStaysOnRoles",
+                            "evaluatedEffect": "DENY"
+                        }
+                    ]
+                },
+                {
+                    "uri": "inline:0000000000000001",
+                    "matchedStatements": [
+                        {
+                            "sid": "RolesForTheClusterNodesAndPods",
+                            "evaluatedEffect": "ALLOW"
+                        }
+                    ]
+                },
+                {
+                    "uri": "arn:aws:iam::000000000000:policy/clanker-test-env-boundary",
+                    "matchedStatements": [
+                        {
+                            "sid": "ServicesThatThePlatformUses",
+                            "evaluatedEffect": "ALLOW"
+                        }
+                    ]
+                },
+                {
+                    "uri": "arn:aws:organizations::aws:policy/resource_control_policy/p-RCPFullAWSAccess",
+                    "matchedStatements": [
+                        {
+                            "sid": "<Statement1>",
+                            "evaluatedEffect": "ALLOW"
+                        }
+                    ]
+                },
+                {
+                    "uri": "arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess",
+                    "matchedStatements": [
+                        {
+                            "sid": "<Statement1>",
+                            "evaluatedEffect": "ALLOW"
+                        }
+                    ]
+                },
+                {
+                    "uri": "inline:0000000000000002",
+                    "matchedStatements": [
+                        {
+                            "sid": "<Statement1>",
+                            "evaluatedEffect": "ALLOW"
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "requestContext": {
+        "aws:PrincipalTag/clanker_grant": "G-000000000001",
+        "aws:TokenIssueTime": "2026-11-30T22:37:19Z",
+        "aws:ResourceOrgPaths": "[o-example/r-example/ou-example-1/]",
+        "aws:RequestTag/clanker_env": "test-env",
+        "aws:UserAgent": "APN/1.0 HashiCorp/1.0 Terraform/1.13.0 (+https://www.terraform.io) terraform-provider-aws/dev (+https://registry.terraform.io/providers/hashicorp/aws) aws-sdk-go-v2/1.47.4 ua/2.1 os/linux lang/go#1.27.4 md/GOOS#linux md/GOARCH#arm64 exec-env/AWS_ECS_FARGATE api/iam#1.64.5 m/g",
+        "aws:UserId": "AROAEXAMPLEROLEID0001:WI-0001-G-000000000001",
+        "aws:RequestTag/clanker_ttl": "168",
+        "aws:ResourceTag/clanker_ttl": "168",
+        "aws:ViaAWSMCPService": "false",
+        "aws:SourceIp": "192.0.2.10",
+        "aws:RequestedRegion": "us-east-1",
+        "aws:PrincipalIsAWSService": "false",
+        "aws:ResourceTag/clanker_env": "test-env",
+        "aws:SecureTransport": "true",
+        "aws:PrincipalTag/clanker_layer": "20-cluster",
+        "aws:PrincipalOrgPaths": "[o-example/r-example/ou-example-1/]",
+        "aws:PrincipalTag/clanker_plan": "000000000002",
+        "aws:CurrentTime": "2026-11-30T22:37:57Z",
+        "aws:ViaAWSService": "false",
+        "aws:MultiFactorAuthPresent": "false",
+        "aws:PrincipalTag/clanker_ttl": "168",
+        "aws:PrincipalTag/clanker_env": "test-env",
+        "aws:ResourceOrgID": "o-example",
+        "aws:PrincipalAccount": "000000000000",
+        "aws:EpochTime": "2026-11-30T22:37:57Z",
+        "aws:PrincipalARN": "arn:aws:iam::000000000000:role/clanker/clanker-test-env-applier-20-cluster",
+        "aws:RequestTag/clanker_layer": "20-cluster",
+        "aws:ResourceTag/clanker_layer": "20-cluster",
+        "aws:PrincipalTag/clanker_work_item": "WI-0001",
+        "aws:PrincipalOrgID": "o-example",
+        "aws:TagKeys": "[clanker_layer, clanker_ttl, clanker_env]"
+    },
+    "policies": [
+        {
+            "type": "IDENTITY_BASED_POLICY",
+            "inline": false,
+            "uri": "arn:aws:iam::000000000000:policy/clanker-test-env-scope",
+            "attachedTo": [
+                {
+                    "arn": "arn:aws:iam::000000000000:role/clanker/clanker-test-env-applier-20-cluster"
+                }
+            ]
+        },
+        {
+            "type": "IDENTITY_BASED_POLICY",
+            "inline": false,
+            "uri": "arn:aws:iam::000000000000:policy/clanker-test-env-scope-tags",
+            "attachedTo": [
+                {
+                    "arn": "arn:aws:iam::000000000000:role/clanker/clanker-test-env-applier-20-cluster"
+                }
+            ]
+        },
+        {
+            "type": "IDENTITY_BASED_POLICY",
+            "inline": true,
+            "uri": "inline:0000000000000001",
+            "attachedTo": [
+                {
+                    "arn": "arn:aws:iam::000000000000:role/clanker/clanker-test-env-applier-20-cluster"
+                }
+            ]
+        },
+        {
+            "type": "PERMISSIONS_BOUNDARY",
+            "inline": false,
+            "uri": "arn:aws:iam::000000000000:policy/clanker-test-env-boundary",
+            "attachedTo": [
+                {
+                    "arn": "arn:aws:iam::000000000000:role/clanker/clanker-test-env-applier-20-cluster"
+                }
+            ]
+        },
+        {
+            "type": "RESOURCE_CONTROL_POLICY",
+            "inline": false,
+            "uri": "arn:aws:organizations::aws:policy/resource_control_policy/p-RCPFullAWSAccess",
+            "attachedTo": [
+                {
+                    "arn": "arn:aws:organizations::111111111111:ou/o-example/ou-example-1"
+                },
+                {
+                    "arn": "arn:aws:organizations::111111111111:root/o-example/r-example"
+                },
+                {
+                    "arn": "arn:aws:organizations::111111111111:account/o-example/000000000000"
+                }
+            ]
+        },
+        {
+            "type": "SERVICE_CONTROL_POLICY",
+            "inline": false,
+            "uri": "arn:aws:organizations::111111111111:policy/o-example/service_control_policy/p-example1",
+            "attachedTo": [
+                {
+                    "arn": "arn:aws:organizations::111111111111:root/o-example/r-example"
+                }
+            ]
+        },
+        {
+            "type": "SERVICE_CONTROL_POLICY",
+            "inline": false,
+            "uri": "arn:aws:organizations::111111111111:policy/o-example/service_control_policy/p-example2",
+            "attachedTo": [
+                {
+                    "arn": "arn:aws:organizations::111111111111:ou/o-example/ou-example-1"
+                }
+            ]
+        },
+        {
+            "type": "SERVICE_CONTROL_POLICY",
+            "inline": false,
+            "uri": "arn:aws:organizations::111111111111:policy/o-example/service_control_policy/p-example3",
+            "attachedTo": [
+                {
+                    "arn": "arn:aws:organizations::111111111111:ou/o-example/ou-example-1"
+                }
+            ]
+        },
+        {
+            "type": "SERVICE_CONTROL_POLICY",
+            "inline": false,
+            "uri": "arn:aws:organizations::111111111111:policy/o-example/service_control_policy/p-example4",
+            "attachedTo": [
+                {
+                    "arn": "arn:aws:organizations::111111111111:ou/o-example/ou-example-1"
+                }
+            ]
+        },
+        {
+            "type": "SERVICE_CONTROL_POLICY",
+            "inline": false,
+            "uri": "arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess",
+            "attachedTo": [
+                {
+                    "arn": "arn:aws:organizations::111111111111:ou/o-example/ou-example-1"
+                },
+                {
+                    "arn": "arn:aws:organizations::111111111111:root/o-example/r-example"
+                },
+                {
+                    "arn": "arn:aws:organizations::111111111111:account/o-example/000000000000"
+                }
+            ]
+        },
+        {
+            "type": "SESSION_POLICY",
+            "inline": true,
+            "uri": "inline:0000000000000002",
+            "attachedTo": [
+                {
+                    "arn": "arn:aws:iam::000000000000:role/clanker/clanker-test-env-applier-20-cluster"
+                }
+            ]
+        }
+    ]
+}

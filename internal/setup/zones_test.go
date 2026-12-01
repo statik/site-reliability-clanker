@@ -2,10 +2,14 @@ package setup
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/awsdenial/denialtest"
 )
 
 func zoneCLI() *fakeCLI {
@@ -102,17 +106,61 @@ func TestTheDryRunInANetworkOfAnotherAccountNeedsNotItsDefaultGroup(t *testing.T
 	}
 }
 
-func TestCheckLaunchGivesAReasonWhenTheMessageCannotBeDecoded(t *testing.T) {
+// refusedLaunch is a session whose dry run of a launch AWS refuses with an encoded message,
+// and whose SDK decodes it with the stand-in.
+func refusedLaunch(t *testing.T, refusal string) (AWS, *denialtest.Server) {
+	t.Helper()
 	cli := launchCLI(`[{"id":"sg-9","name":"default"}]`)
-	cli.errors = map[string]error{
-		"ec2 run-instances": &CLIError{Command: "aws ec2 run-instances", Err: errors.New("exit 254"),
-			Stderr: "(UnauthorizedOperation) Encoded authorization failure message: " +
-				strings.Repeat("x", 1000)},
-		"sts decode-authorization-message": errors.New("AccessDenied"),
+	cli.errors = map[string]error{"ec2 run-instances": &CLIError{
+		Command: "aws ec2 run-instances", Err: errors.New("exit 254"), Stderr: refusal}}
+	standIn := denialtest.New(t)
+	return AWS{Profile: "p", Region: "us-west-2", Run: cli.run,
+		SDK: NewSDK(&fakeClients{denials: standIn})}, standIn
+}
+
+func TestCheckLaunchFindsTheTagsThatTheDecodedMessageNames(t *testing.T) {
+	account, standIn := refusedLaunch(t, "An error occurred (UnauthorizedOperation): "+
+		denialtest.EncodedError)
+	check, err := account.CheckLaunch(context.Background(), "111122223333", "subnet-1", nil)
+	if err != nil || check.Allowed || !slices.Equal(check.RequiredTags,
+		[]string{"example:owner", "team"}) || check.Reason != "" {
+		t.Fatalf("check = %+v, %v; want the tags that the decoded message names", check, err)
 	}
-	check, err := AWS{Profile: "p", Region: "us-east-1", Run: cli.run}.CheckLaunch(
-		context.Background(), "111122223333", "subnet-1", nil)
-	if err != nil || check.Allowed || !strings.Contains(check.Reason, "could not be decoded") {
+	if len(check.Denial) != 1 || !strings.Contains(check.Denial[0],
+		"statement DenyLaunchWithoutOwner (deny), with conditions on "+
+			"aws:RequestTag/example:owner") {
+		t.Errorf("denial = %q, want the decoded reason", check.Denial)
+	}
+	if calls := standIn.Recorded(); !slices.Equal(calls, []string{"decode us-west-2"}) {
+		t.Errorf("calls %q, want one decode in the region of the session", calls)
+	}
+	// The page gets the check as JSON: the reason, with the values of the tags, stays out.
+	page, err := json.Marshal(check)
+	if err != nil || strings.Contains(string(page), "platform") ||
+		strings.Contains(string(page), "DenyLaunchWithoutOwner") {
+		t.Errorf("the page gets %s, %v", page, err)
+	}
+}
+
+func TestCheckLaunchGivesAReasonWhenTheMessageCannotBeDecoded(t *testing.T) {
+	account, standIn := refusedLaunch(t, "(UnauthorizedOperation) Encoded authorization "+
+		"failure message: "+strings.Repeat("x", 1000))
+	standIn.Change(func(s *denialtest.Server) { s.Denied = true })
+	check, err := account.CheckLaunch(context.Background(), "111122223333", "subnet-1", nil)
+	if err != nil || check.Allowed || !strings.Contains(check.Reason, "could not be decoded") ||
+		len(check.RequiredTags) != 0 {
 		t.Errorf("check = %+v, %v", check, err)
+	}
+}
+
+func TestCheckLaunchWithoutAnEncodedMessageExplainsAnAuthorizationID(t *testing.T) {
+	account, _ := refusedLaunch(t, "An error occurred (UnauthorizedOperation): not "+
+		"authorized. call the GetRequestAuthorizationDetails API with the following "+
+		"authorization id: "+denialtest.ChecksID)
+	check, err := account.CheckLaunch(context.Background(), "111122223333", "subnet-1", nil)
+	if err != nil || check.Allowed || !strings.Contains(check.Reason, "gave no encoded "+
+		"message") || len(check.Denial) != 1 ||
+		!strings.Contains(check.Denial[0], "in us-west-2):") {
+		t.Errorf("check = %+v, %v; want the reason of the authorization ID", check, err)
 	}
 }

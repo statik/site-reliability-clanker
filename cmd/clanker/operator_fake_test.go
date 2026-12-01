@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/statik/site-reliability-clanker/internal/awsdenial"
 	"github.com/statik/site-reliability-clanker/internal/setup"
 )
 
@@ -172,6 +173,14 @@ func (identityClients) Profile(_ context.Context, _, region string) (aws.Config,
 }
 
 func (identityClients) STS(aws.Config) setup.STSAPI { return identitySTS{} }
+
+func (identityClients) Toolbox(aws.Config) awsdenial.ToolboxAPI { return nil }
+
+func (identitySTS) DecodeAuthorizationMessage(context.Context,
+	*sts.DecodeAuthorizationMessageInput, ...func(*sts.Options)) (
+	*sts.DecodeAuthorizationMessageOutput, error) {
+	return nil, errors.New("the fake STS decodes no message")
+}
 
 type identitySTS struct{}
 

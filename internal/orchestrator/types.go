@@ -218,6 +218,10 @@ type Hooks struct {
 	LayerApplied func(ctx context.Context, wi WorkItem, layer string) error
 	// Applied runs after a successful apply and verification, for example to take a snapshot.
 	Applied func(ctx context.Context, wi WorkItem)
+	// Denials explains the access denials of the cloud in the output of a failed plan or
+	// apply: one block of lines for each denial. Nil explains nothing, as on the local
+	// target.
+	Denials func(ctx context.Context, output string) []string
 }
 
 // Tiers are the risk tiers, from the lowest to the highest. They sort as text.

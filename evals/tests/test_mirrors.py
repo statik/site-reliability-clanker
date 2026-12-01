@@ -151,11 +151,14 @@ def test_input_frames_match_go() -> None:
     ask = go_source("internal/agent/ask.go")
     assert 'Content: "Question: " + question + "\\n" + frame(g.lines)' in ask
     incident = " ".join(go_source("internal/agent/incident.go").split())
-    assert 'frame(map[string]any{"alert": f, "change_history": strings.Split(history, "\\n"), ' in (
+    assert 'map[string]any{"alert": f, "change_history": strings.Split(history, "\\n"), ' in (
         incident
     )
     limit = inputs.TRANSCRIPT_LIMIT
-    assert f'"debug_session": truncate(transcript, {limit})}})' in incident
+    assert f'"debug_session": truncate(transcript, {limit})}}' in incident
+    # Only a change that the cloud denied adds a key; the evals have none.
+    assert 'if len(denials) > 0 { evidence["cloud_access_denials"] = denials }' in incident
+    assert "Content: frame(evidence)" in incident
     assert 'fmt.Sprintf("%s %s: %s, %s ago", wi.ID, wi.Title, wi.State, age)' in incident
 
 

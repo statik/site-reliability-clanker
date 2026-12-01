@@ -191,9 +191,6 @@ case "${call}" in
     ;;
   esac
   ;;
-"sts decode-authorization-message")
-  echo '"{\"allowed\":false,\"explicitDeny\":true,\"matchedStatements\":{\"items\":[{\"effect\":\"DENY\",\"conditions\":{\"items\":[{\"key\":\"aws:RequestTag/example:owner\",\"values\":{\"items\":[{\"value\":\"true\"}]}}]}}]}}"'
-  ;;
 "ecr get-login-password") echo "fixture-registry-token" ;;
 "ecr describe-images") ecr_images "$@" ;;
 "ecr list-images")

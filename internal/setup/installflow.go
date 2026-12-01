@@ -41,6 +41,8 @@ type installRun struct {
 	app pack.Pack
 	// showCore gets what the watch of phase 2 sees of the core.
 	showCore func(CoreView)
+	// output keeps the end of what the step that runs printed.
+	output *stepOutput
 }
 
 // complete gives a report that lacks a function one that does nothing.
@@ -83,7 +85,11 @@ func (i *Installer) begin(in InstallInput, report *Report) (*installRun, error) 
 	r := &installRun{Installer: i, in: in, vars: vars, home: home, record: record,
 		redact: secretsOf(vars), showCore: report.Core}
 	r.record.Env = in.Env
-	r.out = &lineWriter{send: report.Line, redact: r.redact}
+	r.output = &stepOutput{}
+	r.out = &lineWriter{redact: r.redact, send: func(line string) {
+		r.output.add(line)
+		report.Line(line)
+	}}
 	run := i.CLI
 	if run == nil {
 		run = realCLI
@@ -111,8 +117,10 @@ func (r *installRun) steps(ctx context.Context, report Report, titles []string,
 	defer r.out.Flush()
 	for index, step := range steps {
 		report.Step(index, titles[index])
+		r.output.reset()
 		r.log("== Step %d of %d: %s", index+1, len(steps), titles[index])
 		if err := r.runStep(ctx, report, step); err != nil {
+			r.explainDenials(ctx, err)
 			r.out.Flush()
 			return r.redact.err(fmt.Errorf("step %d of %d (%s) failed: %w. Run it again to "+
 				"continue from this step", index+1, len(steps), titles[index], err))
@@ -479,6 +487,7 @@ func (r *installRun) checkTags(ctx context.Context) error {
 	r.log("The required tags: %s. Their values are not shown.",
 		strings.Join(slices.Sorted(maps.Keys(r.vars.Tags)), ", "))
 	check, err := r.aws.CheckLaunch(ctx, r.account, r.vars.Subnets[0], r.vars.Tags)
+	r.logReasons(check.Denial)
 	switch {
 	case err != nil:
 		r.log("The dry run of a launch did not answer, so the tags are not checked: %v", err)

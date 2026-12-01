@@ -12,8 +12,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials/processcreds"
+	"github.com/aws/aws-sdk-go-v2/service/iamtoolbox"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
+	"github.com/statik/site-reliability-clanker/internal/awsdenial"
 	"github.com/statik/site-reliability-clanker/internal/awssso"
 )
 
@@ -21,6 +23,8 @@ import (
 type STSAPI interface {
 	GetCallerIdentity(ctx context.Context, params *sts.GetCallerIdentityInput,
 		optFns ...func(*sts.Options)) (*sts.GetCallerIdentityOutput, error)
+	DecodeAuthorizationMessage(ctx context.Context, params *sts.DecodeAuthorizationMessageInput,
+		optFns ...func(*sts.Options)) (*sts.DecodeAuthorizationMessageOutput, error)
 }
 
 // Clients makes the configuration of a profile and the clients of the AWS SDK. Tests
@@ -30,6 +34,9 @@ type Clients interface {
 	Profile(ctx context.Context, profile, region string) (aws.Config, error)
 	// STS returns a client of STS with a configuration.
 	STS(cfg aws.Config) STSAPI
+	// Toolbox returns a client of the IAM toolbox with a configuration, which reads why AWS
+	// denied a call.
+	Toolbox(cfg aws.Config) awsdenial.ToolboxAPI
 }
 
 // processTimeout is how long the credential process of a profile may run.
@@ -71,6 +78,15 @@ func (RealClients) Profile(ctx context.Context, profile, region string) (aws.Con
 func (RealClients) STS(cfg aws.Config) STSAPI {
 	return sts.NewFromConfig(cfg, func(o *sts.Options) {
 		if endpoint := endpointOf("STS"); endpoint != "" {
+			o.BaseEndpoint = aws.String(endpoint)
+		}
+	})
+}
+
+// Toolbox returns a client of the IAM toolbox.
+func (RealClients) Toolbox(cfg aws.Config) awsdenial.ToolboxAPI {
+	return iamtoolbox.NewFromConfig(cfg, func(o *iamtoolbox.Options) {
+		if endpoint := endpointOf("IAM_TOOLBOX"); endpoint != "" {
 			o.BaseEndpoint = aws.String(endpoint)
 		}
 	})

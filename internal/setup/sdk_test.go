@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 
+	"github.com/statik/site-reliability-clanker/internal/awsdenial"
+	"github.com/statik/site-reliability-clanker/internal/awsdenial/denialtest"
 	"github.com/statik/site-reliability-clanker/internal/awssso"
 )
 
@@ -35,6 +38,8 @@ type fakeClients struct {
 	// for credentials that have ended.
 	keys   []string
 	expire int
+	// denials answers the IAM toolbox and DecodeAuthorizationMessage of STS.
+	denials *denialtest.Server
 }
 
 func (f *fakeClients) Profile(_ context.Context, profile, region string) (aws.Config, error) {
@@ -43,6 +48,23 @@ func (f *fakeClients) Profile(_ context.Context, profile, region string) (aws.Co
 }
 
 func (f *fakeClients) STS(cfg aws.Config) STSAPI { return fakeSTS{clients: f, cfg: cfg} }
+
+func (f *fakeClients) Toolbox(cfg aws.Config) awsdenial.ToolboxAPI {
+	if f.denials == nil {
+		return unavailable{errors.New("the fake has no IAM toolbox")}
+	}
+	return f.denials.Decoder().Toolbox(cfg.Region)
+}
+
+func (s fakeSTS) DecodeAuthorizationMessage(ctx context.Context,
+	params *sts.DecodeAuthorizationMessageInput, optFns ...func(*sts.Options)) (
+	*sts.DecodeAuthorizationMessageOutput, error) {
+	if s.clients.denials == nil {
+		return nil, errors.New("the fake STS decodes no message")
+	}
+	return s.clients.denials.Decoder().STS(s.cfg.Region).DecodeAuthorizationMessage(ctx,
+		params, optFns...)
+}
 
 func (f *fakeClients) seen() []string {
 	f.mu.Lock()
@@ -275,6 +297,33 @@ func TestASignInWithKeysSignsTheCallsOfTheSDKWithThem(t *testing.T) {
 	keys.endAfter = keys.retrievals + 1
 	if _, err := session.WhoAmI(context.Background()); !errors.Is(err, ErrNeedsLogin) {
 		t.Errorf("an ended sign-in with keys: %v, want ErrNeedsLogin", err)
+	}
+}
+
+// The real clients read the reasons of denials with the keys of the sign-in, at the
+// endpoints that the environment names, in the region of the console link or else of the
+// session.
+func TestTheDecoderOfASessionReadsTheReasonsWithTheRealClients(t *testing.T) {
+	fixtureHome(t, "")
+	standIn := denialtest.New(t)
+	t.Setenv("AWS_ENDPOINT_URL_IAM_TOOLBOX", standIn.URL)
+	t.Setenv("AWS_ENDPOINT_URL_STS", standIn.URL)
+	session := realSession("", watchedKeys{Keys: &fakeKeys{}, live: &liveSecrets{}})
+	ctx := context.Background()
+	reasons := session.decoder(ctx).Explain(ctx, denialtest.TagRoleError+"\n"+
+		denialtest.EncodedError)
+	if len(reasons) != 2 || !strings.Contains(reasons[0], "explicit deny: iam:TagRole") ||
+		!strings.Contains(reasons[1], "explicit deny: ec2:RunInstances") {
+		t.Fatalf("reasons = %q", reasons)
+	}
+	want := []string{"details " + denialtest.TagRoleID + " us-east-1", "decode us-west-2"}
+	if calls := standIn.Recorded(); !slices.Equal(calls, want) {
+		t.Errorf("calls %q, want %q", calls, want)
+	}
+	without := AWS{Profile: "team/operator", Region: "us-west-2"}
+	reasons = without.decoder(ctx).Explain(ctx, denialtest.TagRoleError)
+	if len(reasons) != 1 || !strings.Contains(reasons[0], "no clients of the AWS SDK") {
+		t.Errorf("reasons without the SDK = %q, want one line that says why", reasons)
 	}
 }
 
