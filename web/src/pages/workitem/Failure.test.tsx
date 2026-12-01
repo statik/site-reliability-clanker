@@ -33,10 +33,9 @@ it("shows the reasons of the denials of the last failed job before its error", (
   expect(text).not.toContain("an older failure");
 });
 
-it("shows only the error of a failed job without denials", () => {
-  const text = textOf("Failed", [event("plan.failed", { error: "tofu plan: exit status 1" })]);
-  expect(text).toContain("tofu plan: exit status 1");
-  expect(text).not.toContain("The cloud denied access.");
+it("shows nothing for a failed job without denials, as on the local target", () => {
+  expect(textOf("Failed", [event("plan.failed", { error: "tofu plan: exit status 1" })])).toBe("");
+  expect(textOf("Failed", [event("plan.failed", { error: "x", denials: [] })])).toBe("");
 });
 
 it("shows nothing for a work item that did not fail or has no failed job", () => {

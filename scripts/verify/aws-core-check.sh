@@ -462,7 +462,7 @@ cat >>"${work}/denied-source/platform/stacks/aws/10-network/main.tf" <<EOF
 resource "terraform_data" "denied" {
   lifecycle {
     precondition {
-      condition     = false
+      condition     = var.env_name == ""
       error_message = "creating IAM Role (clanker-check-efs-csi): operation error IAM: CreateRole, https response error StatusCode: 403, api error AccessDenied: User: arn:aws:sts::111122223333:assumed-role/clanker-check-applier-10-network/WI-0001 is not authorized to perform: iam:TagRole on resource: arn:aws:iam::111122223333:role/clanker-workload/check/clanker-check-efs-csi with an explicit deny in an identity-based policy: arn:aws:iam::111122223333:policy/clanker-check-scope. Go to https://us-east-1.console.aws.amazon.com/iam/home?region=us-east-1#/authorization-details/${denied_id} for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: ${denied_id}"
     }
   }
@@ -476,8 +476,10 @@ if [ "$(sign_in admin@example.com "${work}/admin.jar")" != admin ]; then
 fi
 denied_item="$(curl -fs -b "${work}/admin.jar" "${base}/api/v1/work-items" | jq -r '.[0].id')"
 wait_state "${denied_item}" Failed 600
-denials="$(sql "SELECT data FROM events WHERE type = 'plan.failed' AND layer = '10-network'" denied |
-  jq -r '.denials[0] // ""')"
+# The dashboard reads the reasons from the events of the work item and from the job log.
+denied_detail="$(curl -fs -b "${work}/admin.jar" "${base}/api/v1/work-items/${denied_item}")"
+denials="$(jq -r '[.events[] | select(.type == "plan.failed")] | last | .data.denials[0] // ""' \
+  <<<"${denied_detail}")"
 for want in "AWS refused iam:TagRole (authorization ${denied_id} in us-east-1):" \
   "  allowed: iam:CreateRole on arn:aws:iam::111122223333:role/clanker-workload/check/clanker-check-efs-csi" \
   "    denied by statement TheTagOfTheEnvironmentStaysOnRoles of the identity-based policy clanker-check-scope attached to role/clanker/clanker-check-applier-10-network" \
@@ -485,9 +487,11 @@ for want in "AWS refused iam:TagRole (authorization ${denied_id} in us-east-1):"
   grep -qF -- "${want}" <<<"${denials}" || fail "the reason of the denial lacks: ${want}"
 done
 if grep -qF "198.51.100.77" <<<"${denials}"; then fail "the reason of the denial shows the source address"; fi
-denied_log="$(sql "SELECT log FROM jobs WHERE layer = '10-network' AND kind = 'plan'" denied)"
+denied_job="$(jq -r '.jobs[] | select(.kind == "plan" and .layer == "10-network") | .id' \
+  <<<"${denied_detail}")"
+denied_log="$(curl -fs -b "${work}/admin.jar" "${base}/api/v1/jobs/${denied_job}/log" | jq -r .log)"
 grep -q "^Why the cloud denied access:" <<<"${denied_log}" ||
-  fail "the log of the failed plan does not end with the reason of the denial"
+  fail "the log of the failed plan does not end with the reason of the denial: ${denied_log: -2000}"
 toolbox="$(jq -cs '[.[] | select(.service == "iam-toolbox") | [.access_key, .detail.id,
   .detail.region]]' "${record}")"
 [ "${toolbox}" = "[[\"fake-aws\",\"${denied_id}\",\"us-east-1\"]]" ] ||

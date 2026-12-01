@@ -99,24 +99,32 @@ func (a *Agent) recentChanges(env string) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-// maxDenials is the number of reasons of access denials that the Investigator gets.
-const maxDenials = 3
+// The Investigator gets the reasons of at most maxDenials access denials of the last
+// denialWindow.
+const (
+	maxDenials   = 3
+	denialWindow = 14 * 24 * time.Hour
+)
 
 // recentDenials returns the reasons why the cloud denied access to the last failed plans and
-// applies of an environment, newest first, each after the work item and the failed job.
+// applies of an environment, newest first, each after the work item, the failed job and its
+// age.
 func (a *Agent) recentDenials(env string) ([]string, error) {
+	now := a.Clock.Now()
 	events, err := a.Audit.Query(audit.Filter{Env: env, Types: []string{"plan.failed",
-		"apply.failed"}, Descending: true, Limit: 20})
+		"apply.failed"}, From: store.FormatTime(now.Add(-denialWindow)), Descending: true,
+		Limit: 20})
 	if err != nil {
 		return nil, err
 	}
 	reasons := []string{}
 	for _, event := range events {
+		age := now.Sub(store.ParseTime(event.TS)).Round(time.Minute)
 		listed, _ := event.Data["denials"].([]any)
 		for _, reason := range listed {
 			if text, ok := reason.(string); ok && len(reasons) < maxDenials {
-				reasons = append(reasons, fmt.Sprintf("%s %s: %s", event.WorkItem,
-					event.Summary, text))
+				reasons = append(reasons, fmt.Sprintf("%s %s, %s ago: %s", event.WorkItem,
+					event.Summary, age, text))
 			}
 		}
 	}

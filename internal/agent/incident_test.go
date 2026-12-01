@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/detect"
@@ -160,6 +161,11 @@ func TestTheInvestigatorPromptOffersOnlyMitigationsThatExist(t *testing.T) {
 	}
 }
 
+// clockAt is a clock that stands at one time.
+type clockAt time.Time
+
+func (c clockAt) Now() time.Time { return time.Time(c) }
+
 // investigatorModel answers with a diagnosis and keeps the input of the Investigator.
 type investigatorModel struct{ input string }
 
@@ -189,6 +195,12 @@ func TestTheInvestigatorGetsTheReasonsOfTheDenialsOfTheCloud(t *testing.T) {
 		t.Errorf("the input names denials when there are none: %s", model.input)
 	}
 	reason := "AWS refused iam:TagRole (authorization abcdefghijklmnopqrstuvwxy in us-east-1):"
+	old := audit.New(db, clockAt(fixedClock{}.Now().Add(-15*24*time.Hour)))
+	if _, err := old.Append(audit.Event{Type: "apply.failed", Actor: "runner",
+		Env: "aws-sandbox", WorkItem: "WI-0000", Summary: "Apply of 10-network failed",
+		Data: map[string]any{"denials": []string{"a denial of 15 days ago"}}}); err != nil {
+		t.Fatal(err)
+	}
 	for _, event := range []audit.Event{
 		{Type: "apply.failed", Env: "aws-sandbox", WorkItem: "WI-0001",
 			Summary: "Apply of 20-cluster failed", Data: map[string]any{"denials": []string{reason}}},
@@ -205,8 +217,9 @@ func TestTheInvestigatorGetsTheReasonsOfTheDenialsOfTheCloud(t *testing.T) {
 	if _, _, err := a.diagnose(context.Background(), wi, finding, "transcript"); err != nil {
 		t.Fatal(err)
 	}
-	want := `"cloud_access_denials":["WI-0001 Apply of 20-cluster failed: ` + reason + `"]`
-	if !strings.Contains(model.input, want) {
-		t.Errorf("the input lacks %s: %s", want, model.input)
+	want := `"cloud_access_denials":["WI-0001 Apply of 20-cluster failed, 0s ago: ` + reason +
+		`"]`
+	if !strings.Contains(model.input, want) || strings.Contains(model.input, "15 days ago") {
+		t.Errorf("the input lacks %s, or has the old denial: %s", want, model.input)
 	}
 }
