@@ -79,6 +79,9 @@ func cannot(cause error, blocker, format string, args ...any) RunAgainCheck {
 	return RunAgainCheck{Reason: fmt.Sprintf(format, args...), Blocker: blocker, cause: cause}
 }
 
+// possible is the result of a check that finds no reason against a run again.
+var possible = RunAgainCheck{Possible: true}
+
 // CheckRunAgain says whether a person can run the work item again now. A work item can run
 // again when it changes layers, failed or has changes requested, and was not run again
 // already. It cannot run again while another work item of its environment that changes one
@@ -86,6 +89,19 @@ func cannot(cause error, blocker, format string, args ...any) RunAgainCheck {
 // every layer was applied: a new plan would change nothing, so the verification would not
 // run again. The error is for a failure to read the records.
 func (o *Orchestrator) CheckRunAgain(wi WorkItem) (RunAgainCheck, error) {
+	checks := []func(WorkItem) (RunAgainCheck, error){checkStopped, o.checkFollowed,
+		o.checkVerified, o.checkPull, o.checkOpenWork}
+	for _, check := range checks {
+		result, err := check(wi)
+		if err != nil || !result.Possible {
+			return result, err
+		}
+	}
+	return possible, nil
+}
+
+// checkStopped refuses a work item that changes no layer, or that did not stop.
+func checkStopped(wi WorkItem) (RunAgainCheck, error) {
 	if len(wi.Layers) == 0 {
 		return cannot(ErrInvalid, "", "%s is a work item of kind %s and changes no layer. "+
 			"Only a deployment of layers runs again", wi.ID, wi.Kind), nil
@@ -94,41 +110,50 @@ func (o *Orchestrator) CheckRunAgain(wi WorkItem) (RunAgainCheck, error) {
 		return cannot(ErrConflict, "", "%s is in state %s. Only a work item that failed or "+
 			"that has changes requested runs again", wi.ID, wi.State), nil
 	}
+	return possible, nil
+}
+
+// checkFollowed refuses a work item that already runs again as another one.
+func (o *Orchestrator) checkFollowed(wi WorkItem) (RunAgainCheck, error) {
 	links, err := o.Links(wi.ID)
-	if err != nil {
-		return RunAgainCheck{}, err
+	if err != nil || links.RetriedBy == "" {
+		return possible, err
 	}
-	if links.RetriedBy != "" {
-		return cannot(ErrConflict, links.RetriedBy, "%s already runs again as %s", wi.ID,
-			links.RetriedBy), nil
-	}
+	return cannot(ErrConflict, links.RetriedBy, "%s already runs again as %s", wi.ID,
+		links.RetriedBy), nil
+}
+
+// checkVerified refuses a work item that failed during its verification.
+func (o *Orchestrator) checkVerified(wi WorkItem) (RunAgainCheck, error) {
 	outcome, err := o.Outcome(wi)
-	if err != nil {
-		return RunAgainCheck{}, err
+	if err != nil || outcome.From != StateVerifying {
+		return possible, err
 	}
-	if outcome.From == StateVerifying {
-		return cannot(ErrConflict, "", "every layer of %s was applied, and it failed during "+
-			"the verification. A new plan would change nothing, so the verification would not "+
-			"run again. Find the cause with a debug session", wi.ID), nil
+	return cannot(ErrConflict, "", "every layer of %s was applied, and it failed during the "+
+		"verification. A new plan would change nothing, so the verification would not run "+
+		"again. Find the cause with a debug session", wi.ID), nil
+}
+
+// checkPull refuses a work item whose pull request is no longer open.
+func (o *Orchestrator) checkPull(wi WorkItem) (RunAgainCheck, error) {
+	if wi.PRID == 0 {
+		return possible, nil
 	}
-	if wi.PRID != 0 {
-		pr, err := o.Forge.Pull(wi.PRID)
-		if err != nil {
-			return RunAgainCheck{}, err
-		}
-		if pr.State != "open" {
-			return cannot(ErrConflict, "", "pull request #%d of %s is %s, so %s cannot run "+
-				"again. Open a new pull request for the change", pr.ID, wi.ID, pr.State, wi.ID), nil
-		}
+	pr, err := o.Forge.Pull(wi.PRID)
+	if err != nil || pr.State == "open" {
+		return possible, err
 	}
+	return cannot(ErrConflict, "", "pull request #%d of %s is %s, so %s cannot run again. "+
+		"Open a new pull request for the change", pr.ID, wi.ID, pr.State, wi.ID), nil
+}
+
+// checkOpenWork refuses a work item while an open work item changes one of its layers.
+func (o *Orchestrator) checkOpenWork(wi WorkItem) (RunAgainCheck, error) {
 	other, layer, found, err := o.openWork(wi.Env, wi.Layers)
-	if err != nil {
-		return RunAgainCheck{}, err
+	if err != nil || !found {
+		return possible, err
 	}
-	if found {
-		return cannot(ErrConflict, other.ID, "%s", busy(other, layer)), nil
-	}
-	return RunAgainCheck{Possible: true}, nil
+	return cannot(ErrConflict, other.ID, "%s", busy(other, layer)), nil
 }
 
 // RunAgain creates a new work item that runs a stopped work item again: the same kind,
@@ -165,6 +190,8 @@ func (o *Orchestrator) RunAgain(id string, actor User) (WorkItem, error) {
 		WorkItem: old.ID, Summary: fmt.Sprintf("%s runs again as %s", old.ID, wi.ID),
 		Data: map[string]any{"run_again_as": wi.ID, "state": old.State}})
 	if old.RollbackOf != "" {
+		// A run again of a rollback is a rollback too, so its verification does not start
+		// another rollback.
 		wi.RollbackOf = old.RollbackOf
 		if err := o.save(wi); err != nil {
 			return WorkItem{}, err
@@ -173,14 +200,20 @@ func (o *Orchestrator) RunAgain(id string, actor User) (WorkItem, error) {
 	if old.PRID == 0 {
 		return wi, nil
 	}
-	if _, err := o.Forge.SyncPull(old.PRID); err != nil {
-		reason := fmt.Sprintf("bring pull request #%d up to date with main: %v", old.PRID, err)
+	return o.attachAgain(wi, old.PRID, actor.Name)
+}
+
+// attachAgain brings the pull request of a work item that runs again up to date with main
+// and attaches it to the new work item. When it cannot, the new work item fails with the
+// reason, and attachAgain returns it with no error.
+func (o *Orchestrator) attachAgain(wi WorkItem, prID int64, actor string) (WorkItem, error) {
+	if _, err := o.Forge.SyncPull(prID); err != nil {
+		reason := fmt.Sprintf("bring pull request #%d up to date with main: %v", prID, err)
 		return wi, o.setState(&wi, StateFailed, "forge", reason)
 	}
-	attached, err := o.AttachPull(wi.ID, old.PRID, actor.Name)
+	attached, err := o.AttachPull(wi.ID, prID, actor)
 	if err != nil {
-		failed, getErr := o.Get(wi.ID)
-		return failed, getErr
+		return o.Get(wi.ID)
 	}
 	return attached, nil
 }
