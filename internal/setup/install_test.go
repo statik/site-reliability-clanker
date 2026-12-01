@@ -436,6 +436,44 @@ func TestInstallBuildsAnotherKernelUnderTheSameName(t *testing.T) {
 	}
 }
 
+// An upgrade with a new image of the core ends phase 2 at once, while the group replaces
+// the instance with an instance refresh. The step waits for the refresh, and the check of
+// the health passes only for the instance of the new launch template version.
+func TestInstallWaitsForTheNewCoreOfAnUpgrade(t *testing.T) {
+	s := newInstallStage(t)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatal(err)
+	}
+	if log := strings.Join(s.lines, "\n"); strings.Contains(log, "instance refresh") ||
+		!strings.Contains(log, "of version 1 of the launch template") {
+		t.Errorf("a first install waited for a refresh, or checked no version:\n%s", log)
+	}
+	s.lines = nil
+	in := s.input()
+	in.Nanos = "0.1.55"
+	if _, err := s.install(in); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	wants := []string{"The group clanker-fixture-core replaces the instance of the core with " +
+		"the instance refresh 0f1c7e00-0000-4000-8000-000000000001. The dashboard is away " +
+		"while the one instance is replaced.",
+		"the instance refresh is InProgress, 0% complete: Waiting for instances to warm up",
+		"The instance refresh ended after 2m31s: the group replaced the instance of the core.",
+		"The load balancer reports the core healthy: the instance i-0f1c7e0000000001, of " +
+			"version 2 of the launch template, the version of the group."}
+	at := 0
+	for _, want := range wants {
+		found := slices.IndexFunc(s.lines[at:], func(line string) bool {
+			return strings.Contains(line, want)
+		})
+		if found < 0 {
+			t.Fatalf("the log lacks %q after line %d:\n%s", want, at,
+				strings.Join(s.lines, "\n"))
+		}
+		at += found + 1
+	}
+}
+
 func TestInstallRefusesAZoneThatTheParentDoesNotDelegate(t *testing.T) {
 	s := newInstallStage(t)
 	in := s.input()

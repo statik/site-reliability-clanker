@@ -58,6 +58,47 @@ core_members() {
   fi
 }
 
+# core_version prints the version of the launch template of the core: 1, and one more for
+# each instance refresh that an apply of phase 2 with another image started (count-refresh).
+core_version() {
+  local refreshes=0
+  if [ -f "${state}/count-refresh" ]; then refreshes="$(cat "${state}/count-refresh")"; fi
+  echo $((refreshes + 1))
+}
+
+# core_versions prints the version of the launch template that the group uses, and the
+# version of each instance, as the check of the health reads them.
+core_versions() {
+  local version
+  version="$(core_version)"
+  if [ ! -f "${state}/phase2" ]; then
+    echo '[]'
+  elif [ -f "${state}/core-stopped" ]; then
+    echo "[{\"version\":\"${version}\",\"instances\":[]}]"
+  else
+    echo "[{\"version\":\"${version}\",\"instances\":[{\"id\":\"${core_instance}\",\"version\":\"${version}\"}]}]"
+  fi
+}
+
+# core_refreshes prints the instance refreshes of the group of the core, the newest first, as
+# the installer reads them. The newest is InProgress at its first read and Successful after.
+core_refreshes() {
+  local number reads status percent end
+  if [ ! -f "${state}/count-refresh" ]; then
+    echo '[]'
+    return
+  fi
+  number="$(cat "${state}/count-refresh")"
+  reads="$(count refresh-reads)"
+  status=Successful percent=100 end='"2026-11-30T12:02:31Z"'
+  if [ "${reads}" -le 1 ]; then
+    status=InProgress percent=0 end=null
+  fi
+  echo "[{\"id\":\"0f1c7e00-0000-4000-8000-00000000000${number}\",\"status\":\"${status}\",
+    \"reason\":\"Waiting for instances to warm up before continuing.\",\"percent\":${percent},
+    \"start\":\"2026-11-30T12:00:00Z\",\"end\":${end}}]"
+}
+
 # core_targets prints the health of the targets of the core, as the watch of phase 2 reads it.
 core_targets() {
   if [ -f "${state}/core-launched" ]; then
@@ -262,9 +303,11 @@ case "${call}" in
       echo '[0]'
     else echo '[1]'; fi
     ;;
+  *LaunchTemplate.Version*) core_versions ;;
   *) core_members ;;
   esac
   ;;
+"autoscaling describe-instance-refreshes") core_refreshes ;;
 "autoscaling update-auto-scaling-group")
   touch "${state}/core-stopped"
   echo '{}'

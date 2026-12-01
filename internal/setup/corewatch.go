@@ -530,13 +530,19 @@ func (w *coreWatch) readStates(ctx context.Context) {
 	}
 }
 
-// readTargets reads the health of the targets of the core from the load balancer.
-func (w *coreWatch) readTargets(ctx context.Context) {
+// targetHealth reads the health of each target of a target group.
+func (a AWS) targetHealth(ctx context.Context, targetGroup string) ([]targetHealth, error) {
 	var targets []targetHealth
-	err := w.aws.query(ctx, w.aws.Region, &targets, "elbv2", "describe-target-health",
-		"--target-group-arn", w.targets, "--query", "TargetHealthDescriptions[].{id:Target.Id,"+
+	err := a.query(ctx, a.Region, &targets, "elbv2", "describe-target-health",
+		"--target-group-arn", targetGroup, "--query", "TargetHealthDescriptions[].{id:Target.Id,"+
 			"state:TargetHealth.State,reason:TargetHealth.Reason,"+
 			"description:TargetHealth.Description}")
+	return targets, err
+}
+
+// readTargets reads the health of the targets of the core from the load balancer.
+func (w *coreWatch) readTargets(ctx context.Context) {
+	targets, err := w.aws.targetHealth(ctx, w.targets)
 	w.targetsRead = err == nil
 	if err != nil {
 		if ctx.Err() == nil {

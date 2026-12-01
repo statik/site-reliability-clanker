@@ -172,6 +172,19 @@ boot_fails() {
   exit 1
 }
 
+# refresh_core starts an instance refresh of the group of the core, as the provider does,
+# when an apply gives a core that runs another image. The aws stand-in reports it.
+refresh_core() {
+  local image last
+  image="$(echo "$1" | sed -n 's/.*-var=core_image_id=\([^ ]*\).*/\1/p')"
+  last="$(cat "${state}/core-image" 2>/dev/null || true)"
+  if [ -f "${state}/phase2" ] && [ "${last}" != "${image}" ]; then
+    count refresh >/dev/null
+    rm -f "${state}/count-refresh-reads"
+  fi
+  echo "${image}" >"${state}/core-image"
+}
+
 # home runs a command in the copy of the home stack. A plan writes its arguments into its
 # file, and the apply of that file does what the plan said.
 home() {
@@ -215,6 +228,7 @@ home() {
     *-var=core_image_id=*)
       if [ "${SRC_FIXTURE_CORE_CRASH:-}" = 1 ]; then boot_fails "${env}" "${file}"; fi
       home_state "${env}" >"${file}"
+      refresh_core "${plan}"
       touch "${state}/home-applied" "${state}/phase2"
       ;;
     *)

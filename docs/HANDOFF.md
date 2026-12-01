@@ -101,9 +101,14 @@ ran on the local target.
   to the Kubernetes role `view` (#180).
 - **Bootstrap and destroy.** `clanker bootstrap --cloud aws` and `clanker destroy --cloud aws`
   move the state of `00-bootstrap` into its bucket and out again (#164).
-- **Installer.** `clanker install --cloud aws --env NAME --profile NAME` runs nine steps:
-  preflight, inputs (network, router, zone, required tags found by a dry run), phase 1, the
-  runner image, the application images, the core image, `00-bootstrap`, phase 2, health.
+- **Installer.** `clanker install --cloud aws --env NAME --profile NAME` runs ten steps:
+  preflight, inputs (network, router, zone, required tags found by a dry run), phase 1,
+  Keycloak through the load balancer, the runner image, the application images, the core
+  image, `00-bootstrap`, phase 2, health. On an upgrade, phase 2 waits for the instance
+  refresh that replaces the core, and fails with its reason when it fails. Health passes
+  when a healthy target of the load balancer is an instance of the launch template version
+  of the group, and `/healthz` answers from this machine (#255; tested with the stand-ins,
+  not yet on AWS).
   `clanker uninstall --cloud aws` runs seven steps and reports success only when nothing with
   the tag of the environment is left (#173, #203). A run after a failure goes on from the
   failed step. Inputs and state are in `~/.clanker/aws/<env>/`. The images are built from a
