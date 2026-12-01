@@ -13,6 +13,7 @@ describe("decisionGate", () => {
       const gate = decisionGate(testDetail({ state }, { plans: [testPlan("10-network")],
         jobs: [testJob({ layer: "20-cluster" })] }), "admin");
       expect(gate.open).toEqual([]);
+      expect(gate.form).toBe("disabled");
       expect(gate.note?.title).toBe("The plan is still running.");
       expect(gate.note?.subtitle).toContain("Plans saved for 10-network. Job 7 plans 20-cluster");
     }
@@ -21,12 +22,14 @@ describe("decisionGate", () => {
   it("turns every button on while the work item waits for approval", () => {
     const gate = decisionGate(testDetail({ state: "AwaitingApproval" }), "approver");
     expect(gate.open).toEqual(["approve", "schedule", "request_changes", "reject"]);
+    expect(gate.form).toBe("open");
     expect(gate.note).toBeNull();
   });
 
-  it("leaves a viewer no button", () => {
+  it("leaves a viewer no button, but shows the form while a decision is to come", () => {
     const gate = decisionGate(testDetail({ state: "AwaitingApproval" }), "viewer");
     expect(gate.open).toEqual([]);
+    expect(gate.form).toBe("disabled");
     expect(gate.note?.title).toBe("You are signed in as a viewer.");
   });
 
@@ -35,6 +38,7 @@ describe("decisionGate", () => {
       scheduled_for: "2026-11-22T02:00:00.000Z" }, { approvals: [testApproval("alice")] }),
     "approver");
     expect(gate.open).toEqual(["reject"]);
+    expect(gate.form).toBe("open");
     expect(gate.note?.title).toMatch(/^Scheduled for /);
     expect(gate.note?.subtitle).toMatch(/^Approved by alice\. To cancel the apply/);
   });
@@ -45,11 +49,21 @@ describe("decisionGate", () => {
     expect(gate.note?.subtitle).toMatch(/^The change is approved\. To cancel the apply/);
   });
 
+  it.each([
+    ["Detected", "disabled"], ["Drafting", "disabled"], ["Planned", "disabled"],
+    ["AwaitingApproval", "open"], ["Scheduled", "open"], ["ChangesRequested", "hidden"],
+    ["Approved", "hidden"], ["Applying", "hidden"], ["Verifying", "hidden"], ["Done", "hidden"],
+    ["Failed", "hidden"], ["RolledBack", "hidden"], ["Rejected", "hidden"],
+  ])("shows the form of a work item in %s as %s", (state, form) => {
+    expect(decisionGate(testDetail({ state }), "approver").form).toBe(form);
+  });
+
   it("says that a work item without layers does not need approval, in each state", () => {
     for (const state of ["Detected", "Drafting", "Done", "Failed"]) {
       for (const layers of [[], null]) {
         const gate = decisionGate(testDetail({ state, kind: "debug-session", layers }), "admin");
         expect(gate.open).toEqual([]);
+        expect(gate.form).toBe("hidden");
         expect(gate.note).toEqual({ title: "This work item does not need approval.",
           subtitle: "It changes no layer of the environment, so there is nothing to decide." });
       }
@@ -213,6 +227,7 @@ describe("the note after the decision", () => {
     subtitle) => {
     const gate = decisionGate(detail, "admin");
     expect(gate.open).toEqual([]);
+    expect(gate.form).toBe("hidden");
     expect(gate.note).toEqual({ title, subtitle });
   });
 

@@ -121,42 +121,48 @@ export function Decide({ detail, onDecided }: { detail: WorkItemDetail; onDecide
   return (
     <Tile className="app-stack">
       <ApproverProgress detail={detail} />
-      {item.explanation.if_deferred !== "" && (
-        <div className="app-row">
-          <AiMark source={item.explanation.source} what="consequence of deferring" />
-          <p className="app-fill">
-            <strong>If you leave it: </strong>{item.explanation.if_deferred}
-          </p>
-        </div>
-      )}
       {gate.note !== null && (
         <InlineNotification kind="info" lowContrast hideCloseButton className="app-note"
           title={gate.note.title} subtitle={gate.note.subtitle} />
       )}
-      {asOf !== null && (
-        <InlineNotification kind="warning" lowContrast hideCloseButton className="app-note"
-          title="You are viewing a past time." subtitle="A decision acts on the live state." />
+      {gate.form !== "hidden" && (
+        <>
+          {item.explanation.if_deferred !== "" && (
+            <div className="app-row">
+              <AiMark source={item.explanation.source} what="consequence of deferring" />
+              <p className="app-fill">
+                <strong>If you leave it: </strong>{item.explanation.if_deferred}
+              </p>
+            </div>
+          )}
+          {asOf !== null && (
+            <InlineNotification kind="warning" lowContrast hideCloseButton className="app-note"
+              title="You are viewing a past time." subtitle="A decision acts on the live state." />
+          )}
+          <TextArea id="decision-comment" labelText="Comment" rows={3} value={comment}
+            disabled={gate.form === "disabled"}
+            helperText="Required to request changes or to reject. Recorded with the decision."
+            onChange={(event) => setComment(event.target.value)} />
+          <TextInput id="decision-schedule" type="datetime-local" value={schedule}
+            labelText="Maintenance window (for approve and schedule)" min={toLocalInput(now)}
+            disabled={gate.form === "disabled"}
+            helperText={`Your local zone. The server's time now is ${formatTime(now)}.`}
+            onChange={(event) => setSchedule(event.target.value)} />
+          <div className="app-row">
+            {(Object.keys(ACTION_LABEL) as DecisionAction[]).map((action) => (
+              <Button key={action} kind={BUTTON_KIND[action]}
+                disabled={busy || !gate.open.includes(action)} onClick={() => start(action)}>
+                {ACTION_LABEL[action]}
+              </Button>
+            ))}
+          </div>
+        </>
       )}
-      <TextArea id="decision-comment" labelText="Comment" rows={3} value={comment}
-        helperText="Required to request changes or to reject. Recorded with the decision."
-        onChange={(event) => setComment(event.target.value)} />
-      <TextInput id="decision-schedule" type="datetime-local" value={schedule}
-        labelText="Maintenance window (for approve and schedule)" min={toLocalInput(now)}
-        helperText={`Your local zone. The server's time now is ${formatTime(now)}.`}
-        onChange={(event) => setSchedule(event.target.value)} />
       {error !== null && <ErrorNote title="The decision was not recorded." message={error} />}
       {done !== null && (
         <InlineNotification kind="success" lowContrast hideCloseButton className="app-note"
           title={done} />
       )}
-      <div className="app-row">
-        {(Object.keys(ACTION_LABEL) as DecisionAction[]).map((action) => (
-          <Button key={action} kind={BUTTON_KIND[action]}
-            disabled={busy || !gate.open.includes(action)} onClick={() => start(action)}>
-            {ACTION_LABEL[action]}
-          </Button>
-        ))}
-      </div>
       <ConfirmModal pending={pending} workItem={item} busy={busy}
         onClose={() => setPending(null)} onConfirm={confirm} />
     </Tile>
