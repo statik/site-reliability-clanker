@@ -168,9 +168,11 @@ func (s *Server) installInput() InstallInput {
 	return in
 }
 
-// reviewAWS makes the review of AWS: the list of what the installer creates and, once the
-// choices are complete, the preflight of the account. It reads the account without the
-// lock, so that the page can poll meanwhile.
+// reviewAWS makes the review of AWS and, once the choices are complete, the preflight of
+// the account. For a first installation the review lists what the installer creates. When
+// the record of the environment shows a finished installation, it says what the run
+// builds, replaces, changes and keeps, from this machine alone. It reads the account
+// without the lock, so that the page can poll meanwhile.
 func (s *Server) reviewAWS(ctx context.Context, state State) (any, error) {
 	if state.Account == "" {
 		return nil, invalid("sign in to AWS before the review")
@@ -185,12 +187,17 @@ func (s *Server) reviewAWS(ctx context.Context, state State) (any, error) {
 	if plan == nil {
 		return nil, invalid("choose the network of the control plane before the review")
 	}
+	home, err := s.installer.home(state.Env)
+	if err != nil {
+		return nil, err
+	}
+	record, err := readRecord(home.record())
+	if err != nil {
+		return nil, err
+	}
+	facts := runFacts{record: record}
 	var preflight *Preflight
 	if len(plan.Blocked) == 0 {
-		home, err := s.installer.home(state.Env)
-		if err != nil {
-			return nil, err
-		}
 		s.mu.Lock()
 		account := s.aws()
 		s.mu.Unlock()
@@ -202,17 +209,20 @@ func (s *Server) reviewAWS(ctx context.Context, state State) (any, error) {
 		}
 		preflight = &found
 	}
-	review := []Change{}
-	for _, item := range plan.Creates {
-		review = append(review, Change{"Add", item.What, TargetAWS})
+	if record.finished() && state.Source != "" {
+		if facts, err = s.runFacts(ctx, state, home, record); err != nil {
+			return nil, err
+		}
 	}
+	review := awsReview(plan, facts)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.review, s.preflight = review, preflight
 	return map[string]bool{"started": false}, nil
 }
 
-// deployAWS starts the installer. The person pressed Create on the review.
+// deployAWS starts the installer. The person pressed Create, or Apply changes for an
+// installation that exists, on the review.
 func (s *Server) deployAWS(state State, reviewed bool) error {
 	if !reviewed {
 		return invalid("review what will be created before you create it")

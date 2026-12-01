@@ -53,6 +53,16 @@ func homeStackPrices() []PriceLine {
 // the environment. The removal finds the resources by this tag.
 const planTagKey = "clanker_env"
 
+// The parts of the plan that a run on an installation that exists can build, replace or
+// add.
+const (
+	partCore         = "One virtual machine"
+	partMachineImage = "One machine image and its snapshot"
+	partRunners      = "Runners"
+	partImages       = "Images"
+	partBedrock      = "Access to Amazon Bedrock"
+)
+
 // PlanItem is one thing that S.R.C. creates on AWS.
 type PlanItem struct {
 	What   string `json:"what"`
@@ -106,17 +116,17 @@ func awsPlan(state State) *AWSPlan {
 		PlanItem{"Two names in " + zone, "src-" + state.Env + "." + zone + " for the control " +
 			"plane and src-" + state.Env + "-idp." + zone + " for its identity provider, with " +
 			"a TLS certificate that DNS records in the zone validate"},
-		PlanItem{"One virtual machine", "t4g.small, in an auto scaling group of one, which " +
+		PlanItem{partCore, "t4g.small, in an auto scaling group of one, which " +
 			"replaces a machine that fails. It runs the control plane as a Nanos unikernel."},
 		PlanItem{"One PostgreSQL database", "db.t4g.micro. It holds all state of the control plane."},
-		PlanItem{"One machine image and its snapshot", "built on this machine with the ops tool"},
+		PlanItem{partMachineImage, "built on this machine with the ops tool"},
 		PlanItem{"One internal load balancer", "with TLS: a certificate and two names in " +
 			"your DNS zone, one for the control plane and one for its identity provider"},
 		PlanItem{"One identity provider", "Keycloak on Fargate with two users, for the " +
 			"sign-in. S.R.C. does not manage it."},
-		PlanItem{"Runners", "a container repository for the runner image and a Fargate " +
+		PlanItem{partRunners, "a container repository for the runner image and a Fargate " +
 			"cluster for the short-lived runners, which run the jobs"},
-		PlanItem{"Images", "the runner image and the images of the application, built on " +
+		PlanItem{partImages, "the runner image and the images of the application, built on " +
 			"this machine for linux/arm64, in two container repositories"},
 		PlanItem{"Layer 00-bootstrap", "two buckets, for the state of the layers and for " +
 			"the evidence, and the roles of the agents, which the control plane assumes"},
@@ -185,7 +195,7 @@ func (plan *AWSPlan) addModel(state State) {
 			modelSummary(state.BedrockModels) + ". Bedrock bills each token to this account. " +
 			budgetText(state.BedrockModels)
 		profiles := slices.Sorted(maps.Keys(distinct(state.BedrockModels)))
-		plan.Creates = append(plan.Creates, PlanItem{"Access to Amazon Bedrock", "the role " +
+		plan.Creates = append(plan.Creates, PlanItem{partBedrock, "the role " +
 			"of the virtual machine may call the inference profiles " +
 			strings.Join(profiles, ", ") + " in " + state.Region + " and the foundation " +
 			"models that they route to. The control plane needs no model key."})
