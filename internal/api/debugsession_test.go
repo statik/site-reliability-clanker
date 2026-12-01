@@ -200,4 +200,8 @@ func TestAFailedDebugSessionEndsFailedWithTheReason(t *testing.T) {
 		"did not start in time") {
 		t.Errorf("the change to Failed has the reason %q, want the error", reason)
 	}
+	// The person asked for the session; the page must not say that the person failed it.
+	if last.Actor != "orchestrator" {
+		t.Errorf("the change to Failed is by %q, want the orchestrator", last.Actor)
+	}
 }
