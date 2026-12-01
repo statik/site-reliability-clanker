@@ -158,6 +158,13 @@ func TestNothingRunsAgainOrStartsWhileOpenWorkChangesTheSameLayers(t *testing.T)
 		t.Errorf("run again with %s open: %d %s, want 409 that names it", open.ID, code, body)
 	}
 	answer := ask(handler, "POST", "/api/v1/environments/local/blank-slate")
+	var started orchestrator.WorkItem
+	if json.Unmarshal(answer.Body.Bytes(), &started) == nil && started.ID != "" {
+		// The plan of a work item that should not exist runs in the background.
+		waitForEvent(t, orch, "workitem.state_changed", func(e audit.Event) bool {
+			return e.WorkItem == started.ID && e.Data["to"] == orchestrator.StateFailed
+		})
+	}
 	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), open.ID) {
 		t.Errorf("blank slate with %s open: %d %s, want 409 that names it", open.ID,
 			answer.Code, answer.Body)
