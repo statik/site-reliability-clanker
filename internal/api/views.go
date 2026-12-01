@@ -123,6 +123,36 @@ func (s *Server) catchUp(user orchestrator.User, items []orchestrator.WorkItem) 
 		"narrative_source": "counts from the audit log"}, nil
 }
 
+// environmentSummary is the tile of one environment on the overview: its layers, versions
+// and health as of the snapshot, its open work items, and why a first deployment cannot
+// start now (`start_blocker`, empty when it can).
+func (s *Server) environmentSummary(name, asOf string, items []orchestrator.WorkItem) (
+	map[string]any, error) {
+	snap, err := s.snapshotFor(name, asOf)
+	if err != nil {
+		return nil, err
+	}
+	layers := map[string]bool{}
+	for _, layer := range orchestrator.Layers {
+		_, layers[layer] = snap.Layers[layer]
+	}
+	open := 0
+	for _, wi := range items {
+		if wi.Env == name && isOpen(wi.State) {
+			open++
+		}
+	}
+	blocker, err := s.Orch.StartBlocker(name, items)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"name": name, "cloud": s.Orch.Envs[name].Cloud, "layers": layers,
+		"versions": versions(snap, s.App), "health": snap.Health,
+		"app_url":         str(snap.Layers[s.App.Layer], s.App.URLOutput),
+		"open_work_items": open, "deployed": layers[s.App.Layer], "snapshot_ts": snap.TS,
+		"start_blocker": blocker}, nil
+}
+
 func (s *Server) getOverview(r *http.Request) (any, error) {
 	user, err := s.currentUser(r)
 	if err != nil {
@@ -135,24 +165,11 @@ func (s *Server) getOverview(r *http.Request) (any, error) {
 	}
 	environments := []map[string]any{}
 	for _, name := range s.envNames() {
-		snap, err := s.snapshotFor(name, asOf)
+		summary, err := s.environmentSummary(name, asOf, items)
 		if err != nil {
 			return nil, err
 		}
-		layers := map[string]bool{}
-		for _, layer := range orchestrator.Layers {
-			_, layers[layer] = snap.Layers[layer]
-		}
-		open := 0
-		for _, wi := range items {
-			if wi.Env == name && isOpen(wi.State) {
-				open++
-			}
-		}
-		environments = append(environments, map[string]any{"name": name,
-			"cloud": s.Orch.Envs[name].Cloud, "layers": layers, "versions": versions(snap, s.App),
-			"health": snap.Health, "app_url": str(snap.Layers[s.App.Layer], s.App.URLOutput),
-			"open_work_items": open, "deployed": layers[s.App.Layer], "snapshot_ts": snap.TS})
+		environments = append(environments, summary)
 	}
 	stateCounts := map[string]int{}
 	waiting := []orchestrator.WorkItem{}

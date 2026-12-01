@@ -44,8 +44,35 @@ export interface WorkItem {
   /** The start of the maintenance window that a scheduled work item waits for, or "". */
   maintenance_window: string;
   rollback_of: string;
+  /** The work item that this one runs again, or "". */
+  retry_of: string;
   created_at: string;
   updated_at: string;
+}
+
+/** The last change of state of a work item. For a failed work item, `by` failed it. */
+export interface Outcome {
+  state: string;
+  from: string;
+  by: string;
+  reason: string;
+  at: string;
+}
+
+/** The work items that follow a work item. Each is "" when there is none. */
+export interface WorkItemLinks {
+  retried_by: string;
+  rolled_back_by: string;
+}
+
+/** Whether a work item can run again now, and the roles that may run it again. */
+export interface RunAgain {
+  possible: boolean;
+  /** Why it cannot run again now. */
+  reason?: string;
+  /** The open work item that blocks it, or the one that already runs it again. */
+  blocker?: string;
+  roles: Role[];
 }
 
 export interface ResourceChange {
@@ -204,6 +231,11 @@ export interface WorkItemDetail {
   jobs: Job[] | null;
   events: AuditEvent[] | null;
   approvers_required: number;
+  /** The approvers whose approval covers the current commit and plans. */
+  valid_approvers: string[] | null;
+  outcome: Outcome;
+  links: WorkItemLinks;
+  run_again: RunAgain;
   deferred_layers: string[] | null;
   /** What the configuration of each layer in deferred_layers declares. */
   layer_previews: LayerPreview[] | null;
@@ -231,6 +263,8 @@ export interface EnvironmentSummary {
   open_work_items: number;
   deployed: boolean;
   snapshot_ts: string;
+  /** Why a first deployment cannot start now, or "" when it can. */
+  start_blocker: string;
 }
 
 export interface CatchUp {

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useParams } from "react-router-dom";
 import {
   Breadcrumb,
@@ -25,6 +26,8 @@ import { Changes } from "@/pages/workitem/Changes";
 import { Decide } from "@/pages/workitem/Decide";
 import { Evidence } from "@/pages/workitem/Evidence";
 import { Failure } from "@/pages/workitem/Failure";
+import { MOVING_STATES } from "@/pages/workitem/guide";
+import { NextStep } from "@/pages/workitem/NextStep";
 import { Records } from "@/pages/workitem/Records";
 import { StateProgress } from "@/pages/workitem/StateProgress";
 
@@ -221,6 +224,7 @@ function Detail({ detail, reload }: { detail: WorkItemDetail; reload: () => void
     <div className="app-narrow">
       <Heading item={item} />
       <StateProgress workItem={item} events={detail.events ?? []} />
+      <NextStep detail={detail} />
       <Section title={incident ? "1. Diagnosis" : "1. In one sentence"}>
         <Tile className="app-stack-tight" decorator={mark}>
           <p className="app-big">
@@ -252,12 +256,23 @@ function Detail({ detail, reload }: { detail: WorkItemDetail; reload: () => void
   );
 }
 
+/** How often the page loads a work item that moves on by itself, besides the live events. */
+export const MOVING_POLL_MS = 5000;
+
 /** The approval page of PLAN 7.2, which is also the detail page of every work item. */
 export function WorkItemPage() {
   const { id = "" } = useParams();
+  // The live events can stop, for example behind a proxy. While the work item moves on by
+  // itself, the page also loads it on a timer, so the decision opens without a reload.
+  const [moving, setMoving] = useState(false);
   const detail = useApi<WorkItemDetail>(`/work-items/${encodeURIComponent(id)}`, {
     live: (event) => event.work_item === id,
+    ...(moving ? { pollMs: MOVING_POLL_MS } : {}),
   });
+  const nowMoving = MOVING_STATES.includes(detail.data?.work_item.state ?? "");
+  if (nowMoving !== moving) {
+    setMoving(nowMoving);
+  }
   return (
     <Loaded state={detail} what={`work item ${id}`}>
       {(data) => <Detail detail={data} reload={detail.reload} />}

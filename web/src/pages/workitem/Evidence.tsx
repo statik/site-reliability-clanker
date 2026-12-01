@@ -75,6 +75,11 @@ export function Evidence({ detail }: { detail: WorkItemDetail }) {
           <StructuredListBody>
             <Row label="Trigger">{item.trigger === "" ? "Not recorded" : item.trigger}</Row>
             <FindingRow workItem={item.id} />
+            {item.retry_of !== "" && (
+              <Row label="Runs again">
+                <AppLink to={`/work/${item.retry_of}`}>{item.retry_of}</AppLink>
+              </Row>
+            )}
             {item.rollback_of !== "" && (
               <Row label="Rolls back">
                 <AppLink to={`/work/${item.rollback_of}`}>{item.rollback_of}</AppLink>

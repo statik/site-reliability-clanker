@@ -1,0 +1,262 @@
+import { waitNote } from "@/api/decision";
+import type { DecisionAction } from "@/api/decision";
+import type { Approval, Outcome, Role, WorkItemDetail } from "@/api/types";
+import { stateLabel } from "@/components/status";
+import { formatTime } from "@/lib/time";
+
+/** The states in which the core still plans a work item. */
+export const PLANNING_STATES = ["Detected", "Drafting", "Planned"];
+
+/** The states in which a work item moves on by itself, so its page loads it on a timer. */
+export const MOVING_STATES = [...PLANNING_STATES, "Approved", "Applying", "Verifying"];
+
+const ALL_ACTIONS: DecisionAction[] = ["approve", "schedule", "request_changes", "reject"];
+
+/** The roles that may open a debug session, as the server checks them. */
+export const DEBUG_ROLES: Role[] = ["approver", "admin"];
+
+export interface Note {
+  title: string;
+  subtitle: string;
+}
+
+/** The decisions that a person can make now, and why the other buttons are off. */
+export interface DecisionGate {
+  open: DecisionAction[];
+  note: Note | null;
+}
+
+function sentence(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+}
+
+/**
+ * Reports whether the core still plans the work item. A work item without layers, such as
+ * an incident or a debug session, has no plan: it is in Detected or Drafting while it runs.
+ */
+function planning(detail: WorkItemDetail): boolean {
+  const item = detail.work_item;
+  return PLANNING_STATES.includes(item.state) && (item.layers ?? []).length > 0;
+}
+
+/** Says what the plan of a work item did so far, from its saved plans and its jobs. */
+export function planProgress(detail: WorkItemDetail): string {
+  const item = detail.work_item;
+  const layers = [...new Set((detail.plans ?? []).filter((plan) => !plan.superseded)
+    .map((plan) => plan.layer))];
+  const saved = layers.length === 0 ? "No plan is saved yet."
+    : `Plans saved for ${layers.join(", ")}.`;
+  const running = (detail.jobs ?? []).find((job) => job.kind === "plan" && job.ended_at === "");
+  if (running !== undefined) {
+    return `${saved} Job ${running.id} plans ${running.layer} now.`;
+  }
+  if (item.state === "Planned") {
+    return `${saved} The explanation and the review for the approvers are being written.`;
+  }
+  return `${saved} No plan job runs right now: a plan waits while other work on ${item.env} ` +
+    "plans or applies.";
+}
+
+/**
+ * Says which decision buttons are on. They are on only while the work item waits for
+ * approval, and Reject also while it waits for its window. A viewer gets none. The server
+ * refuses the same decisions; the page says why before anyone presses a button.
+ *
+ * @param role The role of the person, or undefined while the users are not loaded.
+ */
+export function decisionGate(detail: WorkItemDetail, role: Role | undefined): DecisionGate {
+  const item = detail.work_item;
+  if (planning(detail)) {
+    return { open: [], note: { title: "The plan is still running.",
+      subtitle: `${planProgress(detail)} The buttons turn on when the work item waits for ` +
+        "approval. The page follows it by itself." } };
+  }
+  const open: DecisionAction[] = item.state === "AwaitingApproval" ? ALL_ACTIONS
+    : item.state === "Scheduled" ? ["reject"] : [];
+  if (open.length === 0) {
+    const waits = (item.layers ?? []).length === 0 ? "does not wait" : "no longer waits";
+    return { open, note: {
+      title: `This work item ${waits} for approval: ${stateLabel(item.state)}.`,
+      subtitle: "The server refuses a decision now. The top of the page says what comes next." } };
+  }
+  if (role === "viewer") {
+    return { open: [], note: { title: "You are signed in as a viewer.",
+      subtitle: "Only an approver or an admin can decide. The server refuses a viewer." } };
+  }
+  if (item.state === "Scheduled") {
+    return { open, note: { title: sentence(waitNote(item)),
+      subtitle: "The change is approved. To cancel the apply, an approver or an admin can " +
+        "reject it. The other decisions are off." } };
+  }
+  return { open, note: null };
+}
+
+/** Lists the people whose approval was for an older plan of the work item and no longer counts. */
+export function outdatedApprovers(valid: string[], approvals: Approval[]): string[] {
+  const names = approvals.filter((approval) => approval.decision === "approve")
+    .map((approval) => approval.approver)
+    .filter((name) => !valid.includes(name));
+  return [...new Set(names)].toSorted();
+}
+
+export type NextAction = "run-again" | "debug-session";
+
+/** What the top of the work item page says: what happened, and what a person can do next. */
+export interface NextStep {
+  kind: "info" | "success" | "warning" | "error";
+  title: string;
+  /** What happened: who or what made the last change, and why. */
+  happened: string;
+  /** What the person can do next, in words. */
+  next: string;
+  /** A page to open next. */
+  link?: { to: string; label: string };
+  /** The action that the page offers. */
+  action?: NextAction;
+}
+
+/** Says who or what made the last change of state of a work item, when, and why. */
+export function outcomeText(outcome: Outcome): string {
+  const by = outcome.by === "" ? "" : ` by ${outcome.by}`;
+  const during = outcome.from === "" ? "" : `, during ${stateLabel(outcome.from)}`;
+  const reason = outcome.reason === "" ? "." : `: ${outcome.reason}`;
+  return `${stateLabel(outcome.state)}${by} at ${formatTime(outcome.at)}${during}${reason}`;
+}
+
+function workLink(id: string): { to: string; label: string } {
+  return { to: `/work/${id}`, label: `Open ${id}` };
+}
+
+const DEBUG_NEXT = "Open a debug session to find the cause. It reads the environment and " +
+  "changes nothing.";
+
+/** The next step of a work item of a kind that does not run again. */
+function otherKindStep(detail: WorkItemDetail): Partial<NextStep> | null {
+  const kind = detail.work_item.kind;
+  if (kind.startsWith("runbook:")) {
+    return { next: "Fix the cause, then start the runbook again on the Runbooks page.",
+      link: { to: "/runbooks", label: "Open the runbooks" } };
+  }
+  if (kind === "debug-session") {
+    return { next: "Open a new debug session.", action: "debug-session" };
+  }
+  if (kind === "incident") {
+    return { next: `The investigator could not end the incident. ${DEBUG_NEXT} Or start a ` +
+      "runbook on the Runbooks page.", link: { to: "/runbooks", label: "Open the runbooks" },
+    action: "debug-session" };
+  }
+  return null;
+}
+
+/** The next step of a work item that failed or has changes requested. */
+function stoppedStep(detail: WorkItemDetail): Partial<NextStep> {
+  const { links, run_again: again, outcome } = detail;
+  if (links.retried_by !== "") {
+    return { next: `It runs again as ${links.retried_by}.`, link: workLink(links.retried_by) };
+  }
+  if (again.possible) {
+    return { next: "Run again opens a new work item for the same layers, with a new plan and " +
+      "a new approval. This work item stays as it is.", action: "run-again" };
+  }
+  const other = otherKindStep(detail);
+  if (other !== null) {
+    return other;
+  }
+  const reason = sentence(again.reason ?? "nothing can continue this work item");
+  if (outcome.from === "Verifying") {
+    const rollback = links.rolled_back_by === "" ? {} : { link: workLink(links.rolled_back_by) };
+    return { next: reason, action: "debug-session", ...rollback };
+  }
+  return again.blocker === undefined ? { next: reason }
+    : { next: reason, link: workLink(again.blocker) };
+}
+
+/** Nothing in the core leaves the state ChangesRequested: a person makes the change. */
+function changesStep(detail: WorkItemDetail): NextStep {
+  const step = stoppedStep(detail);
+  const first = step.action === "run-again" ? "Nothing in the core makes the change. Make it " +
+    "on main or on the branch of the pull request, then run this again. " : "";
+  return { kind: "warning", title: "Changes requested.", happened: outcomeText(detail.outcome),
+    ...step, next: `${first}${step.next ?? ""}` };
+}
+
+function approvalStep(detail: WorkItemDetail): NextStep {
+  const valid = detail.valid_approvers ?? [];
+  const outdated = outdatedApprovers(valid, detail.approvals ?? []);
+  const older = outdated.length === 0 ? "" : ` The approval of ${outdated.join(", ")} was for ` +
+    "an older plan and no longer counts.";
+  return { kind: "info", title: "This work item waits for approval.",
+    happened: `${valid.length} of ${detail.approvers_required} approvers.${older}`,
+    next: "An approver or an admin decides in section 9." };
+}
+
+/** Says what a work item does while it moves on by itself. */
+function movingTitle(item: WorkItemDetail["work_item"]): string {
+  if (item.state === "Verifying") {
+    return "The change is being verified.";
+  }
+  if (item.state === "Applying" || item.state === "Approved") {
+    return "The change is being applied.";
+  }
+  if (item.kind === "incident") {
+    return "The investigator works on this incident.";
+  }
+  return item.kind === "debug-session" ? "The debug session runs." : "This work item runs.";
+}
+
+function movingStep(detail: WorkItemDetail): NextStep {
+  const running = (detail.jobs ?? []).find((job) => job.ended_at === "");
+  const job = running === undefined ? "" : `Job ${running.id} runs ${running.kind}` +
+    `${running.layer === "" ? "" : ` of ${running.layer}`} now.`;
+  return { kind: "info", title: movingTitle(detail.work_item), happened: job,
+    next: "The page follows it by itself." };
+}
+
+function closedStep(detail: WorkItemDetail): NextStep {
+  const { work_item: item, outcome, links } = detail;
+  const happened = outcomeText(outcome);
+  if (item.state === "Done") {
+    return { kind: "success", title: "Done.", happened, next: "Nothing more to do." };
+  }
+  if (item.state === "RolledBack") {
+    return { kind: "warning", title: "The verification failed and the change was rolled back.",
+      happened, next: `The environment runs the code from before the change. ${DEBUG_NEXT}`,
+      action: "debug-session",
+      ...(links.rolled_back_by === "" ? {} : { link: workLink(links.rolled_back_by) }) };
+  }
+  if (item.kind === "blank-slate") {
+    return { kind: "info", title: "Rejected.", happened, next: "Nothing runs. To deploy this " +
+      "environment later, start a new deployment on the Overview.",
+    link: { to: "/", label: "Open the Overview" } };
+  }
+  return { kind: "info", title: "Rejected.", happened,
+    next: "Nothing runs. To make this change, open a new pull request." };
+}
+
+/** Says what happened to a work item and what a person can do next, for each state. */
+export function nextStep(detail: WorkItemDetail): NextStep {
+  const item = detail.work_item;
+  if (planning(detail)) {
+    return { kind: "info", title: "The plan is still running.", happened: planProgress(detail),
+      next: "The decision opens when the work item waits for approval." };
+  }
+  switch (item.state) {
+    case "AwaitingApproval":
+      return approvalStep(detail);
+    case "Scheduled":
+      return { kind: "info", title: "Approved. It waits for its time.",
+        happened: sentence(waitNote(item)),
+        next: "It applies by itself then. To cancel, reject it in section 9." };
+    case "Failed":
+      return { kind: "error", title: "This work item failed.",
+        happened: outcomeText(detail.outcome), next: "", ...stoppedStep(detail) };
+    case "ChangesRequested":
+      return changesStep(detail);
+    case "Done":
+    case "RolledBack":
+    case "Rejected":
+      return closedStep(detail);
+    default:
+      return movingStep(detail);
+  }
+}

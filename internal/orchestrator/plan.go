@@ -60,31 +60,18 @@ func LayersForPaths(cloud string, app pack.Pack, paths []string) ([]string, erro
 	return layers, nil
 }
 
-// AttachPull links a pull request to a work item and derives the layers from its diff.
+// AttachPull links a pull request to a work item and derives the layers from its diff. When
+// it cannot, the work item fails with the reason, so that it does not wait in state
+// Detected for a plan that never comes.
 func (o *Orchestrator) AttachPull(id string, prID int64, actor string) (WorkItem, error) {
 	wi, err := o.Get(id)
 	if err != nil {
 		return WorkItem{}, err
 	}
-	pr, err := o.Forge.RefreshPull(prID)
+	pr, paths, err := o.pullLayers(&wi, prID)
 	if err != nil {
-		return WorkItem{}, err
-	}
-	paths, err := o.Forge.ChangedPaths(pr.Repo, pr.BaseCommit, pr.HeadCommit)
-	if err != nil {
-		return WorkItem{}, err
-	}
-	wi.Layers, err = LayersForPaths(o.Envs[wi.Env].Cloud, o.App, paths)
-	if err != nil {
-		return WorkItem{}, fmt.Errorf("attach pull request %d to %s: %w", prID, id, err)
-	}
-	if len(wi.Layers) == 0 {
-		return WorkItem{}, fmt.Errorf("attach pull request %d to %s: the diff touches no layer "+
-			"of environment %s", prID, id, wi.Env)
-	}
-	wi.PRID, wi.Commit, wi.BaseCommit = pr.ID, pr.HeadCommit, pr.BaseCommit
-	if err := o.Forge.SetPullWorkItem(pr.ID, wi.ID); err != nil {
-		return WorkItem{}, err
+		return wi, o.fail(&wi, "orchestrator",
+			fmt.Errorf("attach pull request %d to %s: %w", prID, id, err))
 	}
 	o.emit(audit.Event{Type: "pr.opened", Actor: pr.Author, Env: wi.Env, WorkItem: wi.ID,
 		Summary: fmt.Sprintf("Pull request #%d: %s", pr.ID, pr.Title),
@@ -94,6 +81,34 @@ func (o *Orchestrator) AttachPull(id string, prID int64, actor string) (WorkItem
 		return WorkItem{}, err
 	}
 	return wi, nil
+}
+
+// pullLayers gives the work item the pull request, its commits and the layers that its diff
+// touches, and links the pull request to the work item. It returns the pull request and the
+// changed paths.
+func (o *Orchestrator) pullLayers(wi *WorkItem, prID int64) (forge.PullRequest, []string,
+	error) {
+	pr, err := o.Forge.RefreshPull(prID)
+	if err != nil {
+		return forge.PullRequest{}, nil, err
+	}
+	paths, err := o.Forge.ChangedPaths(pr.Repo, pr.BaseCommit, pr.HeadCommit)
+	if err != nil {
+		return forge.PullRequest{}, nil, err
+	}
+	layers, err := LayersForPaths(o.Envs[wi.Env].Cloud, o.App, paths)
+	if err != nil {
+		return forge.PullRequest{}, nil, err
+	}
+	if len(layers) == 0 {
+		return forge.PullRequest{}, nil, fmt.Errorf("the diff touches no layer of "+
+			"environment %s", wi.Env)
+	}
+	if err := o.Forge.SetPullWorkItem(pr.ID, wi.ID); err != nil {
+		return forge.PullRequest{}, nil, err
+	}
+	wi.Layers, wi.PRID, wi.Commit, wi.BaseCommit = layers, pr.ID, pr.HeadCommit, pr.BaseCommit
+	return pr, paths, nil
 }
 
 // layerJob returns a job for one layer of the work item, with the tree of its commit. The
@@ -550,7 +565,7 @@ func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, e
 	unlock := o.lockEnv(wi.Env)
 	defer unlock()
 	if err := o.pinCommit(&wi); err != nil {
-		return WorkItem{}, err
+		return wi, o.fail(&wi, "forge", fmt.Errorf("find the commit to plan: %w", err))
 	}
 	planned, err := o.planLayers(ctx, wi)
 	if err != nil {

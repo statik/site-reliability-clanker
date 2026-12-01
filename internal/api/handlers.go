@@ -99,6 +99,9 @@ func (s *Server) getWorkItem(r *http.Request) (any, error) {
 	if err := s.addPull(detail, wi); err != nil {
 		return nil, err
 	}
+	if err := s.addNextStep(detail, wi); err != nil {
+		return nil, err
+	}
 	grants, err := s.Broker.List(false)
 	if err != nil {
 		return nil, err
@@ -158,6 +161,69 @@ func (s *Server) addPull(detail map[string]any, wi orchestrator.WorkItem) error 
 	}
 	detail["pull"], detail["diff"] = pr, diff
 	return nil
+}
+
+// runAgain says whether a work item can run again now, and which roles may run it again.
+type runAgain struct {
+	orchestrator.RunAgainCheck
+	Roles []string `json:"roles"`
+}
+
+// runAgainRoles are the roles that may run a work item of the kind again: those that may
+// start that work. A blank-slate deployment needs an admin, as postBlankSlate does.
+func runAgainRoles(kind string) []string {
+	if kind == orchestrator.KindBlankSlate {
+		return []string{"admin"}
+	}
+	return []string{"approver", "admin"}
+}
+
+// addNextStep adds what the page needs to say what happened to a work item and what a
+// person can do next: its last change of state with the one that made it, the work items
+// that follow it, and whether it can run again and who may do that.
+func (s *Server) addNextStep(detail map[string]any, wi orchestrator.WorkItem) error {
+	outcome, err := s.Orch.Outcome(wi)
+	if err != nil {
+		return err
+	}
+	links, err := s.Orch.Links(wi.ID)
+	if err != nil {
+		return err
+	}
+	check, err := s.Orch.CheckRunAgain(wi)
+	if err != nil {
+		return err
+	}
+	detail["outcome"], detail["links"] = outcome, links
+	detail["run_again"] = runAgain{RunAgainCheck: check, Roles: runAgainRoles(wi.Kind)}
+	return nil
+}
+
+// postRunAgain runs a work item that failed or has changes requested again, as a new work
+// item that names the old one, and plans the new one in the background. It answers with
+// the new work item at once.
+func (s *Server) postRunAgain(r *http.Request) (any, error) {
+	old, err := s.Orch.Get(r.PathValue("id"))
+	if err != nil {
+		return nil, notFound(err)
+	}
+	user, err := s.requireRole(r, runAgainRoles(old.Kind)...)
+	if err != nil {
+		return nil, err
+	}
+	wi, err := s.Orch.RunAgain(old.ID, user)
+	if err != nil {
+		return nil, err
+	}
+	if wi.State == orchestrator.StateFailed {
+		// The pull request could not be attached. The new work item says why.
+		return wi, nil
+	}
+	go s.background("plan "+wi.ID, func(ctx context.Context) error {
+		_, err := s.Orch.PlanWorkItem(ctx, wi.ID)
+		return err
+	})
+	return wi, nil
 }
 
 func deferredLayers(wi orchestrator.WorkItem, plans []orchestrator.Plan) []string {
@@ -674,11 +740,12 @@ func (s *Server) postDebugSession(r *http.Request) (any, error) {
 	}
 	go s.background("debug session "+wi.ID, func(ctx context.Context) error {
 		_, err := s.Orch.DebugSession(ctx, wi, user.Name, body.Reason)
-		state, reason := orchestrator.StateDone, "session ended"
+		// The person asked for the session. A failure comes from the session itself.
+		state, actor, reason := orchestrator.StateDone, user.Name, "session ended"
 		if err != nil {
-			state, reason = orchestrator.StateFailed, err.Error()
+			state, actor, reason = orchestrator.StateFailed, "orchestrator", err.Error()
 		}
-		if _, stateErr := s.Orch.Transition(wi.ID, state, user.Name, reason); stateErr != nil {
+		if _, stateErr := s.Orch.Transition(wi.ID, state, actor, reason); stateErr != nil {
 			return errors.Join(err, stateErr)
 		}
 		return err
@@ -703,8 +770,11 @@ func (s *Server) startEnvironmentWork(r *http.Request, kind, title, trigger stri
 		return nil, err
 	}
 	env := r.PathValue("env")
-	wi, err := s.Orch.Create(orchestrator.NewWorkItem{Title: title, Kind: kind, Env: env,
+	wi, err := s.Orch.StartWork(orchestrator.NewWorkItem{Title: title, Kind: kind, Env: env,
 		Layers: s.Orch.Envs[env].BlankSlateLayers(), Trigger: trigger, Actor: user.Name})
+	if errors.Is(err, orchestrator.ErrConflict) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, badRequest("%v", err)
 	}

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildDecision, validApprovers, waitNote } from "@/api/decision";
-import type { Approval, WorkItem } from "@/api/types";
+import { buildDecision, waitNote } from "@/api/decision";
 import { apiUrl, honoursAsOf, query, serverTime } from "@/api/urls";
 
 const AS_OF = new Date("2026-11-20T02:30:00.000Z");
@@ -70,27 +69,6 @@ describe("buildDecision", () => {
 
   it("escapes the work item ID in the path", () => {
     expect(buildDecision("WI/1", "approve", "", "").path).toBe("/work-items/WI%2F1/decision");
-  });
-});
-
-function approval(approver: string, decision: string, commit: string): Approval {
-  return { approver, decision, commit } as Approval;
-}
-
-describe("validApprovers", () => {
-  const item = { commit: "abc" } as WorkItem;
-  it("counts each approver once, and only approvals of the current commit", () => {
-    const approvals = [
-      approval("alice", "approve", "abc"),
-      approval("alice", "approve", "abc"),
-      approval("bob", "approve", "old"),
-      approval("carol", "request_changes", "abc"),
-    ];
-    expect(validApprovers(item, approvals)).toEqual(["alice"]);
-  });
-
-  it("returns nobody when there is no approval", () => {
-    expect(validApprovers(item, [])).toEqual([]);
   });
 });
 

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button, InlineNotification, Modal, ProgressBar, TextArea, TextInput, Tile }
   from "@carbon/react";
 import { apiPost, errorMessage } from "@/api/client";
-import { ACTION_LABEL, buildDecision, validApprovers, waitNote } from "@/api/decision";
+import { ACTION_LABEL, buildDecision } from "@/api/decision";
 import type { DecisionAction, DecisionRequest } from "@/api/decision";
 import type { WorkItem, WorkItemDetail } from "@/api/types";
 import { AiMark, ErrorNote } from "@/components/common";
@@ -10,6 +10,7 @@ import { stateLabel } from "@/components/status";
 import { formatTime, toLocalInput } from "@/lib/time";
 import { useServerNow } from "@/state/clock";
 import { UnverifiedTag } from "@/components/Unverified";
+import { decisionGate } from "@/pages/workitem/guide";
 import { useSession } from "@/state/session";
 
 interface Pending {
@@ -18,9 +19,12 @@ interface Pending {
 }
 
 function ApproverProgress({ detail }: { detail: WorkItemDetail }) {
-  const names = validApprovers(detail.work_item, detail.approvals ?? []);
+  const names = detail.valid_approvers ?? [];
   const needed = detail.approvers_required;
   const { users } = useSession();
+  if (detail.work_item.tier === "") {
+    return <p>The tier, and with it the number of approvers, is set when the plan is saved.</p>;
+  }
   if (needed === 0) {
     return <p>Policy requires no approver for this tier.</p>;
   }
@@ -85,9 +89,7 @@ export function Decide({ detail, onDecided }: { detail: WorkItemDetail; onDecide
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  const waiting = item.state === "AwaitingApproval";
-  const scheduled = item.state === "Scheduled";
-  const note = waitNote(item);
+  const gate = decisionGate(detail, user?.role);
 
   const start = (action: DecisionAction) => {
     setDone(null);
@@ -127,21 +129,9 @@ export function Decide({ detail, onDecided }: { detail: WorkItemDetail; onDecide
           </p>
         </div>
       )}
-      {scheduled && (
+      {gate.note !== null && (
         <InlineNotification kind="info" lowContrast hideCloseButton className="app-note"
-          title={`${note.charAt(0).toUpperCase()}${note.slice(1)}.`}
-          subtitle={"To cancel the apply, an approver or an admin can reject this work item. " +
-            "The server refuses the other decisions."} />
-      )}
-      {!waiting && !scheduled && (
-        <InlineNotification kind="info" lowContrast hideCloseButton className="app-note"
-          title={`This work item is ${stateLabel(item.state)}.`}
-          subtitle="It does not wait for a decision, so the server will refuse one." />
-      )}
-      {waiting && user?.role === "viewer" && (
-        <InlineNotification kind="warning" lowContrast hideCloseButton className="app-note"
-          title="You are signed in as a viewer."
-          subtitle="Only an approver or an admin can decide. The server refuses a viewer." />
+          title={gate.note.title} subtitle={gate.note.subtitle} />
       )}
       {asOf !== null && (
         <InlineNotification kind="warning" lowContrast hideCloseButton className="app-note"
@@ -161,8 +151,8 @@ export function Decide({ detail, onDecided }: { detail: WorkItemDetail; onDecide
       )}
       <div className="app-row">
         {(Object.keys(ACTION_LABEL) as DecisionAction[]).map((action) => (
-          <Button key={action} kind={BUTTON_KIND[action]} disabled={busy}
-            onClick={() => start(action)}>
+          <Button key={action} kind={BUTTON_KIND[action]}
+            disabled={busy || !gate.open.includes(action)} onClick={() => start(action)}>
             {ACTION_LABEL[action]}
           </Button>
         ))}
