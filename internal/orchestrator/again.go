@@ -1,0 +1,255 @@
+package orchestrator
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/statik/site-reliability-clanker/internal/audit"
+)
+
+// activeStates are the states of a work item that moves on by itself or waits for a
+// decision. A work item in another state has stopped: it ended, or it waits for a change
+// that nothing in the core makes (ChangesRequested).
+var activeStates = []string{StateDetected, StateDrafting, StatePlanned, StateAwaitingApproval,
+	StateApproved, StateScheduled, StateApplying, StateVerifying}
+
+// Active reports whether a work item in this state is in progress or waits for a decision.
+func Active(state string) bool { return slices.Contains(activeStates, state) }
+
+// againStates are the states from which a person can run a work item again.
+var againStates = []string{StateFailed, StateChangesRequested}
+
+// openWork returns an active work item of the environment that changes one of the layers,
+// and the first layer that they share. found is false when there is none.
+func (o *Orchestrator) openWork(env string, layers []string) (other WorkItem, layer string,
+	found bool, err error) {
+	items, err := o.List()
+	if err != nil {
+		return WorkItem{}, "", false, err
+	}
+	for _, wi := range items {
+		if wi.Env != env || !Active(wi.State) {
+			continue
+		}
+		for _, layer := range wi.Layers {
+			if slices.Contains(layers, layer) {
+				return wi, layer, true, nil
+			}
+		}
+	}
+	return WorkItem{}, "", false, nil
+}
+
+// busy says that an open work item changes a layer, so new work on that layer must wait.
+func busy(other WorkItem, layer string) string {
+	return fmt.Sprintf("%s is open (state %s) and changes layer %s of %s. Wait until it ends",
+		other.ID, other.State, layer, other.Env)
+}
+
+// StartWork creates a work item, unless an active work item of the same environment
+// changes one of its layers. The refusal wraps ErrConflict and names that work item.
+func (o *Orchestrator) StartWork(n NewWorkItem) (WorkItem, error) {
+	o.startMu.Lock()
+	defer o.startMu.Unlock()
+	other, layer, found, err := o.openWork(n.Env, n.Layers)
+	if err != nil {
+		return WorkItem{}, err
+	}
+	if found {
+		return WorkItem{}, fmt.Errorf("%w: %s", ErrConflict, busy(other, layer))
+	}
+	return o.Create(n)
+}
+
+// RunAgainCheck says whether a person can run a work item again now.
+type RunAgainCheck struct {
+	// Possible is true when RunAgain creates a new work item now.
+	Possible bool `json:"possible"`
+	// Reason says why it is not possible. It is empty when it is possible.
+	Reason string `json:"reason,omitempty"`
+	// Blocker is the work item that stands in the way: an open work item that changes the
+	// same layers, or the work item that already runs this one again.
+	Blocker string `json:"blocker,omitempty"`
+	// cause is the error that RunAgain wraps: ErrInvalid or ErrConflict.
+	cause error
+}
+
+func cannot(cause error, blocker, format string, args ...any) RunAgainCheck {
+	return RunAgainCheck{Reason: fmt.Sprintf(format, args...), Blocker: blocker, cause: cause}
+}
+
+// CheckRunAgain says whether a person can run the work item again now. A work item can run
+// again when it changes layers, failed or has changes requested, and was not run again
+// already. It cannot run again while another work item of its environment that changes one
+// of its layers is open, when its pull request is no longer open, or when it failed after
+// every layer was applied: a new plan would change nothing, so the verification would not
+// run again. The error is for a failure to read the records.
+func (o *Orchestrator) CheckRunAgain(wi WorkItem) (RunAgainCheck, error) {
+	if len(wi.Layers) == 0 {
+		return cannot(ErrInvalid, "", "%s is a work item of kind %s and changes no layer. "+
+			"Only a deployment of layers runs again", wi.ID, wi.Kind), nil
+	}
+	if !slices.Contains(againStates, wi.State) {
+		return cannot(ErrConflict, "", "%s is in state %s. Only a work item that failed or "+
+			"that has changes requested runs again", wi.ID, wi.State), nil
+	}
+	links, err := o.Links(wi.ID)
+	if err != nil {
+		return RunAgainCheck{}, err
+	}
+	if links.RetriedBy != "" {
+		return cannot(ErrConflict, links.RetriedBy, "%s already runs again as %s", wi.ID,
+			links.RetriedBy), nil
+	}
+	outcome, err := o.Outcome(wi)
+	if err != nil {
+		return RunAgainCheck{}, err
+	}
+	if outcome.From == StateVerifying {
+		return cannot(ErrConflict, "", "every layer of %s was applied, and it failed during "+
+			"the verification. A new plan would change nothing, so the verification would not "+
+			"run again. Find the cause with a debug session", wi.ID), nil
+	}
+	if wi.PRID != 0 {
+		pr, err := o.Forge.Pull(wi.PRID)
+		if err != nil {
+			return RunAgainCheck{}, err
+		}
+		if pr.State != "open" {
+			return cannot(ErrConflict, "", "pull request #%d of %s is %s, so %s cannot run "+
+				"again. Open a new pull request for the change", pr.ID, wi.ID, pr.State, wi.ID), nil
+		}
+	}
+	other, layer, found, err := o.openWork(wi.Env, wi.Layers)
+	if err != nil {
+		return RunAgainCheck{}, err
+	}
+	if found {
+		return cannot(ErrConflict, other.ID, "%s", busy(other, layer)), nil
+	}
+	return RunAgainCheck{Possible: true}, nil
+}
+
+// RunAgain creates a new work item that runs a stopped work item again: the same kind,
+// environment, title and layers, and the same pull request when it has one, brought up to
+// date with main first. The new work item names the old one in RetryOf, and the audit log
+// of the old one records the new one. The old work item does not change: it stays a closed
+// record. The caller plans the new work item with PlanWorkItem. Its plans are new, so it
+// waits for new approvals: an approval covers the plans of one work item only.
+//
+// A refusal wraps ErrInvalid or ErrConflict and says why. When the pull request cannot be
+// attached, the new work item fails with the reason, and RunAgain returns it with no
+// error: the failure is a record of the new work item.
+func (o *Orchestrator) RunAgain(id string, actor User) (WorkItem, error) {
+	o.startMu.Lock()
+	defer o.startMu.Unlock()
+	old, err := o.Get(id)
+	if err != nil {
+		return WorkItem{}, err
+	}
+	check, err := o.CheckRunAgain(old)
+	if err != nil {
+		return WorkItem{}, err
+	}
+	if !check.Possible {
+		return WorkItem{}, fmt.Errorf("%w: %s", check.cause, check.Reason)
+	}
+	wi, err := o.Create(NewWorkItem{Title: old.Title, Kind: old.Kind, Env: old.Env,
+		Layers: old.Layers, Trigger: fmt.Sprintf("Run again of %s by %s", old.ID, actor.Display),
+		Actor: actor.Name, RetryOf: old.ID})
+	if err != nil {
+		return WorkItem{}, err
+	}
+	o.emit(audit.Event{Type: "workitem.run_again", Actor: actor.Name, Env: old.Env,
+		WorkItem: old.ID, Summary: fmt.Sprintf("%s runs again as %s", old.ID, wi.ID),
+		Data: map[string]any{"run_again_as": wi.ID, "state": old.State}})
+	if old.RollbackOf != "" {
+		wi.RollbackOf = old.RollbackOf
+		if err := o.save(wi); err != nil {
+			return WorkItem{}, err
+		}
+	}
+	if old.PRID == 0 {
+		return wi, nil
+	}
+	if _, err := o.Forge.SyncPull(old.PRID); err != nil {
+		reason := fmt.Sprintf("bring pull request #%d up to date with main: %v", old.PRID, err)
+		return wi, o.setState(&wi, StateFailed, "forge", reason)
+	}
+	attached, err := o.AttachPull(wi.ID, old.PRID, actor.Name)
+	if err != nil {
+		failed, getErr := o.Get(wi.ID)
+		return failed, getErr
+	}
+	return attached, nil
+}
+
+// fail moves a work item to Failed with the error as the reason and the actor as the one
+// that failed it. It returns the error.
+func (o *Orchestrator) fail(wi *WorkItem, actor string, cause error) error {
+	if err := o.setState(wi, StateFailed, actor, cause.Error()); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
+}
+
+// Links are the work items that follow a work item.
+type Links struct {
+	// RetriedBy is the work item that runs this one again.
+	RetriedBy string `json:"retried_by"`
+	// RolledBackBy is the first work item that rolls this one back.
+	RolledBackBy string `json:"rolled_back_by"`
+}
+
+// Links returns the work items that follow a work item.
+func (o *Orchestrator) Links(id string) (Links, error) {
+	rows, err := o.DB.Query(`SELECT id, retry_of FROM work_items
+		WHERE retry_of = $1 OR rollback_of = $1 ORDER BY created_at, id`, id)
+	if err != nil {
+		return Links{}, fmt.Errorf("find the work items that follow %s: %w", id, err)
+	}
+	defer rows.Close()
+	var links Links
+	for rows.Next() {
+		var next, retryOf string
+		if err := rows.Scan(&next, &retryOf); err != nil {
+			return Links{}, fmt.Errorf("scan a work item that follows %s: %w", id, err)
+		}
+		switch {
+		case retryOf == id && links.RetriedBy == "":
+			links.RetriedBy = next
+		case retryOf != id && links.RolledBackBy == "":
+			links.RolledBackBy = next
+		}
+	}
+	return links, rows.Err()
+}
+
+// Outcome is the last change of state of a work item: who or what made it, and why. For a
+// work item that failed, By is the one that failed it.
+type Outcome struct {
+	State  string `json:"state"`
+	From   string `json:"from"`
+	By     string `json:"by"`
+	Reason string `json:"reason"`
+	At     string `json:"at"`
+}
+
+// Outcome returns the last change of state of a work item, from the audit log. A work item
+// that never changed state has its state and the time it was created.
+func (o *Orchestrator) Outcome(wi WorkItem) (Outcome, error) {
+	events, err := o.Audit.Query(audit.Filter{WorkItem: wi.ID,
+		Types: []string{"workitem.state_changed"}, Descending: true, Limit: 1})
+	if err != nil {
+		return Outcome{}, err
+	}
+	if len(events) == 0 {
+		return Outcome{State: wi.State, At: wi.CreatedAt}, nil
+	}
+	last := events[0]
+	from, _ := last.Data["from"].(string)
+	to, _ := last.Data["to"].(string)
+	reason, _ := last.Data["reason"].(string)
+	return Outcome{State: to, From: from, By: last.Actor, Reason: reason, At: last.TS}, nil
+}

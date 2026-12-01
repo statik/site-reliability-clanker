@@ -105,8 +105,11 @@ type WorkItem struct {
 	// item waits for. It is empty when the work item does not wait for a window.
 	MaintenanceWindow string `json:"maintenance_window"`
 	RollbackOf        string `json:"rollback_of"`
-	CreatedAt         string `json:"created_at"`
-	UpdatedAt         string `json:"updated_at"`
+	// RetryOf is the work item that this one runs again. It is empty for a work item that
+	// runs for the first time.
+	RetryOf   string `json:"retry_of"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // Plan is a saved plan for one layer of a work item.
@@ -268,6 +271,8 @@ type Orchestrator struct {
 	// decideLocks holds one lock for each work item that somebody decided on.
 	decideLocks sync.Map
 	idMu        sync.Mutex
+	// startMu makes the check for open work and the creation of a work item one step.
+	startMu sync.Mutex
 }
 
 // WaitForApplies waits until every apply that an approval or a schedule started in the
@@ -285,15 +290,15 @@ func (o *Orchestrator) now() string { return store.FormatTime(o.Clock.Now()) }
 
 const workItemColumns = `id, title, kind, env, layers, state, tier, tier_rule, trigger, pr_id,
 	commit_sha, base_commit, summary, explanation, scheduled_for, maintenance_window,
-	rollback_of, created_at, updated_at`
+	rollback_of, retry_of, created_at, updated_at`
 
 func scanWorkItem(row interface{ Scan(...any) error }) (WorkItem, error) {
 	var wi WorkItem
 	var layers, explanation string
 	err := row.Scan(&wi.ID, &wi.Title, &wi.Kind, &wi.Env, &layers, &wi.State, &wi.Tier,
 		&wi.TierRule, &wi.Trigger, &wi.PRID, &wi.Commit, &wi.BaseCommit, &wi.Summary,
-		&explanation, &wi.ScheduledFor, &wi.MaintenanceWindow, &wi.RollbackOf, &wi.CreatedAt,
-		&wi.UpdatedAt)
+		&explanation, &wi.ScheduledFor, &wi.MaintenanceWindow, &wi.RollbackOf, &wi.RetryOf,
+		&wi.CreatedAt, &wi.UpdatedAt)
 	if err != nil {
 		return WorkItem{}, err
 	}
@@ -359,6 +364,8 @@ type NewWorkItem struct {
 	Layers  []string
 	Trigger string
 	Actor   string
+	// RetryOf names the work item that the new one runs again, or is empty.
+	RetryOf string
 }
 
 // Create records a new work item in state Detected.
@@ -375,20 +382,26 @@ func (o *Orchestrator) Create(n NewWorkItem) (WorkItem, error) {
 	now := o.now()
 	wi := WorkItem{
 		ID: fmt.Sprintf("WI-%04d", count+1), Title: n.Title, Kind: n.Kind, Env: n.Env,
-		Layers: n.Layers, State: StateDetected, Trigger: n.Trigger, CreatedAt: now, UpdatedAt: now,
+		Layers: n.Layers, State: StateDetected, Trigger: n.Trigger, RetryOf: n.RetryOf,
+		CreatedAt: now, UpdatedAt: now,
 	}
 	if wi.Layers == nil {
 		wi.Layers = []string{}
 	}
 	layers, _ := json.Marshal(wi.Layers)
 	_, err := o.DB.Exec(`INSERT INTO work_items (id, title, kind, env, layers, state, trigger,
-		created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		wi.ID, wi.Title, wi.Kind, wi.Env, string(layers), wi.State, wi.Trigger, now, now)
+		retry_of, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		wi.ID, wi.Title, wi.Kind, wi.Env, string(layers), wi.State, wi.Trigger, wi.RetryOf, now,
+		now)
 	if err != nil {
 		return WorkItem{}, fmt.Errorf("insert work item %s: %w", wi.ID, err)
 	}
+	data := map[string]any{"kind": wi.Kind, "trigger": wi.Trigger}
+	if wi.RetryOf != "" {
+		data["retry_of"] = wi.RetryOf
+	}
 	o.emit(audit.Event{Type: "workitem.created", Actor: n.Actor, Env: wi.Env, WorkItem: wi.ID,
-		Summary: wi.Title, Data: map[string]any{"kind": wi.Kind, "trigger": wi.Trigger}})
+		Summary: wi.Title, Data: data})
 	return wi, nil
 }
 
