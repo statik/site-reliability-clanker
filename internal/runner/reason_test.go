@@ -153,10 +153,13 @@ func TestAFailedTofuCommandWithoutOutputGivesNoEmptyReason(t *testing.T) {
 	}
 }
 
+// The reason leaves out the stale plan after diagnostics that fill the limit, and the check
+// still finds it.
 func TestAStalePlanIsFoundInTheWholeOutput(t *testing.T) {
-	err := failTofu(t, "Error: Saved plan is stale\n\nThe given plan file can no longer be "+
-		"applied because the state was changed by another operation after the plan was "+
-		"created.\n"+progress(200))
+	err := failTofu(t, "Error: Invalid value for input variable\n\n"+
+		strings.Join(details(30), "\n")+"\n\nError: Saved plan is stale\n\nThe given plan "+
+		"file can no longer be applied because the state was changed by another operation "+
+		"after the plan was created.\n")
 	if !errors.Is(err, ErrStalePlan) {
 		t.Errorf("error %v, want ErrStalePlan", err)
 	}

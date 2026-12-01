@@ -72,16 +72,11 @@ func moreLines(n int) string {
 	return fmt.Sprintf("… %d more lines in the job log", n)
 }
 
-// wordsBefore returns the start of a line in at most limit bytes. It ends before a space
-// when the start has one, and otherwise at the start of a character.
+// wordsBefore returns the start of a diagnostic line in at most limit bytes, up to a space.
+// The line has a space within the limit: the one after "Error:".
 func wordsBefore(line string, limit int) string {
-	if space := strings.LastIndexByte(line[:limit+1], ' '); space > 0 {
-		return strings.TrimRight(line[:space], " ")
-	}
-	for limit > 0 && !utf8.RuneStart(line[limit]) {
-		limit--
-	}
-	return line[:limit]
+	space := strings.LastIndexByte(line[:limit+1], ' ')
+	return strings.TrimRight(line[:space], " ")
 }
 
 // lastLines returns the lines at the end that fit in maxReason. When the last line alone is
