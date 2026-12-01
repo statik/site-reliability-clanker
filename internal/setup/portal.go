@@ -335,19 +335,11 @@ func (s *Server) signedInWith(chosen signIn, identity Identity) (any, error) {
 		s.resume = nil
 		return s.state, nil
 	}
-	// The same account and region after a new start of the wizard keep the choices of the
-	// steps after the sign-in: the keys were only gone from memory.
-	same := s.state.SignIn == chosen.kind && s.state.Account == identity.Account &&
-		s.state.Region == chosen.region
+	s.keepChoicesFor(identity.Account, chosen.region)
 	s.keys = chosen.keys
 	s.state.SignIn, s.state.Profile, s.state.Region = chosen.kind, "", chosen.region
 	s.state.Portal, s.state.Role = chosen.portal, chosen.role
 	s.state.Account, s.state.Principal = identity.Account, RoleOf(identity.Arn)
-	if !same {
-		s.review, s.found = nil, nil
-		s.clearPlacement()
-		s.clearBedrock()
-	}
 	return s.state, s.save()
 }
 

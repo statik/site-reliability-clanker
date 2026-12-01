@@ -366,3 +366,76 @@ func TestTheKeysOfTheEnvironmentAreAWayToSignIn(t *testing.T) {
 		t.Errorf("a job with the keys of the environment waits for a sign-in: %v", ended)
 	}
 }
+
+// chooseNetworkAndModel saves the choices of the steps after the sign-in for the account
+// 111122223333 in us-west-2.
+func chooseNetworkAndModel(server *Server) {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	server.state.Account, server.state.Region = "111122223333", "us-west-2"
+	server.state.PlaceMode, server.state.Network = "existing", "vpc-0123456789abcdef0"
+	server.state.Subnets = []string{"subnet-a", "subnet-b"}
+	server.state.KeyChoice = ModelBedrock
+	server.state.BedrockModels = map[string]string{"author": "us.example.model"}
+}
+
+// choicesKept reports whether the network and the model chosen by chooseNetworkAndModel are
+// still saved.
+func choicesKept(server *Server) bool {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	return server.state.Network == "vpc-0123456789abcdef0" && len(server.state.Subnets) == 2 &&
+		server.state.KeyChoice == ModelBedrock && len(server.state.BedrockModels) == 1
+}
+
+func TestASignInWithIAMIdentityCenterAfterAProfileKeepsTheChoicesOfTheSameAccount(t *testing.T) {
+	ssotest.New(t)
+	server, handler, _, _ := portalServer(t)
+	server.mu.Lock()
+	server.state.SignIn, server.state.Profile = SignInProfile, "team/operator"
+	server.mu.Unlock()
+	chooseNetworkAndModel(server)
+	approve(t, server, handler)
+	if code, body := post(t, server, handler, "/api/aws/portal/role",
+		`{"account":"111122223333","role":"Operator","region":"us-west-2"}`); code != http.StatusOK {
+		t.Fatalf("role: status %d, %v", code, body)
+	}
+	if !choicesKept(server) {
+		t.Errorf("a sign-in in another way to the same account and region cleared the "+
+			"choices: %+v", server.state)
+	}
+	if code, body := post(t, server, handler, "/api/aws/portal/role",
+		`{"account":"111122223333","role":"Operator","region":"us-east-1"}`); code != http.StatusOK {
+		t.Fatalf("role in another region: status %d, %v", code, body)
+	}
+	if server.state.Network != "" || server.state.KeyChoice != "" {
+		t.Errorf("a sign-in in another region kept the choices: %+v", server.state)
+	}
+}
+
+func TestASignInWithAProfileAgainKeepsTheChoicesOfTheSameAccountAndRegion(t *testing.T) {
+	cli := &fakeCLI{answers: map[string]string{"sts get-caller-identity": `{"Account":` +
+		`"111122223333","Arn":"arn:aws:sts::111122223333:assumed-role/Operator/someone"}`}}
+	server, handler := newServer(t, cli)
+	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod"}`)
+	if code, body := post(t, server, handler, "/api/aws/signin",
+		`{"profile":"team/operator","region":"us-west-2"}`); code != http.StatusOK {
+		t.Fatalf("sign-in: status %d, %v", code, body)
+	}
+	chooseNetworkAndModel(server)
+	if code, body := post(t, server, handler, "/api/aws/signin",
+		`{"profile":"team/other","region":"us-west-2"}`); code != http.StatusOK {
+		t.Fatalf("sign-in again: status %d, %v", code, body)
+	}
+	if !choicesKept(server) {
+		t.Errorf("a new sign-in to the same account and region cleared the choices: %+v",
+			server.state)
+	}
+	if code, body := post(t, server, handler, "/api/aws/signin",
+		`{"profile":"team/operator","region":"eu-west-1"}`); code != http.StatusOK {
+		t.Fatalf("sign-in in another region: status %d, %v", code, body)
+	}
+	if server.state.Network != "" || server.state.KeyChoice != "" {
+		t.Errorf("a sign-in in another region kept the choices: %+v", server.state)
+	}
+}
