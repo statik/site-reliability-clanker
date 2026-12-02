@@ -544,10 +544,8 @@ func (s *Server) background(name string, task func(ctx context.Context) error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	defer cancel()
 	if err := task(ctx); err != nil {
-		if _, auditErr := s.Audit.Append(audit.Event{Type: "task.failed", Actor: "orchestrator",
-			Summary: fmt.Sprintf("Background task %q failed: %v", name, err)}); auditErr != nil {
-			panic(fmt.Sprintf("audit log is not writable, stopping: %v", auditErr))
-		}
+		s.Audit.MustAppend(audit.Event{Type: "task.failed", Actor: "orchestrator",
+			Summary: fmt.Sprintf("Background task %q failed: %v", name, err)})
 	}
 }
 

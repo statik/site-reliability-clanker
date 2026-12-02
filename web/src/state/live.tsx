@@ -23,36 +23,53 @@ function parseEvent(message: MessageEvent<string>): AuditEvent | null {
   }
 }
 
+/** How long the dashboard waits before it opens a new stream after the browser gave up. */
+export const REOPEN_MS = 5000;
+
 /** Holds the one server-sent event connection of the dashboard. */
 export function LiveProvider({ children }: { children: ReactNode }) {
   const listeners = useRef(new Set<Listener>());
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
-    const source = new EventSource(`${API_BASE}/events/stream`);
+    let source: EventSource | null = null;
+    let reopen: ReturnType<typeof setTimeout> | undefined;
     let dropped = false;
     const notify = (notice: LiveNotice) => {
       for (const listener of listeners.current) {
         listener(notice);
       }
     };
-    source.addEventListener("open", () => {
-      setConnected(true);
-      if (dropped) {
-        // The server does not replay missed events, so every view must load again.
-        notify(null);
-      }
-      dropped = false;
-    });
-    source.addEventListener("error", () => {
-      dropped = true;
-      setConnected(false);
-    });
-    source.addEventListener("audit", (message) => {
-      // An event that cannot be read still means that something changed: every view loads.
-      notify(parseEvent(message as MessageEvent<string>));
-    });
-    return () => source.close();
+    const open = () => {
+      const opened = new EventSource(`${API_BASE}/events/stream`);
+      source = opened;
+      opened.addEventListener("open", () => {
+        setConnected(true);
+        if (dropped) {
+          // The server does not replay missed events, so every view must load again.
+          notify(null);
+        }
+        dropped = false;
+      });
+      opened.addEventListener("error", () => {
+        dropped = true;
+        setConnected(false);
+        // The browser stops for good when the stream answers with an error, such as 503
+        // while the control plane connects again to its database. Open a new stream later.
+        if (opened.readyState === EventSource.CLOSED) {
+          reopen = setTimeout(open, REOPEN_MS);
+        }
+      });
+      opened.addEventListener("audit", (message) => {
+        // An event that cannot be read still means that something changed: every view loads.
+        notify(parseEvent(message as MessageEvent<string>));
+      });
+    };
+    open();
+    return () => {
+      clearTimeout(reopen);
+      source?.close();
+    };
   }, []);
 
   // The identity of `subscribe` never changes. A subscriber that subscribed again on every

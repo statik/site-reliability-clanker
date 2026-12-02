@@ -182,9 +182,7 @@ func frame(value any) string {
 }
 
 func (a *Agent) emit(e audit.Event) {
-	if _, err := a.Audit.Append(e); err != nil {
-		panic(fmt.Sprintf("audit log is not writable, stopping: %v", err))
-	}
+	a.Audit.MustAppend(e)
 }
 
 // Call is one recorded model call.

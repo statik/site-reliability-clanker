@@ -332,11 +332,14 @@ func linkBase(addr string, getenv func(string) string) string {
 	return "http://" + addr
 }
 
-// components holds everything that `up` starts.
+// components holds everything that `up` starts on one session of the writer lock.
 type components struct {
-	// writer is the hold on the database. Only one control plane has it at a time.
+	// writer is the hold on the database. Only one control plane has it at a time. db is the
+	// database of writer: its session runs every statement of the control plane.
 	writer *store.Writer
 	db     *sql.DB
+	// cancel ends the work of the control plane.
+	cancel context.CancelFunc
 	clock  *sim.Clock
 	log    *audit.Log
 	forge  *forge.Forge
@@ -360,12 +363,10 @@ type components struct {
 
 // target holds the parts that only one kind of target has. On a cloud manualChange is nil:
 // the drift scene reports that it cannot run. On AWS the issuer is nil without the outputs
-// of layer 00-bootstrap: the broker then exchanges no grant. On a cloud localModel is nil: the
-// core starts no program, so it cannot start a model server.
+// of layer 00-bootstrap: the broker then exchanges no grant.
 type target struct {
 	issuer       broker.Issuer
 	manualChange func(context.Context, string) error
-	localModel   *ollama.Control
 }
 
 // localTarget makes the data directory and the parts of the local target, which all use
@@ -397,24 +398,33 @@ func localTarget(c *components, o options) (target, error) {
 	}
 	return target{issuer: localtarget.Credentials{AdminKubeconfig: adminKubeconfig,
 		Targets: targets},
-		manualChange: localtarget.ManualChange(adminKubeconfig, targets),
-		localModel:   localModelControl(os.Getenv, o.dataDir)}, nil
+		manualChange: localtarget.ManualChange(adminKubeconfig, targets)}, nil
+}
+
+// machineModel returns the control of the model server on this machine. Only the local
+// target has one: on a cloud the core starts no program.
+func machineModel(o options) *ollama.Control {
+	if o.cloud != "local" {
+		return nil
+	}
+	return localModelControl(os.Getenv, o.dataDir)
 }
 
 // build takes the writer lock of the database and makes the parts of the control plane.
-// While it waits for the lock, gate says why.
-func build(ctx context.Context, o options, gate *startGate) (_ *components, err error) {
+// While it waits for the lock, gate says why. model is the control of the model server on
+// this machine, or nil.
+func build(ctx context.Context, o options, gate *startGate, model *ollama.Control) (
+	_ *components, err error) {
 	approvals, err := approvalsSetting(o.t3Approvers, os.Getenv)
 	if err != nil {
 		return nil, err
 	}
-	c := &components{}
+	c := &components{localModel: model}
 	var on target
 	if o.cloud == "local" {
 		if on, err = localTarget(c, o); err != nil {
 			return nil, err
 		}
-		c.localModel = on.localModel
 	}
 	secret, err := loadSecrets(o)
 	if err != nil {
@@ -424,6 +434,7 @@ func build(ctx context.Context, o options, gate *startGate) (_ *components, err 
 	if c.writer, err = holdWriter(ctx, secret.databaseURL, gate); err != nil {
 		return nil, err
 	}
+	c.db = c.writer.DB()
 	defer c.releaseOnError(&err)
 	if err := buildPipeline(ctx, c, o, &on, secret); err != nil {
 		return nil, err
@@ -434,18 +445,13 @@ func build(ctx context.Context, o options, gate *startGate) (_ *components, err 
 	return c, nil
 }
 
-// releaseOnError ends the session of the writer lock and closes the database when *err is
-// not nil: a start that failed after it took the lock. The next core must not wait for this
-// one during the wait of --exit-delay, nor for a session that the end of the program leaves
-// open: the instance can power off without closing it.
+// releaseOnError ends the session of the writer lock when *err is not nil: a start that
+// failed after it took the lock. The next core must not wait for this one during the wait of
+// --exit-delay, nor for a session that the end of the program leaves open: the instance can
+// power off without closing it.
 func (c *components) releaseOnError(err *error) {
 	if *err == nil {
 		return
-	}
-	if c.db != nil {
-		if closeErr := c.db.Close(); closeErr != nil {
-			slog.Error("close the database after a failed start", "error", closeErr)
-		}
 	}
 	if closeErr := c.writer.Close(); closeErr != nil {
 		slog.Error("give the writer lock back after a failed start", "error", closeErr)
@@ -472,9 +478,6 @@ func envConfig(c *components, o options, on *target) (orchestrator.EnvConfig, er
 func buildPipeline(ctx context.Context, c *components, o options, on *target,
 	secret secrets) error {
 	var err error
-	if c.db, err = store.Open(secret.databaseURL); err != nil {
-		return err
-	}
 	if c.clock, err = sim.NewClock(c.db); err != nil {
 		return err
 	}
@@ -770,49 +773,156 @@ func stopModelServer(control *ollama.Control) {
 }
 
 // up starts the control plane and serves it until ctx ends. It listens from its start:
-// until the control plane is ready, each request gets HTTP 503 with the reason. On a stop,
-// such as a SIGTERM, it ends its session of the writer lock before it returns.
+// until the control plane is ready, each request gets HTTP 503 with the reason. When the
+// session of the writer lock ends, such as at a restart or a failover of the database, it
+// stops the work of the control plane and starts it again on a new session (see restart),
+// without a restart of the program. On a stop, such as a SIGTERM, it ends its session of the
+// writer lock before it returns.
 func up(ctx context.Context, o options) error {
 	gate := newStartGate()
 	front, err := listen(o.addr, gate)
 	if err != nil {
 		return err
 	}
-	c, err := build(ctx, o, gate)
-	if err != nil {
-		front.stop()
-		return err
+	model := machineModel(o)
+	defer stopModelServer(model)
+	if o.demo {
+		go serveSink(ctx, o.sinkAddr)
 	}
-	defer c.db.Close()
-	defer c.writer.Close()
-	defer front.stop()
-	// A control plane that lost its hold on the database must stop: another one can write.
-	ctx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
-	go stopWhenLost(ctx, c.writer, stop)
-	if err := reconcile(ctx, c); err != nil {
-		return err
+	c, err := start(ctx, o, gate, model, time.Time{})
+	if errors.Is(err, store.ErrWaitEnded) {
+		slog.Warn("the database connection broke while this control plane waited for the "+
+			"writer lock: it connects again", "error", err)
+		c, err = restart(ctx, o, gate, model, time.Time{}), nil
 	}
-	if err := recordPack(c.db, c.log, o); err != nil {
-		return err
+	for c != nil {
+		lost, serveErr := front.serve(ctx, c.writer.Lost())
+		if !lost {
+			err = serveErr
+			break
+		}
+		lostAt := time.Now()
+		slog.Warn("the session of the writer lock ended: the control plane stops its work, " +
+			"answers 503 and connects again")
+		gate.wait(lostReason)
+		c.stop()
+		c = restart(ctx, o, gate, model, lostAt)
 	}
-	defer stopModelServer(c.localModel)
-	handler, err := serveControlPlane(ctx, c, o)
-	if err != nil {
-		return err
+	front.stop()
+	if c != nil {
+		c.stop()
 	}
-	gate.open(handler)
-	logListening(c, o)
-	return front.wait(ctx)
+	return err
 }
 
-// stopWhenLost stops the control plane when the connection that holds the writer lock
-// breaks.
-func stopWhenLost(ctx context.Context, writer *store.Writer, stop context.CancelCauseFunc) {
-	select {
-	case <-writer.Lost():
-		stop(errors.New("the connection that holds the writer lock of the database broke"))
-	case <-ctx.Done():
+// errStartLost is the error of a start whose goroutine a write that found the database gone
+// ended (see store.Unwritable).
+var errStartLost = errors.New("the database connection was lost during the start of the " +
+	"control plane")
+
+// start takes the writer lock, builds the control plane on it and opens the gate to it.
+// lostAt is when the control plane lost its last session of the writer lock, or zero at the
+// first start. The start runs in a goroutine of its own: a write of it that finds the
+// database gone ends that goroutine, not the goroutine of up.
+func start(ctx context.Context, o options, gate *startGate, model *ollama.Control,
+	lostAt time.Time) (*components, error) {
+	work, cancel := context.WithCancel(ctx)
+	done := make(chan *components, 1)
+	err := errStartLost
+	go func() {
+		var c *components
+		defer func() { done <- c }()
+		c, err = startControlPlane(work, o, gate, model, lostAt)
+	}()
+	c := <-done
+	if c == nil {
+		cancel()
+		return nil, err
+	}
+	c.cancel = cancel
+	return c, nil
+}
+
+// startControlPlane builds the control plane on a new session of the writer lock, ends the
+// work that the loss of the last session or the last stop interrupted, starts the work of
+// the control plane, which runs until work ends, and opens the gate to its handler.
+func startControlPlane(work context.Context, o options, gate *startGate,
+	model *ollama.Control, lostAt time.Time) (_ *components, err error) {
+	c, err := build(work, o, gate, model)
+	if err != nil {
+		return nil, err
+	}
+	defer c.releaseOnError(&err)
+	if !lostAt.IsZero() {
+		if err := recordReconnect(c, lostAt); err != nil {
+			return nil, err
+		}
+	}
+	if err := reconcile(work, c); err != nil {
+		return nil, err
+	}
+	if err := recordPack(c.db, c.log, o); err != nil {
+		return nil, err
+	}
+	handler, err := serveControlPlane(work, c, o)
+	if err != nil {
+		return nil, err
+	}
+	gate.open(work, handler)
+	logListening(c, o)
+	return c, nil
+}
+
+// maxRestartPause is the longest pause between two tries of restart. A try costs one
+// connection, and each second of the pause after the database is back is a second more of 503.
+const maxRestartPause = 5 * time.Second
+
+// restart starts the control plane again after its session of the writer lock ended at
+// lostAt, or with a zero lostAt after the session that waited for the lock at the first start
+// ended. It takes the lock as at the first start: it waits while another control plane
+// holds it. After a start that fails, such as on a database that does not answer yet, it
+// tries again after a pause that doubles up to maxRestartPause. It returns nil when ctx ends.
+func restart(ctx context.Context, o options, gate *startGate, model *ollama.Control,
+	lostAt time.Time) *components {
+	pause := time.Second
+	for {
+		gate.wait(lostReason)
+		c, err := start(ctx, o, gate, model, lostAt)
+		if err == nil || ctx.Err() != nil {
+			return c
+		}
+		slog.Warn("the control plane did not start again on the database; it tries again",
+			"in", pause, "error", err)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(pause):
+		}
+		pause = min(2*pause, maxRestartPause)
+	}
+}
+
+// recordReconnect records that the control plane holds the writer lock again after it lost
+// its last session at lostAt, with the time that it had no database.
+func recordReconnect(c *components, lostAt time.Time) error {
+	outage := time.Since(lostAt).Round(time.Second)
+	slog.Info("the control plane holds the writer lock again", "lost_at", timeText(lostAt),
+		"outage", outage.String())
+	_, err := c.log.Append(audit.Event{Type: "core.database_reconnected", Actor: "clanker",
+		Summary: fmt.Sprintf("The control plane lost its database connection at %s and holds "+
+			"the writer lock again after %s", timeText(lostAt), outage),
+		Data: map[string]any{"lost_at": timeText(lostAt), "outage_seconds": outage.Seconds()}})
+	if err != nil {
+		return fmt.Errorf("record the reconnection to the database: %w", err)
+	}
+	return nil
+}
+
+// stop ends the work of the control plane and its session of the writer lock.
+func (c *components) stop() {
+	c.cancel()
+	if err := c.writer.Close(); err != nil {
+		slog.Error("end the session of the writer lock", "error", err)
 	}
 }
 
@@ -839,7 +949,7 @@ func serveControlPlane(ctx context.Context, c *components, o options) (http.Hand
 	if err != nil {
 		return nil, err
 	}
-	startLoops(ctx, c, o, server.Releases)
+	startLoops(ctx, c, server.Releases)
 	if err := startWork(ctx, c, o); err != nil {
 		return nil, err
 	}
@@ -860,16 +970,17 @@ func builtDashboard(source fs.FS) (fs.FS, error) {
 	return web, nil
 }
 
-// startLoops starts the webhook sink of the demo, the notifier, the chat apps, the
-// scheduler and the check for new releases.
-func startLoops(ctx context.Context, c *components, o options, releases *release.Checker) {
-	if o.demo {
-		go func() {
-			if err := runSink(ctx, o.sinkAddr); err != nil {
-				slog.Error("webhook sink", "error", err)
-			}
-		}()
+// serveSink serves the webhook sink of the demo until ctx ends. It writes no database, so it
+// runs for the whole program.
+func serveSink(ctx context.Context, addr string) {
+	if err := runSink(ctx, addr); err != nil {
+		slog.Error("webhook sink", "error", err)
 	}
+}
+
+// startLoops starts the notifier, the chat apps, the scheduler and the check for new
+// releases.
+func startLoops(ctx context.Context, c *components, releases *release.Checker) {
 	go c.notifier.Run(ctx)
 	go c.chat.run(ctx)
 	go schedulerLoop(ctx, c)

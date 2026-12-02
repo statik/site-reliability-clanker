@@ -65,7 +65,8 @@ func TestTheGateAnswers503WithTheReasonUntilItOpens(t *testing.T) {
 	checkHealthz(t, page.URL, "for a holder whose times PostgreSQL hides",
 		http.StatusServiceUnavailable,
 		"waiting for the writer lock; held by the session of process 41")
-	gate.open(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	gate.open(context.Background(), http.HandlerFunc(func(w http.ResponseWriter,
+		_ *http.Request) {
 		io.WriteString(w, "ok")
 	}))
 	checkHealthz(t, page.URL, "after the start", http.StatusOK, "ok")
@@ -167,7 +168,8 @@ func TestAStartThatFailsAfterTheLockGivesTheLockBack(t *testing.T) {
 	t.Setenv(signingKeyEnv, base64.StdEncoding.EncodeToString(key))
 	t.Setenv(bootstrapEnv, "")
 	t.Setenv(layerVariablesEnv, "{not the settings of this release")
-	_, err = build(context.Background(), options{cloud: "aws", env: "fixture"}, newStartGate())
+	_, err = build(context.Background(), options{cloud: "aws", env: "fixture"}, newStartGate(),
+		nil)
 	if err == nil || !strings.Contains(err.Error(), layerVariablesEnv) {
 		t.Fatalf("build = %v, want the error of %s", err, layerVariablesEnv)
 	}

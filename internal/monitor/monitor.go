@@ -137,7 +137,7 @@ func (m *Monitor) Run(ctx context.Context, envs []string, interval time.Duration
 					continue
 				}
 				if err := m.Record(sample); err != nil {
-					panic(fmt.Sprintf("health table is not writable, stopping: %v", err))
+					store.Unwritable(m.DB, "health table", err)
 				}
 			}
 		}
