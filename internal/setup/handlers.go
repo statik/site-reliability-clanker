@@ -29,29 +29,41 @@ func (s *Server) localCreates() []Change {
 // and Add for a run on an installation on AWS that exists, which the record of the
 // installer shows. upgrade says that the review is of such a run: the page names its
 // button Apply changes, not Create.
+//
+// dashboard_url and dashboard_up describe the control plane of the target. For AWS they
+// describe the control plane that the installer made, once the installation ended: its
+// address, and whether its /healthz answers from this machine through the private path
+// into the network, with no AWS sign-in. dashboard_version is then the release that it
+// names on /healthz, or "", and dashboard_error says why it does not answer. The wizard
+// keeps the answer for a few seconds; ?fresh=1 checks again. Before the installation
+// ends, the URL is empty. For any other target they describe the control plane on this
+// machine.
 func (s *Server) getState(r *http.Request) (any, error) {
 	s.mu.Lock()
 	state, review, current, preflight := s.state, s.review, s.job, s.preflight
 	keyHeld, signedIn, portal := s.key != "", s.signedIn(), s.portal.view()
 	s.mu.Unlock()
+	dashboard := s.dashboard(r.Context(), state, r.URL.Query().Get("fresh") == "1")
 	return map[string]any{
-		"version":        s.cfg.Version,
-		"release_build":  s.cfg.Release != nil,
-		"core_version":   s.runningCore(state),
-		"state":          state,
-		"review":         review,
-		"upgrade":        upgrades(review),
-		"job":            current.view(),
-		"key_held":       keyHeld,
-		"dashboard_url":  s.cfg.DashboardURL,
-		"dashboard_up":   s.dashboardUp(r.Context()),
-		"aws_plan":       s.awsPlan(state),
-		"preflight":      preflight,
-		"install_steps":  InstallSteps,
-		"in_app":         s.cfg.InApp,
-		"default_region": cmp.Or(s.cfg.Region, state.Region),
-		"signed_in":      signedIn,
-		"portal":         portal,
+		"version":           s.cfg.Version,
+		"release_build":     s.cfg.Release != nil,
+		"core_version":      s.runningCore(state),
+		"state":             state,
+		"review":            review,
+		"upgrade":           upgrades(review),
+		"job":               current.view(),
+		"key_held":          keyHeld,
+		"dashboard_url":     dashboard.URL,
+		"dashboard_up":      dashboard.Up,
+		"dashboard_version": dashboard.Version,
+		"dashboard_error":   dashboard.Error,
+		"aws_plan":          s.awsPlan(state),
+		"preflight":         preflight,
+		"install_steps":     InstallSteps,
+		"in_app":            s.cfg.InApp,
+		"default_region":    cmp.Or(s.cfg.Region, state.Region),
+		"signed_in":         signedIn,
+		"portal":            portal,
 	}, nil
 }
 

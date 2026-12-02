@@ -188,7 +188,7 @@ Limits:
   with the run, from this machine alone: the images that the run builds, the replacement of
   the instance of the core, the inputs that differ from home.tfvars, and the parts that stay.
   The button and the step after the review say Apply changes, and `/api/state` has
-  `upgrade: true`. Done leads back to the steps with Change or upgrade (#254).
+  `upgrade: true` (#254).
   The app and a released `clanker` deploy their own release (#261). The wizard shows the
   release of the app and the release of the core that runs (from `install.json`), and the
   review of a run that changes it starts with "Upgrade from vY to vX". A run of an older
@@ -201,6 +201,20 @@ Limits:
   WKWebView in the default configuration clicked Copy on Done at `http://127.0.0.1` with
   real mouse events, and the pasteboard held each password. The app itself did not run
   this check (#265).
+- **Page of the control plane (#270).** For an environment that is installed on AWS, the
+  wizard and the app open on Done, the page of the control plane, with no AWS sign-in.
+  `/api/state` then describes the control plane on AWS: `dashboard_url` is the address
+  from the result of the installer, `dashboard_up` says whether its `/healthz` answers from
+  this machine (2 s timeout; the answer is kept 3 s, and `?fresh=1` checks again),
+  `dashboard_version` is the release in `X-Clanker-Version`, and `dashboard_error` says
+  why it does not answer. Before the installation ends the address is empty. For the local
+  target the fields describe the control plane on this machine, as before. The page has
+  Open the dashboard: a new tab in a terminal; in the app, the default browser, because the
+  app sends every address that is not on this machine there, so the redirects to Keycloak
+  work and the wizard stays in its window. When the dashboard does not answer, the page says
+  why and what to check, with Check again. Change or upgrade… and Remove… ask for the AWS
+  sign-in when the wizard has none, then go on to a new review or to the removal; Back on
+  the sign-in returns to the page. Tested with the stand-ins only; the app did not run it.
 - **Passwords of Keycloak.** `clanker password --env NAME --user admin|approver` prints one
   password and nothing else (`| pbcopy` on macOS). The wizard and the command read the
   output `<user>_password` from `home.tfstate` on this machine, so they need no AWS
@@ -243,7 +257,10 @@ Limits:
     failure, Done and Remove (#177, #198, #201), a sign-in with a stand-in of IAM
     Identity Center that ends during Create again and goes on after a new sign-in (#220),
     and the review of a second run of the same checkout under Apply changes (#254), and
-    the passwords on Done with Copy (#265).
+    the passwords on Done with Copy (#265). The walk starts the wizard itself, and starts
+    it again twice after Create: the page of the control plane with no sign-in, a
+    dashboard that does not answer and then answers after Check again, and the sign-in of
+    Change or upgrade… and of Remove…, which go on to the review and to the removal (#270).
   - The installation of a release build, in the Go tests of `internal/setup` only (#259):
     the images copied between two registries in memory (an image and an index, a manifest
     with another digest refused, the digest checked after the copy), the binary of the core

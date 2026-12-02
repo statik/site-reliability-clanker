@@ -171,6 +171,8 @@ type Server struct {
 	resume chan struct{}
 	// release asks GitHub once for each start whether a newer release is out.
 	release *release.Checker
+	// awsDashboard keeps the last check of the control plane on AWS.
+	awsDashboard dashboardCheck
 }
 
 // New loads the saved state and makes the token of this start.

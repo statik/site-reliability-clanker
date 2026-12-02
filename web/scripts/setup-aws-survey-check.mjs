@@ -9,28 +9,30 @@
 // stand-ins of scripts/fixtures/aws-account for aws, tofu, docker, ops, make and pnpm, never against an account. The
 // failed Create ends with the reason of an access denial, which the wizard reads with the IAM toolbox. It serves
 // /healthz for the stand-in of the load balancer, and a stand-in of IAM Identity Center, of STS and of the IAM toolbox
-// at 127.0.0.1:7183.
-// Usage: node scripts/setup-aws-survey-check.mjs <wizard address with token> <fixture log> [screenshot directory]
-// Start the wizard first, from the root of the repository, with an empty home whose AWS credentials file has the
-// profile fixture-operator, an empty data directory and no other AWS variables:
-//   mkdir -p <home>/.aws && printf '[fixture-operator]\naws_access_key_id = AKIAWALKPROFILE00001\naws_secret_access_key = walk-profile-secret\n' >
-//     <home>/.aws/credentials
-//   env -i HOME=<home> PATH="$PWD/web/scripts/fixtures/aws-account:/usr/bin:/bin" \
-//     SRC_FIXTURE_LOG=<fixture log> SRC_FIXTURE_STATE=<empty directory> \
-//     SRC_FIXTURE_CORE_URL=http://127.0.0.1:7182 SRC_FIXTURE_FAIL="ops image create" \
-//     SRC_FIXTURE_DENIED=d0e1f2g3h4i5j6k7l8m9n0o1p \
-//     SRC_FIXTURE_SMALL_SUBNET=subnet-0b SRC_FIXTURE_SHARED=1 SRC_FIXTURE_IDP_URL=http://127.0.0.1:7182 \
-//     AWS_ENDPOINT_URL_SSO_OIDC=http://127.0.0.1:7183 AWS_ENDPOINT_URL_SSO=http://127.0.0.1:7183 \
-//     AWS_ENDPOINT_URL_STS=http://127.0.0.1:7183 AWS_ENDPOINT_URL_IAM_TOOLBOX=http://127.0.0.1:7183 \
-//     clanker setup --no-browser --region us-west-2 --data <empty directory> --source "$PWD"
-import { mkdir, readFile } from "node:fs/promises";
+// at 127.0.0.1:7183. After Create, the wizard starts again twice, as after a restart of the machine or of the app:
+// the page of the control plane checks the dashboard with no AWS sign-in, says when it does not answer, opens it, and
+// asks for the sign-in only for Change or upgrade… and Remove…, which then go on to the review and to the removal.
+// Usage: node scripts/setup-aws-survey-check.mjs <clanker binary> <empty work directory> [screenshot directory]
+// Build the binary first, for example with go build -o <directory>/clanker ./cmd/clanker. The walk starts it as
+// `clanker setup` on 127.0.0.1:7179, from the root of the repository, with the stand-ins first in PATH, a home in the
+// work directory whose AWS credentials file has the profile fixture-operator, a data directory there, and no other
+// variable. The log of each start of the wizard goes to wizard-N.log in the work directory.
+import { spawn } from "node:child_process";
+import { createWriteStream } from "node:fs";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
-const [address, fixtureLog, shots] = process.argv.slice(2);
-if (address === undefined || !address.includes("token=") || fixtureLog === undefined) {
-  console.error("usage: node scripts/setup-aws-survey-check.mjs <wizard address with token> <fixture log> [screenshot directory]");
+const [binary, work, shots] = process.argv.slice(2);
+if (binary === undefined || work === undefined) {
+  console.error("usage: node scripts/setup-aws-survey-check.mjs <clanker binary> <empty work directory> " +
+    "[screenshot directory]");
+  process.exit(2);
+}
+if ((await readdir(work).catch(() => [])).length > 0) {
+  console.error(`FAILED: ${work} is not empty. The walk needs a new or empty work directory.`);
   process.exit(2);
 }
 if (shots !== undefined) await mkdir(shots, { recursive: true });
@@ -42,29 +44,23 @@ const portalSecrets = ["walk-portal-access-token", "walk-portal-refresh-token", 
   "walk-device-code", "walk-role-secret-key", "walk-role-session-token", "ASIAWALKROLE00000001",
   "aws-walk@example.com"];
 
-// The wizard must use the stand-ins. With a real program, the walk stops here.
-const token = new URL(address).searchParams.get("token");
-const api = async (path) => (await fetch(new URL(path, address), { headers: { "X-Setup-Token": token } })).json();
-const checks = await api("/api/checks?target=aws");
-for (const name of ["aws", "tofu", "docker", "ops", "make", "pnpm"]) {
-  const program = checks.checks.find((check) => check.name === name)?.detail ?? "";
-  if (!program.endsWith(`fixtures/aws-account/${name}`)) {
-    console.error(`FAILED: the wizard would run "${program}" for ${name}, not the stand-in. Start it with the ` +
-      "stand-ins first in PATH.");
-    process.exit(1);
-  }
-}
-
 // The stand-in of the load balancer: the dashboard of the stand-in core answers /healthz, and Keycloak its
-// discovery document.
+// discovery document. The walk makes the dashboard fail, and makes it name a release, after Create: the installer
+// compares the release that it names with the release of the run.
 const discovery = "/realms/clanker/.well-known/openid-configuration";
+const dashboard = { url: "http://127.0.0.1:7182", up: true, release: "" };
 const health = createServer((request, response) => {
   if (request.url === discovery) {
     response.writeHead(200, { "Content-Type": "application/json" })
       .end(JSON.stringify({ issuer: "http://127.0.0.1:7182/realms/clanker" }));
     return;
   }
-  response.writeHead(request.url === "/healthz" ? 200 : 404).end();
+  if (request.url !== "/healthz") {
+    response.writeHead(404).end();
+    return;
+  }
+  response.writeHead(dashboard.up ? 200 : 503, dashboard.release ? { "X-Clanker-Version": dashboard.release } : {})
+    .end();
 });
 await new Promise((resolve) => health.listen(7182, "127.0.0.1", resolve));
 
@@ -188,6 +184,64 @@ const identityCenter = createServer((request, response) => {
   });
 });
 await new Promise((resolve) => identityCenter.listen(7183, "127.0.0.1", resolve));
+
+// The wizard, with the stand-ins and an empty home and data directory, so that no call reaches an account. Each start
+// uses the same directories, as a new start of the wizard on the same machine does.
+const repo = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
+const home = join(work, "home");
+const fixtureLog = join(work, "fixture.log");
+await mkdir(join(home, ".aws"), { recursive: true });
+await mkdir(join(work, "fixture-state"));
+await writeFile(join(home, ".aws", "credentials"),
+  "[fixture-operator]\naws_access_key_id = AKIAWALKPROFILE00001\naws_secret_access_key = walk-profile-secret\n");
+const wizardEnv = { HOME: home, PATH: `${repo}/web/scripts/fixtures/aws-account:/usr/bin:/bin`,
+  SRC_FIXTURE_LOG: fixtureLog, SRC_FIXTURE_STATE: join(work, "fixture-state"), SRC_FIXTURE_CORE_URL: dashboard.url,
+  SRC_FIXTURE_FAIL: "ops image create", SRC_FIXTURE_DENIED: deniedID, SRC_FIXTURE_SMALL_SUBNET: "subnet-0b",
+  SRC_FIXTURE_SHARED: "1", SRC_FIXTURE_IDP_URL: dashboard.url, AWS_ENDPOINT_URL_SSO_OIDC: portalURL,
+  AWS_ENDPOINT_URL_SSO: portalURL, AWS_ENDPOINT_URL_STS: portalURL, AWS_ENDPOINT_URL_IAM_TOOLBOX: portalURL };
+const wizardArgs = ["setup", "--no-browser", "--region", "us-west-2", "--data", join(work, "data"), "--source", repo,
+  "--setup-addr", "127.0.0.1:7179"];
+let wizard = null;
+let starts = 0;
+process.on("exit", () => wizard?.kill("SIGKILL"));
+
+// startWizard starts the wizard and returns the address with the token that it prints.
+function startWizard() {
+  starts += 1;
+  wizard = spawn(binary, wizardArgs, { cwd: repo, env: wizardEnv, stdio: ["ignore", "pipe", "pipe"] });
+  wizard.stderr.pipe(createWriteStream(join(work, `wizard-${starts}.log`)));
+  let printed = "";
+  return new Promise((resolve, reject) => {
+    wizard.stdout.on("data", (chunk) => {
+      printed += chunk;
+      const found = /http:\/\/127\.0\.0\.1:7179\/\?token=[0-9a-f]+/.exec(printed);
+      if (found) resolve(found[0]);
+    });
+    wizard.once("exit", (status) => reject(new Error(`the wizard stopped with status ${status}: ${printed}. ` +
+      `Its log is wizard-${starts}.log in ${work}.`)));
+  });
+}
+
+// stopWizard stops the wizard as Ctrl+C does.
+async function stopWizard() {
+  if (wizard.exitCode !== null) return;
+  const stopped = new Promise((resolve) => wizard.once("exit", resolve));
+  wizard.kill("SIGINT");
+  await stopped;
+}
+
+let address = await startWizard();
+let token = new URL(address).searchParams.get("token");
+const api = async (path) => (await fetch(new URL(path, address), { headers: { "X-Setup-Token": token } })).json();
+// The wizard must use the stand-ins. With a real program, the walk stops here.
+const checks = await api("/api/checks?target=aws");
+for (const name of ["aws", "tofu", "docker", "ops", "make", "pnpm"]) {
+  const program = checks.checks.find((check) => check.name === name)?.detail ?? "";
+  if (!program.endsWith(`fixtures/aws-account/${name}`)) {
+    console.error(`FAILED: the wizard would run "${program}" for ${name}, not the stand-in.`);
+    process.exit(1);
+  }
+}
 // approveCode does what the person does in the browser: it opens the page of the code that the wizard shows.
 const approveCode = async () => {
   const link = page.getByRole("link", { name: "Open the page again" });
@@ -424,7 +478,7 @@ for (const call of beforeCreate) {
 // The stand-in of ops fails once, so the first Create stops at the image of the core.
 await press("Create");
 const stopped = page.getByRole("heading", { level: 1, name: "The installation stopped." });
-const finished = page.getByRole("heading", { level: 1, name: "S.R.C. runs in your AWS account." });
+const finished = page.getByRole("heading", { level: 1, name: "Your control plane runs." });
 await stopped.or(finished).waitFor({ timeout: 300000 });
 if (await finished.isVisible()) {
   problems.push('the first Create did not stop: start the wizard with SRC_FIXTURE_FAIL="ops image create"');
@@ -460,10 +514,10 @@ if (await finished.isVisible()) {
   await press("Sign in again");
   await approveCode();
 }
-await heading("S.R.C. runs in your AWS account.", 300000);
+await heading("Your control plane runs.", 300000);
 await shoot("done");
 await page.reload();
-await heading("S.R.C. runs in your AWS account.");
+await heading("Your control plane runs.");
 const done = await page.locator("main").textContent();
 for (const want of ["http://127.0.0.1:7182", "admin@src-clanker-idp.example.com", "approver@src-clanker-idp.example.com",
   `${weekly} USD`]) {
@@ -526,17 +580,15 @@ if (!installed.job.lines.some((line) => line.includes('"example:owner" = "(hidde
   problems.push("the log of Create does not show the tag hidden");
 }
 
-// A second run of the same checkout: the review compares the record with the run, says that the run changes nothing,
+// A second run of the same checkout, in the start of the wizard that holds the sign-in: Change or upgrade… opens a new
+// review at once, not the review of Create. It compares the record with the run, says that the run changes nothing,
 // and names its button and the step after it Apply changes.
-await press("Change or upgrade");
-await heading("Choose the names and the tags.", 60000);
-await press("Continue");
+await press("Change or upgrade…");
 await heading("This is what the run changes in your AWS account.", 60000);
 const nothing = /^Everything\. The images of .* run, and the inputs are those of the last run: the run changes nothing/;
 await page.getByText(nothing).waitFor({ timeout: 60000 });
-if (await page.getByRole("button", { name: "Apply changes", exact: true }).isDisabled()) {
-  problems.push("Apply changes is disabled on the review of the installation");
-}
+const apply = page.getByRole("button", { name: "Apply changes", exact: true });
+if (await apply.isDisabled()) problems.push("Apply changes is disabled on the review of the installation");
 const again = await page.locator("main").textContent();
 const applyTexts = ["What Apply changes does", "Apply changes shows each plan of the home stack before it applies it"];
 for (const want of applyTexts) {
@@ -552,8 +604,92 @@ if (reviewedAgain.upgrade !== true || reviewedAgain.review.length !== 1 || revie
 }
 checkPrivate("the review of the installation", again);
 await shoot("review-again");
-await page.reload();
-await heading("S.R.C. runs in your AWS account.");
+// Back leads to the inputs of the run, and Continue to the review again.
+await press("Back");
+await heading("Choose the names and the tags.", 60000);
+await press("Continue");
+await heading("This is what the run changes in your AWS account.", 60000);
+await page.getByText(nothing).waitFor({ timeout: 60000 });
+
+// restart starts the wizard again and opens its new address. The sign-in on the portal ends with the last start.
+const restart = async () => {
+  await stopWizard();
+  address = await startWizard();
+  token = new URL(address).searchParams.get("token");
+  await page.goto(address);
+};
+const signInBanner = "Sign in to AWS again";
+
+// A new start while the dashboard does not answer: the page of the control plane says so and what to check, with no
+// AWS sign-in, and shows the passwords.
+dashboard.up = false;
+await restart();
+await heading("Your control plane does not answer.");
+await page.waitForFunction(() => document.querySelector('.password-row[data-user="admin"] input')?.value !== "");
+const down = await page.locator("main").textContent();
+for (const want of ["This machine got no answer from http://127.0.0.1:7182/healthz: the load balancer answered HTTP " +
+  "503.", "The private path from this machine into the network, which the installer tested",
+  "The address of the dashboard, http://127.0.0.1:7182: its name must lead to the load balancer"]) {
+  if (!down.includes(want)) problems.push(`the page of a control plane that does not answer lacks "${want}"`);
+}
+if (down.includes(signInBanner)) problems.push("the page of the control plane asks for an AWS sign-in");
+checkPrivate("the page of the control plane", down);
+await shoot("control-plane-down");
+// Check again asks the dashboard again, which now answers and names its release.
+dashboard.up = true;
+dashboard.release = "v0.0.0-walk";
+await press("Check again");
+await heading("Your control plane runs.");
+const up = await page.locator("main").textContent();
+if (!up.includes("Release of the control planev0.0.0-walk")) problems.push("the page does not show the release that the dashboard names");
+if (up.includes(signInBanner)) problems.push("the page of the control plane asks for an AWS sign-in");
+const restarted = await api("/api/state");
+if (restarted.signed_in || restarted.dashboard_url !== dashboard.url || !restarted.dashboard_up ||
+  restarted.dashboard_version !== "v0.0.0-walk") {
+  problems.push(`after a new start the state has signed_in ${restarted.signed_in}, dashboard ${restarted.dashboard_url} ` +
+    `up ${restarted.dashboard_up} release ${restarted.dashboard_version}`);
+}
+// Open the dashboard opens it in a new window, and the wizard stays.
+const [opened] = await Promise.all([page.waitForEvent("popup"),
+  page.getByRole("link", { name: "Open the dashboard" }).click()]);
+await opened.waitForLoadState();
+if (opened.url() !== `${dashboard.url}/`) problems.push(`Open the dashboard opened ${opened.url()}`);
+await opened.close();
+await shoot("control-plane");
+
+// Change or upgrade… asks for the sign-in. Back returns to the page of the control plane; after the sign-in on the
+// portal, the wizard goes on to the review of the run, not to the steps of a first installation.
+await press("Change or upgrade…");
+await heading("Sign in to your AWS account.");
+await page.getByText("After the sign-in, the wizard goes on to the review of the change.").waitFor();
+await press("Back");
+await heading("Your control plane runs.");
+await press("Change or upgrade…");
+await heading("Sign in to your AWS account.");
+if (!(await page.getByRole("radio", { name: /^IAM Identity Center/ }).isChecked())) {
+  problems.push("the sign-in after a new start does not propose the way of the last sign-in");
+}
+await press("Sign in on the portal");
+await approveCode();
+await page.getByLabel(/^Role/).waitFor({ timeout: 30000 });
+await press("Use this role");
+await heading("This is what the run changes in your AWS account.", 60000);
+await page.getByText(nothing).waitFor({ timeout: 60000 });
+if (await apply.isDisabled()) problems.push("Apply changes is disabled on the review after the sign-in");
+await shoot("review-after-sign-in");
+
+// Another new start: Remove… asks for the sign-in, here with the profile, then goes on to the removal.
+await restart();
+await heading("Your control plane runs.");
+const callsBeforeProfile = (await fixtureCalls()).length;
+await press("Remove…");
+await heading("Sign in to your AWS account.");
+await page.getByText("After the sign-in, the wizard goes on to the removal.").waitFor();
+await page.getByRole("radio", { name: /^A profile on this machine/ }).check({ force: true });
+await page.getByLabel(/^Profile/).selectOption("fixture-operator");
+await press("Sign in");
+await heading("Remove S.R.C. from your AWS account.", 30000);
+await shoot("remove");
 
 const remove = page.getByRole("button", { name: "Remove clanker" });
 if (!(await remove.isDisabled())) problems.push("Remove is possible without the name of the environment");
@@ -580,11 +716,12 @@ checkPrivate("the log of Remove", removed.job.lines.join("\n"));
 await browser.close();
 health.close();
 identityCenter.close();
-if (sso.signIns !== 2) problems.push(`the person signed in ${sso.signIns} times on the portal, want 2`);
+await stopWizard();
+if (sso.signIns !== 3) problems.push(`the person signed in ${sso.signIns} times on the portal, want 3`);
 
 // No launch: every call of ec2 run-instances is a dry run.
 const calls = await fixtureCalls();
-if (calls.slice(callsBeforePortal).some((call) => call.includes("--profile"))) {
+if (calls.slice(callsBeforePortal, callsBeforeProfile).some((call) => call.includes("--profile"))) {
   problems.push("a call after the sign-in on the portal names a profile");
 }
 for (const call of calls) {
@@ -612,4 +749,7 @@ console.log("RESULT: the wizard signed in with the region of --region and showed
   "Create at the image of the core with the reason of the access denial, went on from there, reached Keycloak through the stand-in of the load balancer, " +
   "created the control plane with the stand-ins in 10 steps, " +
   "kept Done after a reload, filled and copied the passwords of the two users there, showed that a second run of the same checkout changes nothing under Apply changes, " +
+  "started again with no sign-in on the page of the control plane, said that the dashboard did not answer and found " +
+  "it after Check again with its release, opened it, went on to the review after the sign-in of Change or upgrade… " +
+  "and to the removal after the sign-in of Remove… in another new start, " +
   "removed it in 7 steps, and showed no private value");
