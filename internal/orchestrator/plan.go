@@ -419,11 +419,11 @@ func (o *Orchestrator) endJob(job Job, log *jobLog, jobErr error) {
 		fmt.Fprintf(log, "\nJOB FAILED: %v\n", jobErr)
 	}
 	if err := log.Close(); err != nil {
-		panic(fmt.Sprintf("job table is not writable, stopping: %v", err))
+		store.Unwritable(o.DB, "job table", err)
 	}
 	if _, err := o.DB.Exec(`UPDATE jobs SET status = $1, ended_at = $2 WHERE id = $3`, status,
 		o.now(), job.ID); err != nil {
-		panic(fmt.Sprintf("job table is not writable, stopping: %v", err))
+		store.Unwritable(o.DB, "job table", err)
 	}
 }
 

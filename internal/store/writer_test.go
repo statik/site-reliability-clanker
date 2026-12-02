@@ -117,7 +117,8 @@ func TestAWaitingWriterReportsTheHolderAgainAndAgain(t *testing.T) {
 		}
 		held <- err
 	}()
-	// The reports come at 0, 2, 4 and 6 seconds; the watch of the first writer pings it at 5.
+	// The reports come at 0, 2, 4 and 6 seconds; the watch of the first writer pings it every
+	// 2 seconds.
 	time.Sleep(6500 * time.Millisecond)
 	if err := first.Close(); err != nil {
 		t.Fatal(err)

@@ -109,10 +109,8 @@ func (s *Simulator) State() (State, error) {
 }
 
 func (s *Simulator) emit(eventType, summary string, data map[string]any) {
-	if _, err := s.Audit.Append(audit.Event{Type: eventType, Actor: "simulator", Env: s.Env,
-		Summary: summary, Data: data}); err != nil {
-		panic(fmt.Sprintf("audit log is not writable, stopping: %v", err))
-	}
+	s.Audit.MustAppend(audit.Event{Type: eventType, Actor: "simulator", Env: s.Env,
+		Summary: summary, Data: data})
 }
 
 // RunScene runs one scene of the scripted month.

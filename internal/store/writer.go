@@ -7,15 +7,19 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // writerLock is the key of the advisory lock that one control plane holds on a database
-// while it runs. The pool of one connection keeps the order of the writes of one process.
-// It does not stop a second process. This lock does.
+// while it runs. The session that holds it runs all the statements of the control plane, so
+// that a second process cannot write, also not one that lost the lock (see Writer).
 const writerLock = 7070002
 
 // The keepalives of the session that waits for and holds the writer lock. A control plane
@@ -29,9 +33,8 @@ const writerLock = 7070002
 // tcpUserTimeout ends the session when data that the server sent stays without an
 // acknowledgement for that long, where the probes do not run: for example the answer to the
 // last ping of a holder that stopped. On Linux it also replaces the count of the probes, so
-// the server ends a dead session after about tcpUserTimeout. A holder that lost the
-// database finds it after a failed ping of watch, within seconds, so it stops before the
-// server gives its lock to another control plane.
+// the server ends a dead session after about tcpUserTimeout. A dead session also ends the
+// transactions of the control plane and their row locks, because every statement runs on it.
 const (
 	keepaliveIdle     = 20 * time.Second
 	keepaliveInterval = 10 * time.Second
@@ -82,29 +85,55 @@ type Holder struct {
 	Client     string
 }
 
-// Writer is the hold of one control plane on its database.
+// Timeouts of the session of the lock. pingTimeout bounds a ping of the watch and of
+// Unwritable. cancelGrace is how long a statement whose context ended may wait for the answer
+// to its cancel request before the connection closes: a request that its client left must not
+// end the session, and with it the lock (the default of pgx closes the connection at once).
+// connectTimeout bounds a connection to a server that does not answer.
+const (
+	pingTimeout    = 5 * time.Second
+	cancelGrace    = 5 * time.Second
+	connectTimeout = 10 * time.Second
+)
+
+// ErrWriterLost is the error of each statement on the database of a Writer after the session
+// that holds the lock ended.
+var ErrWriterLost = errors.New("the session that held the writer lock of the database ended; " +
+	"this control plane writes again only on a new session that holds the lock")
+
+// Writer is the hold of one control plane on its database: one session that holds the
+// writer lock and runs every statement of the control plane.
+//
+// The pool of the Writer has that one session and never opens another one: a statement after
+// the end of the session fails with ErrWriterLost. So each statement runs on a session that
+// holds the lock, and a control plane that lost the lock cannot write while another one holds
+// it. That is the fence around each write. A control plane that lost its session takes the
+// lock again with a new Writer.
 type Writer struct {
 	db       *sql.DB
-	conn     *sql.Conn
 	settings []Setting
-	lost     chan struct{}
-	stop     context.CancelFunc
+	// connected is set by the first connection of the pool, the session of the lock.
+	connected atomic.Bool
+	lost      chan struct{}
+	lose      sync.Once
+	stop      context.CancelFunc
 }
 
-// HoldWriter takes the writer lock of the database at url and keeps it on a connection of
-// its own, with the keepalives of sessionSettings on both ends. While another control plane
-// holds the lock, HoldWriter calls waiting with that holder at once and then every minute,
-// and waits until the lock is free or ctx ends.
+// HoldWriter takes the writer lock of the database at url, with the keepalives of
+// sessionSettings on both ends of its session, and applies the schema. While another control
+// plane holds the lock, HoldWriter calls waiting with that holder at once and then every
+// minute, and waits until the lock is free or ctx ends.
 //
-// PostgreSQL frees the lock when the connection ends, so a control plane that stops or
-// loses the database lets the next one in. The holder must then stop to write: see Lost.
+// PostgreSQL frees the lock when the session ends, so a control plane that stops or loses the
+// database lets the next one in. See Lost and DB.
 func HoldWriter(ctx context.Context, url string, waiting func(Holder)) (*Writer, error) {
 	return holdWriter(ctx, url, waiting, holderReport)
 }
 
 func holdWriter(ctx context.Context, url string, waiting func(Holder),
 	report time.Duration) (*Writer, error) {
-	db, err := openWithKeepalives(url)
+	w := &Writer{lost: make(chan struct{})}
+	db, err := w.open(url)
 	if err != nil {
 		return nil, err
 	}
@@ -113,24 +142,31 @@ func holdWriter(ctx context.Context, url string, waiting func(Holder),
 		db.Close()
 		return nil, fmt.Errorf("connect to the database for the writer lock: %w", err)
 	}
-	settings, err := keepAlive(ctx, conn)
+	w.settings, err = keepAlive(ctx, conn)
 	if err == nil {
 		err = waitForLock(ctx, conn, waiting, report)
 	}
+	// The session goes back to the pool and keeps the lock there.
+	if closeErr := conn.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = applySchema(ctx, db)
+	}
 	if err != nil {
-		conn.Close()
 		db.Close()
 		return nil, err
 	}
+	w.db = db
 	watch, stop := context.WithCancel(context.Background())
-	w := &Writer{db: db, conn: conn, settings: settings, lost: make(chan struct{}), stop: stop}
-	go w.watch(watch, 5*time.Second)
+	w.stop = stop
+	go w.watch(watch)
 	return w, nil
 }
 
-// openWithKeepalives opens the database at url with TCP keepalives on the side of the
-// client, the same as those that sessionSettings asks of the server.
-func openWithKeepalives(url string) (*sql.DB, error) {
+// open returns the pool of the Writer: one session, with TCP keepalives on the side of the
+// client the same as those that sessionSettings asks of the server.
+func (w *Writer) open(url string) (*sql.DB, error) {
 	config, err := pgx.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("open the database for the writer lock: %w", err)
@@ -138,7 +174,31 @@ func openWithKeepalives(url string) (*sql.DB, error) {
 	dialer := &net.Dialer{KeepAliveConfig: net.KeepAliveConfig{Enable: true,
 		Idle: keepaliveIdle, Interval: keepaliveInterval, Count: keepaliveCount}}
 	config.DialFunc = dialer.DialContext
-	return stdlib.OpenDB(*config), nil
+	if config.ConnectTimeout == 0 {
+		config.ConnectTimeout = connectTimeout
+	}
+	config.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
+		return &pgconn.CancelRequestContextWatcherHandler{Conn: conn, DeadlineDelay: cancelGrace}
+	}
+	// No ping before the reuse of the session: pgx closes a session whose ping fails, also
+	// on a context of the caller that ended. The watch pings instead.
+	db := stdlib.OpenDB(*config, stdlib.OptionBeforeConnect(w.firstSession),
+		stdlib.OptionShouldPing(func(context.Context, stdlib.ShouldPingParams) bool {
+			return false
+		}))
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	return db, nil
+}
+
+// firstSession lets the pool connect once. Each later connection would be a session without
+// the lock: the session of the lock ended.
+func (w *Writer) firstSession(context.Context, *pgx.ConnConfig) error {
+	if w.connected.CompareAndSwap(false, true) {
+		return nil
+	}
+	w.end()
+	return ErrWriterLost
 }
 
 // keepAlive gives the session of conn the settings of sessionSettings and returns them with
@@ -231,41 +291,65 @@ func lockHolder(ctx context.Context, conn *sql.Conn) (Holder, bool, error) {
 	return holder, true, nil
 }
 
-// watch closes lost when the connection that holds the lock no longer answers.
-func (w *Writer) watch(ctx context.Context, every time.Duration) {
-	ticker := time.NewTicker(every)
+// watch pings the session of the lock every writerPoll and ends the Writer when the session
+// ended or does not answer.
+func (w *Writer) watch(ctx context.Context) {
+	ticker := time.NewTicker(writerPoll)
 	defer ticker.Stop()
+	var silent time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-w.lost:
+			return
 		case <-ticker.C:
-			ping, cancel := context.WithTimeout(ctx, every)
-			err := w.conn.PingContext(ping)
-			cancel()
-			if err != nil && ctx.Err() == nil {
-				close(w.lost)
-				return
-			}
+		}
+		if !w.answers(ctx, &silent) {
+			w.end()
+			return
 		}
 	}
 }
+
+// answers pings the session of the lock. A ping that fails ends the session: pgx closes it.
+// A ping that waits for the pool, while a statement runs on the session, is not an answer
+// either; *silent is the start of such waits. After tcpUserTimeout of them the server has
+// ended a session that does not answer, so it counts as ended.
+func (w *Writer) answers(ctx context.Context, silent *time.Time) bool {
+	ping, cancel := context.WithTimeout(ctx, pingTimeout)
+	err := w.db.PingContext(ping)
+	cancel()
+	switch {
+	case err == nil || ctx.Err() != nil:
+		*silent = time.Time{}
+		return true
+	case !errors.Is(err, context.DeadlineExceeded):
+		return false
+	case silent.IsZero():
+		*silent = time.Now()
+	}
+	return time.Since(*silent) < tcpUserTimeout
+}
+
+func (w *Writer) end() { w.lose.Do(func() { close(w.lost) }) }
+
+// DB returns the database of the control plane: the pool of the one session that holds the
+// lock. After the end of that session each statement fails.
+func (w *Writer) DB() *sql.DB { return w.db }
 
 // Settings returns the keepalives of the session that holds the lock: what the writer set
 // and what PostgreSQL reports.
 func (w *Writer) Settings() []Setting { return w.settings }
 
-// Lost is closed when the connection that holds the lock broke. Another control plane can
-// then take the lock, so the holder must stop. Between the break and the stop, the holder
-// can still write for a few seconds: the lock is not a fence around each write.
+// Lost is closed when the session that holds the lock ended or stopped to answer, such as at
+// a restart of the database. Another control plane can then take the lock. The statements of
+// the Writer fail from then on, so the control plane must stop its work and take the lock
+// again with a new Writer.
 func (w *Writer) Lost() <-chan struct{} { return w.lost }
 
 // Close gives the lock back: it ends the session that holds it.
 func (w *Writer) Close() error {
 	w.stop()
-	err := w.conn.Close()
-	if closeErr := w.db.Close(); err == nil {
-		err = closeErr
-	}
-	return err
+	return w.db.Close()
 }

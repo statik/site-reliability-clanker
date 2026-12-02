@@ -169,6 +169,22 @@ Limits:
   of the holder at once and then every minute. A start that fails after it took the lock
   ends the session before the wait of `--exit-delay`. On SIGTERM or SIGINT the core stops
   its HTTP server and ends the session before it exits.
+- **Database restart or failover (#296).** The session of the writer lock is the one session
+  of the pool of the core: every statement runs on it, and the pool never opens another one
+  (`store.ErrWriterLost`). So a core that lost its session cannot write, also not while
+  another core holds the lock. A request whose client left ends its statement with a cancel
+  request, not the session. The core pings the session every 2 seconds. When it ended, the
+  program keeps running: each request gets 503 "the database connection was lost;
+  reconnecting", the work of the control plane stops (its context ends), the core takes the
+  lock again as at its start (it waits while another core holds it; tries again after 1 s,
+  2 s and so on up to 30 s), builds the control plane again, ends the interrupted work as
+  `Reconcile` does at a start, and records `core.database_reconnected` with `lost_at` and
+  `outage_seconds`; the Audit page of the dashboard lists it. A write that must not fail,
+  such as an append to the audit log, still stops the process while the database answers;
+  when the database does not answer, it ends only the goroutine of the work
+  (`store.Unwritable`). The pool of the core has the keepalives of the lock on both ends, so
+  a core that dies in a transaction leaves no row lock for longer than about a minute.
+  `store.Open` (no lock, no keepalives) is now used only by the tests.
 - **Runners.** `build/runner/Dockerfile` (#143). A runner is one Fargate task (#141). The
   state is in S3 (#149). A remote runner has a start grace of 5 minutes, and every runner
   route is bound to the runner key of the first fetch (#139, #185). A stopped job interrupts
@@ -449,6 +465,24 @@ Limits:
     probes) the kernel sends SIGTERM to the program and powers off 30 seconds later
     (`UNIX_SHUTDOWN_TIMEOUT_SECS`). Which event EC2 raises on a Graviton instance at a stop,
     and whether the core gets the SIGTERM there, is not checked.
+- The core across a database outage (#296) ran only in tests, on this machine, with
+  PostgreSQL 18.7; not on AWS, not with RDS and not with a failover:
+  - `internal/store`: after `pg_terminate_backend` of the session of the lock, the writer
+    finds the end within 2 seconds, a new writer gets the lock, and a write of the old
+    writer fails with `ErrWriterLost` while the new one holds it. When the pool may open a
+    second session, that write worked (the test fails). A `docker restart` of a PostgreSQL
+    container: the writer finds the end, its write fails, and a new writer gets the lock
+    when the server is back and reads the data from before. A statement whose context ends
+    after 200 ms keeps the session and the lock; with the default of pgx it ended the
+    session (the test fails). `Unwritable` panics while the database answers and ends only
+    its goroutine when the session ended.
+  - `cmd/clanker`: `up` on AWS in stand-by, with a fake sign-in. The test ends the session
+    of the core and keeps new sessions out of the database: `/healthz`, a write and a read
+    answer 503 "the database connection was lost; reconnecting". Another session takes the
+    lock meanwhile: when new sessions may come in, the core answers 503 "waiting for the
+    writer lock; held by …" and refuses a write. When that session gives the lock back, the
+    same process holds it again, answers 200, writes, and the audit log has one
+    `core.database_reconnected` with the outage.
 - Ran in a real account since 2026-11-30: the installer, the home stack, `00-bootstrap`,
   `10-network` and part of `20-cluster`. Not tested in AWS itself: IAM and the key policy (only in
   the emulator), trust policies and session tags, Fargate start times, the network between a task and the core, the tag rule
