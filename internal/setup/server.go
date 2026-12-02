@@ -20,6 +20,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/awssso"
 	"github.com/statik/site-reliability-clanker/internal/ollama"
 	"github.com/statik/site-reliability-clanker/internal/release"
+	"github.com/statik/site-reliability-clanker/internal/tofu"
 )
 
 //go:embed ui
@@ -73,6 +74,8 @@ type Config struct {
 	// ReleaseAPI is the API of GitHub for the check of the newest release. Empty means
 	// api.github.com.
 	ReleaseAPI string
+	// Tofu chooses the OpenTofu that the installer on AWS runs.
+	Tofu tofu.Finder
 }
 
 // State is what the wizard remembers between starts. It holds no secret.
@@ -192,7 +195,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	sdk := NewSDK(cfg.Clients)
 	s := &Server{cfg: cfg, token: hex.EncodeToString(raw), baseCtx: ctx, sdk: sdk,
 		installer: &Installer{CLI: cfg.CLI, Layers: cfg.Layers, Version: cfg.Version,
-			Release: cfg.Release, Root: cfg.AWSRoot, Dial: cfg.Dial, SDK: sdk},
+			Release: cfg.Release, Root: cfg.AWSRoot, Dial: cfg.Dial, SDK: sdk, Tofu: cfg.Tofu},
 		release: &release.Checker{Client: release.Client{API: cfg.ReleaseAPI,
 			Version: cfg.Version}}}
 	if err := loadState(s.statePath(), &s.state); err != nil {

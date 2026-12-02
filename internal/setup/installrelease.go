@@ -33,7 +33,7 @@ func (r *installRun) preflightRelease() error {
 			"a checkout of S.R.C. to build the images from (--source DIR, or the option " +
 			"\"Build from a checkout of S.R.C. (development)\" of the wizard)")
 	}
-	if missing := Missing(InstallChecks(false)); len(missing) > 0 {
+	if missing := Missing(InstallChecks(false, r.opentofu())); len(missing) > 0 {
 		return fmt.Errorf("this machine lacks %s: `clanker setup` shows how to install each",
 			strings.Join(missing, ", "))
 	}
