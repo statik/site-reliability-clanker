@@ -372,10 +372,10 @@ Two tools read it:
   resource policies (IAM cannot simulate them for a role), resource control policies and
   rights in Kubernetes.
 
-First result (2026-12-02), offline: each entry is allowed except `iam:GetRole` on the
-service-linked roles of EKS, the EKS node group, Auto Scaling, RDS and EFS (#271). Only the
-one of the node group was seen live; #271 allows all five as a precaution. The live audit has
-not run yet, so the service control policies of the organization are not checked.
+First result (2026-12-02), offline: each entry is allowed. The only refusals were
+`iam:GetRole` on the service-linked roles of EKS, the EKS node group, Auto Scaling, RDS and
+EFS (#271); only the one of the node group was seen live, and #274 allows all five. The live
+audit has not run yet, so the service control policies of the organization are not checked.
 
 ### Before the first live apply
 
