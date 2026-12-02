@@ -82,8 +82,9 @@ stream ends, and the work in progress can write nothing more. The core then take
 again as at its start, ends the work that the loss interrupted as at a restart (a running
 job is lost, an apply or a verification in progress fails, a plan in progress is planned
 again), records `core.database_reconnected` and starts its work again. A request that the
-core took just before it found the loss can get 503 with the error `the session that held
-the writer lock of the database ended; …`.
+core took in the 2 seconds before it found the loss fails: with the error of the connection
+and the status 500, with 503 and the error `the session that held the writer lock of the
+database ended; …`, or with a connection that closes without an answer.
 
 ## Work item states
 

@@ -109,6 +109,10 @@ var ErrWriterLost = errors.New("the session that held the writer lock of the dat
 // holds the lock, and a control plane that lost the lock cannot write while another one holds
 // it. That is the fence around each write. A control plane that lost its session takes the
 // lock again with a new Writer.
+//
+// A transaction must not begin on a context that can end before it commits, such as the
+// context of a request: database/sql rolls it back on that context when it ends, the rollback
+// fails, and pgx then closes the session, so the control plane loses the lock.
 type Writer struct {
 	db       *sql.DB
 	settings []Setting
