@@ -21,19 +21,21 @@ const MinKnownLength = 8
 //   - a shorter value is replaced only as a whole token, where no word goes on from either
 //     end of it. Letters, digits and _ make a word. A - or a . between two of them joins
 //     them, so "agent-identities" and "dev.tfvars" are each one word, and a . at the end of
-//     a sentence is not part of the word before it.
+//     a sentence is not part of the word before it;
+//   - a shorter value with no letter and no digit, such as "/" or "{}", is not replaced:
+//     it has no word to stand apart from, so each "/" or "{}" of the text would go.
 //
 // It also finds each value in its JSON form, which escapes a quote, a backslash, <, > and &.
-// An escape such as \n or < before a value does not join the value to a word. Two
+// An escape such as \n or \u003c before a value does not join the value to a word. Two
 // occurrences that overlap become one replacement, so no part of either value stays. An
 // empty value is ignored.
 func ReplaceValues(text string, values []string, replacement string) string {
 	spans := [][2]int{}
 	for _, value := range values {
-		if value == "" {
+		whole := len(value) < MinKnownLength
+		if whole && !strings.ContainsFunc(value, letterOrDigit) {
 			continue
 		}
-		whole := len(value) < MinKnownLength
 		for _, form := range forms(value) {
 			spans = appendSpans(spans, text, form, whole)
 		}
@@ -124,7 +126,7 @@ func joinsAfter(text string, end int) bool {
 	return false
 }
 
-// escapeEnds reports whether text ends with an escape of JSON or Go, such as \n or <,
+// escapeEnds reports whether text ends with an escape of JSON or Go, such as \n or \u003c,
 // whose last character is a letter or a digit.
 func escapeEnds(text string) bool {
 	n := len(text)
@@ -136,8 +138,12 @@ func escapeEnds(text string) bool {
 
 const hexDigits = "0123456789abcdefABCDEF"
 
+func letterOrDigit(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
 func wordRune(r rune) bool {
-	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+	return r == '_' || letterOrDigit(r)
 }
 
 func joiner(r rune) bool {
