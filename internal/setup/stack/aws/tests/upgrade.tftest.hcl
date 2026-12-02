@@ -4,7 +4,8 @@
 # it has keys that do not exist, it calls no API to check them, and each endpoint is a
 # closed port of this machine. The plans do not refresh, every data source that reads AWS
 # and every resource except the database and its parameter group have fixed values, and the
-# first run gives the database the values of an instance that exists.
+# first run gives the database the values of an instance that exists, with the default
+# parameter group of RDS.
 #
 # A new resource of the stack must get an override_resource here: without one, the first
 # run fails to create it at the closed port.
@@ -245,16 +246,16 @@ variables {
 }
 
 # The database as it runs: created by an earlier apply, with the class of a test
-# environment.
+# environment and the default parameter group of RDS.
 run "the_database_runs" {
   command = apply
 
   override_resource {
     target = aws_db_parameter_group.core
     values = {
-      id   = "clanker-test-core-pg18-20261202000000000000000001"
-      name = "clanker-test-core-pg18-20261202000000000000000001"
-      arn  = "arn:aws:rds:us-west-2:000000000000:pg:clanker-test-core-pg18-20261202000000000000000001"
+      id   = "default.postgres18"
+      name = "default.postgres18"
+      arn  = "arn:aws:rds:us-west-2:000000000000:pg:default.postgres18"
     }
   }
 
@@ -270,16 +271,28 @@ run "the_database_runs" {
   }
 }
 
-run "the_same_inputs_keep_the_database" {
+run "the_own_parameter_group_changes_the_database_in_place" {
   command = plan
 
   plan_options {
     refresh = false
   }
 
+  override_resource {
+    target = aws_db_parameter_group.core
+    values = {
+      id   = "clanker-test-core-pg18-20261202000000000000000001"
+      name = "clanker-test-core-pg18-20261202000000000000000001"
+      arn  = "arn:aws:rds:us-west-2:000000000000:pg:clanker-test-core-pg18-20261202000000000000000001"
+    }
+  }
+
   assert {
-    condition     = aws_db_instance.core.resource_id == "db-EXISTINGINSTANCE0000000000"
-    error_message = "A plan with the same inputs must keep the database."
+    condition = (
+      aws_db_instance.core.resource_id == "db-EXISTINGINSTANCE0000000000" &&
+      aws_db_instance.core.parameter_group_name == "clanker-test-core-pg18-20261202000000000000000001"
+    )
+    error_message = "The own parameter group must change the database in place."
   }
 }
 
@@ -292,6 +305,15 @@ run "a_production_class_changes_the_database_in_place" {
 
   variables {
     database_instance_class = "db.t4g.small"
+  }
+
+  override_resource {
+    target = aws_db_parameter_group.core
+    values = {
+      id   = "clanker-test-core-pg18-20261202000000000000000001"
+      name = "clanker-test-core-pg18-20261202000000000000000001"
+      arn  = "arn:aws:rds:us-west-2:000000000000:pg:clanker-test-core-pg18-20261202000000000000000001"
+    }
   }
 
   # A replacement makes the ID unknown in the plan, and the condition then fails.

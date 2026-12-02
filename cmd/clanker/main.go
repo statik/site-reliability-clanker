@@ -50,9 +50,11 @@ Usage:
                                     from this machine into the VPC, home stack phase 1, a
                                     request to Keycloak through the load balancer, runner
                                     image, application images, image of the core,
-                                    00-bootstrap, phase 2 and the health check. A run after
-                                    a failure goes on from the step that failed. The inputs
-                                    that are not given come from ~/.clanker/aws/NAME/home.tfvars
+                                    00-bootstrap, the parameters of the database (one
+                                    restart when RDS needs it), phase 2 and the health
+                                    check. A run after a failure goes on from the step that
+                                    failed. The inputs that are not given come from
+                                    ~/.clanker/aws/NAME/home.tfvars
   clanker uninstall --cloud aws --env NAME [--profile NAME]
                                     remove all that install created, in the order of the
                                     teardown, and check that nothing is left

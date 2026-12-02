@@ -3,6 +3,7 @@ package setup
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"io/fs"
 	"math"
 	"os"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 	"github.com/statik/site-reliability-clanker/internal/setup/stack"
+	"github.com/statik/site-reliability-clanker/internal/store/storetest"
 )
 
 const (
@@ -142,8 +144,51 @@ func TestADatabaseThatStaysOutOfSyncFailsTheStep(t *testing.T) {
 		return nil
 	}
 	err := run.applyDatabaseParameters(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "as pending-reboot, not in-sync") {
+	if err == nil || !strings.Contains(err.Error(), "the database clanker-test-env-core is "+
+		"still available, with its parameter group "+ownGroup+" pending-reboot, after 15 "+
+		"minutes") {
 		t.Errorf("err = %v, want a group that is not in sync after the restart", err)
+	}
+	if reboots := account.Calls(rebootCall); len(reboots) != 1 {
+		t.Errorf("the step restarted the database %d times, want once", len(reboots))
+	}
+	if run.record.DatabaseCode != "" {
+		t.Error("a failed step recorded the settings of the database")
+	}
+}
+
+// RDS can answer the first reads after the call of the restart with the state from before
+// it: the step waits for the group in sync and restarts nothing more.
+func TestTheStepWaitsUntilTheRestartShows(t *testing.T) {
+	run, account, _ := databaseRun(t, awstest.DBInstance{ID: "clanker-test-env-core",
+		Status: "available", ParameterGroup: ownGroup, ApplyStatus: "pending-reboot"})
+	restarted, reads := false, 0
+	account.OnCall = func(call awstest.Call) error {
+		switch {
+		case call.Operation == rebootCall:
+			restarted = true
+		case call.Operation != databaseCall || !restarted:
+		case reads < 2:
+			reads++
+			account.DBInstances[0].Status = "available"
+			account.DBInstances[0].ApplyStatus = "pending-reboot"
+		case reads == 2:
+			reads++
+			account.DBInstances[0].Status = "rebooting"
+		}
+		return nil
+	}
+	if err := run.applyDatabaseParameters(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	calls := account.Calls(databaseCall, rebootCall)
+	if reboots := account.Calls(rebootCall); len(reboots) != 1 || reads != 3 ||
+		calls[len(calls)-1].Operation != databaseCall {
+		t.Errorf("restarts %d, late reads %d, calls %+v: want one restart and a wait", len(reboots),
+			reads, calls)
+	}
+	if run.record.DatabaseCode == "" {
+		t.Error("the step did not record the settings of the database")
 	}
 }
 
@@ -179,10 +224,29 @@ func TestTheWizardKnowsTheStorageOfTheDatabase(t *testing.T) {
 
 // The core gives CLANKER_DATABASE_URL to pgx, which sends the option to PostgreSQL when
 // it connects: each connection of the core stops a statement after the time of the stack.
+// statementOption returns the option of the statement timeout that database.tf puts into
+// the URL of the core, with its value.
+func statementOption(t *testing.T) string {
+	t.Helper()
+	files, err := stack.AWS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := fs.ReadFile(files, databaseFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := regexp.MustCompile(`"(options=[^"$]*)\$\{local\.database_statement_timeout\}"`).
+		FindSubmatch(text)
+	if match == nil {
+		t.Fatal("database.tf puts no statement timeout into the URL of the core")
+	}
+	return string(match[1]) + databaseLocal(t, "database_statement_timeout")
+}
+
 func TestTheDatabaseURLLimitsEachStatementOfTheCore(t *testing.T) {
-	timeout := databaseLocal(t, "database_statement_timeout")
 	url := "postgres://clanker:password@clanker-test-core.example.com:5432/clanker?" +
-		"sslmode=require&options=-c%20statement_timeout%3D" + timeout
+		"sslmode=require&" + statementOption(t)
 	config, err := pgconn.ParseConfig(url)
 	if err != nil {
 		t.Fatal(err)
@@ -192,6 +256,23 @@ func TestTheDatabaseURLLimitsEachStatementOfTheCore(t *testing.T) {
 	}
 	if config.TLSConfig == nil || config.Database != "clanker" {
 		t.Errorf("the URL lost TLS or the database: %+v", config)
+	}
+}
+
+// PostgreSQL accepts the option when the core connects, and the session then has the
+// statement timeout.
+func TestPostgreSQLTakesTheStatementTimeoutOfTheURL(t *testing.T) {
+	db, err := sql.Open("pgx", storetest.Database(t)+"&"+statementOption(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var timeout string
+	if err := db.QueryRow(`SHOW statement_timeout`).Scan(&timeout); err != nil {
+		t.Fatalf("connect with the option of the URL: %v", err)
+	}
+	if timeout != "5min" {
+		t.Errorf("the session has statement_timeout %q, want 5min", timeout)
 	}
 }
 

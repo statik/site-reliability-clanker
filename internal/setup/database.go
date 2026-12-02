@@ -216,14 +216,9 @@ func (r *installRun) restartForParameters(ctx context.Context, id string) error 
 	if err := r.aws.rebootDB(ctx, id); err != nil {
 		return fmt.Errorf("restart the database %s: %w", id, err)
 	}
-	instance, err = r.settledDatabase(ctx, id)
-	if err != nil {
+	// RDS can report the database available with the old state for a while after the call.
+	if _, err := r.waitForDatabase(ctx, id, inSync); err != nil {
 		return err
-	}
-	if group, status = parameterGroup(instance); status != groupInSync {
-		return fmt.Errorf("the database %s restarted, and RDS reports its parameter group %s "+
-			"as %s, not %s. Run again: the step restarts it when RDS asks for it", id, group,
-			status, groupInSync)
 	}
 	r.log("The database %s is available again, with its parameter group %s in sync.", id,
 		group)
@@ -234,25 +229,36 @@ func (r *installRun) restartForParameters(ctx context.Context, id string) error 
 // parameter group, and returns it.
 func (r *installRun) settledDatabase(ctx context.Context, id string) (rdstypes.DBInstance,
 	error) {
+	return r.waitForDatabase(ctx, id, func(instance rdstypes.DBInstance) bool {
+		_, status := parameterGroup(instance)
+		return aws.ToString(instance.DBInstanceStatus) == dbAvailable && status != groupApplying
+	})
+}
+
+// inSync reports whether the database is available with its parameter group in sync.
+func inSync(instance rdstypes.DBInstance) bool {
+	_, status := parameterGroup(instance)
+	return aws.ToString(instance.DBInstanceStatus) == dbAvailable && status == groupInSync
+}
+
+// waitForDatabase reads the database until done reports true, for 15 minutes at the usual
+// pause, and returns the last read.
+func (r *installRun) waitForDatabase(ctx context.Context, id string,
+	done func(rdstypes.DBInstance) bool) (rdstypes.DBInstance, error) {
 	var instance rdstypes.DBInstance
-	settled, err := r.poll(ctx, databaseTries, func() (bool, error) {
+	finished, err := r.poll(ctx, databaseTries, func() (bool, error) {
 		var err error
 		instance, err = r.aws.dbInstance(ctx, id)
 		if err != nil {
 			return false, fmt.Errorf("read the database %s: %w", id, err)
 		}
-		_, status := parameterGroup(instance)
-		return aws.ToString(instance.DBInstanceStatus) == dbAvailable &&
-			status != groupApplying, nil
+		return done(instance), nil
 	})
-	if err != nil {
+	if err != nil || finished {
 		return instance, err
 	}
-	if !settled {
-		_, status := parameterGroup(instance)
-		return instance, fmt.Errorf("the database %s is %s with its parameter group %s after "+
-			"15 minutes. Run again when RDS reports it available", id,
-			aws.ToString(instance.DBInstanceStatus), status)
-	}
-	return instance, nil
+	group, status := parameterGroup(instance)
+	return instance, fmt.Errorf("the database %s is still %s, with its parameter group %s %s, "+
+		"after 15 minutes. Look at it in RDS, and run again when RDS reports it available",
+		id, aws.ToString(instance.DBInstanceStatus), group, status)
 }

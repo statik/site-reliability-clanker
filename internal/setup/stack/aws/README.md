@@ -427,10 +427,11 @@ Validated:
   API: fake keys, no check of them, every endpoint a closed port of this machine, fixed
   values for the data sources and for every resource except the database and its
   parameter group, and plans without a refresh. A first run gives the database the values
-  of an instance that runs; the next runs plan the same inputs and a new class, and fail
-  when the provider would replace the database. A mock provider cannot show a
-  replacement. A change of the old block of the database (the default group, fixed storage)
-  to this one planned as an update in place too.
+  of an instance that runs, with the default parameter group of RDS; the next runs plan the
+  move to its own group and to the class of production, and fail when the provider would
+  replace the database. A mock provider cannot show a replacement. On 2026-12-02 the same
+  harness also planned the old block of the database (fixed storage, one day of backups, no
+  deletion protection, one zone) to the new one as an update in place.
 - The conversion of the signing key with 300 keys of the real `tls` provider, each checked
   with Go `crypto/ed25519`.
 - `keycloak-start.sh` in the pinned Keycloak image with Docker: it stops on a missing or
