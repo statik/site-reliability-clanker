@@ -74,6 +74,9 @@ type LayerRequest struct {
 type Layers interface {
 	Bootstrap(ctx context.Context, request LayerRequest) error
 	Destroy(ctx context.Context, request LayerRequest) error
+	// Source returns the files of the repository whose layers Bootstrap and Destroy apply:
+	// a checkout, or the files that this binary carries.
+	Source() fs.FS
 }
 
 // Installer creates and removes the home of the control plane on AWS. The wizard and
@@ -216,8 +219,14 @@ type installRecord struct {
 	// did not end with an image. The next run and the removal delete them.
 	UnfinishedSnapshots []string `json:"unfinished_snapshots,omitempty"`
 	// Applied are the inputs of phase 2 of the last apply of the home stack.
-	Applied   phaseVars `json:"applied"`
-	Installed bool      `json:"installed"`
+	Applied phaseVars `json:"applied"`
+	// BootstrapCode is the SHA-256 of the code of 00-bootstrap at its last apply
+	// (bootstrapCode). Settings is the SHA-256 of each setting that the last phase 2 wrote
+	// from the inputs of the installer, by its name (settingDigests): never a value. A
+	// record of an earlier version has neither.
+	BootstrapCode string            `json:"bootstrap_code_sha256,omitempty"`
+	Settings      map[string]string `json:"settings_sha256,omitempty"`
+	Installed     bool              `json:"installed"`
 }
 
 func readRecord(path string) (installRecord, error) {

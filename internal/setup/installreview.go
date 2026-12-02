@@ -36,16 +36,20 @@ const (
 // pack builds its images, and the inputs of home.tfvars against the inputs that the run
 // writes. For the release of this binary, runnerDigest and coreSum are the digest of its
 // runner image and the SHA-256 of its core, which the record must show; both are empty for
-// a build from a checkout.
+// a build from a checkout. bootstrapCode is the SHA-256 of the code of 00-bootstrap that
+// the run applies, and settings the SHA-256 of each setting that its phase 2 writes from
+// the inputs, as the record keeps them.
 type runFacts struct {
-	record       installRecord
-	release      string
-	runnerDigest string
-	coreSum      string
-	nanos        string
-	appBuild     bool
-	saved        HomeVars
-	chosen       HomeVars
+	record        installRecord
+	release       string
+	runnerDigest  string
+	coreSum       string
+	nanos         string
+	appBuild      bool
+	saved         HomeVars
+	chosen        HomeVars
+	bootstrapCode string
+	settings      map[string]string
 }
 
 // fromRelease reports whether the run deploys the release of this binary.
@@ -193,6 +197,8 @@ func upgradeReview(plan *AWSPlan, facts runFacts) []Change {
 	images, touched := imageChanges(facts)
 	changes := append(versionChange(facts), images...)
 	changes = append(changes, inputChanges(facts.saved, facts.chosen)...)
+	applied, parts := appliedChanges(facts)
+	changes, touched = append(changes, applied...), append(touched, parts...)
 	if len(changes) == 0 {
 		return []Change{{actionKeep, fmt.Sprintf("Everything. The images of %s with Nanos "+
 			"%s run, and the inputs are those of the last run: the run changes nothing.",
@@ -265,6 +271,65 @@ func runnerChanges(facts runFacts) ([]Change, []string) {
 			[]string{partRunners}
 	}
 	return []Change{}, []string{}
+}
+
+// appliedChanges compares 00-bootstrap and the settings that the run applies with what the
+// record shows of the last run. The installer applies 00-bootstrap on each run: the line
+// says Change when its code differs. It returns the lines and the parts of the plan that
+// they cover.
+func appliedChanges(facts runFacts) ([]Change, []string) {
+	changes, touched := []Change{}, []string{}
+	code := partBootstrap + ", from the code of " + facts.release
+	switch facts.record.BootstrapCode {
+	case "":
+		changes = append(changes, Change{actionChange, code + " (the last apply is not " +
+			"recorded)", TargetAWS})
+		touched = append(touched, partBootstrap)
+	case facts.bootstrapCode:
+	default:
+		changes = append(changes, Change{actionChange, code, TargetAWS})
+		touched = append(touched, partBootstrap)
+	}
+	if line, changed := settingChange(facts.record.Settings, facts.settings); changed {
+		changes = append(changes, Change{actionChange, line, TargetAWS})
+		touched = append(touched, partParameters)
+	}
+	return changes, touched
+}
+
+// settingChange compares the digests of the settings that the run writes with those of
+// the last run, by name. The line names the settings that change and never shows a value.
+func settingChange(recorded, next map[string]string) (string, bool) {
+	if recorded == nil {
+		return partParameters + " (the settings of the last run are not recorded)", true
+	}
+	changed := changedSettings(recorded, next)
+	switch len(changed) {
+	case 0:
+		return "", false
+	case 1:
+		return partParameters + " (1 setting changes: " + changed[0] + ")", true
+	}
+	return fmt.Sprintf("%s (%d settings change: %s)", partParameters, len(changed),
+		strings.Join(changed, ", ")), true
+}
+
+// changedSettings names the settings whose digest differs, that the run adds, or that it
+// no longer writes, sorted.
+func changedSettings(recorded, next map[string]string) []string {
+	changed := []string{}
+	for name := range next {
+		if recorded[name] != next[name] {
+			changed = append(changed, name)
+		}
+	}
+	for name := range recorded {
+		if _, kept := next[name]; !kept {
+			changed = append(changed, name)
+		}
+	}
+	slices.Sort(changed)
+	return changed
 }
 
 // now names what runs now, when it is known.
@@ -376,7 +441,11 @@ func (s *Server) runFacts(ctx context.Context, state State, home awsHome,
 	chosen.Application = app.Name
 	facts.record, facts.nanos = record, cmp.Or(state.Nanos, releaseNanos(s.cfg.Release))
 	facts.appBuild, facts.saved, facts.chosen = app.Deploy.Build != "", saved, chosen
-	return facts, nil
+	if facts.bootstrapCode, err = s.installer.bootstrapCode(); err != nil {
+		return runFacts{}, err
+	}
+	facts.settings, err = settingDigests(chosen, record.Outputs)
+	return facts, err
 }
 
 // deployed reads the release that a run of the state deploys and its pack: the release of

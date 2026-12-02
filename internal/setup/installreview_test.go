@@ -39,16 +39,42 @@ func keptParts(plan *AWSPlan, without ...string) []string {
 	return lines
 }
 
+// The SHA-256 of two versions of the code of 00-bootstrap.
+var (
+	recordedCode = strings.Repeat("c0", 32)
+	changedCode  = strings.Repeat("c1", 32)
+)
+
 // finishedRecord is the record of an installation of v1.0.0 with Nanos 0.1.55 that ended
-// with every step.
+// with every step, with the inputs of savedInputs.
 func finishedRecord() installRecord {
 	record := installRecord{Env: "test-env", Application: "v1.0.0", Installed: true,
 		Images: []recordedImage{{Image: Image{Name: "clanker-test-env-core-v1.0.0",
 			ID: "ami-0aaa1"}, Release: "v1.0.0", Nanos: DefaultNanos}},
 		Applied: phaseVars{RunnerDigest: oldRunner, CoreImage: "ami-0aaa1"}}
 	record.Outputs.CoreRole = "arn:aws:iam::000000000000:role/clanker-test-env-core"
+	record.Outputs.ImageRegistry = "000000000000.dkr.ecr.us-west-2.amazonaws.com"
 	record.Runner.Release, record.Runner.Digest = "v1.0.0", oldRunner
+	record.BootstrapCode = recordedCode
+	record.Settings = digestsOf(savedInputs(), record.Outputs)
 	return record
+}
+
+// digestsOf returns the digests of the settings that phase 2 writes from the inputs.
+func digestsOf(vars HomeVars, outputs HomeOutputs) map[string]string {
+	digests, err := settingDigests(vars, outputs)
+	if err != nil {
+		panic(err)
+	}
+	return digests
+}
+
+// withApplied gives the facts of a run the code of 00-bootstrap of the record and the
+// digests of the settings of its chosen inputs.
+func withApplied(facts runFacts) runFacts {
+	facts.bootstrapCode = recordedCode
+	facts.settings = digestsOf(facts.chosen, facts.record.Outputs)
+	return facts
 }
 
 // savedInputs are the inputs of the last run in home.tfvars.
@@ -124,8 +150,8 @@ func TestTheReviewSaysWhatTheRunDoes(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			facts := runFacts{record: c.record, release: c.release, nanos: DefaultNanos,
-				appBuild: true, saved: savedInputs(), chosen: savedInputs()}
+			facts := withApplied(runFacts{record: c.record, release: c.release,
+				nanos: DefaultNanos, appBuild: true, saved: savedInputs(), chosen: savedInputs()})
 			if c.nanos != "" {
 				facts.nanos = c.nanos
 			}
@@ -149,14 +175,17 @@ func TestTheReviewNamesTheInputsThatChangeWithoutTheirValues(t *testing.T) {
 	chosen.AccessCIDRs = []string{"10.8.0.0/16"}
 	chosen.Tags = map[string]string{"example:owner": "team@example.com", "example:cost": "c-1"}
 	chosen.ModelKey, chosen.BedrockModels = "", map[string]string{"author": "global.model-a"}
-	review := awsReview(plan, runFacts{record: finishedRecord(), release: "v1.0.0",
-		nanos: DefaultNanos, appBuild: true, saved: savedInputs(), chosen: chosen})
+	review := awsReview(plan, withApplied(runFacts{record: finishedRecord(), release: "v1.0.0",
+		nanos: DefaultNanos, appBuild: true, saved: savedInputs(), chosen: chosen}))
 	want := append([]string{
 		"Change: The access ranges: 10.8.0.0/16 (the last run: none)",
 		"Change: The required tags: example:cost, example:owner (the last run: example:owner)",
 		"Change: The value of the tag example:owner (values not shown)",
 		"Change: The language model: Amazon Bedrock, " + modelSummary(chosen.BedrockModels) +
-			" (the last run: OpenRouter)"}, keptParts(plan, partBedrock)...)
+			" (the last run: OpenRouter)",
+		"Change: Parameters (4 settings change: CLANKER_AWS_LAYER_VARIABLES, " +
+			"CLANKER_LLM_MODEL_AUTHOR, CLANKER_LLM_PROVIDER, OPENROUTER_API_KEY)"},
+		keptParts(plan, partBedrock, partParameters)...)
 	want = append(want, "Add: "+partBedrock)
 	got := reviewLines(review)
 	if !slices.Equal(got, want) {
@@ -217,8 +246,13 @@ func TestTheReviewOfAnInstallationThatExistsOffersApplyChanges(t *testing.T) {
 	if err := WriteHomeVars(home.vars(), saved); err != nil {
 		t.Fatal(err)
 	}
+	server.installer.Layers = &fakeLayers{source: os.DirFS(repoRoot(t))}
 	record := finishedRecord()
 	record.Env, record.Runner.Release = "prod-1", "v0.0.1-old"
+	if record.BootstrapCode, err = server.installer.bootstrapCode(); err != nil {
+		t.Fatal(err)
+	}
+	record.Settings = digestsOf(saved, record.Outputs)
 	if err := writeRecord(home.record(), record); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +270,8 @@ func TestTheReviewOfAnInstallationThatExistsOffersApplyChanges(t *testing.T) {
 			"v1.0.0 with Nanos 0.1.55)",
 		"Replace: The instance of the core, which starts from the image of " + release +
 			". The dashboard is away for a few minutes.",
-		"Keep: One PostgreSQL database", "Keep: One internal load balancer"} {
+		"Keep: One PostgreSQL database", "Keep: One internal load balancer",
+		"Keep: " + partBootstrap, "Keep: " + partParameters} {
 		if !slices.Contains(lines, want) {
 			t.Errorf("the review lacks %q:\n%s", want, strings.Join(lines, "\n"))
 		}
@@ -257,5 +292,113 @@ func TestTheReviewOfAnInstallationThatExistsOffersApplyChanges(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home.dir, "home.tfstate")); err == nil {
 		t.Error("the review wrote the state of the home stack")
+	}
+}
+
+// The installer applies 00-bootstrap on each run, and phase 2 writes the settings. The
+// review says Change when the code or a setting differs from the record of the last run,
+// and never shows the value of a setting.
+func TestTheReviewComparesTheCodeOf00BootstrapAndTheSettings(t *testing.T) {
+	const fakeTag, fakeKey = "fake-tag-value-0x5e", "sk-or-v1-fake-model-key-0000000000"
+	plan := awsPlan(State{Target: TargetAWS, Env: "test-env", PlaceMode: PlaceExisting,
+		Network: "vpc-1", ZoneID: "ZEXAMPLE", ZoneName: "example.com", Source: "/src",
+		KeyChoice: ModelHosted}, "")
+	otherTag, otherKey, twoApprovers := savedInputs(), savedInputs(), savedInputs()
+	otherTag.Tags = map[string]string{"example:owner": fakeTag}
+	otherKey.ModelKey = fakeKey
+	twoApprovers.T3Approvers = 2
+	unrecorded := finishedRecord()
+	unrecorded.BootstrapCode, unrecorded.Settings = "", nil
+	code := "Change: Layer 00-bootstrap, from the code of v1.0.0"
+	cases := []struct {
+		name   string
+		record installRecord
+		code   string
+		chosen HomeVars
+		want   []string
+	}{
+		{name: "the same code and settings", record: finishedRecord(), code: recordedCode,
+			chosen: savedInputs(), want: []string{"Keep: Everything. The images of v1.0.0 " +
+				"with Nanos 0.1.55 run, and the inputs are those of the last run: the run " +
+				"changes nothing."}},
+		{name: "other code", record: finishedRecord(), code: changedCode,
+			chosen: savedInputs(), want: append([]string{code},
+				keptParts(plan, partBootstrap)...)},
+		{name: "a record without the code or the settings", record: unrecorded,
+			code: recordedCode, chosen: savedInputs(), want: append([]string{
+				code + " (the last apply is not recorded)",
+				"Change: Parameters (the settings of the last run are not recorded)"},
+				keptParts(plan, partBootstrap, partParameters)...)},
+		{name: "another value of a tag", record: finishedRecord(), code: recordedCode,
+			chosen: otherTag, want: append([]string{
+				"Change: The value of the tag example:owner (values not shown)",
+				"Change: Parameters (1 setting changes: CLANKER_AWS_LAYER_VARIABLES)"},
+				keptParts(plan, partParameters)...)},
+		{name: "another model key", record: finishedRecord(), code: recordedCode,
+			chosen: otherKey, want: append([]string{"Change: The model key (not shown)",
+				"Change: Parameters (1 setting changes: OPENROUTER_API_KEY)"},
+				keptParts(plan, partParameters)...)},
+		{name: "another number of approvers", record: finishedRecord(), code: recordedCode,
+			chosen: twoApprovers, want: append([]string{"Change: The people who must " +
+				"approve a high-risk (T3) change: 2 (the last run: 1)",
+				"Change: Parameters (1 setting changes: CLANKER_T3_APPROVERS)"},
+				keptParts(plan, partParameters)...)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			facts := runFacts{record: c.record, release: "v1.0.0", nanos: DefaultNanos,
+				appBuild: true, saved: savedInputs(), chosen: c.chosen, bootstrapCode: c.code,
+				settings: digestsOf(c.chosen, c.record.Outputs)}
+			got := reviewLines(awsReview(plan, facts))
+			if !slices.Equal(got, c.want) {
+				t.Errorf("review =\n%s\nwant\n%s", strings.Join(got, "\n"),
+					strings.Join(c.want, "\n"))
+			}
+			text := strings.Join(got, "\n")
+			for _, private := range []string{fakeTag, fakeKey, savedInputs().ModelKey,
+				"owner@example.com"} {
+				if strings.Contains(text, private) {
+					t.Errorf("the review shows the private value %q", private)
+				}
+			}
+			for name, digest := range facts.settings {
+				if strings.Contains(text, digest) {
+					t.Errorf("the review shows the digest of %s", name)
+				}
+			}
+		})
+	}
+}
+
+// The upgrade of #291: from a build to a newer build after the same tag, with a record of
+// a version that did not keep the code of 00-bootstrap or the settings.
+func TestTheReviewOfAnUpgradeBetweenTwoBuildsAfterATag(t *testing.T) {
+	const running, next = "v0.4.0-76-gb108597", "v0.4.0-93-g15b4430"
+	plan := awsPlan(State{Target: TargetAWS, Env: "test-env", PlaceMode: PlaceExisting,
+		Network: "vpc-1", ZoneID: "ZEXAMPLE", ZoneName: "example.com", Source: "/src",
+		KeyChoice: ModelHosted}, "")
+	record := finishedRecord()
+	record.BootstrapCode, record.Settings = "", nil
+	record.Runner.Release, record.Application, record.Images[0].Release = running, running,
+		running
+	facts := runFacts{record: record, release: next, nanos: DefaultNanos, appBuild: true,
+		saved: savedInputs(), chosen: savedInputs(), bootstrapCode: changedCode,
+		settings: digestsOf(savedInputs(), record.Outputs)}
+	got := reviewLines(awsReview(plan, facts))
+	want := append([]string{"Upgrade: Upgrade from " + running + " to " + next,
+		"Build: The runner image of " + next + " (now " + running + "). New runner tasks " +
+			"use it.",
+		"Build: The images of the application of " + next + " (now " + running + ")",
+		"Build: The machine image of the core of " + next + " with Nanos 0.1.55 (now " +
+			running + " with Nanos 0.1.55)",
+		"Replace: The instance of the core, which starts from the image of " + next +
+			". The dashboard is away for a few minutes.",
+		"Change: Layer 00-bootstrap, from the code of " + next + " (the last apply is not " +
+			"recorded)",
+		"Change: Parameters (the settings of the last run are not recorded)"},
+		keptParts(plan, partCore, partMachineImage, partRunners, partImages, partBootstrap,
+			partParameters)...)
+	if !slices.Equal(got, want) {
+		t.Errorf("review =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

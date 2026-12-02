@@ -30,9 +30,17 @@ func TestCompare(t *testing.T) {
 		{"v0.4.0-73-g5035aa1-dirty", "v0.4.0", 1},
 		{"v0.4.0-dirty", "v0.4.0", 1},
 		{"v0.4.0-dirty", "v0.4.1", -1},
-		{"v0.4.0-3-gabc1234", "v0.4.0-73-g5035aa1", 0},
 		{"v0.5.0-rc.1-3-gabc1234", "v0.5.0-rc.1", 1},
 		{"v0.5.0-rc.1-3-gabc1234", "v0.5.0", -1},
+		// Builds after the same tag, by the number of commits after it.
+		{"v0.4.0-3-gabc1234", "v0.4.0-73-g5035aa1", -1},
+		{"v0.4.0-76-gb108597", "v0.4.0-93-g15b4430", -1},
+		{"v0.4.0-9-gabc1234", "v0.4.0-10-gabc1234", -1},
+		{"v0.4.0-93-g15b4430", "v0.4.0-93-g15b4430", 0},
+		{"v0.4.0-93-g15b4430", "v0.4.0-93-g15b44301", 0},
+		{"v0.5.0-rc.1-3-gabc1234", "v0.5.0-rc.1-12-g5035aa1", -1},
+		{"v0.5.0-rc.1-12-g5035aa1", "v0.5.0-rc.2-1-gabc1234", -1},
+		{"v0.4.0-93-g15b4430", "v0.4.1-1-gabc1234", -1},
 	}
 	for _, c := range cases {
 		got, ok := Compare(c.a, c.b)
@@ -42,6 +50,27 @@ func TestCompare(t *testing.T) {
 		back, ok := Compare(c.b, c.a)
 		if !ok || back != -c.want {
 			t.Errorf("Compare(%q, %q) = %d, %v; want %d, true", c.b, c.a, back, ok, -c.want)
+		}
+	}
+}
+
+// Two builds after the same tag have no known order when one has changes that are not
+// committed, or when both are the same number of commits after it and are other commits.
+func TestCompareDoesNotOrderBuildsWhoseNamesDoNotSay(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"v0.4.0-93-g15b4430", "v0.4.0-93-gb108597"},
+		{"v0.4.0-76-gb108597-dirty", "v0.4.0-93-g15b4430"},
+		{"v0.4.0-93-g15b4430-dirty", "v0.4.0-93-g15b4430"},
+		{"v0.4.0-93-g15b4430-dirty", "v0.4.0-93-g15b4430-dirty"},
+		{"v0.4.0-dirty", "v0.4.0-3-gabc1234"},
+		{"v0.4.0-dirty", "v0.4.0-dirty"},
+		{"v0.5.0-rc.1-3-gabc1234", "v0.5.0-rc.1-3-g5035aa1"},
+	} {
+		for _, order := range [][2]string{pair, {pair[1], pair[0]}} {
+			if got, known := Compare(order[0], order[1]); known || got != 0 {
+				t.Errorf("Compare(%q, %q) = %d, %v; want 0, false", order[0], order[1], got,
+					known)
+			}
 		}
 	}
 }

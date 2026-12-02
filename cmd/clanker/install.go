@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/netip"
 	"os"
 	"strconv"
@@ -111,6 +112,9 @@ func (l awsLayers) Bootstrap(ctx context.Context, request setup.LayerRequest) er
 func (l awsLayers) Destroy(ctx context.Context, request setup.LayerRequest) error {
 	return destroyAWS(ctx, l.options(request), request.Log)
 }
+
+// Source returns the files that bootstrapAWS and destroyAWS copy the layers from.
+func (l awsLayers) Source() fs.FS { return l.o.source }
 
 func installer(o options) *setup.Installer {
 	return &setup.Installer{Layers: awsLayers{o: o}, Version: version,
