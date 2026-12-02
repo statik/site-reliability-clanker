@@ -1,7 +1,7 @@
 # The Envoy pods and the NodePort Service of the gateway on the local target. The runs use
 # mock Kubernetes and Helm providers, so nothing is written to a cluster. All values are
-# fakes. The gateway chart copies envoyService, envoyDeployment and envoyPDB into the
-# EnvoyProxy as they are.
+# fakes. The gateway chart copies envoyDeployment and envoyPDB into the EnvoyProxy as they
+# are, and each field of envoyService into its envoyService.
 
 mock_provider "kubernetes" {}
 mock_provider "helm" {}

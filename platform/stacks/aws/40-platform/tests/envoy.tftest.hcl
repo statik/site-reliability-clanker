@@ -1,9 +1,9 @@
 # The Envoy pods behind the NLB of 40-platform, from the shared platform module that this
 # layer calls. The NLB has one node in each zone, and each node answers only through a ready
 # Envoy pod in its zone unless cross-zone load balancing is on. The gateway chart copies
-# envoyService, envoyDeployment and envoyPDB into the EnvoyProxy as they are, so the values
-# are what Envoy Gateway gets. tests/load_balancer.tftest.hcl checks the annotations of this
-# layer. All values are fakes.
+# envoyDeployment and envoyPDB into the EnvoyProxy as they are, and each field of
+# envoyService into its envoyService. tests/load_balancer.tftest.hcl checks the annotations
+# of this layer. All values are fakes.
 
 mock_provider "kubernetes" {}
 mock_provider "helm" {}
