@@ -131,9 +131,9 @@ func TestMergeFilesByPath(t *testing.T) {
 		"theirs-delete": regular(5), "ours-add": regular(7), "both-add-same": regular(9)}
 	theirs := map[string]file{"same": regular(1), "ours-edit": regular(2), "theirs-edit": regular(30),
 		"ours-delete": regular(4), "theirs-add": regular(8), "both-add-same": regular(9)}
-	merged, err := mergeFiles(base, ours, theirs, never)
-	if err != nil {
-		t.Fatal(err)
+	merged, conflicts, err := mergeFiles(base, ours, theirs, never)
+	if err != nil || len(conflicts) != 0 {
+		t.Fatal(conflicts, err)
 	}
 	want := map[string]file{"same": regular(1), "ours-edit": regular(20), "theirs-edit": regular(30),
 		"ours-add": regular(7), "theirs-add": regular(8), "both-add-same": regular(9)}
@@ -146,13 +146,17 @@ func TestMergeFilesByPath(t *testing.T) {
 		}
 	}
 
+	// Each conflicting path keeps the version of ours, also a file that ours deleted.
 	conflicting := map[string]file{"a": regular(1), "b": regular(1)}
-	_, err = mergeFiles(conflicting,
+	merged, conflicts, err = mergeFiles(conflicting,
 		map[string]file{"a": regular(2), "new": regular(5)},
 		map[string]file{"a": regular(3), "b": regular(4), "new": regular(6)},
 		func(file, file, file) (file, bool, error) { return file{}, false, nil })
-	var conflict *ConflictError
-	if !errors.As(err, &conflict) || strings.Join(conflict.Paths, ",") != "a,b,new" {
-		t.Fatalf("error = %v, want a conflict on a, b and new", err)
+	if err != nil || strings.Join(conflicts, ",") != "a,b,new" {
+		t.Fatalf("conflicts = %v, %v, want a, b and new", conflicts, err)
+	}
+	if _, kept := merged["b"]; len(merged) != 2 || merged["a"] != regular(2) ||
+		merged["new"] != regular(5) || kept {
+		t.Fatalf("merged = %v, want the version of ours of each path", merged)
 	}
 }

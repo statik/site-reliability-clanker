@@ -61,8 +61,56 @@ ran on the local target.
 | macOS app | `SRC.dmg` of v0.4.0, signed and notarized. A run of this release is not recorded here. `docs/MACOS-RELEASE.md` has the build |
 | iOS app | `ios/build.sh`: 105 tests passed and the app ran in the simulator with the device flow (2026-11-17). Never run on a real phone |
 | Site and video | https://statik.github.io/site-reliability-clanker/, built from the main branch. The video uses the owner's ElevenLabs voice |
+| Platform code of a new release | A start whose platform code differs from the branch `upstream` of the forge opens the pull request "Update the platform code to release X" and its work item (#258). See "Platform code of a new release" |
 
 `scripts/verify/README.md` describes each check and its result line.
+
+## Platform code of a new release
+
+Decided by the owner on 2026-12-02 (#258). `docs/PLAN.md` section 12, row Forge, has the
+design.
+
+- The first start seeds `main` and the branch `upstream` with the release tree. An install
+  from before #258 gets `upstream` at the first commit of `main` at its next start.
+- Each start that can plan compares the release tree with `upstream`. When they differ, the
+  core commits the release on `upstream` and opens the pull request from
+  `platform-update/<release>-<commit>`, the merge of `main` with the release. The changes on
+  `main` stay. A file that both sides changed keeps the version of `main`; the title, the
+  description and the trigger of the work item name it.
+- The work item has the kind `platform-update`. It plans only the layers that the pull
+  request changes and that have state: outputs, or an apply that ran, also one that failed.
+  On a cloud it leaves out `00-bootstrap`, which the installer applies. With no such layer
+  the core merges the pull request without a plan.
+- A change to a module now touches each layer whose stack uses the module, for every pull
+  request. A hand-written change to `modules/aws/bucket` touches `00-bootstrap` and is
+  refused on AWS.
+- Ran on 2026-12-02 with `clanker up` on this machine, without kind: a first start and a
+  restart opened nothing; a restart with a changed checkout and state for 10 and 20 opened
+  the pull request and a work item that planned 10 and 20 and left out 50-app; a restart
+  after it opened nothing. The plan of 20 failed because the state of 10 was a test row.
+
+What the live environment sees after the next upgrade of the core: one pull request
+"Update the platform code to release X" with every platform change since the release of its
+first start. Its work item plans `20-cluster` (the failed apply counts as state) and
+`10-network` when the release changed it. Layers 30 to 50 are not planned. While the work
+item is open, the failed blank slate cannot run again; after the update is `Done`, "Run
+again" of the blank slate plans from the new `main` and applies 30 to 50.
+
+Limits:
+
+- A core manages one environment, so the work item plans only that one. The plan has no
+  order of promotion across environments.
+- A blank slate that waits for approval keeps the commit that it planned.
+- A rejected pull request is not opened again for its release. The next release brings its
+  changes again, because `main` does not have them.
+- A newer release while an update pull request is open opens a second one that has the
+  changes of both. Reject the older one.
+- The update is not rolled back automatically.
+- The `runbooks` repository is not updated: a pull request cannot change it. An upgraded
+  core keeps the policy, the routes and the approvals file of its first start.
+- A core that stands by does nothing; the next start that can plan does it.
+- A failure is in the log, in the event `platform.update_failed` and in a finding of the
+  detector `platform-update`. Only the core can push `upstream` and the release branches.
 
 ## The AWS installer and the live run
 
@@ -265,7 +313,7 @@ Not done:
 
 ## Decisions of the owner
 
-These are from 2026-11-25 to 2026-11-30. The earlier decisions are in section 12 of
+These are from 2026-11-25 to 2026-12-02. The earlier decisions are in section 12 of
 `docs/PLAN.md` and in the closed issues.
 
 | Date | Decision | Where |
@@ -283,6 +331,7 @@ These are from 2026-11-25 to 2026-11-30. The earlier decisions are in section 12
 | 2026-11-27 | On AWS the core uses Amazon Bedrock in the account it runs in, through its instance role, with no API key | #133 |
 | 2026-11-30 | Development environments use one T3 approver. Two-person approval stays a capability, not a requirement while developing | #201 |
 | 2026-11-30 | The owner sets the deadlines and does the approvals | - |
+| 2026-12-02 | An upgraded core brings the platform code of its release in a pull request of its forge, which goes through the pipeline | #258 |
 
 ## Open issues worth knowing
 

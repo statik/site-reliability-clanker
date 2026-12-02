@@ -27,9 +27,11 @@ func (e *ConflictError) Error() string {
 }
 
 // mergeFiles combines two sets of files that come from the same base. mergeContent merges
-// the content of one file that both sides changed.
+// the content of one file that both sides changed. A path that both sides changed in ways
+// that do not combine keeps the version of ours, and is in the sorted list of conflicts.
 func mergeFiles(base, ours, theirs map[string]file,
-	mergeContent func(base, ours, theirs file) (file, bool, error)) (map[string]file, error) {
+	mergeContent func(base, ours, theirs file) (file, bool, error)) (map[string]file, []string,
+	error) {
 	paths := map[string]bool{}
 	for _, side := range []map[string]file{base, ours, theirs} {
 		for path := range side {
@@ -61,23 +63,24 @@ func mergeFiles(base, ours, theirs map[string]file,
 		case inBase && inOurs && inTheirs:
 			result, clean, err := mergeContent(b, o, t)
 			if err != nil {
-				return nil, fmt.Errorf("merge %s: %w", path, err)
+				return nil, nil, fmt.Errorf("merge %s: %w", path, err)
 			}
 			if !clean {
 				conflicts = append(conflicts, path)
+				merged[path] = o
 				continue
 			}
 			merged[path] = result
 		default:
 			// One side deleted or added the file and the other side changed it.
 			conflicts = append(conflicts, path)
+			if inOurs {
+				merged[path] = o
+			}
 		}
 	}
-	if len(conflicts) > 0 {
-		sort.Strings(conflicts)
-		return nil, &ConflictError{Paths: conflicts}
-	}
-	return merged, nil
+	sort.Strings(conflicts)
+	return merged, conflicts, nil
 }
 
 // lineLimit bounds the work of the line merge. A larger file that both sides changed is a

@@ -264,6 +264,22 @@ func (t seedTree) claim(target, prefix string) error {
 	return nil
 }
 
+// readSources stores the files of the source trees as blobs and returns the files of the
+// tree that they make together. Each key of sources is a path inside the repository. Each
+// value is the tree of files to copy there. Two sources can share a directory, but never a
+// file.
+func readSources(s *sqlStorage, sources map[string]fs.FS) (map[string]file, error) {
+	tree := seedTree{files: map[string]file{}, owners: map[string]string{},
+		dirs: map[string]string{}}
+	for _, dest := range slices.Sorted(maps.Keys(sources)) {
+		if err := readTree(s, sources[dest], dest, tree); err != nil {
+			return nil, fmt.Errorf("copy the files for %q into repository %s: %w", dest, s.repo,
+				err)
+		}
+	}
+	return tree.files, nil
+}
+
 // Seed creates the repository and commits the given source trees into it. Each key of
 // sources is a path inside the repository. Each value is the tree of files to copy there.
 // Two sources can share a directory, but never a file: Seed refuses a path that two
@@ -277,14 +293,11 @@ func (f *Forge) Seed(repo string, sources map[string]fs.FS, message string) erro
 	// The repository becomes visible only with its first commit: the row in git_repos is
 	// the last write.
 	s := newStorage(f.db, repo)
-	tree := seedTree{files: map[string]file{}, owners: map[string]string{},
-		dirs: map[string]string{}}
-	for _, dest := range slices.Sorted(maps.Keys(sources)) {
-		if err := readTree(s, sources[dest], dest, tree); err != nil {
-			return fmt.Errorf("copy the files for %q into repository %s: %w", dest, repo, err)
-		}
+	files, err := readSources(s, sources)
+	if err != nil {
+		return err
 	}
-	commit, err := f.writeCommit(s, tree.files, "clanker-bootstrap", message)
+	commit, err := f.writeCommit(s, files, "clanker-bootstrap", message)
 	if err != nil {
 		return fmt.Errorf("seed repository %s: %w", repo, err)
 	}
@@ -400,26 +413,42 @@ func (f *Forge) Commit(req CommitRequest) (string, error) {
 	return commit.String(), nil
 }
 
-// mergeCommits merges theirs into ours and returns the files of the result.
+// mergeCommits merges theirs into ours and returns the files of the result. A conflict is
+// a *ConflictError.
 func mergeCommits(s *sqlStorage, ours, theirs *object.Commit) (map[string]file, error) {
+	merged, conflicts, err := mergeTrees(s, ours, theirs)
+	if err != nil {
+		return nil, err
+	}
+	if len(conflicts) > 0 {
+		return nil, &ConflictError{Paths: conflicts}
+	}
+	return merged, nil
+}
+
+// mergeTrees merges theirs into ours from their common commit and returns the files of the
+// result. A path that both sides changed in ways that do not combine keeps the version of
+// ours, and is in the sorted list of conflicts.
+func mergeTrees(s *sqlStorage, ours, theirs *object.Commit) (map[string]file, []string, error) {
 	bases, err := ours.MergeBase(theirs)
 	if err != nil {
-		return nil, fmt.Errorf("find the common commit of %s and %s: %w", ours.Hash, theirs.Hash, err)
+		return nil, nil, fmt.Errorf("find the common commit of %s and %s: %w", ours.Hash,
+			theirs.Hash, err)
 	}
 	if len(bases) == 0 {
-		return nil, fmt.Errorf("%s and %s have no common commit", ours.Hash, theirs.Hash)
+		return nil, nil, fmt.Errorf("%s and %s have no common commit", ours.Hash, theirs.Hash)
 	}
 	baseFiles, err := filesAt(bases[0])
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ourFiles, err := filesAt(ours)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	theirFiles, err := filesAt(theirs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return mergeFiles(baseFiles, ourFiles, theirFiles, func(b, o, t file) (file, bool, error) {
 		if o.Mode != t.Mode || !o.Mode.IsFile() {

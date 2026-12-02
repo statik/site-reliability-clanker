@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -23,27 +26,32 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
-// LayersForPaths returns the layers of cloud that the changed paths touch, in apply order.
-// A change to a shared module or to a deploy file of the application pack (its directory
-// apps/<name>/ of the platform repository) touches the layer that uses it. On a cloud a
-// change to layer 00-bootstrap is an error: an operator applies that layer with `clanker
-// bootstrap`, and no agent role can apply it.
-func LayersForPaths(cloud string, app pack.Pack, paths []string) ([]string, error) {
+// pathLayers returns the set of layers of cloud that the changed paths touch by their
+// place. A change to a shared module or to a deploy file of the application pack (its
+// directory apps/<name>/ of the platform repository) touches the layer that uses it.
+func pathLayers(cloud string, app pack.Pack, paths []string) map[string]bool {
 	touched := map[string]bool{}
 	appDir, appLayer := app.PlatformDir()+"/", app.Layer
 	stackPrefix := "platform/stacks/" + cloud + "/"
-	for _, path := range paths {
+	for _, changed := range paths {
 		switch {
-		case strings.HasPrefix(path, stackPrefix):
-			layer, _, _ := strings.Cut(strings.TrimPrefix(path, stackPrefix), "/")
+		case strings.HasPrefix(changed, stackPrefix):
+			layer, _, _ := strings.Cut(strings.TrimPrefix(changed, stackPrefix), "/")
 			touched[layer] = true
-		case strings.HasPrefix(path, "platform/modules/shared/platform/"):
+		case strings.HasPrefix(changed, "platform/modules/shared/platform/"):
 			touched["40-platform"] = true
-		case strings.HasPrefix(path, "platform/modules/shared/app/"),
-			strings.HasPrefix(path, appDir):
+		case strings.HasPrefix(changed, "platform/modules/shared/app/"),
+			strings.HasPrefix(changed, appDir):
 			touched[appLayer] = true
 		}
 	}
+	return touched
+}
+
+// refuseBootstrap returns the touched layers in apply order. On a cloud a change to layer
+// 00-bootstrap is an error: an operator applies that layer with `clanker bootstrap`, and no
+// agent role can apply it.
+func refuseBootstrap(cloud string, touched map[string]bool) ([]string, error) {
 	bootstrap := Layers[0]
 	if touched[bootstrap] && (EnvConfig{Cloud: cloud}).OnCloud() {
 		return nil, fmt.Errorf("the change touches layer %s of cloud %s, which the control "+
@@ -51,13 +59,91 @@ func LayersForPaths(cloud string, app pack.Pack, paths []string) ([]string, erro
 			"bootstrap --cloud %s`, and give its new outputs to the control plane", bootstrap,
 			cloud, cloud)
 	}
+	return applyOrder(touched), nil
+}
+
+// applyOrder returns the layers of the set in apply order. A name that is not a layer is
+// left out.
+func applyOrder(touched map[string]bool) []string {
 	layers := []string{}
 	for _, layer := range Layers {
 		if touched[layer] {
 			layers = append(layers, layer)
 		}
 	}
-	return layers, nil
+	return layers
+}
+
+// moduleSource finds the local source of a module block, for example
+// source = "../../../modules/aws/cluster".
+var moduleSource = regexp.MustCompile(`(?m)^\s*source\s*=\s*"(\.\.?/[^"]+)"`)
+
+// moduleLayers returns the set of layers of cloud whose stack at commit uses a local module
+// that one of the paths changes. It reads the .tf files of the directory of each layer, not
+// the tests below it.
+func (o *Orchestrator) moduleLayers(cloud, commit string, paths []string) (map[string]bool,
+	error) {
+	touched := map[string]bool{}
+	if !slices.ContainsFunc(paths, func(changed string) bool {
+		return strings.HasPrefix(changed, "platform/modules/")
+	}) {
+		return touched, nil
+	}
+	stacks := "platform/stacks/" + cloud
+	files, err := o.Forge.Files(PlatformRepo, commit, stacks)
+	if err != nil {
+		return nil, err
+	}
+	names, err := fs.Glob(files, stacks+"/*/*.tf")
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		content, err := fs.ReadFile(files, name)
+		if err != nil {
+			return nil, err
+		}
+		layer := path.Base(path.Dir(name))
+		for _, match := range moduleSource.FindAllSubmatch(content, -1) {
+			module := path.Join(path.Dir(name), string(match[1])) + "/"
+			if slices.ContainsFunc(paths, func(changed string) bool {
+				return strings.HasPrefix(changed, module)
+			}) {
+				touched[layer] = true
+			}
+		}
+	}
+	return touched, nil
+}
+
+// touchedLayers returns the set of layers of cloud that the changed paths touch, by their
+// place or through a module that the stack of a layer at commit uses.
+func (o *Orchestrator) touchedLayers(cloud, commit string, paths []string) (map[string]bool,
+	error) {
+	touched := pathLayers(cloud, o.App, paths)
+	modules, err := o.moduleLayers(cloud, commit, paths)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(touched, modules)
+	return touched, nil
+}
+
+// changeLayers returns the layers that the work item of a pull request plans. The pull
+// request of a release plans the layers that have state; any other change is refused when
+// it touches layer 00-bootstrap on a cloud.
+func (o *Orchestrator) changeLayers(wi WorkItem, commit string, paths []string) ([]string,
+	error) {
+	cloud := o.Envs[wi.Env].Cloud
+	touched, err := o.touchedLayers(cloud, commit, paths)
+	if err != nil {
+		return nil, err
+	}
+	if wi.Kind != KindPlatformUpdate {
+		return refuseBootstrap(cloud, touched)
+	}
+	scope, err := o.releaseScope(wi.Env, touched)
+	return scope.planned, err
 }
 
 // AttachPull links a pull request to a work item and derives the layers from its diff. When
@@ -96,7 +182,7 @@ func (o *Orchestrator) pullLayers(wi *WorkItem, prID int64) (forge.PullRequest, 
 	if err != nil {
 		return forge.PullRequest{}, nil, err
 	}
-	layers, err := LayersForPaths(o.Envs[wi.Env].Cloud, o.App, paths)
+	layers, err := o.changeLayers(*wi, pr.HeadCommit, paths)
 	if err != nil {
 		return forge.PullRequest{}, nil, err
 	}
