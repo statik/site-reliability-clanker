@@ -12,6 +12,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
 // coreFlavor is the instance type of the core on AWS. ops takes the architecture of the
@@ -232,12 +236,23 @@ func (a AWS) BuildImage(ctx context.Context, build ImageBuild) (Image, error) {
 		// ops 0.1.47 can end with the status 0 after an error, so its output says why.
 		return Image{}, fmt.Errorf("%w. The output of ops ends with: %s", err, output)
 	}
-	if _, err := a.cli(ctx, "ec2", "create-tags", "--resources", image.ID, image.SnapshotID,
-		"--tags", "Key="+planTagKey+",Value="+a.Env); err != nil {
+	if err := a.tagImage(ctx, image); err != nil {
 		return image, fmt.Errorf("tag the image %s and the snapshot %s: %w", image.ID,
 			image.SnapshotID, err)
 	}
 	return image, nil
+}
+
+// tagImage gives an image and its snapshot the tag of the environment.
+func (a AWS) tagImage(ctx context.Context, image Image) error {
+	client, err := sdkClient(ctx, a, "", newEC2)
+	if err != nil {
+		return err
+	}
+	_, err = client.CreateTags(ctx, &ec2.CreateTagsInput{
+		Resources: []string{image.ID, image.SnapshotID},
+		Tags:      ec2Tags(map[string]string{planTagKey: a.Env})})
+	return a.sdkFailure(err)
 }
 
 // runOps writes the configuration of ops into the directory of the build and runs ops
@@ -275,19 +290,39 @@ func (a AWS) runOps(ctx context.Context, program string, build ImageBuild) (stri
 // imagesNamed returns the images of the account in the region with the tag Name and the tag
 // of the environment: made by ops, or by the installer from the disk image of a release.
 func (a AWS) imagesNamed(ctx context.Context, name string) ([]Image, error) {
-	var found []struct {
-		ID       string `json:"id"`
-		Snapshot string `json:"snapshot"`
-	}
-	if err := a.query(ctx, a.Region, &found, "ec2", "describe-images", "--owners", "self",
-		"--filters", "Name=tag:Name,Values="+name, "Name=tag:"+planTagKey+",Values="+a.Env,
-		"--query", "Images[].{id:ImageId,snapshot:BlockDeviceMappings[0].Ebs.SnapshotId}",
-	); err != nil {
+	found, err := a.ownImages(ctx, ec2Filter("tag:Name", name),
+		ec2Filter("tag:"+planTagKey, a.Env))
+	if err != nil {
 		return nil, fmt.Errorf("look for the image %s: %w", name, err)
 	}
-	images := make([]Image, 0, len(found))
-	for _, one := range found {
-		images = append(images, Image{Name: name, ID: one.ID, SnapshotID: one.Snapshot})
+	for index := range found {
+		found[index].Name = name
+	}
+	return found, nil
+}
+
+// ownImages returns the images of this account in the region that pass the filters, each
+// with its tag Name and the snapshot of its first block device.
+func (a AWS) ownImages(ctx context.Context, filters ...ec2types.Filter) ([]Image, error) {
+	client, err := sdkClient(ctx, a, "", newEC2)
+	if err != nil {
+		return nil, err
+	}
+	images := []Image{}
+	pages := ec2.NewDescribeImagesPaginator(client, &ec2.DescribeImagesInput{
+		Owners: []string{"self"}, Filters: filters})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		for _, image := range page.Images {
+			one := Image{ID: aws.ToString(image.ImageId), Name: tagsOf(image.Tags)["Name"]}
+			if len(image.BlockDeviceMappings) > 0 && image.BlockDeviceMappings[0].Ebs != nil {
+				one.SnapshotID = aws.ToString(image.BlockDeviceMappings[0].Ebs.SnapshotId)
+			}
+			images = append(images, one)
+		}
 	}
 	return images, nil
 }
@@ -321,12 +356,12 @@ func (a AWS) RemoveImage(ctx context.Context, image Image) error {
 		return fmt.Errorf("the record of the image is not valid: image %q, snapshot %q",
 			image.ID, image.SnapshotID)
 	}
-	var images []struct {
-		Name string `json:"name"`
+	client, err := sdkClient(ctx, a, "", newEC2)
+	if err != nil {
+		return err
 	}
-	if err := a.query(ctx, a.Region, &images, "ec2", "describe-images", "--owners", "self",
-		"--filters", "Name=image-id,Values="+image.ID,
-		"--query", "Images[].{name:Tags[?Key=='Name']|[0].Value}"); err != nil {
+	images, err := a.ownImages(ctx, ec2Filter("image-id", image.ID))
+	if err != nil {
 		return fmt.Errorf("look for the image %s: %w", image.ID, err)
 	}
 	if len(images) > 0 {
@@ -334,23 +369,19 @@ func (a AWS) RemoveImage(ctx context.Context, image Image) error {
 			return fmt.Errorf("the image %s has the tag Name=%q, not %q: the record does not "+
 				"match it, so nothing was removed", image.ID, images[0].Name, image.Name)
 		}
-		if _, err := a.cli(ctx, "ec2", "deregister-image", "--image-id", image.ID); err != nil {
-			return fmt.Errorf("deregister the image %s: %w", image.ID, err)
+		if _, err := client.DeregisterImage(ctx, &ec2.DeregisterImageInput{
+			ImageId: aws.String(image.ID)}); err != nil {
+			return fmt.Errorf("deregister the image %s: %w", image.ID, a.sdkFailure(err))
 		}
 	}
-	var snapshots []string
-	if err := a.query(ctx, a.Region, &snapshots, "ec2", "describe-snapshots", "--owner-ids",
-		"self", "--filters", "Name=snapshot-id,Values="+image.SnapshotID,
-		"--query", "Snapshots[].SnapshotId"); err != nil {
-		return fmt.Errorf("look for the snapshot %s: %w", image.SnapshotID, err)
+	snapshots := imageImport{ec2: client, fail: a.sdkFailure}
+	refusal, err := snapshots.deleteSnapshot(ctx, image.SnapshotID)
+	if err != nil {
+		return fmt.Errorf("remove the image %s: %w", image.ID, err)
 	}
-	if len(snapshots) == 0 {
-		return nil
-	}
-	if _, err := a.cli(ctx, "ec2", "delete-snapshot", "--snapshot-id",
-		image.SnapshotID); err != nil {
-		return fmt.Errorf("delete the snapshot %s of the image %s: %w", image.SnapshotID,
-			image.ID, err)
+	if refusal != "" {
+		return fmt.Errorf("delete the snapshot %s of the image %s: %s", image.SnapshotID,
+			image.ID, refusal)
 	}
 	return nil
 }
