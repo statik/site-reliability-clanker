@@ -354,3 +354,33 @@ run "longer_backups_change_the_database_in_place" {
     error_message = "Longer backups must change the database in place."
   }
 }
+
+run "a_standby_in_a_second_zone_changes_the_database_in_place" {
+  command = plan
+
+  plan_options {
+    refresh = false
+  }
+
+  variables {
+    database_instance_class = "db.t4g.small"
+    database_multi_az       = true
+  }
+
+  override_resource {
+    target = aws_db_parameter_group.core
+    values = {
+      id   = "clanker-test-core-pg18-20261202000000000000000001"
+      name = "clanker-test-core-pg18-20261202000000000000000001"
+      arn  = "arn:aws:rds:us-west-2:000000000000:pg:clanker-test-core-pg18-20261202000000000000000001"
+    }
+  }
+
+  assert {
+    condition = (
+      aws_db_instance.core.resource_id == "db-EXISTINGINSTANCE0000000000" &&
+      aws_db_instance.core.multi_az
+    )
+    error_message = "A standby in a second zone must change the database in place."
+  }
+}

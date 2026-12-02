@@ -360,6 +360,13 @@ Limits:
   the removal that replaces or deletes the database. `tests/upgrade.tftest.hcl` plans an
   upgrade of a database that runs with the real AWS provider, which reaches no API, and fails
   on a replacement.
+- **A standby database in a second zone (#299).** `database_multi_az`: a check box under
+  "Environment for" on Names and tags with what it adds each week (about twice the price
+  of the database), on by default for production and off for a test environment, and
+  `--multi-az true|false`. An environment that exists keeps its choice. The review says
+  Change when it changes, and that RDS changes it online. Open point from #296: the target
+  group marks the core unhealthy after about 45 seconds of 503, so a failover of one to two
+  minutes can still make the group replace the core.
 - **The data of the database (#297).** Automatic backups for 7 days by default, with
   point-in-time restore (`database_backup_days`, 7 to 35: Names and tags, `--backup-days`),
   and deletion protection. A run that changes the release takes the manual snapshot

@@ -161,6 +161,27 @@ func TestTheFlagsChooseTheBackupsAndTheFinalSnapshot(t *testing.T) {
 	}
 }
 
+func TestTheInstallFlagChoosesAStandbyInASecondZone(t *testing.T) {
+	o := options{cloud: setup.TargetAWS, env: "prod-1", profile: "team/operator"}
+	for flag, want := range map[string]string{"": "keep", "true": "on", "false": "off"} {
+		o.install.multiAZ = flag
+		in, err := installInput(o)
+		got := "keep"
+		if in.MultiAZ != nil && *in.MultiAZ {
+			got = "on"
+		} else if in.MultiAZ != nil {
+			got = "off"
+		}
+		if err != nil || got != want {
+			t.Errorf("--multi-az %q: %s, %v; want %s", flag, got, err, want)
+		}
+	}
+	o.install.multiAZ = "yes"
+	if _, err := installInput(o); err == nil || !strings.Contains(err.Error(), "--multi-az") {
+		t.Errorf("--multi-az yes: error %v", err)
+	}
+}
+
 func TestTheInstallFlagChoosesTheNumberOfT3Approvers(t *testing.T) {
 	o := options{cloud: setup.TargetAWS, env: "prod-1", profile: "team/operator"}
 	for flag, want := range map[string]int{"": 0, "1": 1, "2": 2} {

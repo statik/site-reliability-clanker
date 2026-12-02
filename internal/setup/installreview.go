@@ -318,8 +318,9 @@ func firstDatabaseSettings(days int) string {
 		"replaces it.", days)
 }
 
-// databaseChanges compares the database of the run with the last run: its class and the
-// days of its backups, which are inputs, and its settings in the code of the home stack.
+// databaseChanges compares the database of the run with the last run: its class, its
+// standby in a second zone and the days of its backups, which are inputs, and its settings
+// in the code of the home stack.
 // A run that changes the release takes a snapshot before phase 2. It returns the lines and
 // the part of the plan that they cover.
 func databaseChanges(facts runFacts) ([]Change, []string) {
@@ -330,6 +331,10 @@ func databaseChanges(facts runFacts) ([]Change, []string) {
 		changes = append(changes, Change{actionChange, "The class of the database: " + to +
 			" (the last run: " + from + "). RDS changes it in place in phase 1: the " +
 			"database and the dashboard are away for a few minutes.", TargetAWS})
+	}
+	if facts.chosen.MultiAZ != facts.saved.MultiAZ {
+		changes = append(changes, Change{actionChange, multiAZChange(facts.chosen.MultiAZ),
+			TargetAWS})
 	}
 	days := cmp.Or(facts.chosen.BackupDays, DefaultBackupDays)
 	if last := cmp.Or(facts.saved.BackupDays, DefaultBackupDays); days != last {
@@ -351,6 +356,18 @@ func databaseChanges(facts runFacts) ([]Change, []string) {
 		touched = append(touched, partDatabase)
 	}
 	return append(changes, upgradeSnapshotChange(facts)...), touched
+}
+
+// multiAZChange says how the standby database in a second zone changes. RDS adds or
+// removes it online.
+func multiAZChange(on bool) string {
+	if on {
+		return "A standby database in a second zone (Multi-AZ): on (the last run: off). RDS " +
+			"adds it online, without a restart, in phase 1, which then takes 10 to 30 minutes " +
+			"more. The database costs about twice as much."
+	}
+	return "A standby database in a second zone (Multi-AZ): off (the last run: on). RDS " +
+		"removes it online, without a restart."
 }
 
 // upgradeSnapshotChange says that a run that changes the release of the core takes a
