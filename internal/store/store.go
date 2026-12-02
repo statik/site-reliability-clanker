@@ -186,7 +186,8 @@ const URLEnv = "CLANKER_DATABASE_URL"
 // processes that start at the same moment do not create the same table twice.
 const schemaLock = 7070001
 
-// Open connects to the PostgreSQL database at url and applies the schema.
+// Open connects to the PostgreSQL database at url and applies the schema. It takes no
+// writer lock: the tests use it. The control plane uses the database of its Writer.
 //
 // The pool has one connection. The control plane relied on one writer when its database
 // was an embedded file, and the hash chain of the audit log needs each append to see the
@@ -207,25 +208,30 @@ func Open(url string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("connect to the database: %w", err)
 	}
+	if err := applySchema(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// applySchema creates the tables of the control plane that do not exist yet.
+func applySchema(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		db.Close()
-		return nil, fmt.Errorf("start the schema transaction: %w", err)
+		return fmt.Errorf("start the schema transaction: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // a rollback after a commit does nothing
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, schemaLock); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("lock the schema: %w", err)
+		return fmt.Errorf("lock the schema: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, schema); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("apply the schema: %w", err)
+		return fmt.Errorf("apply the schema: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("commit the schema: %w", err)
+		return fmt.Errorf("commit the schema: %w", err)
 	}
-	return db, nil
+	return nil
 }
 
 // LayerOutputs returns the outputs of a layer as the runner reported them after the last

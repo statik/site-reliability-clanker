@@ -414,10 +414,8 @@ func (d *Detector) RunChecks(ctx context.Context, env string) {
 	for _, check := range checks {
 		name := check.name
 		if err := check.run(ctx, env); err != nil {
-			if _, auditErr := d.Audit.Append(audit.Event{Type: "detector.failed",
-				Actor: "detector:" + name, Env: env, Summary: err.Error()}); auditErr != nil {
-				panic(fmt.Sprintf("audit log is not writable, stopping: %v", auditErr))
-			}
+			d.Audit.MustAppend(audit.Event{Type: "detector.failed", Actor: "detector:" + name,
+				Env: env, Summary: err.Error()})
 		}
 	}
 }

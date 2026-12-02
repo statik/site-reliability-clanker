@@ -25,6 +25,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/sim"
+	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 // Server holds the components that the handlers call.
@@ -109,27 +110,34 @@ func wrap(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		value, err := h(r)
 		if err != nil {
-			status := http.StatusInternalServerError
-			var se statusError
-			switch {
-			case errors.As(err, &se):
-				status = se.status
-			case errors.Is(err, ErrNotSignedIn):
-				status = http.StatusUnauthorized
-			case errors.Is(err, orchestrator.ErrForbidden):
-				status = http.StatusForbidden
-			case errors.Is(err, orchestrator.ErrConflict):
-				status = http.StatusConflict
-			case errors.Is(err, orchestrator.ErrInvalid):
-				status = http.StatusBadRequest
-			case strings.Contains(err.Error(), "does not exist"):
-				status = http.StatusNotFound
-			}
-			writeJSON(w, status, map[string]string{"error": err.Error()})
+			writeJSON(w, errorStatus(err), map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, value)
 	}
+}
+
+// errorStatus returns the HTTP status of the error of a handler. A statement after the end
+// of the session of the writer lock gets 503: the control plane takes the lock again.
+func errorStatus(err error) int {
+	var se statusError
+	switch {
+	case errors.As(err, &se):
+		return se.status
+	case errors.Is(err, ErrNotSignedIn):
+		return http.StatusUnauthorized
+	case errors.Is(err, orchestrator.ErrForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, orchestrator.ErrConflict):
+		return http.StatusConflict
+	case errors.Is(err, orchestrator.ErrInvalid):
+		return http.StatusBadRequest
+	case errors.Is(err, store.ErrWriterLost):
+		return http.StatusServiceUnavailable
+	case strings.Contains(err.Error(), "does not exist"):
+		return http.StatusNotFound
+	}
+	return http.StatusInternalServerError
 }
 
 func decodeBody(r *http.Request, into any) error {

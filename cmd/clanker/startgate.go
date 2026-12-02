@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -15,44 +14,59 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
-// startingReason is what the control plane answers while it starts.
-const startingReason = "the control plane starts"
+// The reasons that the control plane answers while it is not ready: while it starts, and
+// after the session of its writer lock ended, until it holds the lock again.
+const (
+	startingReason = "the control plane starts"
+	lostReason     = "the database connection was lost; reconnecting"
+)
 
-// startGate answers each request while the control plane starts: HTTP 503 with why it is
-// not ready, so that /healthz behind the load balancer says, for example, that the core
-// waits for the writer lock. open hands the requests to the handler of the control plane.
+// startGate answers each request while the control plane is not ready: HTTP 503 with why,
+// so that /healthz behind the load balancer says, for example, that the core waits for the
+// writer lock. open hands the requests to the handler of the control plane, and wait takes
+// them back from it.
 type startGate struct {
 	mu      sync.RWMutex
 	reason  string
 	handler http.Handler
+	// work is the context of the work of the control plane of handler. A request to handler
+	// ends when it ends.
+	work context.Context
 }
 
 func newStartGate() *startGate { return &startGate{reason: startingReason} }
 
-// wait sets why the control plane is not ready.
+// wait answers each request from now on with 503 and reason.
 func (g *startGate) wait(reason string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.reason = reason
+	g.reason, g.handler = reason, nil
 }
 
-// open hands each request from now on to handler.
-func (g *startGate) open(handler http.Handler) {
+// open hands each request from now on to handler, the handler of a control plane whose work
+// runs until work ends.
+func (g *startGate) open(work context.Context, handler http.Handler) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.handler = handler
+	g.handler, g.work = handler, work
 }
 
 func (g *startGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.RLock()
-	handler, reason := g.handler, g.reason
+	handler, reason, work := g.handler, g.reason, g.work
 	g.mu.RUnlock()
-	if handler != nil {
-		handler.ServeHTTP(w, r)
+	if handler == nil {
+		w.Header().Set(release.VersionHeader, version)
+		http.Error(w, reason, http.StatusServiceUnavailable)
 		return
 	}
-	w.Header().Set(release.VersionHeader, version)
-	http.Error(w, reason, http.StatusServiceUnavailable)
+	// A request that runs, such as an event stream of the dashboard, ends with the work of
+	// its control plane: the client then asks the control plane that replaces it.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(work, cancel)
+	defer stop()
+	handler.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // writerHeld reports the session that holds the writer lock of the database while this
@@ -133,18 +147,17 @@ func listen(addr string, handler http.Handler) (*httpFront, error) {
 	return front, nil
 }
 
-// wait serves until ctx ends or the server fails. When ctx ended for a cause other than a
-// cancel, such as a lost writer lock, it returns that cause.
-func (f *httpFront) wait(ctx context.Context) error {
+// serve serves until ctx ends, the server fails or lost is closed. It reports whether lost
+// was closed.
+func (f *httpFront) serve(ctx context.Context, lost <-chan struct{}) (bool, error) {
 	select {
 	case <-ctx.Done():
+		return false, nil
 	case err := <-f.served:
-		return fmt.Errorf("control plane on %s: %w", f.addr, err)
+		return false, fmt.Errorf("control plane on %s: %w", f.addr, err)
+	case <-lost:
+		return true, nil
 	}
-	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
-		return cause
-	}
-	return nil
 }
 
 // stop lets the requests that run end, for up to 5 seconds, and stops the server.

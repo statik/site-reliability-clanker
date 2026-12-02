@@ -409,14 +409,10 @@ func (o *Orchestrator) Create(n NewWorkItem) (WorkItem, error) {
 	return wi, nil
 }
 
-// emit appends an audit event. A failure to write the audit log stops the process: the
-// control plane must not act without a record.
+// emit appends an audit event. A failure to write the audit log stops the work: the control
+// plane must not act without a record (see audit.Log.MustAppend).
 func (o *Orchestrator) emit(e audit.Event) audit.Event {
-	saved, err := o.Audit.Append(e)
-	if err != nil {
-		panic(fmt.Sprintf("audit log is not writable, stopping: %v", err))
-	}
-	return saved
+	return o.Audit.MustAppend(e)
 }
 
 func (o *Orchestrator) setState(wi *WorkItem, state, actor, reason string) error {

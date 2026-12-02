@@ -65,6 +65,27 @@ whose program has no version sends no header, and so does a core of a release be
 header. After a run, the installer on AWS checks that the core that answers names the
 release of the run.
 
+While the core is not ready, each request, `/healthz` and every other path, gets the status
+503 and a line of text that says why:
+
+| Answer | When |
+|---|---|
+| `the control plane starts` | From the start of the program until the control plane is ready, also after it took the writer lock again |
+| `waiting for the writer lock; held by a session since <start>, last active <time>` | Another core holds the writer lock of the database |
+| `the database connection was lost; reconnecting` | The session that holds the writer lock ended, such as at a restart or a failover of the database, and the core cannot take the lock again yet |
+
+The core runs every statement on the session that holds its writer lock, so it neither
+writes nor reads while it does not hold the lock: reads also get 503. When that session
+ends, the program keeps running and stops the work of the control plane: the loops of the
+scheduler, the monitor, the detector, the notifier and the chat apps end, an open event
+stream ends, and the work in progress can write nothing more. The core then takes the lock
+again as at its start, ends the work that the loss interrupted as at a restart (a running
+job is lost, an apply or a verification in progress fails, a plan in progress is planned
+again), records `core.database_reconnected` and starts its work again. A request that the
+core took in the 2 seconds before it found the loss fails: with the error of the connection
+and the status 500, with 503 and the error `the session that held the writer lock of the
+database ended; …`, or with a connection that closes without an answer.
+
 ## Work item states
 
 `Detected`, `Drafting`, `Planned`, `AwaitingApproval`, `ChangesRequested`, `Approved`,
@@ -102,4 +123,5 @@ release of the run.
 | Agent | `agent.drafted`, `agent.explained`, `agent.answered`, `agent.failed`, `agent.budget_reached` |
 | Notifications | `notify.sent`, `notify.failed`, `notify.skipped` |
 | Settings | `model.local_started`, `model.local_stopped` |
+| Core | `core.database_reconnected` (the core holds the writer lock again after the session of the lock ended: `lost_at`, the time of the loss in UTC, and `outage_seconds`, the time until the core held the lock again) |
 | Simulator | `sim.scene_started`, `sim.clock_advanced`, `sim.release_published`, `sim.advisory_published`, `sim.manual_change`, `sim.fault_injected`, `sim.images_published` |

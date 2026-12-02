@@ -15,6 +15,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/scrub"
+	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 // Message is the channel-neutral content of a notification. Every field comes from event
@@ -258,16 +259,13 @@ func (n *Notifier) record(seq int64, channel, target, status string, attempts in
 	if _, err := n.db.Exec(`INSERT INTO deliveries (event_seq, channel, target, status,
 		attempts, error, subject, at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, seq, channel, target, status,
 		attempts, errText, subject, at); err != nil {
-		panic(fmt.Sprintf("delivery table is not writable, stopping: %v", err))
+		store.Unwritable(n.db, "delivery table", err)
 	}
 	eventType := "notify." + status
-	_, err := n.log.Append(audit.Event{Type: eventType, Actor: "notifier",
+	n.log.MustAppend(audit.Event{Type: eventType, Actor: "notifier",
 		Summary: fmt.Sprintf("%s to %s: %s", channel, target, subject),
 		Data: map[string]any{"event_seq": seq, "channel": channel, "target": target,
 			"attempts": attempts, "error": errText}})
-	if err != nil {
-		panic(fmt.Sprintf("audit log is not writable, stopping: %v", err))
-	}
 }
 
 func (n *Notifier) audit(eventType string, e audit.Event, channel, target, errText string) {
