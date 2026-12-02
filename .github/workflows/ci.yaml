@@ -129,6 +129,13 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.cloud == 'aws'
+        with:
+          go-version-file: go.mod
+      - name: Check that the policies of the agent roles allow what the layers need
+        if: matrix.cloud == 'aws'
+        run: scripts/verify/aws-permissions-check.sh
 
   home-stack:
     name: Home stack format, validate and test
