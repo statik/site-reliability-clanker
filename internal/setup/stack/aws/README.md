@@ -114,10 +114,32 @@ ignores.
 ## Order
 
 `clanker install --cloud aws` and the wizard (`clanker setup`, its button Create) do all of
-this from a checkout, with the working copy in `~/.clanker/aws/<env>/stack`, the state in
-`home.tfstate` and the working data of OpenTofu in `tfdata` (`TF_DATA_DIR`) next to it. Their
-record `install.json` lets a run continue after a failed step and lets `clanker uninstall
---cloud aws` (or Remove in the wizard) find what is outside the state.
+this, with the working copy in `~/.clanker/aws/<env>/stack`, the state in `home.tfstate` and
+the working data of OpenTofu in `tfdata` (`TF_DATA_DIR`) next to it. Their record
+`install.json` lets a run continue after a failed step and lets `clanker uninstall --cloud
+aws` (or Remove in the wizard) find what is outside the state. It records the release of each
+image, the image of the release that the runner image was copied from, and the SHA-256 of the
+binary in each machine image of the core.
+
+What a run deploys:
+
+- **A release build** (the binaries and the app of a GitHub release) deploys its own release.
+  It carries a manifest (`internal/release`) with the runner image and the images of the
+  application by their digests in `ghcr.io`, and the SHA-256 of `clanker-linux-arm64`, the
+  binary of the core. Step 5 and step 6 copy each image by its digest into the repositories
+  of this stack, with the version as the tag of the runner image and the version of the
+  application as the tag of each application image, and check the digest that the repository
+  then holds. A tag that holds the digest already is kept. Step 7 downloads
+  `clanker-linux-arm64` of the same release into `~/.clanker/aws/<env>/build`, checks its
+  SHA-256 against the manifest, removes a file that does not match, and makes the machine
+  image from it with `ops`. The run needs `aws`, `tofu` and `ops`, and no Docker. The copy
+  reads `ghcr.io` without a sign-in and never with the Docker configuration of this machine,
+  and writes with a token of `ecr get-login-password`.
+- **A build from a checkout**, for development: `--source DIR`, the option "Build from a
+  checkout of S.R.C. (development)" of the wizard, or any development build (`make build`).
+  The run builds the runner image, the binary of the core and the application images from the
+  checkout with Docker buildx, as in the steps by hand below. A release build accepts only a
+  checkout at its own version.
 
 The person's own session applies this stack, and no permission boundary of S.R.C. limits
 it. The installer therefore keeps itself to what this environment created:
@@ -285,4 +307,6 @@ Validated:
 
 Not done: no `tofu plan` and no `tofu apply` against AWS. Key policy, IAM conditions, the
 availability of PostgreSQL 18 on `db.t4g.micro` in the region, service quotas and the tag
-rules of the organization are not tested.
+rules of the organization are not tested. The copy of the release images ran only between
+registries in memory in the tests of `internal/setup`, never from `ghcr.io` or into ECR, and
+no release with images exists yet.

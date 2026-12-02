@@ -138,6 +138,10 @@ export NOTARY_PROFILE="src-notary"
 make dmg VERSION=v0.2.0
 ```
 
+These commands alone build a signed image without the images of the release: its installer
+on AWS builds from a checkout. A release that people download is made with the steps of
+"A release with images" below.
+
 The script `scripts/macos/package.sh` then does these steps:
 
 1. It builds the app with Sparkle in `Contents/Frameworks`, without the XPC services of
@@ -162,22 +166,12 @@ sign-in of Xcode. Do not publish that image.
 
 The first notarization of a team can take much longer than the later ones.
 
-Then write the appcast of the release, on the same Mac, in your login session. The script
-signs the image with the key of the updates in the login keychain, as `release-app.sh` of zag
-does, and checks that the key is the key in `macos/Info.plist`. The tag must be a release
-such as `v0.2.0`:
-
-```sh
-scripts/macos/appcast.sh v0.2.0 dist/SRC.dmg dist
-```
-
-Upload `dist/SRC.dmg` and `dist/appcast.xml` to the release with these names:
-
-```sh
-gh release upload v0.2.0 dist/SRC.dmg dist/appcast.xml
-```
-
-The names have no version, so this address always gives the newest image:
+`make publish` (step 4 of "A release with images" below) writes the appcast of the release
+with `scripts/macos/appcast.sh`, on the same Mac, in your login session. The script signs
+the image with the key of the updates in the login keychain, as `release-app.sh` of zag does,
+and checks that the key is the key in `macos/Info.plist`. The tag must be a release such as
+`v0.2.0`. `make publish` then uploads `dist/SRC.dmg` and `dist/appcast.xml` to the release
+with these names. The names have no version, so this address always gives the newest image:
 
 ```text
 https://github.com/statik/site-reliability-clanker/releases/latest/download/SRC.dmg
@@ -194,6 +188,101 @@ xcrun stapler validate SRC.dmg
 ```
 
 Open the image, move the app to Applications, and open the app with a double-click.
+
+## A release with images
+
+The owner builds each release on the release Mac with `make`. The app and the released
+`clanker` then install and upgrade on AWS with the images of their own release, with no
+Docker and no checkout on the machine of the person.
+
+### One-time setup for a release with images
+
+1. The setup of "A signed and notarized image" above.
+2. Docker with buildx, `jq`, `gh` signed in to the repository, Go, Node 22 and `pnpm`.
+3. A token for the registry: a classic personal access token with the scope
+   `write:packages` only. Keep it in the keychain or in a password manager, not in a file of
+   the checkout.
+
+### The steps of a release
+
+1. Tag the commit and push the tag. The checkout must have no change that is not committed.
+
+   ```sh
+   git tag -a v0.5.0 -m v0.5.0
+   git push origin v0.5.0
+   ```
+
+2. Push the images. `make release-images` checks that `HEAD` has the tag and that nothing
+   is changed, runs `make bundle`, and runs `scripts/release/push-images.sh`. The script
+   builds with the local Docker buildx for linux/arm64 the runner image
+   (`build/runner/Dockerfile`, with the binary of the release in it) and the images of each
+   application pack with a build program (`apps/paperboat/build.sh`). It pushes them to
+   `ghcr.io/statik/site-reliability-clanker/runner:<tag>` and
+   `ghcr.io/statik/site-reliability-clanker/<pack>:<version of the application>`, reads the
+   digest of each image from the registry after the push, and writes them to
+   `dist/images.json`.
+
+   ```sh
+   docker login ghcr.io --username <GitHub user>   # the token as the password
+   make release-images VERSION=v0.5.0
+   docker logout ghcr.io
+   ```
+
+3. Build the binaries and the app.
+
+   ```sh
+   export SIGNING_TEAM="<team ID>"
+   export NOTARY_PROFILE="src-notary"
+   make dmg VERSION=v0.5.0 RELEASE_IMAGES=dist/images.json
+   ```
+
+   `make release` builds `dist/clanker-linux-arm64` first, without a manifest: it is the
+   binary of the core, and the installer makes the machine image of the core from it.
+   `scripts/release/manifest` then writes `internal/release/release.json` with the version,
+   the commit, each image by its repository, tag and digest, and the SHA-256 of
+   `dist/clanker-linux-arm64`; it refuses a version that is not a tag and an image without a
+   digest. `make release` builds `clanker-darwin-arm64`, `clanker-darwin-amd64` and
+   `clanker-linux-amd64` with the build tag `release`, which embeds that manifest, and writes
+   `dist/release.json` (the manifest with the SHA-256 of all four binaries) and
+   `dist/checksums.txt`. `scripts/macos/package.sh` signs and notarizes the app with the two
+   darwin binaries, as above.
+
+4. Publish.
+
+   ```sh
+   make publish VERSION=v0.5.0
+   ```
+
+   `scripts/release/publish.sh` checks that `dist/release.json` is the manifest of the tag and
+   that each binary in `dist` has its SHA-256, so that a later build without
+   `RELEASE_IMAGES` cannot slip in. For a tag vX.Y.Z it runs `scripts/macos/appcast.sh` when
+   that script exists (the update function of the app, #260). It creates the release as a
+   draft with `gh`, uploads the four binaries, `checksums.txt`, `release.json`, `SRC.dmg` and
+   `appcast.xml`, and then publishes it, so that `releases/latest` never names a release
+   without its assets. A tag with a suffix, such as v0.5.0-rc.1, becomes a prerelease
+   without an appcast. A second run for the same tag replaces the assets.
+
+5. After the first release only: on <https://github.com/statik?tab=packages>, open the
+   packages `site-reliability-clanker/runner` and `site-reliability-clanker/paperboat`,
+   Package settings, Change visibility, Public. A package is private when it is first pushed,
+   and the installer reads the registry without a sign-in. Connect each package to this
+   repository (Package settings, Connect repository) so that it shows on the page of the
+   repository.
+
+The installer of a release build trusts only what the program carries: it copies each image
+by the digest of the manifest and checks the digest in the account after the copy, and it
+checks the SHA-256 of the downloaded `clanker-linux-arm64` against the manifest. A tag of the
+registry can change; the digest cannot.
+
+`make release` without `RELEASE_IMAGES` builds the same binaries without a manifest and reads
+no registry, so it works without network access to ghcr.io. Such a binary builds the images
+on AWS from a checkout. `clanker-linux-arm64` never carries a manifest, so on a Linux arm64
+machine the installer always builds from a checkout.
+
+None of these steps has run for a real release yet. `make release` with a test file of
+images, `make publish` with a stand-in for `gh`, and the installer of a release build against
+registries in memory ran on 2026-12-02. `make release-images` did not run: it pushes to the
+real registry.
 
 ## Limits
 

@@ -29,9 +29,10 @@ The wizard has two targets:
 | Target | What the wizard does | Status |
 |---|---|---|
 | This machine | Checks the tools, takes the model key, starts the control plane. The control plane then plans the first deployment and waits for approval | Runs end to end |
-| Your AWS account | Signs in with IAM Identity Center on the access portal of your organization, with an AWS profile, or with the AWS keys of its environment, surveys the account and asks for the network, the names and the tags, the language model and the number of approvers. It shows what it creates and the price of one week. Create builds the images and applies the home of the control plane and `00-bootstrap`. Remove takes everything away and lists what is left | Built. It ran only against stand-ins of AWS on one machine. It has not run in an AWS account yet |
+| Your AWS account | Signs in with IAM Identity Center on the access portal of your organization, with an AWS profile, or with the AWS keys of its environment, surveys the account and asks for the network, the names and the tags, the language model and the number of approvers. It shows what it creates and the price of one week. Create puts the images of the release into the account and applies the home of the control plane and `00-bootstrap`. Remove takes everything away and lists what is left | Built. It ran only against stand-ins of AWS on one machine. It has not run in an AWS account yet |
 
-The wizard never approves a change. To build the binaries yourself, run `make release`.
+The wizard never approves a change. To build the binaries yourself, run `make release`. A
+binary that you build has no release: on AWS it builds the images from a checkout.
 
 The command line has the same AWS flow:
 
@@ -46,11 +47,20 @@ page, and waits for the approval. `--sso-start-url URL --sso-region REGION` name
 when `~/.aws/config` does not. The sign-in stays in memory. A sign-in that ends during a long
 step asks for a new one, and the step goes on after it.
 
-The AWS flow builds the runner, the core and the application images from a checkout: the
-checkout that the program runs from, `--source DIR`, or the checkout field of the wizard. The
-release v0.4.0 is older than the AWS flow, so build the binary from the main branch
-(`make build`). The network must exist and have a Tailscale subnet router. What the flow
-creates, and how it is removed, is in `internal/setup/stack/aws/README.md`.
+A released program deploys its own release on AWS: it copies the runner image and the images
+of the application of that release from `ghcr.io` by their digests, and makes the machine
+image of the core with `ops` from `clanker-linux-arm64` of the same release. The digests and
+the SHA-256 of that binary are in the program itself, so the installer trusts no tag and no
+download that they do not name. It needs `aws`, `tofu` and `ops`, and no Docker and no
+checkout. `clanker-linux-arm64` is the binary of the core and carries no release, so on a
+Linux arm64 machine the installer builds from a checkout.
+
+For development, the AWS flow builds the images from a checkout instead: `--source DIR`, or
+the option "Build from a checkout of S.R.C. (development)" of the wizard. A program that
+`make build` made has no release and always builds from a checkout, with Docker, `make`, `git`
+and `pnpm`. The release v0.4.0 is older than the AWS flow and has no images. The network must
+exist. What the flow creates, and how it is removed, is in
+`internal/setup/stack/aws/README.md`.
 
 ## Run the local demo
 
