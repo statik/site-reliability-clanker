@@ -148,8 +148,8 @@ What a run deploys:
   When AWS refuses to delete it, for example while its upload is pending, the run logs the
   answer of AWS, keeps the snapshot in the record for a later run or the removal, and goes
   on. The installer gives `StartSnapshot` a timeout of 60 minutes, after which AWS cancels an
-  upload that gets no block. The run needs `aws` and
-  `tofu`, and no Docker and no `ops`. With another Nanos kernel than the one of the release
+  upload that gets no block. The run needs `aws`, and no Docker, no `ops` and no OpenTofu of
+  this machine (see "OpenTofu" below). With another Nanos kernel than the one of the release
   (`--nanos`, or the field of the wizard), step 7 downloads `clanker-linux-arm64` of the
   release into `~/.clanker/aws/<env>/build`, checks its SHA-256 against the manifest, and
   makes the image with `ops`, which the run then needs. The copy of the images reads
@@ -190,6 +190,15 @@ it. The installer therefore keeps itself to what this environment created:
   that updates, replaces or deletes a resource whose state does not carry
   `clanker_env = <env>`. The plan file holds the values in clear; it is readable only by its
   owner and removed after the apply.
+
+OpenTofu: step 1 chooses the program and names it and its version in the log. The home stack
+and the layers then run only that program. A release of S.R.C. runs the release of OpenTofu
+that `internal/tofu/opentofu.sums` pins. The macOS app carries it next to `clanker`. A
+released terminal binary downloads it once into `~/.clanker/tools/tofu/<version>`, and checks
+the SHA-256 of the zip against the pin in the binary: a download that does not match installs
+nothing. A development build runs the `tofu` on `PATH`. The providers stay in the plugin cache
+`~/.clanker/plugin-cache` (`TF_PLUGIN_CACHE_DIR`). OpenTofu takes a provider from the cache
+when the lock file of the stack has its hash for the platform, as `.terraform.lock.hcl` has.
 
 By hand:
 

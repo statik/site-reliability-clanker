@@ -12,6 +12,10 @@ The app is a small window around the `clanker` program.
   `macos/App`.
 - `Contents/MacOS/clanker` is the same program as `dist/clanker-darwin-*`, for both
   processor types.
+- `Contents/MacOS/tofu` is the release of OpenTofu that `internal/tofu/opentofu.sums` pins,
+  for both processor types. The installer on AWS runs it, so a person needs no OpenTofu of
+  their own. `Contents/Resources/OpenTofu` has its licence (Mozilla Public License 2.0) and
+  a notice with the address of its source code.
 - When the app starts, it runs `clanker setup --app` and shows the wizard in its window.
   The dashboard opens in a second window.
 - When the setup is finished, a later start of the app starts the control plane and shows
@@ -145,10 +149,12 @@ on AWS builds from a checkout. A release that people download is made with the s
 The script `scripts/macos/package.sh` then does these steps:
 
 1. It builds the app with Sparkle in `Contents/Frameworks`, without the XPC services of
-   Sparkle, which only a sandboxed app uses. It signs the code inside the app and then the
-   app, ad hoc and with the hardened runtime.
+   Sparkle, which only a sandboxed app uses. `go run ./scripts/macos/opentofu` downloads the
+   zip of the pinned OpenTofu for each processor type, and refuses a zip whose SHA-256 is
+   not the one of the pin; `lipo` joins the two programs into `Contents/MacOS/tofu`. It
+   signs the code inside the app and then the app, ad hoc and with the hardened runtime.
 2. It puts the app into an Xcode archive and lets `xcodebuild -exportArchive` sign it with
-   the Developer ID method. It checks that the app, `clanker`, `Sparkle.framework`, and
+   the Developer ID method. It checks that the app, `clanker`, `tofu`, `Sparkle.framework`, and
    `Autoupdate` and `Updater.app` of Sparkle have the Developer ID authority, the team, the
    hardened runtime and a secure timestamp, and that the app does not turn the library
    validation off.
@@ -322,4 +328,6 @@ EBS ran against a stand-in of EBS and EC2 only.
   updater: download the next release once by hand.
 - The signed path with Sparkle inside was not run: it needs the sign-in of Xcode of the
   team and the notary service. `codesign --verify --deep --strict` and a start of the app
-  with Sparkle loaded ran on a test image only.
+  with Sparkle loaded ran on a test image only. The same is true for `Contents/MacOS/tofu`:
+  its Developer ID signature and its notarization did not run. On a test image it passed
+  `codesign --verify --deep --strict` and `tofu version` printed the pinned release.

@@ -109,7 +109,7 @@ jobs:
           persist-credentials: false
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
-          tofu_version: 1.12.3
+          tofu_version: 1.13.11
       - run: tofu fmt -check -recursive platform
       - name: Validate and test each layer
         env:
@@ -139,7 +139,7 @@ jobs:
           persist-credentials: false
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
-          tofu_version: 1.12.3
+          tofu_version: 1.13.11
       - run: tofu fmt -check -recursive internal/setup/stack
       - name: Validate and test each home stack
         run: |

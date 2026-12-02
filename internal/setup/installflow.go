@@ -288,7 +288,21 @@ func (r *installRun) preflight(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := r.chooseTofu(ctx); err != nil {
+		return err
+	}
 	return r.checkDowngrade()
+}
+
+// chooseTofu chooses the OpenTofu of the run, downloads it when a release build needs it,
+// and names it in the log.
+func (r *installRun) chooseTofu(ctx context.Context) error {
+	program, err := r.opentofu().Find(ctx, r.out)
+	if err != nil {
+		return err
+	}
+	r.stack.opentofu = program
+	return nil
 }
 
 // checkDowngrade refuses to replace the core that runs with the core of an older release,
@@ -314,7 +328,7 @@ func (r *installRun) checkDowngrade() error {
 // preflightCheckout checks the tools of a build from a checkout and reads its release and
 // its pack.
 func (r *installRun) preflightCheckout(ctx context.Context) error {
-	if missing := Missing(InstallChecks(true)); len(missing) > 0 {
+	if missing := Missing(InstallChecks(true, r.opentofu())); len(missing) > 0 {
 		return fmt.Errorf("this machine lacks %s: `clanker setup` shows how to install each",
 			strings.Join(missing, ", "))
 	}
@@ -581,7 +595,7 @@ func (r *installRun) bootstrap(ctx context.Context) error {
 	return r.Layers.Bootstrap(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile, Keys: r.aws.Keys,
 		Region: r.aws.Region, BrokerPrincipal: outputs.CoreRole,
 		ParameterPath: outputs.ParameterPath, KMSKey: outputs.ParameterKey,
-		DataDir: r.home.layers(), Log: r.out})
+		DataDir: r.home.layers(), Tofu: r.stack.opentofu, Log: r.out})
 }
 
 // phaseTwo applies the home stack with the runner image and the image of the core. The

@@ -101,6 +101,7 @@ func (l awsLayers) options(request setup.LayerRequest) options {
 	o.keys = request.Keys
 	o.brokerPrincipal, o.parameterPath = request.BrokerPrincipal, request.ParameterPath
 	o.kmsKey, o.dataDir, o.layerVariables = request.KMSKey, request.DataDir, request.Variables
+	o.tofu = request.Tofu
 	return o
 }
 
@@ -114,7 +115,7 @@ func (l awsLayers) Destroy(ctx context.Context, request setup.LayerRequest) erro
 
 func installer(o options) *setup.Installer {
 	return &setup.Installer{Layers: awsLayers{o: o, run: runAWS}, Version: version,
-		Release: o.release, SDK: setup.NewSDK(o.awsClients)}
+		Release: o.release, SDK: setup.NewSDK(o.awsClients), Tofu: opentofu(o)}
 }
 
 // checkoutSource returns the checkout that the installer on AWS builds the images from:

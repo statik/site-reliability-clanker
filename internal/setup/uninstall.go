@@ -65,8 +65,8 @@ func (r *installRun) removalPreflight(ctx context.Context) error {
 	if err := r.session(ctx); err != nil {
 		return err
 	}
-	if _, err := LookPath("tofu"); err != nil {
-		return errors.New("tofu is not installed: brew install opentofu")
+	if err := r.chooseTofu(ctx); err != nil {
+		return err
 	}
 	exists, err := r.stateExists()
 	if err != nil || !exists {
@@ -221,7 +221,7 @@ func (r *installRun) destroyLayers(ctx context.Context) error {
 	return r.Layers.Destroy(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile, Keys: r.aws.Keys,
 		Region: r.aws.Region, BrokerPrincipal: outputs.CoreRole,
 		ParameterPath: outputs.ParameterPath, KMSKey: outputs.ParameterKey,
-		DataDir: r.home.layers(), Variables: variables, Log: r.out})
+		DataDir: r.home.layers(), Variables: variables, Tofu: r.stack.opentofu, Log: r.out})
 }
 
 // destroyHome destroys the home stack and checks that its state is empty.

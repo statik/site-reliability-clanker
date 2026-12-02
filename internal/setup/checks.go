@@ -8,6 +8,9 @@ package setup
 import (
 	"fmt"
 	"os/exec"
+	"path/filepath"
+
+	"github.com/statik/site-reliability-clanker/internal/tofu"
 )
 
 // Targets that the wizard can set up.
@@ -42,7 +45,6 @@ var localTools = []tool{
 var awsTools = []tool{
 	{"aws", "makes the calls of the survey and of the installer in your AWS account",
 		"brew install awscli"},
-	{"tofu", "applies layer 00-bootstrap from this machine", "brew install opentofu"},
 }
 
 // LookPath finds a program. Tests replace it.
@@ -112,12 +114,36 @@ var DockerBuilds = func() bool {
 	return exec.Command("docker", "buildx", "version").Run() == nil && DockerAnswers()
 }
 
+// TofuCheck reports the OpenTofu that the installer on AWS runs. A release build needs none
+// on this machine: the app brings the pinned release, or the installer downloads it once.
+// A development build needs tofu on PATH.
+func TofuCheck(opentofu tofu.Finder) Check {
+	check := Check{Name: "tofu", Why: "plans and applies the home stack and layer " +
+		"00-bootstrap from this machine"}
+	program, err := opentofu.Locate()
+	switch {
+	case err != nil && !opentofu.Release:
+		check.Detail, check.Fix = "not installed", "brew install opentofu"
+	case err != nil:
+		check.Detail = err.Error()
+	case program.Origin == tofu.FromPath:
+		check.OK, check.Detail = true, program.Path
+	case program.Download != "":
+		check.OK, check.Detail = true, fmt.Sprintf("OpenTofu %s of the release: the "+
+			"installer downloads it once into %s", program.Version, filepath.Dir(program.Path))
+	default:
+		check.OK, check.Detail = true, program.Describe()
+	}
+	return check
+}
+
 // InstallChecks returns the requirements of the installer on AWS and whether this machine
-// meets each one: the programs of awsTools. With checkout, also the programs of a build from
-// a checkout. A release makes the machine image of the core from its disk image, with the
-// AWS SDK, and needs no ops.
-func InstallChecks(checkout bool) []Check {
+// meets each one: the programs of awsTools and OpenTofu. With checkout, also the programs
+// of a build from a checkout. A release makes the machine image of the core from its disk
+// image, with the AWS SDK, and needs no ops.
+func InstallChecks(checkout bool, opentofu tofu.Finder) []Check {
 	checks, _ := Checks(TargetAWS)
+	checks = append(checks, TofuCheck(opentofu))
 	if checkout {
 		checks = append(checks, CheckoutChecks()...)
 	}

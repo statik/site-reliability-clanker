@@ -29,7 +29,7 @@ func startUp(ctx context.Context, o options) error {
 		return err
 	}
 	if o.cloud == "local" {
-		if err := preflight(setup.TargetLocal); err != nil {
+		if err := preflight(o, setup.TargetLocal); err != nil {
 			return err
 		}
 	}

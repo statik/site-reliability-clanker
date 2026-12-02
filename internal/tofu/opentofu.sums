@@ -1,0 +1,9 @@
+# The release of OpenTofu that S.R.C. runs: the SHA-256 of the zip of each platform. The
+# lines come from tofu_<version>_SHA256SUMS of the release, after a check of its GPG
+# signature with the OpenTofu key E3E6E43D84CB852EADB0051D0C0AF313E5FD9F80. CI
+# (.github/workflows/ci.yaml) and the runner image (build/runner/Dockerfile) use the same
+# version; a test of internal/tofu checks that.
+52cb9745f7d2c0c60429afa2f775c5462345baed6888168c1df42b8ac32d873e  tofu_1.13.11_darwin_amd64.zip
+4566b9368d342ea4761705f2b617a05af78fac37970aa9e7b572bd5027c50449  tofu_1.13.11_darwin_arm64.zip
+3bbd03884e96daa05e11c94ae3d785ba4506d945993c636868eb9b847e3298ba  tofu_1.13.11_linux_amd64.zip
+9ac9aba534832edfa9d667a818841374ec04c3355dd22d746fc3ca66a50f4c6a  tofu_1.13.11_linux_arm64.zip
