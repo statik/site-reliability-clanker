@@ -223,16 +223,24 @@ func checkRequest(t *testing.T, base, method, path, when string, status int, wan
 }
 
 // waitForAnswer waits until /healthz answers with a body that starts with prefix.
+// A core that does not listen yet is not an answer.
 func waitForAnswer(ctx context.Context, t *testing.T, base, prefix string) {
 	t.Helper()
+	answer := ""
 	for {
-		status, body := healthz(t, base)
-		if strings.HasPrefix(body, prefix) {
-			return
+		if response, err := http.Get(base + "/healthz"); err != nil {
+			answer = err.Error()
+		} else {
+			body, readErr := io.ReadAll(response.Body)
+			response.Body.Close()
+			answer = strings.TrimSpace(string(body))
+			if readErr == nil && strings.HasPrefix(answer, prefix) {
+				return
+			}
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("/healthz answers %d %q, want %q at its start", status, body, prefix)
+			t.Fatalf("/healthz answers %q, want %q at its start", answer, prefix)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
