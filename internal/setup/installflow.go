@@ -582,12 +582,23 @@ func (r *installRun) readOutputs(ctx context.Context) error {
 	return r.save()
 }
 
+// bootstrap applies 00-bootstrap on each run, and records the SHA-256 of the code that it
+// applied, which the review of the next run compares.
 func (r *installRun) bootstrap(ctx context.Context) error {
+	code, err := r.bootstrapCode()
+	if err != nil {
+		return err
+	}
 	outputs := r.record.Outputs
-	return r.Layers.Bootstrap(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile, Keys: r.aws.Keys,
-		Region: r.aws.Region, BrokerPrincipal: outputs.CoreRole,
+	err = r.Layers.Bootstrap(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile,
+		Keys: r.aws.Keys, Region: r.aws.Region, BrokerPrincipal: outputs.CoreRole,
 		ParameterPath: outputs.ParameterPath, KMSKey: outputs.ParameterKey,
 		DataDir: r.home.layers(), Tofu: r.stack.opentofu, Log: r.out})
+	if err != nil {
+		return err
+	}
+	r.record.BootstrapCode = code
+	return r.save()
 }
 
 // phaseTwo applies the home stack with the runner image and the image of the core. The
@@ -603,6 +614,10 @@ func (r *installRun) phaseTwo(ctx context.Context) error {
 			"installation from its first step")
 	}
 	phase := phaseVars{RunnerDigest: r.record.Runner.Digest, CoreImage: image.ID}
+	settings, err := settingDigests(r.vars, r.record.Outputs)
+	if err != nil {
+		return err
+	}
 	before, err := r.refreshBefore(ctx)
 	if err != nil {
 		return err
@@ -610,7 +625,7 @@ func (r *installRun) phaseTwo(ctx context.Context) error {
 	if err := r.applyPhaseTwo(ctx, phase); err != nil {
 		return err
 	}
-	r.record.Applied = phase
+	r.record.Applied, r.record.Settings = phase, settings
 	if err := r.save(); err != nil {
 		return err
 	}

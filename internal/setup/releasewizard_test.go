@@ -175,7 +175,7 @@ func TestTheReviewOfAReleaseCopiesWhatTheRecordLacks(t *testing.T) {
 	facts := runFacts{record: record, release: "v0.5.0", runnerDigest: releaseRunner,
 		coreSum: releaseCore, nanos: DefaultNanos, appBuild: true, saved: savedInputs(),
 		chosen: savedInputs()}
-	got := reviewLines(awsReview(plan, facts))
+	got := reviewLines(awsReview(plan, withApplied(facts)))
 	want := append([]string{"Upgrade: Upgrade from v0.4.0-73-g5035aa1 to v0.5.0",
 		"Copy: The runner image of v0.5.0, from the release by its digest (now " +
 			"v0.4.0-73-g5035aa1). New runner tasks use it.",
@@ -184,8 +184,11 @@ func TestTheReviewOfAReleaseCopiesWhatTheRecordLacks(t *testing.T) {
 		"Build: The machine image of the core of v0.5.0 with Nanos 0.1.55 (now " +
 			"v0.4.0-73-g5035aa1 with Nanos 0.1.56)",
 		"Replace: The instance of the core, which starts from the image of v0.5.0. The " +
-			"dashboard is away for a few minutes."},
-		keptParts(plan, partImages, partRunners, partMachineImage, partCore)...)
+			"dashboard is away for a few minutes.",
+		"Change: Layer 00-bootstrap, from the code of v0.5.0 (the last apply is not recorded)",
+		"Change: Parameters (the settings of the last run are not recorded)"},
+		keptParts(plan, partImages, partRunners, partMachineImage, partCore, partBootstrap,
+			partParameters)...)
 	if !slices.Equal(got, want) {
 		t.Errorf("review =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -195,9 +198,9 @@ func TestTheReviewOfAReleaseReplacesAnImageOfTheSameVersionFromACheckout(t *test
 	record := finishedRecord()
 	record.Runner.Release, record.Application = "v0.5.0", "v0.5.0"
 	record.Images[0].Release = "v0.5.0"
-	facts := runFacts{record: record, release: "v0.5.0", runnerDigest: releaseRunner,
+	facts := withApplied(runFacts{record: record, release: "v0.5.0", runnerDigest: releaseRunner,
 		coreSum: releaseCore, nanos: DefaultNanos, appBuild: true, saved: savedInputs(),
-		chosen: savedInputs()}
+		chosen: savedInputs()})
 	got := strings.Join(reviewLines(awsReview(awsPlan(State{Target: TargetAWS,
 		PlaceMode: PlaceExisting}, "v0.5.0"), facts)), "\n")
 	for _, want := range []string{"Copy: The runner image of v0.5.0", "Build: The machine " +

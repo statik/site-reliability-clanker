@@ -227,12 +227,27 @@ Limits:
   the instance of the core, the inputs that differ from home.tfvars, and the parts that stay.
   The button and the step after the review say Apply changes, and `/api/state` has
   `upgrade: true` (#254).
+  Each run applies `00-bootstrap` and records in `install.json` the SHA-256 of its code: the
+  files of the stack and of the modules that it uses, from the files that the layers come
+  from. The review says "Change: Layer 00-bootstrap, from the code of vX" when the code
+  differs, and Keep when it is the same. Phase 2 records a SHA-256 of each setting that the
+  inputs of the installer decide: the model settings, `CLANKER_T3_APPROVERS` and
+  `CLANKER_AWS_LAYER_VARIABLES`. The record never holds a value. The review names the
+  settings that change, for example "Change: Parameters (1 setting changes:
+  CLANKER_AWS_LAYER_VARIABLES)". A record of an earlier version gives Change with "not
+  recorded". The compare does not cover the settings that come from resources of the stack
+  or are random (the database URL, the signing key, the client secret, the runner task),
+  nor the role in `operator_principal_arn`, which the review cannot know without AWS (#291).
   The app and a released `clanker` deploy their own release (#261). The wizard shows the
   release of the app and the release of the core that runs (from `install.json`), and the
-  review of a run that changes it starts with "Upgrade from vY to vX". A run of an older
-  release than the core that runs stops at step 1 unless the person confirms the downgrade:
-  `--allow-downgrade`, or the box on the review. The schema of the database only adds
-  tables and columns, so an older core can open it; no test ran one. Done shows the
+  review of a run that changes it starts with "Upgrade from vY to vX". Of two builds after
+  the same tag, the one with more commits after it is newer: `v0.4.0-93-g15b4430` is newer
+  than `v0.4.0-76-gb108597`. Two builds have no known order when one has changes that are
+  not committed, or when both have the same number of commits and another commit (#291).
+  A run of an older release than the core that runs stops at step 1 unless the person
+  confirms the downgrade: `--allow-downgrade`, or the box on the review. The schema of the
+  database only adds tables and columns, so an older core can open it; no test ran one.
+  Done shows the
   dashboard and the two users of Keycloak, admin and approver. The page fills a password field
   for each from `POST /api/aws/password`, with Show and Copy. Copy writes the value with
   `navigator.clipboard.writeText` in the click. On 2026-12-02 a test harness with a

@@ -49,6 +49,44 @@ func TestTheReviewNamesTheChangeOfTheRelease(t *testing.T) {
 	}
 }
 
+// Of two builds after the same tag, the one with more commits after it is newer.
+func TestTheReviewOrdersTwoBuildsAfterTheSameTag(t *testing.T) {
+	const next = "v0.4.0-93-g15b4430"
+	plan := awsPlan(State{Target: TargetAWS, PlaceMode: PlaceExisting}, "")
+	cases := []struct {
+		running, want string
+	}{
+		{"v0.4.0-76-gb108597", "Upgrade: Upgrade from v0.4.0-76-gb108597 to " + next},
+		{"v0.4.0-120-gabc1234", "Downgrade: Downgrade from v0.4.0-120-gabc1234 to " + next},
+		{"v0.4.0-93-gb108597", "Change: The release of the control plane: " + next +
+			" (now v0.4.0-93-gb108597). The order of the two is not known."},
+		{"v0.4.0-76-gb108597-dirty", "Change: The release of the control plane: " + next +
+			" (now v0.4.0-76-gb108597-dirty). The order of the two is not known."},
+	}
+	for _, c := range cases {
+		facts := withApplied(runFacts{record: recordRunning(c.running), release: next,
+			nanos: DefaultNanos, saved: savedInputs(), chosen: savedInputs()})
+		if first := reviewLines(awsReview(plan, facts))[0]; !strings.HasPrefix(first, c.want) {
+			t.Errorf("running %s: the first line is %q, want %q", c.running, first, c.want)
+		}
+	}
+}
+
+// The installer refuses to go back from a build to one with fewer commits after the same
+// tag without a confirmation, as from a release to an older one.
+func TestTheInstallerRefusesABuildWithFewerCommitsAfterTheTag(t *testing.T) {
+	run := &installRun{record: recordRunning("v0.4.0-93-g15b4430"), release: "v0.4.0-76-gb108597"}
+	err := run.checkDowngrade()
+	if err == nil || !strings.Contains(err.Error(), "v0.4.0-76-gb108597, which is older than "+
+		"v0.4.0-93-g15b4430") {
+		t.Errorf("a run of the older build: %v, want a refusal", err)
+	}
+	run.release = "v0.4.0-120-gabc1234"
+	if err := run.checkDowngrade(); err != nil {
+		t.Errorf("a run of a newer build: %v", err)
+	}
+}
+
 func TestAnOlderReleaseReplacesTheCoreOnlyWhenThePersonConfirms(t *testing.T) {
 	s := newReleaseStage(t)
 	if err := s.install(); err != nil {

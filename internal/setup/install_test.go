@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net"
 	"net/http"
@@ -33,6 +34,7 @@ const (
 // destroy removes it.
 type fakeLayers struct {
 	state     string
+	source    fs.FS
 	boots     []LayerRequest
 	destroys  []LayerRequest
 	failBoot  bool
@@ -56,6 +58,8 @@ func (f *fakeLayers) Bootstrap(_ context.Context, request LayerRequest) error {
 	}
 	return os.WriteFile(filepath.Join(f.state, "buckets"), nil, 0o600)
 }
+
+func (f *fakeLayers) Source() fs.FS { return f.source }
 
 func (f *fakeLayers) Destroy(_ context.Context, request LayerRequest) error {
 	f.destroys = append(f.destroys, request)
@@ -104,7 +108,7 @@ func newInstallStage(t *testing.T) *installStage {
 		denialtest.DecodedMessage
 	s.clients.denials = s.denials
 	s.awsLog = filepath.Join(s.state, "aws.log")
-	s.layers = &fakeLayers{state: s.state}
+	s.layers = &fakeLayers{state: s.state, source: os.DirFS(repo)}
 	fixtures := filepath.Join(repo, "web", "scripts", "fixtures", "aws-account")
 	t.Setenv("PATH", fixtures+string(os.PathListSeparator)+"/usr/bin"+
 		string(os.PathListSeparator)+"/bin")
@@ -433,6 +437,49 @@ func TestInstallAgainKeepsPhaseTwo(t *testing.T) {
 	}
 	if images := s.calls("ops image create"); len(images) != 1 {
 		t.Errorf("ops ran %d times, want once", len(images))
+	}
+}
+
+// A run records the code of 00-bootstrap that it applied and the digests of the settings
+// that its phase 2 wrote. The review of the next run with the same inputs finds both the
+// same, and with another value of a tag finds the setting that changes.
+func TestInstallRecordsWhatTheReviewOfTheNextRunCompares(t *testing.T) {
+	s := newInstallStage(t)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	s.checkPrivate(nil)
+	record, err := readRecord(filepath.Join(s.dir(), "install.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := codeOf(t, os.DirFS(s.repo))
+	if record.BootstrapCode != code {
+		t.Errorf("the record has the code %q of 00-bootstrap, want %q", record.BootstrapCode,
+			code)
+	}
+	if names := slices.Sorted(maps.Keys(record.Settings)); !slices.Equal(names, []string{
+		"CLANKER_AWS_LAYER_VARIABLES", "CLANKER_T3_APPROVERS", "OPENROUTER_API_KEY"}) {
+		t.Errorf("the record has the settings %q", names)
+	}
+	saved, _, err := ReadHomeVars(filepath.Join(s.dir(), "home.tfvars"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := func(in InstallInput) []string {
+		facts := runFacts{record: record, release: "v1.0.0", bootstrapCode: code,
+			settings: digestsOf(merge(in, saved), record.Outputs)}
+		changes, _ := appliedChanges(facts)
+		return reviewLines(changes)
+	}
+	if lines := review(s.input()); len(lines) != 0 {
+		t.Errorf("the review of a run with the same inputs has %q", lines)
+	}
+	other := s.input()
+	other.Tags = map[string]string{"example:owner": "another-owner@example.com"}
+	if lines := review(other); !slices.Equal(lines, []string{
+		"Change: Parameters (1 setting changes: CLANKER_AWS_LAYER_VARIABLES)"}) {
+		t.Errorf("the review of a run with another value of a tag has %q", lines)
 	}
 }
 

@@ -61,6 +61,8 @@ const (
 	partRunners      = "Runners"
 	partImages       = "Images"
 	partBedrock      = "Access to Amazon Bedrock"
+	partBootstrap    = "Layer 00-bootstrap"
+	partParameters   = "Parameters"
 )
 
 // PlanItem is one thing that S.R.C. creates on AWS.
@@ -128,12 +130,12 @@ func awsPlan(state State, version string) *AWSPlan {
 		PlanItem{partRunners, "a container repository for the runner image and a Fargate " +
 			"cluster for the short-lived runners, which run the jobs"},
 		PlanItem{partImages, imagesText(version)},
-		PlanItem{"Layer 00-bootstrap", "two buckets, for the state of the layers and for " +
+		PlanItem{partBootstrap, "two buckets, for the state of the layers and for " +
 			"the evidence, and the roles of the agents, which the control plane assumes"},
 		PlanItem{"Log groups", "for the runners and for Keycloak, kept for 7 days"},
 		PlanItem{"Roles", "one for the virtual machine, one for the runners and one for " +
 			"Keycloak"},
-		PlanItem{"Parameters", "the settings of the control plane, in Parameter Store " +
+		PlanItem{partParameters, "the settings of the control plane, in Parameter Store " +
 			"below " + parameterPath(state.Env) + ", with a key that only the control " +
 			"plane and Keycloak can use: the database URL, the signing key, the sign-in, " +
 			"the inputs of the layers with the required tags, and " + modelParameters(state)},
