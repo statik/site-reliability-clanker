@@ -79,17 +79,19 @@ func checkCA(data string) error {
 
 // needsKubeconfig reports whether the job of a grant runs kubectl with a kubeconfig of the
 // broker. A plan or an apply job gets none: the providers of the layers on AWS authenticate
-// with `aws eks get-token` on their own.
+// with `clanker eks token` on their own.
 func needsKubeconfig(g broker.Grant) bool {
 	return g.Kind == broker.KindDebug || g.Kind == broker.KindRunbook
 }
 
 // Kubeconfig returns the text of a kubeconfig for the cluster, with one user for the
-// identity of a grant. The user gets its token from `aws eks get-token`, which signs with
-// the keys in its environment. The runner puts the keys of the STS session of the grant
-// only into the environment of the program of the job, so the text holds no secret.
+// identity of a grant. The user gets its token from `clanker eks token`, which signs with
+// the keys in its environment. clanker is on the PATH of the runner image. The runner puts
+// the keys of the STS session of the grant only into the environment of the program of the
+// job, so the text holds no secret.
 func Kubeconfig(c Cluster, region, identity string) (string, error) {
 	user := "clanker-" + identity
+	token := []string{"eks", "token", "--cluster", c.Name, "--region", region}
 	config := map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Config",
@@ -97,10 +99,9 @@ func Kubeconfig(c Cluster, region, identity string) (string, error) {
 			"server": c.Endpoint, "certificate-authority-data": c.CAData}}},
 		"users": []any{map[string]any{"name": user, "user": map[string]any{
 			"exec": map[string]any{
-				"apiVersion": "client.authentication.k8s.io/v1beta1",
-				"command":    "aws",
-				"args": []string{"eks", "get-token", "--cluster-name", c.Name, "--region",
-					region, "--output", "json"},
+				"apiVersion":      "client.authentication.k8s.io/v1beta1",
+				"command":         "clanker",
+				"args":            token,
 				"interactiveMode": "Never",
 			}}}},
 		"contexts": []any{map[string]any{"name": "grant", "context": map[string]any{

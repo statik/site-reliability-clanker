@@ -132,9 +132,10 @@ func TestADebugOrRunbookGrantGetsAKubeconfigThatSignsWithTheSession(t *testing.T
 			t.Errorf("%s: kubeconfig = %s", kind, cred.KubeConfig)
 		}
 		exec := config.Users[0].User.Exec
-		wantArgs := []string{"eks", "get-token", "--cluster-name", "clanker-example",
-			"--region", "eu-west-1", "--output", "json"}
-		if exec.APIVersion != "client.authentication.k8s.io/v1beta1" || exec.Command != "aws" ||
+		wantArgs := []string{"eks", "token", "--cluster", "clanker-example", "--region",
+			"eu-west-1"}
+		if exec.APIVersion != "client.authentication.k8s.io/v1beta1" ||
+			exec.Command != "clanker" ||
 			!reflect.DeepEqual(exec.Args, wantArgs) || exec.InteractiveMode != "Never" {
 			t.Errorf("%s: exec = %+v", kind, exec)
 		}

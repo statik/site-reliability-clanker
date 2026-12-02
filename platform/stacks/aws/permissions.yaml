@@ -40,8 +40,8 @@
 # The anchors below (x-anchors) are shared contexts.
 #
 # Not in the table: sts:GetCallerIdentity (the provider and data.aws_caller_identity call it,
-# and it needs no permission), `aws eks get-token` of the kubernetes and helm providers and of
-# modules/aws/service-address (it signs a request and calls nothing), the calls in Kubernetes
+# and it needs no permission), `clanker eks token` of the kubernetes and helm providers and
+# of modules/aws/service-address (it signs a request and calls nothing), the calls in Kubernetes
 # (EKS access entries and RBAC decide them), and what an AWS service does with its own
 # service-linked role (EKS makes the Auto Scaling group and the instances of the node group,
 # EFS the network interfaces of the mount targets, the service controller of EKS the load

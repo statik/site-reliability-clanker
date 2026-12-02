@@ -79,6 +79,10 @@ Usage:
   clanker sink                      run the local webhook sink alone
   clanker login --server URL        sign this machine in to a control plane, for git and scripts
   clanker token --server URL        print the token of this machine, for a script
+  clanker eks token --cluster NAME --region NAME
+                                    print the token of an EKS cluster as an ExecCredential,
+                                    signed with the AWS credentials of the environment: the
+                                    exec plugin of the layers on AWS and of kubeconfigs
   clanker pack validate DIR         check the application pack in a directory
   clanker pack import URL --tag TAG copy a version of a pack from a git repository to the
                                     data directory; --dir NAME is its directory there
@@ -531,6 +535,10 @@ func run() error {
 		return runLogin(ctx, args[1:])
 	case "token":
 		return runToken(args[1:])
+	case "eks":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runEKS(ctx, args[1:], os.Stdout)
 	case "password":
 		return runPassword(args[1:], os.Stdout)
 	case "git-credential":

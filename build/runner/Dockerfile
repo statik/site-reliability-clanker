@@ -4,9 +4,9 @@
 # the same commit as the core.
 #
 # Each tool is pinned to a version and to the SHA-256 of its download for each
-# architecture. The hashes come from the signed checksum files of OpenTofu and Helm, from
-# dl.k8s.io for kubectl, and from the AWS CLI installers, whose PGP signatures were
-# checked when the version was chosen.
+# architecture. The hashes come from the signed checksum files of OpenTofu and Helm, and
+# from dl.k8s.io for kubectl. The image has no AWS command line: the layers and kubectl get
+# the token of an EKS cluster from `clanker eks token`.
 
 FROM --platform=$BUILDPLATFORM golang:1.27.3-trixie@sha256:af1bfc2614ebb1dbd31af514b78740fd678850e76498762b425ecee4c5c6ea80 AS build
 ARG TARGETOS
@@ -42,23 +42,18 @@ ARG KUBECTL_SHA256_AMD64=c04487523e7aa7d1493f7808174c899db93d7a9cf57531420cd76b9
 ARG HELM_VERSION=4.3.2
 ARG HELM_SHA256_ARM64=df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0
 ARG HELM_SHA256_AMD64=d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
-ARG AWSCLI_VERSION=2.42.2
-ARG AWSCLI_SHA256_ARM64=efda2e5d9d01726f47c491a7b006f55611e682a0bdb08f4d65594e27bdc6ab30
-ARG AWSCLI_SHA256_AMD64=eb2181c8f391ee63acbadf53b13a80efe8702cbfef6a7da99a57e60631b47665
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
-# This stage is thrown away, so the versions of curl and unzip do not reach the image.
+# This stage is thrown away, so the version of curl does not reach the image.
 # hadolint ignore=DL3008
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /download
 RUN case "$TARGETARCH" in \
-      arm64) aws_arch=aarch64; tofu_sum="$TOFU_SHA256_ARM64"; \
-             kubectl_sum="$KUBECTL_SHA256_ARM64"; helm_sum="$HELM_SHA256_ARM64"; \
-             aws_sum="$AWSCLI_SHA256_ARM64" ;; \
-      amd64) aws_arch=x86_64; tofu_sum="$TOFU_SHA256_AMD64"; \
-             kubectl_sum="$KUBECTL_SHA256_AMD64"; helm_sum="$HELM_SHA256_AMD64"; \
-             aws_sum="$AWSCLI_SHA256_AMD64" ;; \
+      arm64) tofu_sum="$TOFU_SHA256_ARM64"; kubectl_sum="$KUBECTL_SHA256_ARM64"; \
+             helm_sum="$HELM_SHA256_ARM64" ;; \
+      amd64) tofu_sum="$TOFU_SHA256_AMD64"; kubectl_sum="$KUBECTL_SHA256_AMD64"; \
+             helm_sum="$HELM_SHA256_AMD64" ;; \
       *) echo "no tools are pinned for the architecture $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     tofu_release="https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}"; \
@@ -67,17 +62,13 @@ RUN case "$TARGETARCH" in \
       "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl"; \
     curl -fsSLo helm.tar.gz \
       "https://get.helm.sh/helm-v${HELM_VERSION}-linux-${TARGETARCH}.tar.gz"; \
-    curl -fsSLo awscli.zip \
-      "https://awscli.amazonaws.com/awscli-exe-linux-${aws_arch}-${AWSCLI_VERSION}.zip"; \
     printf '%s  %s\n' "$tofu_sum" tofu.tar.gz "$kubectl_sum" kubectl "$helm_sum" helm.tar.gz \
-      "$aws_sum" awscli.zip | sha256sum --check --strict; \
+      | sha256sum --check --strict; \
     mkdir -p /out/bin; \
     tar -xzf tofu.tar.gz --no-same-owner -C /out/bin tofu; \
     tar -xzf helm.tar.gz --no-same-owner --strip-components=1 -C /out/bin \
       "linux-${TARGETARCH}/helm"; \
-    install -m 0755 kubectl /out/bin/kubectl; \
-    unzip -q awscli.zip; \
-    ./aws/install --install-dir /opt/aws-cli --bin-dir /out/bin
+    install -m 0755 kubectl /out/bin/kubectl
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
@@ -90,7 +81,6 @@ RUN apt-get update \
 RUN groupadd --gid 10001 runner \
     && useradd --uid 10001 --gid runner --create-home --shell /usr/sbin/nologin runner \
     && install -d -o runner -g runner /var/lib/clanker-runner
-COPY --from=tools /opt/aws-cli /opt/aws-cli
 COPY --from=tools /out/bin/ /usr/local/bin/
 USER 10001:10001
 # The cache that `runner.New` uses below --data. The build fails when a lock file lacks the
