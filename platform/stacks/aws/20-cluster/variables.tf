@@ -40,12 +40,14 @@ variable "node_ami_type" {
   default     = "AL2023_ARM_64_STANDARD"
 }
 
-variable "instance_tags" {
+variable "required_tags" {
   description = <<-EOT
-    Tags that the organization requires on each EC2 instance launch. The node launch
-    template puts them on each node instance and its volumes. The owner gives the values
-    at run time. Never write them into a file in the public repository. Each value is
-    marked sensitive, so the scrubber of the control plane learns it from the plan.
+    Tags that the organization requires on what an account creates, for example through a
+    service control policy that refuses a create without them. The provider puts them on
+    each resource of this layer, with the clanker_* tags, which win on a clash. The launch
+    template of the nodes puts the same tags on each node instance and its volumes. The
+    installer finds them, and the core gives them to each layer from its setting
+    CLANKER_AWS_LAYER_VARIABLES. Never write them into a file in the public repository.
   EOT
   type        = map(string)
   default     = {}

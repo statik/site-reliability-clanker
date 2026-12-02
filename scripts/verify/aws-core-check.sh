@@ -228,7 +228,7 @@ variables="$(jq -n --arg network "${network_id}" --arg team "${team_tag}" \
   existing_network_id: $network,
   existing_private_subnet_ids: ["subnet-0a1b2c3d4e5f60718", "subnet-0f1e2d3c4b5a69788"],
   image_registry: "registry.example.com/check",
-  instance_tags: {team: $team, purpose: "aws-core-check"},
+  required_tags: {team: $team, purpose: "aws-core-check"},
   operator_principal_arn: "arn:aws:iam::111122223333:role/check-operator",
   fake_cluster_endpoint: $endpoint, fake_cluster_ca_data: $ca}')"
 jq -n --arg db "postgres://postgres:check@${db_address}/clanker?sslmode=disable" \
@@ -358,7 +358,7 @@ network_state="$(aws_cli s3 cp "s3://${bucket}/${env_name}/10-network.tfstate" -
   '["subnet-0a1b2c3d4e5f60718","subnet-0f1e2d3c4b5a69788"]' ] ||
   fail "the list of subnets did not reach 10-network as a list"
 cluster_state="$(aws_cli s3 cp "s3://${bucket}/${env_name}/20-cluster.tfstate" -)"
-[ "$(jq -c '[.outputs.network_id.value, .outputs.instance_tag_keys.value]' <<<"${cluster_state}")" = \
+[ "$(jq -c '[.outputs.network_id.value, .outputs.required_tag_keys.value]' <<<"${cluster_state}")" = \
   "[\"${network_id}\",[\"purpose\",\"team\"]]" ] ||
   fail "20-cluster did not read 10-network from the bucket or did not get the map of tags"
 [ "$(sql "SELECT outputs FROM layer_outputs WHERE env = '${env_name}' AND layer = '10-network'" |

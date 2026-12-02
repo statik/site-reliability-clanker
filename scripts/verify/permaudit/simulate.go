@@ -24,24 +24,36 @@ func RoleARN(vars Vars, role string) string {
 		vars.Account, vars.Env, role)
 }
 
-// batch is a set of requests that one simulation can answer: the same role, resource and
-// request context. ContextEntries apply to the whole call, so requests with another context
-// go into another batch.
+// batch is a set of requests that one simulation can answer: the same role, resource,
+// request context and left-out policies. ContextEntries apply to the whole call, so requests
+// with another context go into another batch.
 type batch struct {
 	role     string
 	resource string
+	without  []string
 	context  map[string][]string
 	requests []Request
+}
+
+// simulatedForm returns the resource and the left-out policies that the simulator gets for
+// a request.
+func simulatedForm(request Request) (string, []string) {
+	if request.Simulated == nil {
+		return request.Resource, nil
+	}
+	return request.Simulated.Resource, request.Simulated.Without
 }
 
 func batchesOf(requests []Request) []*batch {
 	var batches []*batch
 	byKey := map[string]*batch{}
 	for _, request := range requests {
-		key := request.Role + "\n" + request.Resource + "\n" + contextKey(request.Context)
+		resource, without := simulatedForm(request)
+		key := strings.Join([]string{request.Role, resource, strings.Join(without, ","),
+			contextKey(request.Context)}, "\n")
 		found, exists := byKey[key]
 		if !exists {
-			found = &batch{role: request.Role, resource: request.Resource,
+			found = &batch{role: request.Role, resource: resource, without: without,
 				context: request.Context}
 			byKey[key] = found
 			batches = append(batches, found)
@@ -49,6 +61,18 @@ func batchesOf(requests []Request) []*batch {
 		found.requests = append(found.requests, request)
 	}
 	return batches
+}
+
+// exclusions names the policies that a simulation leaves out.
+func exclusions(arns []string) []types.PolicyIdentifier {
+	if len(arns) == 0 {
+		return nil
+	}
+	identifiers := make([]types.PolicyIdentifier, 0, len(arns))
+	for _, arn := range arns {
+		identifiers = append(identifiers, &types.PolicyIdentifierMemberPolicyArn{Value: arn})
+	}
+	return identifiers
 }
 
 func contextKey(context map[string][]string) string {
@@ -134,7 +158,7 @@ func simulateBatch(ctx context.Context, client Simulator, vars Vars, b *batch) (
 	}
 	input := &iam.SimulatePrincipalPolicyInput{PolicySourceArn: aws.String(RoleARN(vars, b.role)),
 		ActionNames: actions, ResourceArns: []string{b.resource},
-		ContextEntries: contextEntries(b.context)}
+		PolicyExclusionList: exclusions(b.without), ContextEntries: contextEntries(b.context)}
 	var results []types.EvaluationResult
 	for {
 		output, err := client.SimulatePrincipalPolicy(ctx, input)

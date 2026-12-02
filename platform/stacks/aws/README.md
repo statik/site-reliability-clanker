@@ -13,7 +13,7 @@ the contract. The next table lists them.
 | `10-network` | `existing_network_id`, `existing_private_subnet_ids` | A VPC that exists and two or more of its private subnets, one in each zone. With them the layer makes no network and passes these IDs on. Empty: a new VPC |
 | `10-network` | `image_registry` | Registry host and path prefix of the Paperboat images, for example the ECR registry that the installer makes. No default |
 | `20-cluster` | `node_ami_type` | `AL2023_ARM_64_STANDARD` (default, Graviton) or `AL2023_x86_64_STANDARD`. `node_size` must have the same architecture. Its default is `t4g.medium` |
-| `20-cluster` | `instance_tags` | Tags that the organization requires on each instance launch. The owner gives the values at run time. Do not write them into a file in this repository |
+| `10-network` to `40-platform` | `required_tags` | Tags that the organization requires on what an account creates, for example through a service control policy that refuses a create without them. The installer finds them, and the core gives them to each layer. Do not write them into a file in this repository. See "The tags of the organization" |
 | `20-cluster` | `operator_principal_arn` | IAM role of the operator. It becomes a cluster admin, so the operator can remove the environment with their own credentials. Empty: no entry |
 
 ## What each layer creates
@@ -38,17 +38,38 @@ the load balancer. `40-platform` sets these `Service` annotations:
   internet-facing.
 - `service.beta.kubernetes.io/aws-load-balancer-subnets`: the private subnets of `10-network`.
   With explicit subnets the controller needs no `kubernetes.io/role/*` tags on the subnets.
+- `service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags`: the default tags
+  of the layer as `key=value` pairs. The controller calls AWS with the role of the cluster,
+  so the provider default tags do not reach the load balancer. A key or a value of
+  `required_tags` with a comma or an `=` sign would break this list, so `40-platform`
+  refuses it.
 
 The AWS Load Balancer Controller is not installed. Its `aws-load-balancer-scheme` annotation
 has no effect on this controller.
 
-### The tags of the node instances
+### The tags of the organization
 
-The launch template of the node group puts `instance_tags` and the `clanker_*` tags on each
-instance and each volume that the node group launches. A `clanker_*` tag wins over an entry
-of `instance_tags` with the same key. Each value of `instance_tags` is marked sensitive, so
-the control plane gives it to its scrubber when it reads the plan. The `clanker_*` values
-stay readable.
+An organization can refuse a create without its tags: a service control policy of one
+account refused `ec2:CreateVpc` and `rds:CreateDBInstance` without them (#284). So each
+layer with an AWS provider (`10-network` to `40-platform`) puts `required_tags` with the
+`clanker_*` tags into the `default_tags` of its provider, as `local.default_tags`. A
+`clanker_*` tag wins over a required tag with the same key. The provider sends the tags in
+each create and tag call. `50-app` has no AWS provider and makes no AWS resource.
+
+Some resources do not get the default tags from the provider:
+
+- The node instances and their volumes: the launch template of the node group copies the
+  default tags (`data.aws_default_tags`) into its tag specifications.
+- The load balancer of `40-platform`: the tags annotation carries the default tags (see
+  "The load balancer").
+- The EFS access points that the EFS CSI driver makes for a claim get only the tags of the
+  driver. No layer passes tags to the driver yet.
+
+The values reach a plan in clear: OpenTofu does not carry a sensitive mark from the provider
+configuration to `tags_all`, so a plan never marks them. The core gives each value of its
+setting `CLANKER_AWS_LAYER_VARIABLES` to its scrubber when it starts, and the scrubber
+removes them from what a model or a notification gets. The scrubber ignores a value shorter
+than 8 characters, and the core logs the names of such variables when it starts.
 
 ## Identities
 
@@ -102,7 +123,7 @@ not have, with a missing output or with a sensitive output stops the start.
 
 The setting `CLANKER_AWS_LAYER_VARIABLES` holds the inputs of layers `10-network` to
 `50-app` that belong to the account, as JSON, for example
-`{"existing_network_id": "vpc-...", "existing_private_subnet_ids": ["subnet-...", "subnet-..."], "image_registry": "...", "instance_tags": {"<key>": "<value>"}, "operator_principal_arn": "arn:aws:iam::...:role/..."}`.
+`{"existing_network_id": "vpc-...", "existing_private_subnet_ids": ["subnet-...", "subnet-..."], "image_registry": "...", "required_tags": {"<key>": "<value>"}, "operator_principal_arn": "arn:aws:iam::...:role/..."}`.
 Each job of those layers gets each one as `TF_VAR_<name>`. The scrubber of the control plane
 learns each string value at the start, before any plan reaches a model. It ignores a value
 under 8 bytes, and the start log names the variables with such a value.
@@ -194,7 +215,9 @@ provider, the calls that a service makes with the rights of the role (service-li
 `iam:PassRole`, the default KMS keys, the admin secret of RDS, the tag action of a tagged
 create, `ec2:RunInstances` for the launch template of the nodes) and the reads of a plan.
 CI checks that the policies of this README allow each entry
-(`scripts/verify/aws-permissions-check.sh`). A change to a layer that makes a new call adds
+(`scripts/verify/aws-permissions-check.sh`), with two made-up required tags on each create
+and tag call, so that a policy that refuses a tag key other than `clanker_*` fails the
+check. A change to a layer that makes a new call adds
 it to the table: a new AWS resource or data source type without an entry fails a Go test of
 `scripts/verify/permaudit`. A change to a policy that drops a needed call fails the check.
 `docs/HANDOFF.md`, "The AWS permission audit", tells how to check the roles of a live
@@ -211,8 +234,9 @@ environment with `iam:SimulatePrincipalPolicy`.
 2. `00-bootstrap` creates the state bucket, so its first apply cannot use that bucket.
    `clanker bootstrap` applies the layer with local state and then moves the state to S3.
 3. Give `image_registry` to `10-network`, and the existing VPC and subnets if the
-   environment uses them. Give `instance_tags` and `operator_principal_arn` to `20-cluster`.
-   The control plane gives them from `CLANKER_AWS_LAYER_VARIABLES`.
+   environment uses them. Give `operator_principal_arn` to `20-cluster`, and
+   `required_tags` to each layer. The control plane gives them from
+   `CLANKER_AWS_LAYER_VARIABLES`.
 4. Apply the layers in sequence from `10-network` to `50-app`. Each layer reads the layers
    below it from the state bucket.
 5. Push the Paperboat images to `<image_registry>/paperboat` before `50-app`.

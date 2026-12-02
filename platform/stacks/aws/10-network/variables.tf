@@ -78,3 +78,15 @@ variable "image_registry" {
     error_message = "image_registry must be a host and optional path, no scheme, no trailing /."
   }
 }
+
+variable "required_tags" {
+  description = <<-EOT
+    Tags that the organization requires on what an account creates, for example through a
+    service control policy that refuses a create without them. The provider puts them on
+    each resource of this layer, with the clanker_* tags, which win on a clash. The installer
+    finds them, and the core gives them to each layer from its setting
+    CLANKER_AWS_LAYER_VARIABLES. Never write them into a file in the public repository.
+  EOT
+  type        = map(string)
+  default     = {}
+}

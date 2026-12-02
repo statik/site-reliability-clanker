@@ -44,17 +44,25 @@ variables {
   access_entries           = {}
 }
 
-run "launch_template_carries_the_instance_tags" {
+# The provider of the layer merges the required tags and the clanker_* tags into its default
+# tags, and aws_default_tags reads them back. The launch template must copy them to the
+# instances and the volumes, which the default tags do not reach.
+run "launch_template_carries_the_default_tags" {
   command = plan
 
   module {
     source = "../../../modules/aws/cluster"
   }
 
-  variables {
-    instance_tags = {
-      test-required-key = "test-required-value"
-      clanker_env       = "must-not-win"
+  override_data {
+    target = data.aws_default_tags.current
+    values = {
+      tags = {
+        test-required-key = "test-required-value"
+        clanker_env       = "test-env"
+        clanker_layer     = "20-cluster"
+        clanker_ttl       = "168"
+      }
     }
   }
 
@@ -69,26 +77,11 @@ run "launch_template_carries_the_instance_tags" {
   assert {
     condition = alltrue([
       for spec in aws_launch_template.node.tag_specifications :
-      spec.tags["test-required-key"] == "test-required-value"
-    ])
-    error_message = "Each tag specification must carry instance_tags."
-  }
-
-  assert {
-    condition = alltrue([
-      for spec in aws_launch_template.node.tag_specifications :
-      spec.tags["clanker_env"] == "test-env" && spec.tags["clanker_layer"] == "20-cluster"
+      length(spec.tags) == 4 && spec.tags["test-required-key"] == "test-required-value"
+      && spec.tags["clanker_env"] == "test-env" && spec.tags["clanker_layer"] == "20-cluster"
       && spec.tags["clanker_ttl"] == "168"
     ])
-    error_message = "Each tag specification must carry the clanker_* tags, which win."
-  }
-
-  assert {
-    condition = alltrue([
-      for spec in aws_launch_template.node.tag_specifications :
-      issensitive(spec.tags["test-required-key"]) && !issensitive(spec.tags["clanker_env"])
-    ])
-    error_message = "Only the values of instance_tags must be sensitive."
+    error_message = "Each tag specification must carry the default tags of the provider."
   }
 
   assert {
@@ -134,24 +127,6 @@ run "launch_template_names_the_cluster_security_group" {
   assert {
     condition     = length(aws_launch_template.node.network_interfaces) == 0
     error_message = "The security group must not be on a network interface of the template."
-  }
-}
-
-run "launch_template_tags_without_instance_tags" {
-  command = plan
-
-  module {
-    source = "../../../modules/aws/cluster"
-  }
-
-  variables {
-  }
-
-  assert {
-    condition = alltrue([
-      for spec in aws_launch_template.node.tag_specifications : length(spec.tags) == 3
-    ])
-    error_message = "Without instance_tags the tags must be the three clanker_* tags."
   }
 }
 

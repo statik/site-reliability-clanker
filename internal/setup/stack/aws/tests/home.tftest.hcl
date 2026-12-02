@@ -462,7 +462,7 @@ run "the_layers_get_the_inputs_of_the_account" {
       existing_network_id         = "vpc-0123456789abcdef0"
       existing_private_subnet_ids = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
       image_registry              = "123456789012.dkr.ecr.us-west-2.amazonaws.com/clanker-test"
-      instance_tags = {
+      required_tags = {
         "example:team" = "platform", "example:owner" = "owner@example.com"
       }
       operator_principal_arn = "arn:aws:iam::123456789012:role/admin/operator"

@@ -32,4 +32,8 @@ if ! tofu -chdir="${stack}" test -json -verbose -filter=tests/permissions.tftest
   exit 1
 fi
 cd "${root}"
-go run ./scripts/verify/permaudit check -plan "${work}/policies.json"
+# Two made-up tags stand for the tags that an organization requires. Each layer puts them on
+# what it creates, so they join each create and tag call of the table: the policies must
+# allow tag keys other than clanker_*.
+go run ./scripts/verify/permaudit check -plan "${work}/policies.json" \
+  -required-tag team=check-team-value -required-tag cost-center=check-cost-value

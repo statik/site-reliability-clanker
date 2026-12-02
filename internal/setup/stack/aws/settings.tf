@@ -96,7 +96,7 @@ locals {
     existing_network_id         = var.vpc_id
     existing_private_subnet_ids = var.private_subnet_ids
     image_registry              = local.image_registry
-    instance_tags               = var.required_tags
+    required_tags               = var.required_tags
     operator_principal_arn      = data.aws_iam_session_context.operator.issuer_arn
   })
 

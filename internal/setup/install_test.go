@@ -778,7 +778,7 @@ func TestUninstallRemovesEverythingInTheOrderOfTheTeardown(t *testing.T) {
 	}
 	destroy := s.layers.destroys[0]
 	if destroy.Variables["image_registry"] == "" ||
-		destroy.Variables["instance_tags"] != `{"example:owner":"`+fixtureTagValue+`"}` ||
+		destroy.Variables["required_tags"] != `{"example:owner":"`+fixtureTagValue+`"}` ||
 		destroy.Variables["operator_principal_arn"] != "arn:aws:iam::111122223333:role/Operator" ||
 		destroy.Variables["existing_private_subnet_ids"] != `["subnet-0a","subnet-0b"]` {
 		t.Errorf("the destroy of the layers got %v", destroy.Variables)

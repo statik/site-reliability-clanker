@@ -19,7 +19,7 @@ import (
 )
 
 // layerVariablesEnv holds the inputs of the layers on AWS that belong to one account, such
-// as existing_network_id, image_registry or instance_tags: a JSON object from the name of a
+// as existing_network_id, image_registry or required_tags: a JSON object from the name of a
 // variable to its value. A value is a string, a list of strings or a map of strings.
 // Parameter Store can give the setting like the other settings. The values can be personal
 // or tell about the account, so the scrubber learns each one.

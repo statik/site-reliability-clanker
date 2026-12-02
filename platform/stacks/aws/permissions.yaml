@@ -15,17 +15,29 @@
 # arn            The resource that IAM tests: the resource type that the Service Authorization
 #                Reference (SAR) gives for the action, or "*" when it gives none. * in a name
 #                stands for an ID that AWS chooses. Placeholders: {partition}, {account},
-#                {region}, {env}.
+#                {region}, {env}. Where a live call showed that AWS tests another resource,
+#                arn is that resource, and simulate tells the simulator what it can take.
+# simulate       Only where AWS tests another resource than the SAR gives. The IAM simulator
+#                takes only the resource of the SAR (simulate.arn) and refuses any other ARN
+#                with no matched statement. simulate.without names the policies that the
+#                simulation leaves out, because they decide the call on the resource of arn.
+#                The offline check evaluates the call on arn with every policy, and checks
+#                that the simulated form stands for it: on simulate.arn the left-out policies
+#                refuse the call, and the other policies decide as they decide the call.
 # context        The context keys that the policies test, with their values. Every call has
 #                aws:ViaAWSService; the tools give it false unless the entry sets it. An entry
 #                with aws:ViaAWSService true is a call that an AWS service makes with the
 #                rights of the role (a forward access session). The tag action of a tagged
 #                create sees the request tags as the resource tags of the new resource (#238).
+#                A context with a request tag clanker_* is a call that carries the default
+#                tags of the provider: a create or a tag call. The tags that the organization
+#                requires are default tags too (the variable required_tags of each layer), so
+#                `permaudit -required-tag KEY=VALUE` adds them to the request tags and
+#                aws:TagKeys of each such entry. A clanker_* tag wins over a required tag
+#                with the same key.
 # absent         Context keys that the request does not have. The check refuses an entry when
 #                a condition that decides it tests a key that the entry neither sets nor lists
 #                here.
-# instance_tags  The tags that the organization requires on each instance launch join the
-#                context (`permaudit simulate -instance-tag KEY=VALUE`).
 # expect         Empty: the call must be allowed. resource-policy: a resource policy grants
 #                it (the key policy of an AWS managed KMS key), so no identity policy needs
 #                to allow it, but no Deny may refuse it and the boundary must allow it.
@@ -830,14 +842,31 @@ entries:
     roles: [applier]
     resource: aws_eks_cluster
     phases: [create]
-    actions: [eks:CreateCluster, eks:TagResource]
+    actions: [eks:CreateCluster]
+    arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
+    simulate:
+      arn: "*"
+      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
+    context: *create
+    source: [pike, provider eks/cluster.go, SAR eks CreateCluster,
+      "doc https://docs.aws.amazon.com/eks/latest/userguide/security-iam-id-based-policy-examples.html",
+      "seen live #248"]
+    note: >-
+      SAR gives eks:CreateCluster no resource type, which means "*", and the IAM simulator
+      follows it: on the cluster ARN it refused the call with no matched statement. But EKS
+      tests the cluster ARN: the EKS user guide grants eks:CreateCluster on the cluster ARN
+      in its policy to create a cluster, and the live apply of #248 created the cluster
+      under the scope statement ClusterOfThisEnvironmentOnly, which denies eks:Create* on
+      every resource but that ARN, "*" too. So the check evaluates the cluster ARN, and the
+      simulator gets "*" without the scope policy of that statement.
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_cluster
+    phases: [create]
+    actions: [eks:TagResource]
     arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
     context: *tag_on_create
-    source: [pike, provider eks/cluster.go, SAR eks CreateCluster, "seen live #248"]
-    note: >-
-      SAR gives eks:CreateCluster no resource type, which would mean "*". The live apply
-      of #248 created the cluster under the scope statement ClusterOfThisEnvironmentOnly,
-      which denies eks:Create* outside the cluster ARN, so the entry uses the cluster ARN.
+    source: [pike, provider eks/cluster.go, SAR eks TagResource]
   - layer: 20-cluster
     roles: [applier]
     resource: aws_eks_cluster
@@ -1075,7 +1104,6 @@ entries:
     phases: [create]
     actions: [ec2:RunInstances]
     arn: "arn:{partition}:ec2:{region}:{account}:instance/*"
-    instance_tags: true
     context: *create
     source: [pike, "doc https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html"]
   - layer: 20-cluster
@@ -1084,7 +1112,6 @@ entries:
     phases: [create]
     actions: [ec2:RunInstances]
     arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
-    instance_tags: true
     context: *create
     source: ["doc https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html"]
   - layer: 20-cluster
@@ -1093,7 +1120,6 @@ entries:
     phases: [create]
     actions: [ec2:RunInstances]
     arn: "arn:{partition}:ec2:{region}:{account}:network-interface/*"
-    instance_tags: true
     context: *create
     source: ["doc https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html"]
     note: The template tags instances and volumes only; the request tags of the call are the
@@ -1104,7 +1130,6 @@ entries:
     phases: [create]
     actions: [ec2:RunInstances]
     arn: "arn:{partition}:ec2:{region}:{account}:security-group/*"
-    instance_tags: true
     context:
       aws:ResourceTag/aws:eks:cluster-name: ["clanker-{env}"]
       aws:RequestTag/clanker_env: ["{env}"]
@@ -1118,7 +1143,6 @@ entries:
     phases: [create]
     actions: [ec2:RunInstances]
     arn: "arn:{partition}:ec2:{region}:{account}:subnet/*"
-    instance_tags: true
     context: *create
     absent: [aws:ResourceTag/clanker_env]
     source: ["doc https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html"]
@@ -1129,7 +1153,6 @@ entries:
     phases: [create]
     actions: [ec2:RunInstances]
     arn: "arn:{partition}:ec2:{region}::image/*"
-    instance_tags: true
     context: *create
     absent: [aws:ResourceTag/clanker_env]
     source: ["doc https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html"]
@@ -1140,7 +1163,6 @@ entries:
     phases: [create]
     actions: [ec2:RunInstances]
     arn: "arn:{partition}:ec2:{region}:{account}:launch-template/*"
-    instance_tags: true
     context:
       aws:ResourceTag/clanker_env: ["{env}"]
       aws:RequestTag/clanker_env: ["{env}"]
@@ -1152,7 +1174,6 @@ entries:
     phases: [create]
     actions: [ec2:CreateTags]
     arn: "arn:{partition}:ec2:{region}:{account}:instance/*"
-    instance_tags: true
     context:
       ec2:CreateAction: [RunInstances]
       aws:RequestTag/clanker_env: ["{env}"]
@@ -1165,7 +1186,6 @@ entries:
     phases: [create]
     actions: [ec2:CreateTags]
     arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
-    instance_tags: true
     context:
       ec2:CreateAction: [RunInstances]
       aws:RequestTag/clanker_env: ["{env}"]

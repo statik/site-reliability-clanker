@@ -8,6 +8,14 @@ locals {
   eks_token_args = [
     "eks", "get-token", "--cluster-name", local.cluster.cluster_name, "--region", var.region,
   ]
+
+  # The provider puts these tags on each resource of this layer. A clanker_* tag wins over a
+  # required tag with the same key.
+  default_tags = merge(var.required_tags, {
+    clanker_env   = var.env_name
+    clanker_layer = local.layer
+    clanker_ttl   = local.bootstrap.clanker_ttl
+  })
 }
 
 data "terraform_remote_state" "bootstrap" {
@@ -44,11 +52,7 @@ provider "aws" {
   region = var.region
 
   default_tags {
-    tags = {
-      clanker_env   = var.env_name
-      clanker_layer = local.layer
-      clanker_ttl   = local.bootstrap.clanker_ttl
-    }
+    tags = local.default_tags
   }
 }
 

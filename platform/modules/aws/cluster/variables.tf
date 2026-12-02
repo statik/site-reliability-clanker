@@ -36,15 +36,6 @@ variable "ami_type" {
   }
 }
 
-variable "instance_tags" {
-  description = <<-EOT
-    Extra tags for each node instance and its volumes, for example the tags that an
-    organization requires on each instance launch. The clanker_* tags are added to them.
-  EOT
-  type        = map(string)
-  default     = {}
-}
-
 variable "subnet_ids" {
   description = "Private subnets for the control plane network interfaces and the nodes."
   type        = list(string)

@@ -26,8 +26,12 @@ What it does not evaluate:
 - Session policies (the broker passes none) and session tags (no policy tests them).
 - Rights in Kubernetes: EKS access entries and the RBAC of the cluster.
 - What an AWS service does with its own service-linked role, and calls that the table does
-  not list. The simulator does not check that an action uses the resource type of the
-  entry; a wrong ARN in the table gives a wrong answer.
+  not list.
+- The simulator takes only the resource types that the Service Authorization Reference
+  gives for an action: it refuses another ARN with no matched statement. Where AWS tests
+  another resource, the entry has "simulate", and the row says what the simulator got.
+- The required tags of -required-tag join each call that carries the default tags of the
+  provider (a create or a tag call); without -required-tag the simulation has none.
 - ec2:RunInstances is simulated one resource at a time, not as one launch with all its
   resources (the EC2 scenarios of the simulator). When each RunInstances row is refused
   with no matched statement, suspect the simulation before the policies.
@@ -100,11 +104,16 @@ func writeLiveVerdict(w io.Writer, entry Entry, verdict LiveVerdict) {
 			fmt.Fprintf(w, "note  %s on %s: allowed, with missing context values: %s\n",
 				request.Action, request.Resource, strings.Join(result.MissingContextValues, ", "))
 		}
+		if request.Simulated != nil {
+			fmt.Fprintf(w, "note  %s on %s: allowed; %s\n", request.Action, request.Resource,
+				simulatedNote(request))
+		}
 		return
 	}
 	if verdict.Outcome == SimulationError {
 		fmt.Fprintf(w, "ERROR %s on %s: %s\n", request.Action, request.Resource, verdict.Err)
 		fmt.Fprintf(w, "      entry: %s\n", entry.Title())
+		writeSimulated(w, request)
 		return
 	}
 	fmt.Fprintf(w, "%-5s %s on %s: %s\n", verdict.Outcome, request.Action, request.Resource,
@@ -115,7 +124,23 @@ func writeLiveVerdict(w io.Writer, entry Entry, verdict LiveVerdict) {
 	}
 	fmt.Fprintf(w, "      permission boundary allows it: %s; organization allows it: %s\n",
 		yesNo(boundaryDecision(result)), yesNo(organizationsDecision(result)))
+	writeSimulated(w, request)
 	writeMatched(w, result)
+}
+
+// simulatedNote says what the simulator got instead of the call itself.
+func simulatedNote(request Request) string {
+	note := "the simulator got the resource " + request.Simulated.Resource
+	if len(request.Simulated.Without) > 0 {
+		note += " without the policies " + strings.Join(request.Simulated.Without, ", ")
+	}
+	return note + " (simulate of the entry)"
+}
+
+func writeSimulated(w io.Writer, request Request) {
+	if request.Simulated != nil {
+		fmt.Fprintf(w, "      %s\n", simulatedNote(request))
+	}
 }
 
 func writeMatched(w io.Writer, result types.EvaluationResult) {

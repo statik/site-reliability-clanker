@@ -26,19 +26,9 @@ resource "aws_eks_cluster" "this" {
   depends_on = [aws_iam_role_policy_attachment.this]
 }
 
-# Provider default tags do not reach tag_specifications, so the clanker_* tags are read
-# here and win over an extra tag with the same key.
+# Provider default tags do not reach tag_specifications, so the template reads them here:
+# the tags that the organization requires and the clanker_* tags of the layer.
 data "aws_default_tags" "current" {}
-
-locals {
-  # Each value of instance_tags is marked sensitive. The plan then marks it, and the
-  # control plane gives every marked value to its scrubber before a model reads the plan.
-  # The clanker_* values stay readable.
-  launch_tags = merge(
-    { for key, value in var.instance_tags : key => sensitive(value) },
-    data.aws_default_tags.current.tags,
-  )
-}
 
 # A managed node group without a launch template puts no tags on its instances. With this
 # template, each RunInstances call of the node group carries the tags.
@@ -77,7 +67,7 @@ resource "aws_launch_template" "node" {
 
     content {
       resource_type = tag_specifications.value
-      tags          = local.launch_tags
+      tags          = data.aws_default_tags.current.tags
     }
   }
 }
