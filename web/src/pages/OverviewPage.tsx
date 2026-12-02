@@ -203,7 +203,18 @@ export function WaitingNotice({ waiting }: { waiting: WorkItem[] }) {
   );
 }
 
-/** The work items that wait for a decision, each with the action that opens it. */
+/** Says for whom a work item that waits for a decision waits. */
+function waitsFor(item: WorkItem, decides: boolean): string {
+  if (item.state === "NeedsHuman") {
+    return decides ? "This incident needs your decision" : "This incident waits for an approver";
+  }
+  return decides ? "Waits for your decision" : "Waits for an approver";
+}
+
+/**
+ * The work items that wait for a decision, each with the action that opens it: changes that
+ * wait for approval, and incidents that need a human.
+ */
 export function NeedsYou({ waiting }: { waiting: WorkItem[] }) {
   const decides = useDecides();
   if (waiting.length === 0) {
@@ -214,15 +225,14 @@ export function NeedsYou({ waiting }: { waiting: WorkItem[] }) {
       {waiting.map((item) => (
         <Tile key={item.id} className="app-stack-tight">
           <div className="app-row">
-            <TierTag tier={item.tier} size="sm" />
+            {item.tier === "" ? <Tag type="outline" size="sm">{item.kind}</Tag>
+              : <TierTag tier={item.tier} size="sm" />}
             <Tag type="outline" size="sm">{item.env}</Tag>
             <strong>{item.id} · {item.title}</strong>
           </div>
           <p>{item.explanation.sentence || item.summary}</p>
           <div className="app-row app-spread">
-            <IconTag type="purple" icon={UserAvatar} size="sm">
-              {decides ? "Waits for your decision" : "Waits for an approver"}
-            </IconTag>
+            <IconTag type="purple" icon={UserAvatar} size="sm">{waitsFor(item, decides)}</IconTag>
             <Button kind="primary" size="sm" as={RouterLink} to={`/work/${item.id}`}>
               {decides ? "Review and decide" : "Review"}
             </Button>

@@ -110,7 +110,7 @@ func (s *Server) catchUp(user orchestrator.User, items []orchestrator.WorkItem) 
 	}
 	waiting := 0
 	for _, wi := range items {
-		if wi.State == orchestrator.StateAwaitingApproval {
+		if orchestrator.WaitsForDecision(wi.State) {
 			waiting++
 		}
 	}
@@ -194,7 +194,7 @@ func (s *Server) getOverview(r *http.Request) (any, error) {
 	waiting := []orchestrator.WorkItem{}
 	for _, wi := range items {
 		stateCounts[wi.State]++
-		if wi.State == orchestrator.StateAwaitingApproval {
+		if orchestrator.WaitsForDecision(wi.State) {
 			waiting = append(waiting, wi)
 		}
 	}

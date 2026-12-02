@@ -45,6 +45,7 @@ const STATE_LOOK: Record<string, Look> = {
   Failed: { type: "red", icon: ErrorFilled, label: "Failed" },
   RolledBack: { type: "magenta", icon: Undo, label: "Rolled back" },
   Rejected: { type: "warm-gray", icon: Misuse, label: "Rejected" },
+  NeedsHuman: { type: "purple", icon: WarningAltFilled, label: "Needs a human" },
 };
 
 const TIER_LOOK: Record<string, Look> = {

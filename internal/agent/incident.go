@@ -84,7 +84,8 @@ func (a *Agent) recentChanges(env string) (string, error) {
 	}
 	var lines []string
 	for _, wi := range items {
-		if wi.Env != env || wi.Kind == "incident" || wi.Tier == "" || wi.Tier == "T0" {
+		if wi.Env != env || wi.Kind == orchestrator.KindIncident || wi.Tier == "" ||
+			wi.Tier == "T0" {
 			continue
 		}
 		age := a.Clock.Now().Sub(store.ParseTime(wi.UpdatedAt)).Round(time.Minute)
@@ -179,7 +180,7 @@ func (a *Agent) recovered(ctx context.Context, env string) (bool, string) {
 // openIncident creates the work item of an incident and links the finding to it.
 func (a *Agent) openIncident(f detect.Finding) (orchestrator.WorkItem, error) {
 	wi, err := a.Orch.Create(orchestrator.NewWorkItem{Title: "Incident: " + f.Title,
-		Kind: "incident", Env: f.Env, Trigger: f.Title, Actor: "detector:health"})
+		Kind: orchestrator.KindIncident, Env: f.Env, Trigger: f.Title, Actor: "detector:health"})
 	if err != nil {
 		return orchestrator.WorkItem{}, err
 	}
@@ -193,7 +194,8 @@ func (a *Agent) openIncident(f detect.Finding) (orchestrator.WorkItem, error) {
 		"investigating under a debug grant")
 }
 
-// escalate ends an incident that no routine runbook can mitigate. A human must decide.
+// escalate hands an incident that no routine runbook can mitigate to a person: the
+// incident waits in NeedsHuman until a person resolves it.
 func (a *Agent) escalate(wi orchestrator.WorkItem, f detect.Finding, d diagnosis,
 	model string) error {
 	a.emit(audit.Event{Type: "incident.escalated", Actor: RoleInvestigator, Env: f.Env,
@@ -205,8 +207,10 @@ func (a *Agent) escalate(wi orchestrator.WorkItem, f detect.Finding, d diagnosis
 	if err := a.Orch.SetExplanation(wi.ID, explanation); err != nil {
 		return err
 	}
-	return a.failIncident(wi, fmt.Errorf("the proposed mitigation %q on %q is not a "+
-		"routine runbook; a human must decide", d.ProposedRunbook, d.Component))
+	_, err := a.Orch.Transition(wi.ID, orchestrator.StateNeedsHuman, RoleInvestigator,
+		fmt.Sprintf("no routine runbook mitigates it (the Investigator proposed %q on %q); "+
+			"a person decides the next step", d.ProposedRunbook, d.Component))
+	return err
 }
 
 // HandleIncident runs use case 17: alert, diagnosis under a debug grant, mitigation with a
@@ -304,4 +308,46 @@ func (a *Agent) failIncident(wi orchestrator.WorkItem, cause error) error {
 		return err
 	}
 	return cause
+}
+
+// incidentChangeFinding is what the Author gets for an incident that a person handed to it:
+// the alert, the diagnosis and the note of the person, under a key of its own, so that the
+// change is a new work item of kind change and the finding of the incident stays linked to
+// the incident.
+func incidentChangeFinding(incident orchestrator.WorkItem, request audit.Event) detect.Finding {
+	note, _ := request.Data["note"].(string)
+	title := fmt.Sprintf("Change for incident %s: %s", incident.ID, incident.Trigger)
+	if note != "" {
+		title = fmt.Sprintf("Change for incident %s: %s", incident.ID, note)
+	}
+	return detect.Finding{Detector: "incident", Env: incident.Env,
+		Key:   fmt.Sprintf("change-for-%s-%d", strings.ToLower(incident.ID), request.Seq),
+		Title: title,
+		Detail: map[string]any{"kind": "change", "incident": incident.ID,
+			"alert": incident.Trigger, "diagnosis": incident.Explanation.Sentence,
+			"evidence": incident.Explanation.IfDeferred, "request": note}}
+}
+
+// ProposeChange hands an incident that needs a human to the Author, after a person asked
+// for it (the event incident.change_requested). The Author drafts a pull request, which
+// becomes a work item that needs approval like every change. The incident records
+// incident.change_proposed with that work item, or agent.failed with the reason when the
+// Author opened no pull request. The incident stays in NeedsHuman either way.
+func (a *Agent) ProposeChange(ctx context.Context, incident orchestrator.WorkItem,
+	request audit.Event) error {
+	change, err := a.Draft(ctx, incidentChangeFinding(incident, request))
+	if change.ID == "" {
+		if err == nil {
+			err = errors.New("the Author returned no work item")
+		}
+		a.emit(audit.Event{Type: "agent.failed", Actor: RoleAuthor, Env: incident.Env,
+			WorkItem: incident.ID, Summary: "The Author proposed no change: " + err.Error(),
+			Data: map[string]any{"request": request.Seq, "error": err.Error()}})
+		return err
+	}
+	a.emit(audit.Event{Type: "incident.change_proposed", Actor: RoleAuthor, Env: incident.Env,
+		WorkItem: incident.ID, Summary: fmt.Sprintf("The Author proposed %s with pull "+
+			"request #%d", change.ID, change.PRID),
+		Data: map[string]any{"change": change.ID, "pr": change.PRID, "request": request.Seq}})
+	return err
 }

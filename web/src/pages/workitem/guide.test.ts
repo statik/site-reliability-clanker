@@ -58,6 +58,14 @@ describe("decisionGate", () => {
     expect(decisionGate(testDetail({ state }), "approver").form).toBe(form);
   });
 
+  it("points an incident that needs a human to the actions at the top of the page", () => {
+    const gate = decisionGate(testDetail({ state: "NeedsHuman", kind: "incident", layers: [] }),
+      "admin");
+    expect(gate.form).toBe("hidden");
+    expect(gate.note).toEqual({ title: "This incident does not need approval.",
+      subtitle: "A person decides its next step with the actions at the top of the page." });
+  });
+
   it("says that a work item without layers does not need approval, in each state", () => {
     for (const state of ["Detected", "Drafting", "Done", "Failed"]) {
       for (const layers of [[], null]) {
@@ -242,7 +250,7 @@ describe("the note after the decision", () => {
   it("never says that a work item no longer waits, or that the server refuses", () => {
     const states = ["Detected", "Drafting", "Planned", "AwaitingApproval", "ChangesRequested",
       "Approved", "Scheduled", "Applying", "Verifying", "Done", "Failed", "RolledBack",
-      "Rejected"];
+      "Rejected", "NeedsHuman"];
     const histories: Partial<WorkItemDetail>[] = [{}, { approvals: [testApproval("alice")] },
       { outcome: APPLY_FAILED }, { outcome: PLAN_FAILED }];
     for (const state of states) {
@@ -441,6 +449,27 @@ describe("nextStep", () => {
       valid_approvers: ["bob"], approvals: [testApproval("alice"), testApproval("bob")] }));
     expect(step.happened).toBe("1 of 2 approvers. The approval of alice was for an older " +
       "plan and no longer counts.");
+  });
+
+  it("offers the actions of an incident that needs a human, and says who escalated it", () => {
+    const step = nextStep(testDetail({ state: "NeedsHuman", kind: "incident", layers: [] }, {
+      outcome: { state: "NeedsHuman", from: "Drafting", by: "investigator",
+        reason: "no routine runbook mitigates it", at: AT } }));
+    expect(step.kind).toBe("warning");
+    expect(step.title).toBe("This incident needs a human decision.");
+    expect(step.happened).toMatch(/^Needs a human by investigator at .*, during Drafting: no /);
+    expect(step.next).toMatch(/^Resolve it with a note when nothing more is needed\./);
+    expect(step.incident).toBe(true);
+    expect(step.action).toBeUndefined();
+  });
+
+  it("offers a debug session for an incident that failed, and no dead link", () => {
+    const step = nextStep(testDetail({ state: "Failed", kind: "incident", layers: [] }, {
+      outcome: { ...FAILED, by: "investigator", from: "Drafting",
+        reason: "mitigation WI-0002 did not help" } }));
+    expect(step.action).toBe("debug-session");
+    expect(step.link).toBeUndefined();
+    expect(step.next).not.toContain("Runbooks page");
   });
 
   it("says what runs for a work item that has no plan", () => {

@@ -1,0 +1,171 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/audit"
+	"github.com/statik/site-reliability-clanker/internal/detect"
+	"github.com/statik/site-reliability-clanker/internal/jobspec"
+	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+)
+
+// incidentAgent has an agent with the platform repository of agentWithDataLayer, an audit
+// log, and the incident WI-0001 of the local environment in the state.
+func incidentAgent(t *testing.T, state string) *Agent {
+	t.Helper()
+	a := agentWithDataLayer(t)
+	a.Clock, a.LLM = fixedClock{}, Replay{}
+	a.Audit = audit.New(a.DB, a.Clock)
+	a.Orch.Audit, a.Orch.Clock = a.Audit, a.Clock
+	a.Orch.Envs = map[string]orchestrator.EnvConfig{"local": {Name: "local", Cloud: "local"}}
+	a.Models = map[string]string{RoleAuthor: "test-model"}
+	if _, err := a.DB.Exec(`INSERT INTO work_items (id, title, kind, env, state, trigger,
+		created_at, updated_at) VALUES ('WI-0001', 'Incident: errors', 'incident', 'local', $1,
+		'Shop in local fails 8 of 8 requests', 'then', 'then')`, state); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func incidentEvents(t *testing.T, a *Agent, eventType string) []audit.Event {
+	t.Helper()
+	events, err := a.Audit.Query(audit.Filter{WorkItem: "WI-0001", Types: []string{eventType}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return events
+}
+
+func TestAnEscalatedIncidentNeedsAHumanAndIsNotAFailure(t *testing.T) {
+	a := incidentAgent(t, orchestrator.StateDrafting)
+	wi, err := a.Orch.Get("WI-0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := diagnosis{Diagnosis: "The alert is not confirmed", Evidence: "freshly redeployed",
+		ProposedRunbook: "none"}
+	if err := a.escalate(wi, detect.Finding{Env: "local", Title: "errors"}, d,
+		"test-model"); err != nil {
+		t.Fatalf("escalate = %v, want no error: an escalation is not a failure of the agent", err)
+	}
+	escalated, err := a.Orch.Get("WI-0001")
+	if err != nil || escalated.State != orchestrator.StateNeedsHuman {
+		t.Fatalf("state = %s, %v; want NeedsHuman", escalated.State, err)
+	}
+	if escalated.Explanation.Sentence != d.Diagnosis {
+		t.Errorf("explanation = %+v, want the diagnosis", escalated.Explanation)
+	}
+	if len(incidentEvents(t, a, "incident.escalated")) != 1 {
+		t.Error("no incident.escalated event")
+	}
+	outcome, err := a.Orch.Outcome(escalated)
+	if err != nil || outcome.By != RoleInvestigator ||
+		!strings.Contains(outcome.Reason, "a person decides the next step") {
+		t.Errorf("outcome = %+v, %v", outcome, err)
+	}
+}
+
+// authorModel opens a pull request that sets one variable, and keeps the input it got.
+type authorModel struct{ input string }
+
+func (*authorModel) Mode() string { return "test" }
+
+func (m *authorModel) Complete(_ context.Context, req Request) (Response, error) {
+	m.input = req.Messages[1].Content
+	call := func(name, arguments string) ToolCall {
+		var c ToolCall
+		c.ID, c.Type, c.Function.Name, c.Function.Arguments = name, "function", name, arguments
+		return c
+	}
+	message := ChatMessage{Role: "assistant"}
+	switch req.Step {
+	case 0:
+		message.ToolCalls = []ToolCall{call("set_tfvar",
+			`{"layer":"30-data","name":"postgres_storage_gb","value":"5"}`)}
+	case 1:
+		message.ToolCalls = []ToolCall{call("open_pull_request",
+			`{"title":"Grow the database volume","body":"Why, now, rollback"}`)}
+	default:
+		message.Content = "done"
+	}
+	return Response{Model: "test-model", Message: message}, nil
+}
+
+func TestTheAuthorProposesAChangeForAnIncidentAsANewWorkItem(t *testing.T) {
+	a := incidentAgent(t, orchestrator.StateNeedsHuman)
+	model := &authorModel{}
+	a.LLM = model
+	a.Orch.Runners = failingRunners{}
+	incident, request, err := a.Orch.RequestIncidentChange("WI-0001", orchestrator.User{
+		Name: "carol", Display: "Carol Reyes", Role: "admin"}, "grow the database volume")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The change then goes through the pipeline like every change. How far it gets with a
+	// runner that fails does not matter here.
+	_ = a.ProposeChange(context.Background(), incident, request)
+	for _, part := range []string{`"incident":"WI-0001"`, `"request":"grow the database volume"`,
+		`"kind":"change"`, "Shop in local fails 8 of 8 requests"} {
+		if !strings.Contains(model.input, part) {
+			t.Errorf("the Author did not get %s: %s", part, model.input)
+		}
+	}
+	proposed := incidentEvents(t, a, "incident.change_proposed")
+	if len(proposed) != 1 {
+		t.Fatalf("incident.change_proposed = %+v, want one", proposed)
+	}
+	change, err := a.Orch.Get(proposed[0].Data["change"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.ID == "WI-0001" || change.Kind != "change" || change.PRID == 0 ||
+		change.Title != "Grow the database volume" {
+		t.Errorf("the change is %+v, want a new work item of kind change with a pull request",
+			change)
+	}
+	if state := mustState(t, a, "WI-0001"); state != orchestrator.StateNeedsHuman {
+		t.Errorf("the incident is %s, want NeedsHuman", state)
+	}
+}
+
+func TestAnIncidentRecordsWhyTheAuthorProposedNoChange(t *testing.T) {
+	a := incidentAgent(t, orchestrator.StateNeedsHuman)
+	incident, request, err := a.Orch.RequestIncidentChange("WI-0001", orchestrator.User{
+		Name: "carol", Display: "Carol Reyes", Role: "admin"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = a.ProposeChange(context.Background(), incident, request)
+	if err == nil || !strings.Contains(err.Error(), "no Author recording") {
+		t.Fatalf("error = %v, want the reason of replay mode", err)
+	}
+	failed := incidentEvents(t, a, "agent.failed")
+	if len(failed) != 1 || !strings.Contains(failed[0].Summary, "no Author recording") {
+		t.Errorf("agent.failed on the incident = %+v, want one with the reason", failed)
+	}
+	if state := mustState(t, a, "WI-0001"); state != orchestrator.StateNeedsHuman {
+		t.Errorf("the incident is %s, want NeedsHuman", state)
+	}
+	if n, err := a.Orch.List(); err != nil || len(n) != 1 {
+		t.Errorf("work items %d, %v; want only the incident", len(n), err)
+	}
+}
+
+// failingRunners fails each job.
+type failingRunners struct{}
+
+func (failingRunners) Run(context.Context, jobspec.Job) (jobspec.Result, error) {
+	return jobspec.Result{}, errors.New("no runner in this test")
+}
+
+func mustState(t *testing.T, a *Agent, id string) string {
+	t.Helper()
+	wi, err := a.Orch.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wi.State
+}

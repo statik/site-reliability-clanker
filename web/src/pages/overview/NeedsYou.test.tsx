@@ -110,6 +110,19 @@ describe("Needs you", () => {
       { text: "Review and decide", href: "/work/WI-0008" }]);
   });
 
+  it("lists an incident that needs a human with its kind and opens it", () => {
+    const incident: WorkItem = { ...testDetail().work_item, id: "WI-0009", kind: "incident",
+      state: "NeedsHuman", tier: "", title: "Incident: errors", layers: [] };
+    show(<NeedsYou waiting={[incident, ...waiting("WI-0007")]} />);
+    expect(host.textContent).toContain("WI-0009 · Incident: errors");
+    expect(host.textContent).toContain("This incident needs your decision");
+    expect(host.textContent).not.toContain("No tier yet");
+    expect(links()[0]).toEqual({ text: "Review and decide", href: "/work/WI-0009" });
+    session.role = "viewer";
+    show(<NeedsYou waiting={[incident]} />);
+    expect(host.textContent).toContain("This incident waits for an approver");
+  });
+
   it("does not ask a viewer to decide", () => {
     session.role = "viewer";
     show(<NeedsYou waiting={waiting("WI-0007")} />);
