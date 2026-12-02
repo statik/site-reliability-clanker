@@ -120,8 +120,15 @@ func listen(addr string, handler http.Handler) (*httpFront, error) {
 	if err != nil {
 		return nil, fmt.Errorf("control plane on %s: %w", addr, err)
 	}
-	front := &httpFront{addr: addr, server: &http.Server{Handler: handler,
-		ReadHeaderTimeout: 10 * time.Second}, served: make(chan error, 1)}
+	// A stop does not end the requests that run by itself, such as an event stream of the
+	// dashboard. Their contexts end at the stop, so that the stop does not wait for them
+	// before the core ends its session of the writer lock.
+	requests, cancel := context.WithCancel(context.Background())
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return requests }}
+	server.RegisterOnShutdown(cancel)
+	front := &httpFront{addr: listener.Addr().String(), server: server,
+		served: make(chan error, 1)}
 	go func() { front.served <- front.server.Serve(listener) }()
 	return front, nil
 }

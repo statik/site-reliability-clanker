@@ -120,6 +120,40 @@ func TestHealthzSaysThatTheCoreWaitsForTheWriterLock(t *testing.T) {
 		startingReason)
 }
 
+// A stop ends the requests that run, such as an event stream of the dashboard, instead of a
+// wait of 5 seconds for them before the core ends its session of the writer lock.
+func TestAStopEndsTheRequestsThatRun(t *testing.T) {
+	started, ended := make(chan struct{}), make(chan struct{})
+	front, err := listen("127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter,
+		r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		close(started)
+		<-r.Context().Done()
+		close(ended)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		if response, err := http.Get("http://" + front.addr + "/"); err == nil {
+			io.Copy(io.Discard, response.Body)
+			response.Body.Close()
+		}
+	}()
+	<-started
+	begin := time.Now()
+	front.stop()
+	if took := time.Since(begin); took > 2*time.Second {
+		t.Errorf("the stop took %s with a request that runs", took.Round(time.Millisecond))
+	}
+	select {
+	case <-ended:
+	case <-time.After(time.Second):
+		t.Error("the request that ran did not end at the stop")
+	}
+}
+
 // A core whose start fails after it took the lock, here on settings of the layers that it
 // cannot read, ends its session of the lock before build returns: before the wait of
 // --exit-delay and before the program ends. The next core gets the lock at once.

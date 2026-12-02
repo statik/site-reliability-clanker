@@ -404,7 +404,12 @@ Limits:
   with the old image, and phase 2 replaces it again. The code shows one way to leave a dead
   session: a core whose start failed after it took the lock, for example on settings of the
   new release, kept the lock during `--exit-delay` and then exited without closing the
-  session. The fix of #293 is not yet run on AWS. It ran in tests only:
+  session. The fix of #293 is not yet run on AWS. It ran on this machine only:
+  - Two cores of the branch (`clanker up --cloud aws`, no AWS call) on one PostgreSQL 18.7:
+    the first answered 503 "the control plane starts" and then 200; the second answered
+    503 with the holder and logged it; about 1 second after a SIGTERM to the first, the
+    second answered 200, and no session of the lock was left. A stop ends the requests that
+    run, such as an event stream of the dashboard, so it does not wait 5 seconds for them.
   - PostgreSQL 18.7 (tests and CI) and a throwaway 17.12: the four settings have the
     context `user`, and a session over TCP reads them back as set.
   - `internal/store`: a holder in a Docker container takes the lock with the settings of the
@@ -420,7 +425,9 @@ Limits:
     group runs, phase 2 does not, and a stack that changes the launch template gets one
     instance refresh, not two; a core that is not healthy is not kept. `tofu test` of the
     home stack with mock providers: the variable reaches the group while the template
-    changes. No plan with the real provider showed that the group does not change.
+    changes. A plan of OpenTofu with `terraform_data` showed that `coalesce` gives the kept
+    version while the latest version is unknown, so the group shows no change. No plan with
+    the AWS provider ran.
   - Nanos 0.1.55, from its source only: on an ACPI power button event (the fixed event, a
     `PNP0C0C` device or the `ACPI0013` generic event device, which the arm64 build also
     probes) the kernel sends SIGTERM to the program and powers off 30 seconds later
