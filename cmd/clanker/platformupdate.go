@@ -49,9 +49,8 @@ func updatePlatformCode(ctx context.Context, c *components, o options) {
 	}
 }
 
-// followUpdate plans the work item of the pull request of a release. When the pull
-// request merged without a plan and has conflicts, no approver sees them, so a finding
-// names them for a person.
+// followUpdate plans the work item of the pull request of a release in the background,
+// and names its conflicts in a finding.
 func followUpdate(ctx context.Context, c *components, env string,
 	update orchestrator.PlatformUpdate) {
 	slog.Info("the platform code of a release is in a pull request", "pr", update.Pull.ID,
@@ -65,17 +64,28 @@ func followUpdate(ctx context.Context, c *components, env string,
 			}
 		}()
 	}
-	if !update.Merged || len(update.Conflicts) == 0 {
-		return
+	if len(update.Conflicts) > 0 {
+		recordConflicts(c, env, update)
 	}
+}
+
+// recordConflicts opens a finding for a person that names the files that main and the
+// release both changed. The finding of a work item is on its approval page, and it closes
+// with the work item. A pull request that merged without a plan has no work item: its
+// finding stays open until a person brings the release changes by hand.
+func recordConflicts(c *components, env string, update orchestrator.PlatformUpdate) {
 	finding := detect.Finding{Detector: "platform-update", Env: env,
 		Key: fmt.Sprintf("platform-update-conflicts:%s:%s", env, update.Pull.Branch),
-		Title: fmt.Sprintf("Pull request #%d kept the version of main of %s; bring the "+
-			"release changes to them in a new pull request", update.Pull.ID,
-			strings.Join(update.Conflicts, ", ")),
+		Title: fmt.Sprintf("Release %s and main both changed %s. Pull request #%d keeps the "+
+			"version of main; bring the release changes in a new pull request", version,
+			strings.Join(update.Conflicts, ", "), update.Pull.ID),
 		Detail: map[string]any{"kind": "platform-update-conflicts", "pr": update.Pull.ID,
 			"conflicts": update.Conflicts}}
-	if err := c.detector.OpenForPerson(finding); err != nil {
+	err := c.detector.OpenForPerson(finding)
+	if err == nil && update.WorkItem.ID != "" {
+		err = c.detector.SetWorkItem(finding.Key, update.WorkItem.ID, "open")
+	}
+	if err != nil {
 		slog.Error("record the conflicts of the update of the platform code", "error", err)
 	}
 }

@@ -253,8 +253,13 @@ func TestAnInstallSeededBeforeUpstreamExistedMergesFromItsSeed(t *testing.T) {
 	}
 	seed := head(t, f, "main")
 	handChange(t, f, "hand", map[string]string{readme: "Platform of the team\n"})
+	// A start with the files of the first release gives the repository the branch upstream
+	// at the seed, and proposes nothing.
 	if err := f.SeedRelease(repo, release(nil), "Seed"); err != nil {
 		t.Fatal(err)
+	}
+	if p, found := prepare(t, f, "v1", nil); found {
+		t.Fatalf("the first release proposed %+v", p)
 	}
 	if got := head(t, f, UpstreamBranch); got != seed {
 		t.Fatalf("upstream = %s, want the seed %s", got, seed)

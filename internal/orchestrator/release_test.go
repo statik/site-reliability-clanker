@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"context"
 	"io/fs"
 	"maps"
 	"slices"
@@ -51,11 +52,8 @@ func platformTree(changes map[string]string) map[string]fs.FS {
 // and a platform repository whose first release is awsPlatform, with its branch upstream.
 func releaseOrchestrator(t *testing.T, applied ...string) *Orchestrator {
 	t.Helper()
-	o, _ := cloudOrchestrator(t, sandbox, nil, applied...)
+	o, _ := cloudOrchestrator(t, sandbox, &sessionIssuer{}, applied...)
 	merge(t, o, "first", awsPlatform)
-	if err := o.Forge.SeedRelease(PlatformRepo, nil, ""); err != nil {
-		t.Fatal(err)
-	}
 	// The import of the first release puts the files of main on upstream. It changes no
 	// layer, so it merges without a plan.
 	update, found, err := o.ProposeRelease(sandbox.Name, "v1", platformTree(nil))
@@ -300,5 +298,64 @@ func TestTheCoreDoesNotRollBackAnUpdateOfThePlatformCode(t *testing.T) {
 	if reason := o.rollbackRefusal(WorkItem{Kind: KindPlatformUpdate}); !strings.Contains(
 		reason, "does not roll back an update of the platform code") {
 		t.Fatalf("refusal %q", reason)
+	}
+}
+
+// mainHas reports whether the file on main has the text.
+func mainHas(t *testing.T, o *Orchestrator, path, text string) bool {
+	t.Helper()
+	content, err := o.Forge.ReadFile(PlatformRepo, "main", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Contains(content, text)
+}
+
+func TestAnApprovedUpdateIsAppliedAndMergedWithTheCodeOfTheLayersWithoutState(t *testing.T) {
+	o := releaseOrchestrator(t, "00-bootstrap", "10-network")
+	o.Runners = &outputRunners{}
+	addPeople(t, o)
+	t.Cleanup(o.WaitForApplies)
+	update, _, err := o.ProposeRelease(sandbox.Name, "v2", platformTree(map[string]string{
+		"platform/stacks/aws/10-network/main.tf": "module \"network\" { v = 2 }\n",
+		"platform/stacks/aws/30-data/main.tf":    "module \"bucket\" { v = 2 }\n"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wi, err := o.PlanWorkItem(context.Background(), update.WorkItem.ID)
+	if err != nil || wi.State != StateAwaitingApproval {
+		t.Fatalf("state %s, %v; want AwaitingApproval", wi.State, err)
+	}
+	approveFully(t, o, wi.ID)
+	o.WaitForApplies()
+	if state := storedState(t, o, wi.ID); state != StateDone {
+		t.Fatalf("state %s, want Done", state)
+	}
+	pr, err := o.Forge.Pull(update.Pull.ID)
+	if err != nil || pr.State != "merged" {
+		t.Fatalf("pull request %s, %v; want merged", pr.State, err)
+	}
+	if !mainHas(t, o, "platform/stacks/aws/10-network/main.tf", "v = 2") ||
+		!mainHas(t, o, "platform/stacks/aws/30-data/main.tf", "v = 2") {
+		t.Fatal("main must have the release, also the code of the layer without state")
+	}
+}
+
+func TestAnUpdateWhosePlansChangeNothingMerges(t *testing.T) {
+	o := releaseOrchestrator(t, "00-bootstrap", "10-network")
+	update, _, err := o.ProposeRelease(sandbox.Name, "v2", platformTree(map[string]string{
+		"platform/stacks/aws/10-network/main.tf": "module \"network\" {}\n# Release 2\n"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wi, err := o.PlanWorkItem(context.Background(), update.WorkItem.ID)
+	if err != nil || wi.State != StateDone {
+		t.Fatalf("state %s, %v; want Done", wi.State, err)
+	}
+	if pr, err := o.Forge.Pull(update.Pull.ID); err != nil || pr.State != "merged" {
+		t.Fatalf("pull request %s, %v; want merged", pr.State, err)
+	}
+	if !mainHas(t, o, "platform/stacks/aws/10-network/main.tf", "# Release 2") {
+		t.Fatal("main must have the release")
 	}
 }

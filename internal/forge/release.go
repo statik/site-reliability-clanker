@@ -25,11 +25,13 @@ const ReleaseBranchPrefix = "platform-update/"
 // ReleaseAuthor is the author of the commits and the pull requests of an imported release.
 const ReleaseAuthor = "clanker-release"
 
-// SeedRelease creates the repository from the sources, as Seed does, and gives it the
-// branch upstream at the first commit of main when it has none. For a new repository that
-// commit is the seed. A repository that was seeded before the branch upstream existed gets
-// it there too: its first commit holds the release tree of its first release.
+// SeedRelease creates the repository from the sources, as Seed does, with the branch
+// upstream at its first commit. It does nothing when the repository exists: PrepareRelease
+// gives the branch upstream to a repository that was seeded before the branch existed.
 func (f *Forge) SeedRelease(repo string, sources map[string]fs.FS, message string) error {
+	if f.Exists(repo) {
+		return nil
+	}
 	if err := f.Seed(repo, sources, message); err != nil {
 		return err
 	}
@@ -39,19 +41,31 @@ func (f *Forge) SeedRelease(repo string, sources map[string]fs.FS, message strin
 	if err != nil {
 		return err
 	}
-	if _, err := s.Reference(branchRef(UpstreamBranch)); !errors.Is(err,
-		plumbing.ErrReferenceNotFound) {
-		return err
-	}
 	repository, err := open(s)
 	if err != nil {
 		return err
 	}
-	first, err := firstCommit(repository, repo)
-	if err != nil {
-		return err
+	_, err = upstreamHead(s, repository)
+	return err
+}
+
+// upstreamHead returns the head of the branch upstream. A repository that was seeded before
+// the branch existed gets it at the first commit of main, which holds the release tree of
+// its first release.
+func upstreamHead(s *sqlStorage, repository *git.Repository) (*object.Commit, error) {
+	_, err := s.Reference(branchRef(UpstreamBranch))
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		first, err := firstCommit(repository, s.repo)
+		if err != nil {
+			return nil, err
+		}
+		if err := moveBranch(s, UpstreamBranch, first, plumbing.ZeroHash); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
 	}
-	return moveBranch(s, UpstreamBranch, first, plumbing.ZeroHash)
+	return commitAt(repository, s.repo, UpstreamBranch)
 }
 
 // firstCommit returns the first commit of main: the end of the chain of its first parents.
@@ -89,7 +103,8 @@ type Proposal struct {
 // main. Each of its two steps can run again after a stop:
 //
 //  1. When the files of the sources differ from the files on the branch upstream, it
-//     commits them there, on top of the commit of the release before.
+//     commits them there, on top of the commit of the release before. A repository with
+//     no branch upstream gets it first, at the first commit of main.
 //  2. When the head of upstream came from a release (it is not the first commit of the
 //     repository) and no pull request exists for it, it merges that commit with main on a
 //     new branch, and returns the proposal with true.
@@ -130,7 +145,7 @@ func (f *Forge) PrepareRelease(repo string, sources map[string]fs.FS, release st
 // from the files there, and returns the head of upstream.
 func (f *Forge) importRelease(s *sqlStorage, repository *git.Repository,
 	sources map[string]fs.FS, release string) (*object.Commit, error) {
-	upstream, err := commitAt(repository, s.repo, UpstreamBranch)
+	upstream, err := upstreamHead(s, repository)
 	if err != nil {
 		return nil, err
 	}

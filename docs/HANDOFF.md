@@ -71,7 +71,8 @@ Decided by the owner on 2026-12-02 (#258). `docs/PLAN.md` section 12, row Forge,
 design.
 
 - The first start seeds `main` and the branch `upstream` with the release tree. An install
-  from before #258 gets `upstream` at the first commit of `main` at its next start.
+  from before #258 gets `upstream` at the first commit of `main` at its next start that can
+  plan.
 - Each start that can plan compares the release tree with `upstream`. When they differ, the
   core commits the release on `upstream` and opens the pull request from
   `platform-update/<release>-<commit>`, the merge of `main` with the release. The changes on
@@ -79,15 +80,19 @@ design.
   description and the trigger of the work item name it.
 - The work item has the kind `platform-update`. It plans only the layers that the pull
   request changes and that have state: outputs, or an apply that ran, also one that failed.
-  On a cloud it leaves out `00-bootstrap`, which the installer applies. With no such layer
-  the core merges the pull request without a plan.
+  On a cloud it leaves out `00-bootstrap`, which the installer applies. With no such layer,
+  or when the plans change nothing, the core merges the pull request without an approval.
+  A conflict is also a finding of the detector `platform-update`, on the approval page.
 - A change to a module now touches each layer whose stack uses the module, for every pull
   request. A hand-written change to `modules/aws/bucket` touches `00-bootstrap` and is
   refused on AWS.
-- Ran on 2026-12-02 with `clanker up` on this machine, without kind: a first start and a
-  restart opened nothing; a restart with a changed checkout and state for 10 and 20 opened
-  the pull request and a work item that planned 10 and 20 and left out 50-app; a restart
-  after it opened nothing. The plan of 20 failed because the state of 10 was a test row.
+- Ran on 2026-12-02 with `clanker up` on this machine, with its own data directory and
+  database, without kind. A first start and a restart opened nothing. Release 2 changed
+  `00-bootstrap` (a row of outputs stood in for its state) and `50-app` (no state): the
+  work item planned only `00-bootstrap` with real OpenTofu, waited for two approvals as T3,
+  applied, and merged the pull request, and `main` had the change of `50-app`. Release 3
+  changed only a comment: the plan changed nothing, and the pull request merged. A restart
+  after it opened nothing. Not run on AWS or with a real deployment on kind.
 
 What the live environment sees after the next upgrade of the core: one pull request
 "Update the platform code to release X" with every platform change since the release of its
@@ -106,6 +111,8 @@ Limits:
 - A newer release while an update pull request is open opens a second one that has the
   changes of both. Reject the older one.
 - The update is not rolled back automatically.
+- A hand-written pull request whose plans change nothing still ends `Done` with its pull
+  request open, as before #258.
 - The `runbooks` repository is not updated: a pull request cannot change it. An upgraded
   core keeps the policy, the routes and the approvals file of its first start.
 - A core that stands by does nothing; the next start that can plan does it.

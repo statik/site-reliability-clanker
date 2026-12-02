@@ -672,10 +672,23 @@ func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, e
 		Summary: fmt.Sprintf("%s is tier %s by rule %s", wi.Title, tier, rule),
 		Data:    map[string]any{"tier": tier, "rule": rule, "deferred_layers": deferred}})
 	if !changes && len(deferred) == 0 {
-		err := o.setState(&wi, StateDone, "orchestrator", "the plans change nothing")
-		return wi, err
+		return o.endUnchanged(wi)
 	}
 	return o.requestApproval(ctx, wi, false)
+}
+
+// endUnchanged ends a work item whose plans change nothing. The pull request of a release
+// merges then: its code changes nothing that runs, and its release is on the branch
+// upstream, so no later start proposes it again. Another pull request stays open.
+func (o *Orchestrator) endUnchanged(wi WorkItem) (WorkItem, error) {
+	if wi.Kind == KindPlatformUpdate && wi.PRID != 0 {
+		if err := o.mergePull(wi, fmt.Sprintf("Pull request #%d merged: its plans change "+
+			"nothing", wi.PRID)); err != nil {
+			return wi, o.setState(&wi, StateFailed, "forge", err.Error())
+		}
+	}
+	err := o.setState(&wi, StateDone, "orchestrator", "the plans change nothing")
+	return wi, err
 }
 
 // requestApproval writes the explanation of a planned work item and asks for the approvals

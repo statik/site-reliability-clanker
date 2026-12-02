@@ -163,6 +163,25 @@ func TestTwoStartsAtOnceOpenOnePullRequest(t *testing.T) {
 	}
 }
 
+func TestTheConflictsOfAnUpdateAreAFindingOfItsWorkItem(t *testing.T) {
+	db := storetest.Open(t)
+	clock := startClock{}
+	log := audit.New(db, clock)
+	c := &components{db: db, log: log, detector: &detect.Detector{DB: db, Audit: log,
+		Clock: clock}}
+	update := orchestrator.PlatformUpdate{
+		Pull:      forge.PullRequest{ID: 4, Branch: "platform-update/v2-000000000000"},
+		WorkItem:  orchestrator.WorkItem{ID: "WI-0007"},
+		Conflicts: []string{"platform/stacks/local/20-cluster/main.tf"}}
+	recordConflicts(c, localEnv.Name, update)
+	findings, err := c.detector.Findings()
+	if err != nil || len(findings) != 1 || findings[0].WorkItem != "WI-0007" ||
+		!strings.Contains(findings[0].Title, "platform/stacks/local/20-cluster/main.tf") {
+		t.Fatalf("findings %+v, %v; want one finding of WI-0007 that names the file",
+			findings, err)
+	}
+}
+
 func TestAFailedUpdateOfThePlatformCodeIsReportedAndTheStartGoesOn(t *testing.T) {
 	db := storetest.Open(t)
 	dir := checkoutWith(t, "harbor")
