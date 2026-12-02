@@ -115,10 +115,7 @@ func TestSimulationReportsDenialsWithTheirStatements(t *testing.T) {
 		}
 		return denied(types.PolicyEvaluationDecisionTypeAllowed, true, "apply-20-cluster")
 	}}
-	verdicts, err := Simulate(context.Background(), client, testVars, table, requests)
-	if err != nil {
-		t.Fatal(err)
-	}
+	verdicts := Simulate(context.Background(), client, testVars, table, requests)
 	var report strings.Builder
 	failures := WriteLiveReport(&report, table, verdicts)
 	text := report.String()
@@ -131,7 +128,7 @@ func TestSimulationReportsDenialsWithTheirStatements(t *testing.T) {
 		"FAIL  iam:CreateRole",
 		"matched: clanker-test-env-scope (user) line 1 column 10 to line 1 column 90",
 		"matched: no statement",
-		"permission boundary allows it: true",
+		"permission boundary allows it: yes; organization allows it: not reported",
 		"== 20-cluster, applier-20-cluster: 1 allowed, 0 known gaps, 2 failures",
 		"== 40-platform, planner: 1 allowed",
 	} {
@@ -146,9 +143,7 @@ func TestSimulationBatchesAndPages(t *testing.T) {
 	client := &fakeIAM{decide: func(role, action, resource string) types.EvaluationResult {
 		return denied(types.PolicyEvaluationDecisionTypeAllowed, true)
 	}}
-	if _, err := Simulate(context.Background(), client, testVars, table, requests); err != nil {
-		t.Fatal(err)
-	}
+	Simulate(context.Background(), client, testVars, table, requests)
 	// GetRole and ListAttachedRolePolicies share a batch, answered in two pages. CreateRole
 	// has the same resource but another context, and kms:Decrypt another role.
 	var got []string

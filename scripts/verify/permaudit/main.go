@@ -9,6 +9,7 @@
 // scripts/verify/aws-permissions-check.sh makes it and runs the check, in CI too.
 //
 //	permaudit simulate -env NAME -account ID -region REGION -out FILE [-instance-tag K=V]...
+//	    [-context K=V]...
 //
 // asks IAM (iam:SimulatePrincipalPolicy) for the decision of each entry for the planner and
 // the applier roles of one environment, and writes a report to FILE, which must be outside
@@ -125,11 +126,12 @@ type simulateOptions struct {
 	tablePath string
 	out       string
 	tags      tagFlags
+	context   tagFlags
 }
 
 func parseSimulate(args []string) (simulateOptions, error) {
 	flags := flag.NewFlagSet("simulate", flag.ContinueOnError)
-	opts := simulateOptions{tags: tagFlags{}}
+	opts := simulateOptions{tags: tagFlags{}, context: tagFlags{}}
 	flags.StringVar(&opts.vars.Env, "env", "", "env_name of the environment")
 	flags.StringVar(&opts.vars.Account, "account", "", "AWS account ID of the environment")
 	flags.StringVar(&opts.vars.Region, "region", "", "AWS region of the environment")
@@ -138,6 +140,8 @@ func parseSimulate(args []string) (simulateOptions, error) {
 	flags.StringVar(&opts.out, "out", "", "report file, outside any git checkout")
 	flags.Var(opts.tags, "instance-tag", "KEY=VALUE of a tag that the organization requires "+
 		"on each instance launch (20-cluster instance_tags); repeat for each tag")
+	flags.Var(opts.context, "context", "KEY=VALUE of a context key that every request has, "+
+		"for example aws:RequestedRegion=REGION; repeat for each key")
 	if err := flags.Parse(args); err != nil {
 		return simulateOptions{}, err
 	}
@@ -161,6 +165,7 @@ func runSimulate(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	requests = AddContext(requests, opts.context)
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(opts.vars.Region))
 	if err != nil {
 		return fmt.Errorf("load the AWS credentials: %w", err)
@@ -168,10 +173,7 @@ func runSimulate(ctx context.Context, args []string, stdout io.Writer) error {
 	if err := checkAccount(ctx, sts.NewFromConfig(cfg), opts.vars.Account); err != nil {
 		return err
 	}
-	verdicts, err := Simulate(ctx, iam.NewFromConfig(cfg), opts.vars, table, requests)
-	if err != nil {
-		return err
-	}
+	verdicts := Simulate(ctx, iam.NewFromConfig(cfg), opts.vars, table, requests)
 	return writeLive(opts, table, requests, verdicts, stdout)
 }
 

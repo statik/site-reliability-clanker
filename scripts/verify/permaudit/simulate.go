@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 
@@ -64,7 +63,8 @@ func contextKey(context map[string][]string) string {
 var (
 	listKeys = []string{"aws:tagkeys", "aws:calledvia"}
 	boolKeys = []string{"aws:viaawsservice", "aws:securetransport",
-		"rds:managemasteruserpassword", "elasticfilesystem:encrypted"}
+		"rds:managemasteruserpassword", "elasticfilesystem:encrypted",
+		"kms:grantisforawsresource"}
 )
 
 func contextEntries(context map[string][]string) []types.ContextEntry {
@@ -84,33 +84,44 @@ func contextEntries(context map[string][]string) []types.ContextEntry {
 	return entries
 }
 
-// LiveVerdict is the answer of the simulator for one request.
+// SimulationError is the outcome of a request whose simulation failed.
+const SimulationError Outcome = "ERROR"
+
+// LiveVerdict is the answer of the simulator for one request. Err is set when the simulation
+// of its batch failed.
 type LiveVerdict struct {
 	Request Request
 	Result  types.EvaluationResult
 	Outcome Outcome
+	Err     string
 }
 
-// Simulate asks IAM to simulate each request for its role, a batch at a time.
+// Simulate asks IAM to simulate each request for its role, a batch at a time. A batch that
+// IAM refuses gives an error verdict for each of its requests, and the audit goes on.
 func Simulate(ctx context.Context, client Simulator, vars Vars, table Table,
-	requests []Request) ([]LiveVerdict, error) {
+	requests []Request) []LiveVerdict {
 	var verdicts []LiveVerdict
 	for _, b := range batchesOf(requests) {
 		results, err := simulateBatch(ctx, client, vars, b)
-		if err != nil {
-			return nil, err
-		}
 		for _, request := range b.requests {
-			result, found := resultFor(results, request.Action)
-			if !found {
-				return nil, fmt.Errorf("the simulation of %s on %s for %s has no result for %s",
-					b.role, b.resource, RoleARN(vars, b.role), request.Action)
-			}
-			verdicts = append(verdicts, LiveVerdict{Request: request, Result: result,
-				Outcome: liveOutcome(table.Entries[request.Entry], result)})
+			verdicts = append(verdicts, verdictFor(table, request, results, err))
 		}
 	}
-	return verdicts, nil
+	return verdicts
+}
+
+func verdictFor(table Table, request Request, results []types.EvaluationResult,
+	err error) LiveVerdict {
+	if err != nil {
+		return LiveVerdict{Request: request, Outcome: SimulationError, Err: err.Error()}
+	}
+	result, found := resultFor(results, request.Action)
+	if !found {
+		return LiveVerdict{Request: request, Outcome: SimulationError,
+			Err: "the simulation gave no result for this action"}
+	}
+	return LiveVerdict{Request: request, Result: result,
+		Outcome: liveOutcome(table.Entries[request.Entry], result)}
 }
 
 func simulateBatch(ctx context.Context, client Simulator, vars Vars, b *batch) (
@@ -148,22 +159,41 @@ func resultFor(results []types.EvaluationResult, action string) (types.Evaluatio
 	return types.EvaluationResult{}, false
 }
 
-func boundaryAllows(result types.EvaluationResult) bool {
+// boundaryDecision tells whether the simulator reported a decision of the permission
+// boundary, and whether the boundary allows the call.
+func boundaryDecision(result types.EvaluationResult) (reported, allowed bool) {
 	detail := result.PermissionsBoundaryDecisionDetail
-	return detail == nil || detail.AllowedByPermissionsBoundary
+	if detail == nil {
+		return false, false
+	}
+	return true, detail.AllowedByPermissionsBoundary
 }
 
-func organizationsAllow(result types.EvaluationResult) bool {
+// organizationsDecision tells whether the simulator reported a decision of the service
+// control policies, and whether they allow the call.
+func organizationsDecision(result types.EvaluationResult) (reported, allowed bool) {
 	detail := result.OrganizationsDecisionDetail
-	return detail == nil || detail.AllowedByOrganizations
+	if detail == nil {
+		return false, false
+	}
+	return true, detail.AllowedByOrganizations
+}
+
+// passesLive tells whether a result meets the expectation of the entry. An entry that a
+// resource policy grants needs a boundary that is reported and allows the call, no explicit
+// deny, and no refusal of the organization.
+func passesLive(entry Entry, result types.EvaluationResult) bool {
+	if entry.Expect != ExpectResourcePolicy {
+		return result.EvalDecision == types.PolicyEvaluationDecisionTypeAllowed
+	}
+	boundaryReported, boundaryAllows := boundaryDecision(result)
+	orgReported, orgAllows := organizationsDecision(result)
+	return result.EvalDecision != types.PolicyEvaluationDecisionTypeExplicitDeny &&
+		boundaryReported && boundaryAllows && (!orgReported || orgAllows)
 }
 
 func liveOutcome(entry Entry, result types.EvaluationResult) Outcome {
-	ok := result.EvalDecision == types.PolicyEvaluationDecisionTypeAllowed
-	if entry.Expect == ExpectResourcePolicy {
-		ok = result.EvalDecision != types.PolicyEvaluationDecisionTypeExplicitDeny &&
-			boundaryAllows(result) && organizationsAllow(result)
-	}
+	ok := passesLive(entry, result)
 	switch {
 	case entry.Gap != "" && ok:
 		return StaleGap
@@ -175,94 +205,24 @@ func liveOutcome(entry Entry, result types.EvaluationResult) Outcome {
 	return Fail
 }
 
-// SimulationLimits is the header of a live report: what the simulation sees and what it
-// cannot see.
-const SimulationLimits = `What the simulation evaluates: the identity policies of each role
-(inline and attached), its permission boundary, and the service control policies of the
-organization with their conditions, for the resource ARN and the context keys of each
-table entry.
-
-What it does not evaluate:
-- Resource policies: IAM cannot simulate them for a role. Key policies of KMS keys and
-  bucket policies are left out. Entries with "expect: resource-policy" pass when nothing
-  denies them explicitly, the boundary allows them and the organization allows them.
-- Resource control policies of the organization.
-- Session policies (the broker passes none) and session tags (no policy tests them).
-- Rights in Kubernetes: EKS access entries and the RBAC of the cluster.
-- What an AWS service does with its own service-linked role, and calls that the table does
-  not list. The simulator does not check that an action uses the resource type of the
-  entry; a wrong ARN in the table gives a wrong answer.
-- The simulator may differ from the live evaluation. A refusal here is a strong signal; a
-  pass is not a proof.
-`
-
-// WriteLiveReport writes the verdicts by layer and role, and returns the number of
-// verdicts that fail: FAIL and STALE.
-func WriteLiveReport(w io.Writer, table Table, verdicts []LiveVerdict) int {
-	failures := 0
-	for _, layer := range Layers {
-		for _, role := range []string{"planner", "applier-" + layer} {
-			failures += writeLiveGroup(w, table, layer, role, verdicts)
+// AddContext gives each request the context keys that it does not have yet, for example a
+// global key that every request carries and a service control policy tests, such as
+// aws:RequestedRegion.
+func AddContext(requests []Request, extra map[string]string) []Request {
+	if len(extra) == 0 {
+		return requests
+	}
+	for i, request := range requests {
+		context := map[string][]string{}
+		for key, values := range request.Context {
+			context[key] = values
 		}
-	}
-	return failures
-}
-
-func writeLiveGroup(w io.Writer, table Table, layer, role string, verdicts []LiveVerdict) int {
-	var group []LiveVerdict
-	counts := map[Outcome]int{}
-	for _, verdict := range verdicts {
-		if table.Entries[verdict.Request.Entry].Layer == layer && verdict.Request.Role == role {
-			group = append(group, verdict)
-			counts[verdict.Outcome]++
+		for key, value := range extra {
+			if _, set := context[key]; !set && !slices.Contains(request.Absent, key) {
+				context[key] = []string{value}
+			}
 		}
+		requests[i].Context = context
 	}
-	if len(group) == 0 {
-		return 0
-	}
-	fmt.Fprintf(w, "\n== %s, %s: %d allowed, %d known gaps, %d failures\n", layer, role,
-		counts[Pass], counts[KnownGap], counts[Fail]+counts[StaleGap])
-	failures := 0
-	for _, verdict := range group {
-		if verdict.Outcome == Pass {
-			continue
-		}
-		writeLiveVerdict(w, table.Entries[verdict.Request.Entry], verdict)
-		if verdict.Outcome != KnownGap {
-			failures++
-		}
-	}
-	return failures
-}
-
-func writeLiveVerdict(w io.Writer, entry Entry, verdict LiveVerdict) {
-	result := verdict.Result
-	fmt.Fprintf(w, "%-5s %s on %s: %s\n", verdict.Outcome, verdict.Request.Action,
-		verdict.Request.Resource, result.EvalDecision)
-	fmt.Fprintf(w, "      entry: %s (%s)\n", entry.Title(), strings.Join(entry.Source, "; "))
-	if entry.Gap != "" {
-		fmt.Fprintf(w, "      gap: %s\n", entry.Gap)
-	}
-	fmt.Fprintf(w, "      permission boundary allows it: %t; organization allows it: %t\n",
-		boundaryAllows(result), organizationsAllow(result))
-	for _, statement := range result.MatchedStatements {
-		fmt.Fprintf(w, "      matched: %s (%s) %s\n", aws.ToString(statement.SourcePolicyId),
-			statement.SourcePolicyType, positions(statement))
-	}
-	if len(result.MatchedStatements) == 0 {
-		fmt.Fprintf(w, "      matched: no statement\n")
-	}
-	if len(result.MissingContextValues) > 0 {
-		fmt.Fprintf(w, "      missing context values: %s\n",
-			strings.Join(result.MissingContextValues, ", "))
-	}
-}
-
-func positions(statement types.Statement) string {
-	if statement.StartPosition == nil || statement.EndPosition == nil {
-		return ""
-	}
-	return fmt.Sprintf("line %d column %d to line %d column %d",
-		statement.StartPosition.Line, statement.StartPosition.Column,
-		statement.EndPosition.Line, statement.EndPosition.Column)
+	return requests
 }
