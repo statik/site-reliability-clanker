@@ -611,10 +611,16 @@ func TestInstallWithBedrockChecksEachModelAndKeepsNoKey(t *testing.T) {
 	log := s.file(s.awsLog)
 	for _, id := range []string{"global.anthropic.claude-sonnet-5-5",
 		"us.anthropic.claude-haiku-5-5", "us.anthropic.claude-sonnet-5-5"} {
-		for _, call := range []string{"bedrock get-inference-profile " +
-			"--inference-profile-identifier " + id, "bedrock-runtime converse --model-id " + id} {
-			if strings.Count(log, call+" ") != 1 {
-				t.Errorf("the installer did not call aws %s once: %s", call, log)
+		for _, call := range []string{"bedrock GetInferenceProfile", "bedrock-runtime Converse"} {
+			count := 0
+			for _, made := range s.account.Calls(call) {
+				if made.Params.Get("Id") == id || made.Params.Get("ModelId") == id {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Errorf("the installer called %s for %s %d times, want once: %s", call, id,
+					count, log)
 			}
 		}
 		if !slices.Contains(s.lines, "Amazon Bedrock in us-west-2 answered with "+id+

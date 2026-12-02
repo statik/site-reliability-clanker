@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 // Role is an IAM role.
@@ -19,6 +20,8 @@ func init() {
 	register("iam", map[string]handler{
 		"GetRole":                 (*Account).getRole,
 		"SimulatePrincipalPolicy": (*Account).simulatePrincipalPolicy,
+		"ListRoles":               (*Account).listRoles,
+		"ListRoleTags":            (*Account).listRoleTags,
 	})
 }
 
@@ -72,4 +75,52 @@ func (a *Account) simulatePrincipalPolicy(req *request) (any, error) {
 		Truncated string   `xml:"SimulatePrincipalPolicyResult>IsTruncated"`
 		Marker    string   `xml:"SimulatePrincipalPolicyResult>Marker,omitempty"`
 	}{Results: items, Truncated: strconv.FormatBool(next != ""), Marker: next}, err
+}
+
+type iamRole struct {
+	Name string `xml:"RoleName"`
+	Path string `xml:"Path"`
+	ARN  string `xml:"Arn"`
+	ID   string `xml:"RoleId"`
+}
+
+func (a *Account) listRoles(req *request) (any, error) {
+	prefix := cmp.Or(req.Params.Get("PathPrefix"), "/")
+	roles := []iamRole{}
+	for _, role := range a.Roles {
+		path := cmp.Or(role.Path, "/")
+		if strings.HasPrefix(path, prefix) {
+			roles = append(roles, iamRole{Name: role.Name, Path: path,
+				ARN: role.arn(a.accountID()), ID: "AROAFIXTURE"})
+		}
+	}
+	items, next, err := page(roles, req.Params.Get("Marker"), a.pageSize())
+	return struct {
+		XMLName   xml.Name  `xml:"ListRolesResponse"`
+		Roles     []iamRole `xml:"ListRolesResult>Roles>member"`
+		Truncated string    `xml:"ListRolesResult>IsTruncated"`
+		Marker    string    `xml:"ListRolesResult>Marker,omitempty"`
+	}{Roles: items, Truncated: strconv.FormatBool(next != ""), Marker: next}, err
+}
+
+func (a *Account) listRoleTags(req *request) (any, error) {
+	role, err := a.role(req.Params.Get("RoleName"))
+	if err != nil {
+		return nil, err
+	}
+	type tag struct {
+		Key   string `xml:"Key"`
+		Value string `xml:"Value"`
+	}
+	tags := []tag{}
+	for _, key := range sortedKeys(role.Tags) {
+		tags = append(tags, tag{Key: key, Value: role.Tags[key]})
+	}
+	items, next, err := page(tags, req.Params.Get("Marker"), a.pageSize())
+	return struct {
+		XMLName   xml.Name `xml:"ListRoleTagsResponse"`
+		Tags      []tag    `xml:"ListRoleTagsResult>Tags>member"`
+		Truncated string   `xml:"ListRoleTagsResult>IsTruncated"`
+		Marker    string   `xml:"ListRoleTagsResult>Marker,omitempty"`
+	}{Tags: items, Truncated: strconv.FormatBool(next != ""), Marker: next}, err
 }

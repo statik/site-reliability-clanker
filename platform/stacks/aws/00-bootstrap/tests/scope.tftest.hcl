@@ -448,3 +448,171 @@ run "applier_20_cluster_attaches_only_the_managed_policies_of_the_cluster" {
     error_message = "No layer reads a parameter: the boundary must allow no ssm action."
   }
 }
+
+# Before EKS creates a node group, it checks with the rights of the caller that its
+# service-linked role exists. Each applier may read the service-linked roles that its layer
+# may create, by full ARN, and may change none of them. The patterns of a policy are globs:
+# these runs turn each one into a regular expression to test it against an action or an ARN.
+run "appliers_read_only_the_service_linked_roles_of_their_layer" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  # The resources on which each applier may call iam:GetRole, also through a wildcard action.
+  assert {
+    condition = alltrue([
+      for layer in [
+        { doc = data.aws_iam_policy_document.layer_10_network, arns = [] },
+        {
+          doc = data.aws_iam_policy_document.layer_20_cluster
+          arns = concat(["arn:aws:iam::000000000000:role/clanker-workload/test-env/*"], [
+            for role in [
+              "eks.amazonaws.com/AWSServiceRoleForAmazonEKS",
+              "eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup",
+              "autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling",
+            ] : "arn:aws:iam::000000000000:role/aws-service-role/${role}"
+          ])
+        },
+        {
+          doc = data.aws_iam_policy_document.layer_30_data
+          arns = [
+            for role in [
+              "rds.amazonaws.com/AWSServiceRoleForRDS",
+              "elasticfilesystem.amazonaws.com/AWSServiceRoleForAmazonElasticFileSystem",
+            ] : "arn:aws:iam::000000000000:role/aws-service-role/${role}"
+          ]
+        },
+        { doc = data.aws_iam_policy_document.layer_40_platform, arns = [] },
+        { doc = data.aws_iam_policy_document.layer_50_app, arns = [] },
+        ] : toset(flatten([
+          for s in layer.doc.statement : [
+            for arn in coalesce(s.resources, ["NotResource"]) : arn
+            ] if s.effect == "Allow" && anytrue([
+              for a in coalesce(s.actions, ["*"]) :
+              can(regex("^${replace(lower(a), "*", ".*")}$", "iam:getrole"))
+          ])
+      ])) == toset(layer.arns)
+    ])
+    error_message = "An applier may read only the service-linked roles that its layer may create."
+  }
+
+  # Each applier may create only the service-linked roles of the services of its layer.
+  assert {
+    condition = alltrue([
+      for layer in [
+        { doc = data.aws_iam_policy_document.layer_10_network, services = [] },
+        {
+          doc = data.aws_iam_policy_document.layer_20_cluster
+          services = [
+            "autoscaling.amazonaws.com", "eks.amazonaws.com", "eks-nodegroup.amazonaws.com",
+          ]
+        },
+        {
+          doc      = data.aws_iam_policy_document.layer_30_data
+          services = ["elasticfilesystem.amazonaws.com", "rds.amazonaws.com"]
+        },
+        { doc = data.aws_iam_policy_document.layer_40_platform, services = [] },
+        { doc = data.aws_iam_policy_document.layer_50_app, services = [] },
+        ] : toset([
+          for s in layer.doc.statement : join(" ", concat(sort(coalesce(s.resources, [])), [
+            for c in coalesce(s.condition, []) :
+            "${c.test} ${c.variable} ${join(",", sort(c.values))}"
+            ])) if s.effect == "Allow" && anytrue([
+            for a in coalesce(s.actions, ["*"]) :
+            can(regex("^${replace(lower(a), "*", ".*")}$", "iam:createservicelinkedrole"))
+          ])
+          ]) == toset([
+          for services in [layer.services] : join(" ", [
+            "arn:aws:iam::000000000000:role/aws-service-role/*", "StringEquals",
+            "iam:AWSServiceName", join(",", sort(services)),
+          ]) if length(services) > 0
+      ])
+    ])
+    error_message = "An applier may create only the service-linked roles of its layer."
+  }
+
+  # On a service-linked role, an applier may call no IAM action but CreateServiceLinkedRole
+  # and GetRole. The statements on the resource * also read IAM policies.
+  assert {
+    condition = alltrue(flatten([
+      for doc in [
+        data.aws_iam_policy_document.layer_10_network,
+        data.aws_iam_policy_document.layer_20_cluster,
+        data.aws_iam_policy_document.layer_30_data,
+        data.aws_iam_policy_document.layer_40_platform,
+        data.aws_iam_policy_document.layer_50_app,
+        ] : [
+        for s in doc.statement : [
+          for a in coalesce(s.actions, ["*"]) : contains([
+            "iam:createservicelinkedrole", "iam:getpolicy", "iam:getpolicyversion", "iam:getrole",
+          ], lower(a)) if startswith(lower(a), "iam:") ||
+          can(regex("^${replace(lower(a), "*", ".*")}$", "iam:x"))
+          ] if s.effect == "Allow" && (length(coalesce(s.not_resources, [])) > 0 || anytrue([
+            for r in coalesce(s.resources, []) : anytrue([
+              for role in [
+                "eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup",
+                "elasticloadbalancing.amazonaws.com/AWSServiceRoleForElasticLoadBalancing",
+              ] :
+              can(regex(
+                "^${replace(replace(r, ".", "\\."), "*", ".*")}$",
+                "arn:aws:iam::000000000000:role/aws-service-role/${role}",
+              ))
+            ])
+        ]))
+      ]
+    ]))
+    error_message = "An applier may change no service-linked role but by CreateServiceLinkedRole."
+  }
+
+  # The service-linked roles carry no tag clanker_env and are outside the path of the
+  # environment. No Deny of the boundary or of the scope may reach iam:GetRole on them.
+  assert {
+    condition = alltrue(flatten([
+      for doc in [
+        data.aws_iam_policy_document.boundary,
+        data.aws_iam_policy_document.scope,
+        data.aws_iam_policy_document.scope_tags,
+        ] : [
+        for s in doc.statement : [
+          for role in [
+            "eks.amazonaws.com/AWSServiceRoleForAmazonEKS",
+            "eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup",
+            "autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling",
+            "rds.amazonaws.com/AWSServiceRoleForRDS",
+            "elasticfilesystem.amazonaws.com/AWSServiceRoleForAmazonElasticFileSystem",
+            ] : (
+            length(coalesce(s.not_resources, [])) > 0
+            ? anytrue([
+              for r in s.not_resources : can(regex(
+                "^${replace(replace(r, ".", "\\."), "*", ".*")}$",
+                "arn:aws:iam::000000000000:role/aws-service-role/${role}",
+              ))
+            ])
+            : !anytrue([
+              for r in coalesce(s.resources, ["*"]) : can(regex(
+                "^${replace(replace(r, ".", "\\."), "*", ".*")}$",
+                "arn:aws:iam::000000000000:role/aws-service-role/${role}",
+              ))
+            ])
+          )
+          ] if s.effect == "Deny" && anytrue([
+            for a in coalesce(s.actions, ["*"]) :
+            can(regex("^${replace(lower(a), "*", ".*")}$", "iam:getrole"))
+        ])
+      ]
+    ]))
+    error_message = "No Deny of the boundary or of the scope may refuse iam:GetRole on these roles."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.boundary.statement :
+      s.effect == "Allow" && contains(s.resources, "*") && anytrue([
+        for a in s.actions : can(regex("^${replace(lower(a), "*", ".*")}$", "iam:getrole"))
+      ])
+    ])
+    error_message = "The boundary must allow iam:GetRole."
+  }
+}
