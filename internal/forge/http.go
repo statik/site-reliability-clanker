@@ -156,16 +156,26 @@ func serveUploadPack(w http.ResponseWriter, r *http.Request, gitServer transport
 	}
 }
 
-// changesMain reports whether a push creates, moves or removes the main branch. The main
-// branch is what the control plane plans and applies, and it holds the policy rules. It
-// changes only when the forge merges a pull request after the approvals.
-func changesMain(request *packp.ReferenceUpdateRequest) bool {
+// protectedBranch says why a push must not create, move or remove a branch that the push
+// names, or is empty when the push may. The main branch is what the control plane plans
+// and applies, and it holds the policy rules: it changes only when the forge merges a pull
+// request after the approvals. The branch upstream and the branches of the pull requests
+// of a release change only when the core imports a release: a push to upstream would
+// change the base of the next merge, and a push to the branch of such a pull request would
+// bring other code under the title of the release.
+func protectedBranch(request *packp.ReferenceUpdateRequest) string {
 	for _, command := range request.Commands {
-		if command.Name == branchRef(mainBranch) {
-			return true
+		switch {
+		case command.Name == branchRef(mainBranch):
+			return "the branch main changes only through a pull request: push another " +
+				"branch and open a pull request"
+		case command.Name == branchRef(UpstreamBranch),
+			strings.HasPrefix(command.Name.String(), branchRef(ReleaseBranchPrefix).String()):
+			return fmt.Sprintf("the branch %s changes only when the core imports a release: "+
+				"push another branch and open a pull request", command.Name.Short())
 		}
 	}
-	return false
+	return ""
 }
 
 func serveReceivePack(w http.ResponseWriter, r *http.Request, gitServer transport.Transport,
@@ -181,9 +191,8 @@ func serveReceivePack(w http.ResponseWriter, r *http.Request, gitServer transpor
 		http.Error(w, "read the push request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	if changesMain(request) {
-		http.Error(w, "the branch main changes only through a pull request: push another "+
-			"branch and open a pull request", http.StatusForbidden)
+	if reason := protectedBranch(request); reason != "" {
+		http.Error(w, reason, http.StatusForbidden)
 		return
 	}
 	session, err := gitServer.NewReceivePackSession(endpoint, nil)

@@ -20,10 +20,16 @@ import (
 // verification failed, or "" when it rolls it back. It refuses when the pull request sets
 // the version variable of the application to a release whose record says that it changed
 // the database schema: the old release can fail on the new schema, or damage the data. It
-// also refuses when it cannot read the change or the record, because it cannot tell.
+// also refuses when it cannot read the change or the record, because it cannot tell, and
+// for an update of the platform code.
 func (o *Orchestrator) rollbackRefusal(wi WorkItem) string {
 	const next = "the control plane does not roll back; restore the backup from before " +
 		"the apply (T3) or fix forward"
+	if wi.Kind == KindPlatformUpdate {
+		return "the control plane does not roll back an update of the platform code: its " +
+			"pull request can change layers that the work item did not apply. Fix forward " +
+			"with a pull request"
+	}
 	version, err := o.versionSet(wi)
 	if err == nil && version != "" {
 		var changed bool

@@ -450,21 +450,23 @@ func (o *Orchestrator) Apply(ctx context.Context, id string) (WorkItem, error) {
 		}
 	}
 	if wi.PRID != 0 {
-		if err := o.mergeApplied(wi); err != nil {
+		if err := o.mergePull(wi, fmt.Sprintf("Pull request #%d merged after apply",
+			wi.PRID)); err != nil {
 			return wi, o.setState(&wi, StateFailed, "forge", err.Error())
 		}
 	}
 	return o.verify(ctx, wi, approvers)
 }
 
-// mergeApplied merges the pull request of a work item whose layers are applied.
-func (o *Orchestrator) mergeApplied(wi WorkItem) error {
+// mergePull merges the pull request of a work item at the commit that was planned, and
+// records the merge with the summary.
+func (o *Orchestrator) mergePull(wi WorkItem, summary string) error {
 	merged, err := o.Forge.MergePull(wi.PRID, wi.Commit, "clanker-orchestrator", o.now())
 	if err != nil {
 		return err
 	}
 	o.emit(audit.Event{Type: "pr.merged", Actor: "orchestrator", Env: wi.Env,
-		WorkItem: wi.ID, Summary: fmt.Sprintf("Pull request #%d merged after apply", wi.PRID),
+		WorkItem: wi.ID, Summary: summary,
 		Data: map[string]any{"pr": wi.PRID, "merge_commit": merged, "commit": wi.Commit}})
 	return nil
 }

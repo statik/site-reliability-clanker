@@ -81,7 +81,8 @@ the targets of the environment are not known, which is before the first apply of
 | Group | Types |
 |---|---|
 | Work items | `workitem.created` (with `retry_of` for a run again), `workitem.state_changed`, `workitem.run_again` (on the old work item, with `run_again_as`) |
-| Pull requests | `pr.opened`, `pr.updated`, `pr.merged` |
+| Pull requests | `pr.opened`, `pr.updated`, `pr.merged` (with `planned: false` for the pull request of a release that merged without a plan) |
+| Platform code | `platform.update_proposed` (the pull request of a release: `release`, `pr`, `branch`, `paths`, `layers`, `unplanned_layers`, `bootstrap`, `conflicts`), `platform.update_conflicts` (the files that main and the release both changed; the pull request keeps the version of main), `platform.update_failed` (the start could not bring the platform code of its release; also a finding of the detector `platform-update`) |
 | Plans and policy | `plan.created`, `plan.failed`, `plan.refused`, `plan.within_envelope`, `policy.evaluated` |
 | Approvals | `approval.requested`, `approval.recorded`, `standing_approval.signed`, `standing_approval.revoked` |
 | Access | `grant.issued`, `grant.debug_issued`, `grant.revoked`, `grant.expired`, `grant.revoke_failed` |

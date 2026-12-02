@@ -151,43 +151,48 @@ func seedUsers(db *sql.DB, users []orchestrator.User) error {
 	return nil
 }
 
-// subtrees returns the directories of source with the given paths.
-func subtrees(source fs.FS, paths ...string) ([]fs.FS, error) {
-	trees := []fs.FS{}
-	for _, path := range paths {
-		tree, err := fs.Sub(source, path)
-		if err != nil {
-			return nil, fmt.Errorf("open %s of the source files: %w", path, err)
-		}
-		trees = append(trees, tree)
+// platformRelease returns the release tree of the platform repository: the platform code
+// of the source files, and the deploy files of the application pack below the directory of
+// the pack, apps/<name>/, where the stacks read them. The files of the application layer
+// that come from the manifest of the pack (app.tf, the lines of the pack in the tfvars
+// files) replace those of the source files. The first start seeds the repository with this
+// tree, and each start compares it with the tree of the release that the core imported
+// last.
+func platformRelease(source fs.FS, app pack.Pack) (map[string]fs.FS, error) {
+	platform, err := fs.Sub(source, "platform")
+	if err != nil {
+		return nil, fmt.Errorf("open platform of the source files: %w", err)
 	}
-	return trees, nil
+	files, err := app.PlatformFiles()
+	if err != nil {
+		return nil, fmt.Errorf("open the deploy files of the application pack: %w", err)
+	}
+	if files["platform"], err = applayer.Platform(app, platform); err != nil {
+		return nil, fmt.Errorf("write the application layer of the pack: %w", err)
+	}
+	return files, nil
 }
 
 // seedForge makes the three repositories of the forge from the source files, when they do
-// not exist yet. The deploy files of the application pack go into the platform repository
-// below the directory of the pack, apps/<name>/, where the stacks read them. The files of
-// the application layer that come from the manifest of the pack (app.tf, the lines of the
-// pack in the tfvars files) replace those of the source files. The settings file of the
-// approvals replaces policy/approvals.json of the source files, when the start sets one.
+// not exist yet. The platform repository gets the release tree of platformRelease and the
+// branch upstream, which holds the release tree of the last import. The settings file of
+// the approvals replaces policy/approvals.json of the source files, when the start sets
+// one.
 func seedForge(f *forge.Forge, source fs.FS, app pack.Pack, approvals approvalSeed) error {
-	trees, err := subtrees(source, "platform", "runbooks")
+	platform, err := platformRelease(source, app)
 	if err != nil {
 		return err
 	}
+	tree, err := fs.Sub(source, "runbooks")
+	if err != nil {
+		return fmt.Errorf("open runbooks of the source files: %w", err)
+	}
 	if approvals.file != nil {
-		if trees[1], err = withFile(trees[1], policy.ApprovalsPath, approvals.file); err != nil {
+		if tree, err = withFile(tree, policy.ApprovalsPath, approvals.file); err != nil {
 			return err
 		}
 	}
-	runbooks := map[string]fs.FS{".": trees[1]}
-	platform, err := app.PlatformFiles()
-	if err != nil {
-		return fmt.Errorf("open the deploy files of the application pack: %w", err)
-	}
-	if platform["platform"], err = applayer.Platform(app, trees[0]); err != nil {
-		return fmt.Errorf("write the application layer of the pack: %w", err)
-	}
+	runbooks := map[string]fs.FS{".": tree}
 	// The runbooks of the application come from the pack. They can go only into the
 	// directory of the jobs, so a pack cannot bring a policy or a notification route.
 	jobs, err := app.RunbookFiles()
@@ -197,7 +202,7 @@ func seedForge(f *forge.Forge, source fs.FS, app pack.Pack, approvals approvalSe
 	if jobs != nil {
 		runbooks[orchestrator.RunbookJobsDir] = jobs
 	}
-	if err := f.Seed(orchestrator.PlatformRepo, platform,
+	if err := f.SeedRelease(orchestrator.PlatformRepo, platform,
 		"Seed platform code and the deploy files of "+app.Title); err != nil {
 		return err
 	}
@@ -637,9 +642,11 @@ func standbyReason(cloud string, env orchestrator.EnvConfig, hasIssuer bool,
 	}
 }
 
-// startWork starts the monitor, the detector and the first deployment of the environment
-// when the control plane can plan its layers. Otherwise the control plane serves the
-// dashboard, proposes no deployment and logs why.
+// startWork starts the monitor, the detector, the update of the platform code to this
+// release and the first deployment of the environment when the control plane can plan its
+// layers. Otherwise the control plane serves the dashboard, proposes no deployment and
+// logs why. The update of the platform code runs before the first deployment, so that a
+// first deployment plans the platform code of this release.
 func startWork(ctx context.Context, c *components, o options) error {
 	reason := standbyReason(o.cloud, c.orch.Envs[o.env], c.broker.HasIssuer(),
 		c.dispatcher.Launcher)
@@ -650,6 +657,7 @@ func startWork(ctx context.Context, c *components, o options) error {
 	}
 	go c.monitor.Run(ctx, []string{o.env}, 10*time.Second)
 	go c.detector.Run(ctx, []string{o.env}, 20*time.Second)
+	updatePlatformCode(ctx, c, o)
 	return firstRun(ctx, c, o)
 }
 

@@ -77,9 +77,10 @@ func (d *Detector) open(ctx context.Context, f Finding) error {
 	return nil
 }
 
-// openForPerson opens a finding that no role of the agent handles. It reaches a person
-// through the notification routes and the dashboard only.
-func (d *Detector) openForPerson(f Finding) error {
+// OpenForPerson opens a finding that no role of the agent handles. It reaches a person
+// through the notification routes and the dashboard only. A finding with the key of an
+// earlier one is not opened again.
+func (d *Detector) OpenForPerson(f Finding) error {
 	_, err := d.record(f)
 	return err
 }
@@ -197,7 +198,7 @@ func (d *Detector) openUpgrade(ctx context.Context, env, version, running string
 // opens when the record is on main.
 func (d *Detector) askForRecord(env, version, running string) error {
 	app := d.App
-	return d.openForPerson(Finding{Detector: "release", Env: env,
+	return d.OpenForPerson(Finding{Detector: "release", Env: env,
 		Key: fmt.Sprintf("release-record:%s:%s", env, version),
 		Title: fmt.Sprintf("%s %s is published; add its record %s in a pull request",
 			app.Title, version, app.RecordPath(version)),

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -99,9 +100,11 @@ func TestTheGitClientCanCloneAndPush(t *testing.T) {
 		t.Fatal("the second push did not move the branch")
 	}
 
-	// Nobody pushes to main. It changes only when the forge merges a pull request.
+	// Nobody pushes to main. It changes only when the forge merges a pull request. Nobody
+	// pushes to the branches of the releases either: only the core imports a release.
 	before, _ := f.Head(repo, "main")
-	for _, target := range []string{"HEAD:main", ":main"} {
+	for _, target := range []string{"HEAD:main", ":main", "HEAD:upstream",
+		"HEAD:platform-update/v2-000000000000"} {
 		push := exec.Command("git", "push", "origin", target)
 		push.Dir = checkout
 		push.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_GLOBAL=/dev/null",
@@ -112,6 +115,11 @@ func TestTheGitClientCanCloneAndPush(t *testing.T) {
 	}
 	if after, _ := f.Head(repo, "main"); after != before {
 		t.Fatalf("a refused push moved main from %s to %s", before, after)
+	}
+	branches, err := f.Branches(repo)
+	if err != nil || slices.Contains(branches, "upstream") ||
+		slices.Contains(branches, "platform-update/v2-000000000000") {
+		t.Fatalf("a refused push made a branch: %v, %v", branches, err)
 	}
 }
 

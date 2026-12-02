@@ -78,7 +78,7 @@ func appliedChange(t *testing.T, o *Orchestrator, files map[string]string) WorkI
 	if err := o.save(wi); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.mergeApplied(wi); err != nil {
+	if err := o.mergePull(wi, "merged"); err != nil {
 		t.Fatal(err)
 	}
 	return wi
