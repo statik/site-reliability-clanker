@@ -1,5 +1,5 @@
 .PHONY: build web demo test lint lint-core destroy clean-data bundle release dmg runner-image \
-	macos-test
+	macos-test release-check release-images publish
 
 build:
 	go build -o bin/clanker ./cmd/clanker
@@ -19,15 +19,55 @@ bundle: web
 	gzip -9 -f internal/bundle/bundle.tar
 
 VERSION ?= $(shell git describe --tags --always --dirty)
-PLATFORMS := darwin-arm64 darwin-amd64 linux-arm64 linux-amd64
+GO_RELEASE_BUILD = CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)"
+
+# The registry of the images of the releases.
+RELEASE_REGISTRY := ghcr.io/statik/site-reliability-clanker
+
+# The checks before a release: VERSION is the tag of a release on HEAD, and the checkout has
+# no change that is not committed.
+release-check:
+	@echo "$(VERSION)" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' || \
+		{ echo "VERSION=$(VERSION) is not the tag of a release such as v0.5.0" >&2; exit 1; }
+	@git tag --points-at HEAD | grep -qx "$(VERSION)" || \
+		{ echo "HEAD does not have the tag $(VERSION)" >&2; exit 1; }
+	@test -z "$$(git status --porcelain)" || \
+		{ echo "the checkout has changes that are not committed" >&2; exit 1; }
+
+# The runner image and the application images of a release, built for linux/arm64 with the
+# local Docker buildx and pushed to RELEASE_REGISTRY: run `docker login ghcr.io` first.
+# dist/images.json gets the digest of each image as the registry reports it.
+release-images: release-check bundle
+	scripts/release/push-images.sh $(RELEASE_REGISTRY) $(VERSION) dist/images.json
+
+# RELEASE_IMAGES is the file of `make release-images`. With it, each binary except
+# dist/clanker-linux-arm64 carries the manifest of the release (internal/release): the
+# runner and application images by digest and the SHA-256 of dist/clanker-linux-arm64,
+# which is the binary of the core and is built first, without a manifest.
+# dist/release.json is the manifest with the SHA-256 of every binary. Without
+# RELEASE_IMAGES no binary carries a manifest, nothing reads a registry, and the installer
+# on AWS builds the images from a checkout.
+RELEASE_IMAGES ?=
+MANIFEST_TOOL = go run ./scripts/release/manifest -images $(RELEASE_IMAGES) -version $(VERSION) \
+	-commit "$$(git rev-parse HEAD)"
 
 # Self-contained binaries for each platform, with checksums, in dist/.
 release: bundle
 	mkdir -p dist
-	for platform in $(PLATFORMS); do \
-		CGO_ENABLED=0 GOOS=$${platform%-*} GOARCH=$${platform#*-} go build -tags bundle -trimpath \
-			-ldflags "-s -w -X main.version=$(VERSION)" -o dist/clanker-$$platform ./cmd/clanker || exit 1; \
+	GOOS=linux GOARCH=arm64 $(GO_RELEASE_BUILD) -tags bundle -o dist/clanker-linux-arm64 ./cmd/clanker
+	tags=bundle; \
+	if [ -n "$(RELEASE_IMAGES)" ]; then \
+		$(MANIFEST_TOOL) -out internal/release/release.json dist/clanker-linux-arm64 || exit 1; \
+		tags=bundle,release; \
+	fi; \
+	for platform in darwin-arm64 darwin-amd64 linux-amd64; do \
+		GOOS=$${platform%-*} GOARCH=$${platform#*-} $(GO_RELEASE_BUILD) -tags $$tags \
+			-o dist/clanker-$$platform ./cmd/clanker || exit 1; \
 	done
+	if [ -n "$(RELEASE_IMAGES)" ]; then \
+		$(MANIFEST_TOOL) -out dist/release.json dist/clanker-darwin-arm64 \
+			dist/clanker-darwin-amd64 dist/clanker-linux-arm64 dist/clanker-linux-amd64; \
+	fi
 	cd dist && shasum -a 256 clanker-* > checksums.txt
 
 # The macOS app in a disk image, dist/SRC.dmg. docs/MACOS-RELEASE.md has the settings
@@ -42,6 +82,11 @@ macos-test:
 	scripts/macos/sparkle-tools.sh
 	DEVELOPER_DIR="$${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" \
 		swift test --package-path macos
+
+# Uploads the release that `make dmg VERSION=<tag> RELEASE_IMAGES=dist/images.json` built
+# to GitHub, with the appcast of the app when scripts/macos/appcast.sh exists.
+publish: release-check
+	scripts/release/publish.sh $(VERSION)
 
 RUNNER_IMAGE ?= clanker-runner:$(VERSION)
 
@@ -76,7 +121,8 @@ lint: lint-core
 	tofu fmt -check -recursive platform internal/setup/stack
 	opa check runbooks/policy
 	shellcheck apps/paperboat/runbooks/*.sh apps/paperboat/build.sh ops/run-local.sh scripts/*.sh \
-		scripts/verify/*.sh scripts/macos/*.sh build/runner/*.sh internal/setup/stack/*/*.sh \
+		scripts/verify/*.sh scripts/macos/*.sh scripts/release/*.sh build/runner/*.sh \
+		internal/setup/stack/*/*.sh \
 		platform/modules/*/*/*.sh $(PACK_SCRIPTS)
 	shfmt -i 2 -d apps/paperboat/runbooks apps/paperboat/build.sh ops/run-local.sh scripts \
 		build/runner internal/setup/stack platform/modules $(PACK_SCRIPTS)
