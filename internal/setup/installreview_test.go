@@ -62,7 +62,7 @@ func savedInputs() HomeVars {
 func TestTheReviewSaysWhatTheRunDoes(t *testing.T) {
 	plan := awsPlan(State{Target: TargetAWS, Env: "test-env", PlaceMode: PlaceExisting,
 		Network: "vpc-1", ZoneID: "ZEXAMPLE", ZoneName: "example.com", Source: "/src",
-		KeyChoice: ModelHosted})
+		KeyChoice: ModelHosted}, "")
 	adds := []string{}
 	for _, item := range plan.Creates {
 		adds = append(adds, "Add: "+item.What)
@@ -142,7 +142,7 @@ func TestTheReviewSaysWhatTheRunDoes(t *testing.T) {
 func TestTheReviewNamesTheInputsThatChangeWithoutTheirValues(t *testing.T) {
 	plan := awsPlan(State{Target: TargetAWS, Env: "test-env", PlaceMode: PlaceExisting,
 		Network: "vpc-1", ZoneID: "ZEXAMPLE", ZoneName: "example.com", Source: "/src",
-		KeyChoice: ModelBedrock, BedrockModels: map[string]string{"author": "global.model-a"}})
+		KeyChoice: ModelBedrock, BedrockModels: map[string]string{"author": "global.model-a"}}, "")
 	chosen := savedInputs()
 	chosen.AccessCIDRs = []string{"10.8.0.0/16"}
 	chosen.Tags = map[string]string{"example:owner": "team@example.com", "example:cost": "c-1"}

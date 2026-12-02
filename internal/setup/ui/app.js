@@ -35,7 +35,7 @@ const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, key: ""
   way: "", portals: [], environment: false, startURL: "", portalRegion: "", accounts: undefined, account: "",
   roles: null, role: "", cache: false,
   checks: null, found: null, surveying: false, place: "", reach: {}, access: null, newAccess: "",
-  details: null, zone: "", tags: [], newTag: "", checkout: "", nanos: "", confirm: "" };
+  details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", confirm: "" };
 
 async function call(method, path, body) {
   const response = await fetch(path, {
@@ -1001,6 +1001,7 @@ async function loadDetails() {
       delegated[0]?.id ?? "";
     const keys = new Set([...(details.launch.required_tags ?? []), ...details.saved_tag_keys, ...(state.tag_keys ?? [])]);
     form.tags = [...keys].toSorted().map((key) => ({ key, value: "" }));
+    form.fromCheckout = details.from_checkout;
     form.checkout = details.checkout;
     form.nanos = details.nanos;
     form.details = details;
@@ -1074,12 +1075,8 @@ function drawDetails() {
         form.newTag = "";
         draw();
       })),
-    el("h2", {}, "What the installer builds"),
-    el("label", { class: "field" }, "Checkout of S.R.C.",
-      el("input", { type: "text", value: form.checkout, autocomplete: "off", spellcheck: "false",
-        oninput: (event) => { form.checkout = event.target.value; } }),
-      el("span", { class: "help" }, "The installer builds the runner image, the control plane and the images of the " +
-        "application from this directory, for linux/arm64. A released program does not carry their source.")),
+    el("h2", {}, "What the installer deploys"),
+    deployChoice(details),
     el("label", { class: "field" }, "Release of the Nanos kernel",
       el("input", { type: "text", value: form.nanos, autocomplete: "off", spellcheck: "false",
         oninput: (event) => { form.nanos = event.target.value; } }),
@@ -1093,10 +1090,35 @@ function drawDetails() {
   ];
 }
 
+// deployChoice says what the installer deploys: the release of this app, or for development a build from a
+// checkout. A development build has no release and always builds from the checkout.
+function deployChoice(details) {
+  const field = el("label", { class: "field" }, "Checkout of S.R.C. (development)",
+    el("input", { type: "text", value: form.checkout, autocomplete: "off", spellcheck: "false",
+      oninput: (event) => { form.checkout = event.target.value; } }),
+    el("span", { class: "help" }, "The installer builds the runner image, the control plane and the images of the " +
+      "application from this directory, for linux/arm64, with Docker, make, git and pnpm on this machine."));
+  if (!details.release) {
+    return [el("p", { class: "help" }, "This program is a development build: it brings no release, so the " +
+      "installer builds from a checkout."), field];
+  }
+  return [
+    el("p", { class: "help" }, `This app is the release ${details.release}. The installer copies the runner image ` +
+      "and the images of the application of this release by their digests, and makes the machine image of the " +
+      "control plane from the core of the same release. It needs no Docker and no checkout."),
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.fromCheckout,
+        onchange: (event) => { form.fromCheckout = event.target.checked; draw(); } }),
+      " Build from a checkout of S.R.C. (development)"),
+    form.fromCheckout ? field : null,
+  ];
+}
+
 async function saveDetails() {
   const tags = Object.fromEntries(form.tags.map((tag) => [tag.key, tag.value]));
   try {
-    await call("POST", "/api/aws/details", { zone_id: form.zone, tags, checkout: form.checkout, nanos: form.nanos });
+    await call("POST", "/api/aws/details", { zone_id: form.zone, tags, from_checkout: form.fromCheckout,
+      checkout: form.checkout, nanos: form.nanos });
     form.tags = form.tags.map((tag) => ({ key: tag.key, value: "" }));
     await refresh();
     go("review");
@@ -1408,9 +1430,9 @@ function drawDone() {
     el("pre", { class: "log" }, result.passwords),
     notice(),
     el("h2", {}, "Change or upgrade"),
-    el("p", { class: "help" }, "To build from a newer checkout or another Nanos kernel, or to change an input, go " +
-      "through the steps again. The review then says what the run builds, replaces, changes and keeps. Nothing " +
-      "starts before you press Apply changes."),
+    el("p", { class: "help" }, "To deploy the release of a newer app, another Nanos kernel or a build from a " +
+      "checkout, or to change an input, go through the steps again. The review then says what the run copies, " +
+      "builds, replaces, changes and keeps. Nothing starts before you press Apply changes."),
     buttons(button("Change or upgrade", "secondary", () => go("details"), jobRunning())),
     removeBlock("Remove"),
   ];

@@ -160,7 +160,7 @@ func TestTheWizardTestsANetworkAndTheReviewShowsTheResult(t *testing.T) {
 	if code != http.StatusOK || server.state.Reach == nil || server.state.Reach.Status != ReachNo {
 		t.Fatalf("status = %d, body = %v, state = %+v", code, body, server.state)
 	}
-	if plan := awsPlan(server.state); !strings.Contains(plan.Access, "The test from this "+
+	if plan := server.awsPlan(server.state); !strings.Contains(plan.Access, "The test from this "+
 		"machine: "+unreachableText+".") {
 		t.Fatalf("access = %q", plan.Access)
 	}

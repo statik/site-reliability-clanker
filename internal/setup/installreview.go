@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/release"
 )
 
 // The actions of the lines of the review. A first installation adds each part; Continue
@@ -19,21 +22,48 @@ const (
 	actionAdd      = "Add"
 	actionContinue = "Continue"
 	actionBuild    = "Build"
+	actionCopy     = "Copy"
 	actionReplace  = "Replace"
 	actionChange   = "Change"
 	actionKeep     = "Keep"
 )
 
 // runFacts is what the review knows of a run on AWS from this machine alone: the record of
-// the installer, the release of the checkout, the release of the kernel, whether the pack
-// builds its images, and the inputs of home.tfvars against the inputs that the run writes.
+// the installer, the release that the run deploys, the release of the kernel, whether the
+// pack builds its images, and the inputs of home.tfvars against the inputs that the run
+// writes. For the release of this binary, runnerDigest and coreSum are the digest of its
+// runner image and the SHA-256 of its core, which the record must show; both are empty for
+// a build from a checkout.
 type runFacts struct {
-	record   installRecord
-	release  string
-	nanos    string
-	appBuild bool
-	saved    HomeVars
-	chosen   HomeVars
+	record       installRecord
+	release      string
+	runnerDigest string
+	coreSum      string
+	nanos        string
+	appBuild     bool
+	saved        HomeVars
+	chosen       HomeVars
+}
+
+// fromRelease reports whether the run deploys the release of this binary.
+func (facts runFacts) fromRelease() bool { return facts.coreSum != "" }
+
+// imageAction is the action of a line for an image that the run puts into the account: a
+// copy of the image of the release, or a build from the checkout.
+func (facts runFacts) imageAction() string {
+	if facts.fromRelease() {
+		return actionCopy
+	}
+	return actionBuild
+}
+
+// origin says that the images of the run come from the release. A build from a checkout
+// says nothing more.
+func (facts runFacts) origin() string {
+	if facts.fromRelease() {
+		return ", from the release by its digest"
+	}
+	return ""
 }
 
 // finished reports whether the record shows an installation that ended with every step
@@ -127,49 +157,60 @@ func upgradeReview(plan *AWSPlan, facts runFacts) []Change {
 }
 
 // imageChanges compares the images of the run with the record, as the steps of the
-// installer do: a step builds an image that the record lacks, and phase 2 replaces what
-// runs when its image differs from the last apply. It returns the lines and the parts of
-// the plan that they cover.
+// installer do: a step puts an image into the account that the record lacks, and phase 2
+// replaces what runs when its image differs from the last apply. It returns the lines and
+// the parts of the plan that they cover.
 func imageChanges(facts runFacts) ([]Change, []string) {
-	record, release := facts.record, facts.release
-	changes, touched := []Change{}, []string{}
-	runner := record.Runner
-	runnerNow := ""
-	if runner.Digest == record.Applied.RunnerDigest {
-		runnerNow = runner.Release
-	}
-	switch {
-	case runner.Release != release || runner.Digest == "":
-		changes = append(changes, Change{actionBuild, "The runner image of " + release +
-			now(runnerNow) + ". New runner tasks use it.", TargetAWS})
-		touched = append(touched, partImages, partRunners)
-	case runner.Digest != record.Applied.RunnerDigest:
-		changes = append(changes, Change{actionChange, "The runners: new tasks use the " +
-			"runner image of " + release + ", which the last run pushed.", TargetAWS})
-		touched = append(touched, partRunners)
-	}
-	if facts.appBuild && record.Application != release {
-		changes = append(changes, Change{actionBuild, "The images of the application of " +
-			release + now(record.Application), TargetAWS})
+	changes, touched := runnerChanges(facts)
+	record, version := facts.record, facts.release
+	if facts.appBuild && record.Application != version {
+		changes = append(changes, Change{facts.imageAction(), "The images of the " +
+			"application of " + version + facts.origin() + now(record.Application),
+			TargetAWS})
 		touched = append(touched, partImages)
 	}
-	target, built := recordedImageOf(record.Images, release, facts.nanos)
+	target, built := recordedImageOf(record.Images, version, facts.nanos, facts.coreSum)
 	if !built {
 		running := ""
 		if image, found := recordedImageWithID(record.Images, record.Applied.CoreImage); found {
 			running = image.Release + " with Nanos " + image.Nanos
 		}
 		changes = append(changes, Change{actionBuild, "The machine image of the core of " +
-			release + " with Nanos " + facts.nanos + now(running), TargetAWS})
+			version + " with Nanos " + facts.nanos + now(running), TargetAWS})
 		touched = append(touched, partMachineImage)
 	}
 	if !built || target.ID != record.Applied.CoreImage {
 		changes = append(changes, Change{actionReplace, "The instance of the core, which " +
-			"starts from the image of " + release + ". The dashboard is away for a few " +
+			"starts from the image of " + version + ". The dashboard is away for a few " +
 			"minutes.", TargetAWS})
 		touched = append(touched, partCore)
 	}
 	return changes, touched
+}
+
+// runnerChanges compares the runner image of the run with the record. For the release of
+// this binary the recorded digest must be the digest of the release: an image of the same
+// version that was built from a checkout is replaced.
+func runnerChanges(facts runFacts) ([]Change, []string) {
+	record, version := facts.record, facts.release
+	runner := record.Runner
+	runnerNow := ""
+	if runner.Digest == record.Applied.RunnerDigest {
+		runnerNow = runner.Release
+	}
+	stale := runner.Release != version || runner.Digest == "" ||
+		(facts.runnerDigest != "" && runner.Digest != facts.runnerDigest)
+	switch {
+	case stale:
+		return []Change{{facts.imageAction(), "The runner image of " + version +
+				facts.origin() + now(runnerNow) + ". New runner tasks use it.", TargetAWS}},
+			[]string{partImages, partRunners}
+	case runner.Digest != record.Applied.RunnerDigest:
+		return []Change{{actionChange, "The runners: new tasks use the runner image of " +
+				version + ", which the last run pushed.", TargetAWS}},
+			[]string{partRunners}
+	}
+	return []Change{}, []string{}
 }
 
 // now names what runs now, when it is known.
@@ -181,10 +222,13 @@ func now(what string) string {
 }
 
 // recordedImageOf returns the recorded image of the core for a release and a kernel, as
-// currentImage of the installer does.
-func recordedImageOf(images []recordedImage, release, nanos string) (recordedImage, bool) {
+// currentImage of the installer does. A binary that is not empty is the SHA-256 that the
+// binary of the core in the image must have.
+func recordedImageOf(images []recordedImage, release, nanos, binary string) (recordedImage,
+	bool) {
 	for _, image := range images {
-		if image.Release == release && image.Nanos == nanos {
+		if image.Release == release && image.Nanos == nanos &&
+			(binary == "" || image.Binary == binary) {
 			return image, true
 		}
 	}
@@ -261,20 +305,12 @@ func approversOf(vars HomeVars) string {
 	return strconv.Itoa(vars.T3Approvers)
 }
 
-// runFacts reads what the review compares for an installation that exists: the release of
-// the checkout, its pack, home.tfvars and the inputs of this run. It reads only this
-// machine.
+// runFacts reads what the review compares for an installation that exists: the release
+// that the run deploys and its pack, home.tfvars and the inputs of this run. It reads only
+// this machine.
 func (s *Server) runFacts(ctx context.Context, state State, home awsHome,
 	record installRecord) (runFacts, error) {
-	source, err := openCheckout(state.Source)
-	if err != nil {
-		return runFacts{}, invalid("%v", err)
-	}
-	release, err := source.release(ctx, program{out: io.Discard})
-	if err != nil {
-		return runFacts{}, err
-	}
-	app, err := source.pack()
+	facts, app, err := s.deployed(ctx, state)
 	if err != nil {
 		return runFacts{}, err
 	}
@@ -284,6 +320,35 @@ func (s *Server) runFacts(ctx context.Context, state State, home awsHome,
 	}
 	chosen := merge(s.installInput(), saved)
 	chosen.Application = app.Name
-	return runFacts{record: record, release: release, nanos: cmp.Or(state.Nanos, DefaultNanos),
-		appBuild: app.Deploy.Build != "", saved: saved, chosen: chosen}, nil
+	facts.record, facts.nanos = record, cmp.Or(state.Nanos, DefaultNanos)
+	facts.appBuild, facts.saved, facts.chosen = app.Deploy.Build != "", saved, chosen
+	return facts, nil
+}
+
+// deployed reads the release that a run of the state deploys and its pack: the release of
+// this binary, or the release of the checkout.
+func (s *Server) deployed(ctx context.Context, state State) (runFacts, pack.Pack, error) {
+	if dir := s.checkoutOf(state); dir != "" {
+		source, err := openCheckout(dir)
+		if err != nil {
+			return runFacts{}, pack.Pack{}, invalid("%v", err)
+		}
+		version, err := source.release(ctx, program{out: io.Discard})
+		if err != nil {
+			return runFacts{}, pack.Pack{}, err
+		}
+		app, err := source.pack()
+		return runFacts{release: version}, app, err
+	}
+	manifest := s.cfg.Release
+	if manifest == nil {
+		return runFacts{}, pack.Pack{}, invalid("choose the checkout in the step Names and tags")
+	}
+	files, err := s.installer.files()
+	if err != nil {
+		return runFacts{}, pack.Pack{}, err
+	}
+	app, err := packOf(files)
+	return runFacts{release: manifest.Version, runnerDigest: manifest.Runner.Digest,
+		coreSum: manifest.Binaries[release.CoreAsset]}, app, err
 }

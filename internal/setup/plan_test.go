@@ -77,7 +77,7 @@ func TestPlanForANetworkWithARouter(t *testing.T) {
 	plan := awsPlan(State{Target: TargetAWS, Env: "prod-1", PlaceMode: PlaceExisting,
 		Network: "vpc-1", Access: AccessTailscale, RouterGroup: "sg-router",
 		AccessCIDRs: []string{"10.8.0.0/16"}, Reach: &Reach{Status: ReachYes,
-			Text: "reachable: this machine reached the network"}})
+			Text: "reachable: this machine reached the network"}}, "")
 	text := details(plan)
 	for _, want := range []string{"t4g.small", "auto scaling group of one", "db.t4g.micro",
 		"machine image and its snapshot", "Fargate", "/src/prod-1", "admits only the address " +
@@ -102,7 +102,7 @@ func TestPlanForANetworkWithARouter(t *testing.T) {
 
 func TestPlanForANewNetworkWithoutARouter(t *testing.T) {
 	plan := awsPlan(State{Target: TargetAWS, Env: "prod-1", PlaceMode: PlaceNew,
-		NetworkCIDR: "10.64.0.0/22", Access: AccessNone})
+		NetworkCIDR: "10.64.0.0/22", Access: AccessNone}, "")
 	text := details(plan)
 	for _, want := range []string{"10.64.0.0/22", "one NAT gateway", "no public address",
 		"admits only the address ranges of the network;", "the NAT gateway of the new network"} {
@@ -110,7 +110,7 @@ func TestPlanForANewNetworkWithoutARouter(t *testing.T) {
 			t.Errorf("the plan lacks %q: %s", want, text)
 		}
 	}
-	if awsPlan(State{Target: TargetLocal, PlaceMode: PlaceNew}) != nil {
+	if awsPlan(State{Target: TargetLocal, PlaceMode: PlaceNew}, "") != nil {
 		t.Error("a plan for the local target")
 	}
 }

@@ -31,8 +31,9 @@ func runSetup(ctx context.Context, o options) error {
 	if o.inApp {
 		ctx = stopWithParent(ctx)
 	}
-	// A released binary unpacks only the platform files: the installer on AWS then needs
-	// a checkout, which the person gives in the wizard.
+	// A released binary unpacks only the platform files, and deploys its own release on
+	// AWS. The checkout that the wizard runs from fills the field of a build from a
+	// checkout, for development.
 	checkout := ""
 	if _, err := os.Stat(filepath.Join(o.sourceDir, "build", "runner", "Dockerfile")); err == nil {
 		checkout = o.sourceDir
@@ -47,7 +48,7 @@ func runSetup(ctx context.Context, o options) error {
 		OpenURL: openURL,
 		DataDir: o.dataDir, Version: version, DashboardURL: "http://" + o.addr,
 		InApp: o.inApp, Application: o.app.Title, Region: o.region,
-		Layers: awsLayers{o: o, run: runAWS}, Checkout: checkout,
+		Layers: awsLayers{o: o, run: runAWS}, Checkout: checkout, Release: o.release,
 		StartLocal: func(ctx context.Context, env, operator string, t3Approvers int) error {
 			local := o
 			local.env, local.cloud, local.demo = env, "local", true

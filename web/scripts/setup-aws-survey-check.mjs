@@ -395,7 +395,7 @@ for (const want of ["t4g.small", "auto scaling group of one", "db.t4g.micro", "m
   "Two names in example.com", "src-clanker.example.com", "Layer 00-bootstrap", "Images", "Log groups",
   "example:owner (values not shown)", "admits only the address ranges of the network and the access ranges " +
   "192.168.40.0/24", "The test from this machine: not reachable from this machine", "clanker_env=clanker",
-  weekly, "US West (Oregon)", "What Create does", "Build and push the images of the application", "111122223333",
+  weekly, "US West (Oregon)", "What Create does", "Put the images of the application into the account", "111122223333",
   "Amazon Bedrock in this account, us-west-2: global.anthropic.claude-sonnet-5-5 for the Author",
   "us.anthropic.claude-haiku-5-5 for Triage and the Explainer", "Bedrock bills each token to this account",
   "Access to Amazon Bedrock", "Amazon Bedrock bills to this account for each token",
@@ -430,7 +430,7 @@ if (await finished.isVisible()) {
 } else {
   await shoot("create-stopped");
   const failedStep = await page.locator(".job-steps li.is-failed").textContent();
-  if (failedStep !== "Build the machine image of the core") problems.push(`the failed step is "${failedStep}"`);
+  if (failedStep !== "Make the machine image of the core") problems.push(`the failed step is "${failedStep}"`);
   // The failed step ends with the reason of the access denial, which names the statement, and hides the tag value.
   const stoppedLines = (await api("/api/state")).job.lines;
   const stoppedLog = stoppedLines.join("\n");

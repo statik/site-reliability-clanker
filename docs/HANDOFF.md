@@ -36,7 +36,8 @@ now:
   Friday 2026-12-04 (#133, 2026-11-25).
 - No pull request was open when this file was written.
 - The release v0.4.0 (2026-11-20) is older than the AWS installer, the home stack and the
-  packs. Build from the main branch.
+  packs. Build from the main branch. The first release with images comes from the steps of
+  `docs/MACOS-RELEASE.md`, "A release with images" (#259).
 
 ## What runs now
 
@@ -167,8 +168,18 @@ Limits:
   not yet on AWS).
   `clanker uninstall --cloud aws` runs seven steps and reports success only when nothing with
   the tag of the environment is left (#173, #203). A run after a failure goes on from the
-  failed step. Inputs and state are in `~/.clanker/aws/<env>/`. The images are built from a
-  checkout (`--source DIR`).
+  failed step. Inputs and state are in `~/.clanker/aws/<env>/`.
+- **Release images (#259).** The owner builds each release on the release Mac with `make`
+  (`docs/MACOS-RELEASE.md`, "A release with images"): `make release-images` pushes the
+  runner image and the application images (linux/arm64) to `ghcr.io`, `make dmg ...
+  RELEASE_IMAGES=dist/images.json` builds the binaries, of which all but
+  `clanker-linux-arm64` (the binary of the core) carry a manifest with the digests and the
+  SHA-256 of that binary (`internal/release`), and `make publish` uploads the release with
+  `gh`. A release build copies the images by digest into ECR (go-containerregistry, reading
+  `ghcr.io` without a sign-in), downloads `clanker-linux-arm64` of its release, checks its
+  SHA-256 and makes the image of the core with `ops`: no Docker, no checkout. A development
+  build, `--source DIR`, or the option "Build from a checkout of S.R.C. (development)" of the
+  wizard build the images from a checkout as before. No release with images exists yet.
 - **Wizard.** The AWS path of `clanker setup` has the steps Where to run, Check this
   machine, Sign in, Network, Language model, Names and tags, Review, Create and Done, with
   Remove after Done or after a failure (#177, #198). The macOS app shows the same wizard.
@@ -214,6 +225,15 @@ Limits:
     failure, Done and Remove (#177, #198, #201), a sign-in with a stand-in of IAM
     Identity Center that ends during Create again and goes on after a new sign-in (#220),
     and the review of a second run of the same checkout under Apply changes (#254).
+  - The installation of a release build, in the Go tests of `internal/setup` only (#259):
+    the images copied between two registries in memory (an image and an index, a manifest
+    with another digest refused, the digest checked after the copy), the binary of the core
+    from a test server with its SHA-256 checked (a changed binary refused and removed), the
+    stand-ins of `web/scripts/fixtures/aws-account` for aws, tofu and ops, and no call of
+    Docker or make. `make release` with a test images file wrote the manifest into the
+    darwin and linux-amd64 binaries and not into `clanker-linux-arm64`, and the darwin
+    binary showed only aws, tofu and ops under "Check this machine". `make publish` ran with
+    a stand-in for `gh`. `make release-images` never ran: it pushes to the real registry.
   - `scripts/verify/aws-emulator-check.sh` on 2026-11-30 (#208), 0 failed checks. See the
     next section.
 - Ran against the real account, read calls only: the survey of the step Network

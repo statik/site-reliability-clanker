@@ -43,7 +43,7 @@ func (s *Server) getState(r *http.Request) (any, error) {
 		"key_held":       keyHeld,
 		"dashboard_url":  s.cfg.DashboardURL,
 		"dashboard_up":   s.dashboardUp(r.Context()),
-		"aws_plan":       awsPlan(state),
+		"aws_plan":       s.awsPlan(state),
 		"preflight":      preflight,
 		"install_steps":  InstallSteps,
 		"in_app":         s.cfg.InApp,
@@ -59,8 +59,10 @@ func (s *Server) getChecks(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, invalid("%v", err)
 	}
+	// A release build checks the programs of a build from a checkout only when the person
+	// chooses that build, in the step Names and tags.
 	if target == TargetAWS {
-		checks = InstallChecks()
+		checks = InstallChecks(s.cfg.Release == nil)
 	}
 	return map[string]any{"checks": checks, "ready": len(Missing(checks)) == 0}, nil
 }

@@ -11,6 +11,7 @@ bin/
 __pycache__/
 site/out/
 internal/bundle/bundle.tar*
+internal/release/release.json
 web/test-results/
 .claude/worktrees/
 /build/macos/

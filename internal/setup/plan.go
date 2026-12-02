@@ -88,8 +88,9 @@ type AWSPlan struct {
 }
 
 // awsPlan returns the plan for the choices of the state, or nil before the network is
-// chosen.
-func awsPlan(state State) *AWSPlan {
+// chosen. version is the release of this binary when the run deploys it, or "" for a build
+// from the checkout of the state.
+func awsPlan(state State, version string) *AWSPlan {
 	if state.Target != TargetAWS || state.PlaceMode == "" {
 		return nil
 	}
@@ -100,7 +101,7 @@ func awsPlan(state State) *AWSPlan {
 			"the capacity units of the load balancer", "the runner tasks on Fargate",
 			"the transfer of the container images into the network",
 			"the storage of the container images and of the two buckets"},
-		Blocked: blockers(state)}
+		Blocked: blockers(state, version)}
 	plan.Access = accessText(state)
 	if state.PlaceMode == PlaceNew {
 		plan.Network = "A new network with the address range " + state.NetworkCIDR + "."
@@ -119,15 +120,14 @@ func awsPlan(state State) *AWSPlan {
 		PlanItem{partCore, "t4g.small, in an auto scaling group of one, which " +
 			"replaces a machine that fails. It runs the control plane as a Nanos unikernel."},
 		PlanItem{"One PostgreSQL database", "db.t4g.micro. It holds all state of the control plane."},
-		PlanItem{partMachineImage, "built on this machine with the ops tool"},
+		PlanItem{partMachineImage, machineImageText(version)},
 		PlanItem{"One internal load balancer", "with TLS: a certificate and two names in " +
 			"your DNS zone, one for the control plane and one for its identity provider"},
 		PlanItem{"One identity provider", "Keycloak on Fargate with two users, for the " +
 			"sign-in. S.R.C. does not manage it."},
 		PlanItem{partRunners, "a container repository for the runner image and a Fargate " +
 			"cluster for the short-lived runners, which run the jobs"},
-		PlanItem{partImages, "the runner image and the images of the application, built on " +
-			"this machine for linux/arm64, in two container repositories"},
+		PlanItem{partImages, imagesText(version)},
 		PlanItem{"Layer 00-bootstrap", "two buckets, for the state of the layers and for " +
 			"the evidence, and the roles of the agents, which the control plane assumes"},
 		PlanItem{"Log groups", "for the runners and for Keycloak, kept for 7 days"},
@@ -208,16 +208,39 @@ func (plan *AWSPlan) addModel(state State) {
 	}
 }
 
-// blockers says why the installer cannot start with the choices of the state.
-func blockers(state State) []string {
+// machineImageText says how the machine image of the core is made.
+func machineImageText(version string) string {
+	if version == "" {
+		return "built on this machine with the ops tool, from the checkout"
+	}
+	return "made on this machine with the ops tool from the core of the release " + version +
+		", which the checksum of the release proves"
+}
+
+// imagesText says where the runner image and the images of the application come from.
+func imagesText(version string) string {
+	if version == "" {
+		return "the runner image and the images of the application, built on this machine " +
+			"for linux/arm64 from the checkout, in two container repositories"
+	}
+	return "the runner image and the images of the application of the release " + version +
+		", copied by their digests into two container repositories"
+}
+
+// blockers says why the installer cannot start with the choices of the state. A build
+// from a checkout needs the checkout; a run that deploys the release does not.
+func blockers(state State, version string) []string {
 	blocked := []string{}
 	if state.PlaceMode == PlaceNew {
 		blocked = append(blocked, "the installer does not create a network: choose a "+
 			"network that exists")
 	}
-	if state.ZoneID == "" || state.Source == "" {
+	switch {
+	case version == "" && (state.ZoneID == "" || state.Source == ""):
 		blocked = append(blocked, "choose the zone, the tags and the checkout in the step "+
 			"Names and tags")
+	case state.ZoneID == "":
+		blocked = append(blocked, "choose the zone and the tags in the step Names and tags")
 	}
 	return blocked
 }

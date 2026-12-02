@@ -111,7 +111,17 @@ func (l awsLayers) Destroy(ctx context.Context, request setup.LayerRequest) erro
 
 func installer(o options) *setup.Installer {
 	return &setup.Installer{Layers: awsLayers{o: o, run: runAWS}, Version: version,
-		SDK: setup.NewSDK(o.awsClients)}
+		Release: o.release, SDK: setup.NewSDK(o.awsClients)}
+}
+
+// checkoutSource returns the checkout that the installer on AWS builds the images from:
+// the checkout of --source, or for a development build the checkout that it runs in. A
+// release build without --source deploys its own release and gets "".
+func checkoutSource(o options) string {
+	if o.sourceGiven || o.release == nil {
+		return o.sourceDir
+	}
+	return ""
 }
 
 // installInput turns the flags into the input of the installer.
@@ -129,7 +139,7 @@ func installInput(o options) (setup.InstallInput, error) {
 	}
 	in := setup.InstallInput{Env: o.env, Profile: o.profile, Region: o.region,
 		Network: o.install.network, RouterGroup: o.install.routerGroup,
-		ZoneID: o.install.zoneID, Nanos: o.install.nanos, Source: o.sourceDir}
+		ZoneID: o.install.zoneID, Nanos: o.install.nanos, Source: checkoutSource(o)}
 	if o.install.subnets != "" {
 		in.Subnets = strings.Split(o.install.subnets, ",")
 	}
