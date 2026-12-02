@@ -506,6 +506,15 @@ Limits:
     writer lock; held by …" and refuses a write. When that session gives the lock back, the
     same process holds it again, answers 200, writes, and the audit log has one
     `core.database_reconnected` with the outage.
+- The gateway on EKS (#304): `40-platform` made one Envoy pod behind the internal NLB, with
+  `externalTrafficPolicy: Local` and no cross-zone load balancing. The two nodes are in two
+  zones. The node without the pod never passed the health check of the NLB, and 6 of 10
+  requests got an answer. The fix runs two Envoy pods spread over the zones, with a
+  `PodDisruptionBudget`, and turns on cross-zone load balancing of the NLB (see
+  `platform/stacks/aws/README.md`). It ran on throwaway kind clusters only, not on AWS: on
+  two workers in two zones, the upgrade from one pod and three restarts each ended with one
+  pod in each zone; on one node with no zone label both pods ran. It reaches the live
+  environment as a platform update.
 - Ran in a real account since 2026-11-30: the installer, the home stack, `00-bootstrap`,
   `10-network` and part of `20-cluster`. Not tested in AWS itself: IAM and the key policy (only in
   the emulator), trust policies and session tags, Fargate start times, the network between a task and the core, the tag rule
