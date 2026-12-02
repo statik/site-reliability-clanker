@@ -13,27 +13,15 @@ import (
 	"testing"
 )
 
-// fakeCLI records the calls and answers from a table keyed by the first two words.
-type fakeCLI struct {
+// fakeCaller answers who signed in for fakeClients from a table keyed by the service and
+// the operation, "sts get-caller-identity", and records each call.
+type fakeCaller struct {
 	calls   [][]string
 	answers map[string]string
 	errors  map[string]error
-	onCall  func(args []string)
 }
 
-func (f *fakeCLI) run(_ context.Context, _ []string, args ...string) ([]byte, error) {
-	f.calls = append(f.calls, args)
-	if f.onCall != nil {
-		f.onCall(args)
-	}
-	key := args[0] + " " + args[1]
-	if err := f.errors[key]; err != nil {
-		return nil, err
-	}
-	return []byte(f.answers[key]), nil
-}
-
-func (f *fakeCLI) called(key string) bool {
+func (f *fakeCaller) called(key string) bool {
 	for _, call := range f.calls {
 		if call[0]+" "+call[1] == key {
 			return true
@@ -42,10 +30,10 @@ func (f *fakeCLI) called(key string) bool {
 	return false
 }
 
-func newServer(t *testing.T, cli *fakeCLI) (*Server, http.Handler) {
+func newServer(t *testing.T, caller *fakeCaller) (*Server, http.Handler) {
 	t.Helper()
 	server, err := New(context.Background(), Config{DataDir: t.TempDir(), Version: "v9.9.9",
-		DashboardURL: "http://127.0.0.1:1", CLI: cli.run, Clients: &fakeClients{cli: cli},
+		DashboardURL: "http://127.0.0.1:1", Clients: &fakeClients{caller: caller},
 		AWSRoot: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +57,7 @@ func request(t *testing.T, handler http.Handler, token, method, path, body strin
 }
 
 func TestAPIRefusesARequestWithoutTheToken(t *testing.T) {
-	server, handler := newServer(t, &fakeCLI{})
+	server, handler := newServer(t, &fakeCaller{})
 	for _, token := range []string{"", "wrong", server.Token() + "x"} {
 		status, body := request(t, handler, token, http.MethodGet, "/api/state", "")
 		if status != http.StatusUnauthorized {
@@ -85,7 +73,7 @@ func TestAPIRefusesARequestWithoutTheToken(t *testing.T) {
 }
 
 func TestHandlerRefusesAnotherHostName(t *testing.T) {
-	server, handler := newServer(t, &fakeCLI{})
+	server, handler := newServer(t, &fakeCaller{})
 	for host, want := range map[string]int{"127.0.0.1:7069": 200, "localhost:7069": 200,
 		"evil.example:7069": 403, "127.0.0.1:9999": 403} {
 		req := httptest.NewRequest(http.MethodGet, "http://placeholder/api/state", nil)
@@ -100,7 +88,7 @@ func TestHandlerRefusesAnotherHostName(t *testing.T) {
 }
 
 func TestPagesAreServedWithoutTheToken(t *testing.T) {
-	_, handler := newServer(t, &fakeCLI{})
+	_, handler := newServer(t, &fakeCaller{})
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7069/", nil))
 	if recorder.Code != 200 || !strings.Contains(recorder.Body.String(), "app.js") {
@@ -109,7 +97,7 @@ func TestPagesAreServedWithoutTheToken(t *testing.T) {
 }
 
 func TestTargetIsValidated(t *testing.T) {
-	server, handler := newServer(t, &fakeCLI{})
+	server, handler := newServer(t, &fakeCaller{})
 	cases := map[string]int{
 		`{"target":"gcp","env":"prod-1"}`:                         400,
 		`{"target":"aws","env":"X"}`:                              400,
@@ -135,7 +123,7 @@ func TestTargetIsValidated(t *testing.T) {
 }
 
 func TestTheNumberOfT3ApproversIsOneUnlessThePersonChoosesTwo(t *testing.T) {
-	server, handler := newServer(t, &fakeCLI{})
+	server, handler := newServer(t, &fakeCaller{})
 	// In this order the last choice is 1, which the deployed environment must keep.
 	for _, step := range []struct {
 		body string
@@ -163,7 +151,7 @@ func TestTheNumberOfT3ApproversIsOneUnlessThePersonChoosesTwo(t *testing.T) {
 }
 
 func TestAnInstalledAWSEnvironmentKeepsItsNumberAndTheLocalTargetChoosesAgain(t *testing.T) {
-	server, handler := newServer(t, &fakeCLI{})
+	server, handler := newServer(t, &fakeCaller{})
 	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod-1","t3_approvers":2}`)
 	server.state.Installed = true
 	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod-1","t3_approvers":1}`)
@@ -192,7 +180,7 @@ func TestTheWizardStartsTheLocalControlPlaneWithTheChosenNumber(t *testing.T) {
 	DockerAnswers = func() bool { return true }
 	t.Setenv("OPENROUTER_API_KEY", "")
 	server, err := New(context.Background(), Config{DataDir: t.TempDir(),
-		DashboardURL: dashboard.URL, CLI: (&fakeCLI{}).run,
+		DashboardURL: dashboard.URL,
 		StartLocal: func(_ context.Context, env, operator string, t3Approvers int) error {
 			if env != "local" || operator != "Sam Lee" {
 				return errors.New("the start got another environment or operator")
@@ -217,7 +205,7 @@ func TestTheWizardStartsTheLocalControlPlaneWithTheChosenNumber(t *testing.T) {
 }
 
 func TestStateIsSavedWithoutTheKey(t *testing.T) {
-	server, handler := newServer(t, &fakeCLI{})
+	server, handler := newServer(t, &fakeCaller{})
 	token := server.Token()
 	const key = "sk-or-v1-0123456789abcdef0123456789"
 	request(t, handler, token, http.MethodPost, "/api/target", `{"target":"aws","env":"prod-1"}`)
@@ -242,7 +230,7 @@ func TestStateIsSavedWithoutTheKey(t *testing.T) {
 }
 
 func TestKeyThatIsNotAKeyIsRefused(t *testing.T) {
-	server, handler := newServer(t, &fakeCLI{})
+	server, handler := newServer(t, &fakeCaller{})
 	for _, key := range []string{"", "short", `"sk-or-v1-0123456789abcdef0123456789"`, "two words that are long enough"} {
 		body, _ := json.Marshal(map[string]string{"choice": "live", "key": key})
 		if status, _ := request(t, handler, server.Token(), http.MethodPost, "/api/model", string(body)); status != 400 {
@@ -252,11 +240,11 @@ func TestKeyThatIsNotAKeyIsRefused(t *testing.T) {
 }
 
 func TestSignInAsksForLoginWhenTheSessionExpired(t *testing.T) {
-	cli := &fakeCLI{errors: map[string]error{
+	caller := &fakeCaller{errors: map[string]error{
 		"sts get-caller-identity": errors.New("operation error STS: GetCallerIdentity, failed " +
 			"to sign request: failed to retrieve credentials: failed to refresh cached " +
 			"credentials, refresh cached SSO token failed")}}
-	server, handler := newServer(t, cli)
+	server, handler := newServer(t, caller)
 	request(t, handler, server.Token(), http.MethodPost, "/api/target", `{"target":"aws","env":"prod-1"}`)
 	status, _ := request(t, handler, server.Token(), http.MethodPost, "/api/aws/signin",
 		`{"profile":"sandbox","region":"us-east-1"}`)
@@ -269,8 +257,8 @@ func TestSignInAsksForLoginWhenTheSessionExpired(t *testing.T) {
 }
 
 func TestSignInRefusesNamesThatAreNotNames(t *testing.T) {
-	cli := &fakeCLI{}
-	server, handler := newServer(t, cli)
+	caller := &fakeCaller{}
+	server, handler := newServer(t, caller)
 	request(t, handler, server.Token(), http.MethodPost, "/api/target", `{"target":"aws","env":"prod-1"}`)
 	for _, body := range []string{`{"profile":"a b","region":"us-east-1"}`,
 		`{"profile":"ok","region":"us-east-1; rm"}`, `{"profile":"--debug x","region":"us-east-1"}`} {
@@ -278,13 +266,13 @@ func TestSignInRefusesNamesThatAreNotNames(t *testing.T) {
 			t.Errorf("%s: status %d, want 400", body, status)
 		}
 	}
-	if len(cli.calls) != 0 {
-		t.Fatalf("the CLI ran for a name that is not valid: %v", cli.calls)
+	if len(caller.calls) != 0 {
+		t.Fatalf("AWS was called for a name that is not valid: %v", caller.calls)
 	}
 }
 
 func TestDeployNeedsAReview(t *testing.T) {
-	server, handler := newServer(t, &fakeCLI{})
+	server, handler := newServer(t, &fakeCaller{})
 	request(t, handler, server.Token(), http.MethodPost, "/api/target",
 		`{"target":"local","operator":"Sam Lee"}`)
 	status, body := request(t, handler, server.Token(), http.MethodPost, "/api/deploy", "")
@@ -344,7 +332,7 @@ func TestStateSaysWhenTheAppShowsTheWizard(t *testing.T) {
 }
 
 func TestTheRecordedAnswersAreNotAChoice(t *testing.T) {
-	server, handler := newServer(t, &fakeCLI{})
+	server, handler := newServer(t, &fakeCaller{})
 	token := server.Token()
 	request(t, handler, token, http.MethodPost, "/api/target",
 		`{"target":"local","operator":"Sam Lee"}`)
@@ -367,7 +355,7 @@ func TestASavedChoiceOfTheRecordedAnswersMakesThePersonChooseAgain(t *testing.T)
 		t.Fatal(err)
 	}
 	server, err := New(context.Background(), Config{DataDir: dir,
-		DashboardURL: "http://127.0.0.1:1", CLI: (&fakeCLI{}).run})
+		DashboardURL: "http://127.0.0.1:1"})
 	if err != nil {
 		t.Fatal(err)
 	}

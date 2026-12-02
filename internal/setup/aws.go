@@ -1,11 +1,9 @@
 package setup
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
 
@@ -21,48 +19,6 @@ var (
 	regionPattern  = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-\d$`)
 	profilePattern = regexp.MustCompile(`^[A-Za-z0-9_.@+=,][A-Za-z0-9_.@+=,/-]{0,127}$`)
 )
-
-// CLI runs the aws program and returns its standard output. env is the whole environment
-// of the program, or nil for the environment of this one. Tests replace it.
-type CLI func(ctx context.Context, env []string, args ...string) ([]byte, error)
-
-func realCLI(ctx context.Context, env []string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "aws", args...)
-	cmd.Env = env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, &CLIError{Command: "aws " + strings.Join(args[:min(2, len(args))], " "),
-			Err: err, Stderr: stderr.String()}
-	}
-	return stdout.Bytes(), nil
-}
-
-// CLIError is a failed run of the aws program. Its text names the command, never its
-// arguments, and has the end of what the program printed on standard error. Stderr has all
-// of it, for an answer that is longer than that end, such as an encoded authorization
-// message.
-type CLIError struct {
-	Command string
-	Err     error
-	Stderr  string
-}
-
-func (e *CLIError) Error() string {
-	return fmt.Sprintf("%s: %v: %s", e.Command, e.Err, lastPart(e.Stderr))
-}
-
-func (e *CLIError) Unwrap() error { return e.Err }
-
-// stderrOf returns all that the aws program printed on standard error for a failed call,
-// or the text of another error.
-func stderrOf(err error) string {
-	var failed *CLIError
-	if errors.As(err, &failed) {
-		return failed.Stderr
-	}
-	return err.Error()
-}
 
 // lastPart returns the end of the output of a program, where its error is.
 func lastPart(output string) string {
@@ -81,12 +37,11 @@ type AWS struct {
 	Keys   Keys
 	Region string
 	Env    string
-	Run    CLI
 	// SDK makes the clients of the AWS SDK. Without it, a call of the SDK fails.
 	SDK *SDK
 }
 
-// Validate checks the sign-in and the names before they go into a command line.
+// Validate checks the sign-in and the names before a call or a program gets them.
 func (a AWS) Validate() error {
 	if err := a.checkSignIn(); err != nil {
 		return err
@@ -99,15 +54,6 @@ func (a AWS) Validate() error {
 			"letters, digits or hyphens, and start with a letter", a.Env)
 	}
 	return nil
-}
-
-func (a AWS) cli(ctx context.Context, args ...string) ([]byte, error) {
-	env, err := a.cliEnvironment(ctx)
-	if err != nil {
-		return nil, err
-	}
-	full := append(append(args, a.profileArgs()...), "--region", a.Region, "--output", "json")
-	return a.Run(ctx, env, full...)
 }
 
 // Identity is the answer of AWS to "who am I".

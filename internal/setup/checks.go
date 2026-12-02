@@ -42,11 +42,6 @@ var localTools = []tool{
 	{"kind", "creates the local cluster", "brew install kind"},
 }
 
-var awsTools = []tool{
-	{"aws", "makes the calls of the survey and of the installer in your AWS account",
-		"brew install awscli"},
-}
-
 // LookPath finds a program. Tests replace it.
 var LookPath = exec.LookPath
 
@@ -60,7 +55,7 @@ func Checks(target string) ([]Check, error) {
 	case TargetLocal:
 		tools = localTools
 	case TargetAWS:
-		tools = awsTools
+		// The wizard and the installer call AWS with the AWS SDK of this program.
 	default:
 		return nil, fmt.Errorf("target %q does not exist: use %s or %s", target, TargetLocal,
 			TargetAWS)
@@ -138,12 +133,11 @@ func TofuCheck(opentofu tofu.Finder) Check {
 }
 
 // InstallChecks returns the requirements of the installer on AWS and whether this machine
-// meets each one: the programs of awsTools and OpenTofu. With checkout, also the programs
-// of a build from a checkout. A release makes the machine image of the core from its disk
-// image, with the AWS SDK, and needs no ops.
+// meets each one: OpenTofu, and with checkout the programs of a build from a checkout. The
+// installer calls AWS with the AWS SDK, and a release makes the machine image of the core
+// from its disk image, so it needs neither the AWS command line nor ops.
 func InstallChecks(checkout bool, opentofu tofu.Finder) []Check {
-	checks, _ := Checks(TargetAWS)
-	checks = append(checks, TofuCheck(opentofu))
+	checks := []Check{TofuCheck(opentofu)}
 	if checkout {
 		checks = append(checks, CheckoutChecks()...)
 	}

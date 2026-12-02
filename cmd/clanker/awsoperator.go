@@ -38,8 +38,8 @@ var (
 )
 
 // awsTarget is an environment on AWS as the commands of the operator see it: the sign-in,
-// which is a profile of the AWS CLI or the keys of the installer, and the bucket that holds
-// the state of the layers.
+// which is a profile of the AWS configuration or the keys of the installer, and the bucket
+// that holds the state of the layers.
 type awsTarget struct {
 	o       options
 	session setup.AWS
@@ -52,7 +52,7 @@ type awsTarget struct {
 // openAWSTarget checks the sign-in and finds the bucket of the environment.
 func openAWSTarget(ctx context.Context, o options, out io.Writer) (awsTarget, error) {
 	if (o.profile == "" && o.keys == nil) || o.region == "" {
-		return awsTarget{}, errors.New("name the AWS CLI profile and the region of the " +
+		return awsTarget{}, errors.New("name the AWS profile and the region of the " +
 			"environment: --profile NAME --region NAME")
 	}
 	session := setup.AWS{Profile: o.profile, Keys: o.keys, Region: o.region, Env: o.env,

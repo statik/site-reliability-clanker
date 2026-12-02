@@ -6,7 +6,7 @@
 # In the copy of the home stack (a directory named stack) it checks the inputs that the
 # installer gives to a plan, prints the lines of the tfvars file as a plan prints the tags
 # (so that a test sees whether the installer hides them), shows the plan as JSON, and at
-# the apply of the plan writes markers that the aws stand-in reads. In a layer it keeps the state of the backend as the real program does: init records
+# the apply of the plan writes markers that the fixture account of the AWS SDK reads. In a layer it keeps the state of the backend as the real program does: init records
 # the backend in the directory of the working data, a state in s3 is a file in
 # SRC_FIXTURE_STATE/s3, and a local state is the file of its path.
 set -euo pipefail
@@ -180,7 +180,7 @@ boot_fails() {
 }
 
 # refresh_core starts an instance refresh of the group of the core, as the provider does,
-# when an apply gives a core that runs another image. The aws stand-in reports it.
+# when an apply gives a core that runs another image. The fixture account reports it.
 refresh_core() {
   local image last
   image="$(echo "$1" | sed -n 's/.*-var=core_image_id=\([^ ]*\).*/\1/p')"

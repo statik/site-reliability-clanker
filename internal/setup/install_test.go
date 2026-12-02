@@ -29,7 +29,7 @@ const (
 
 // fakeLayers stands in for bootstrap and destroy of the layers. It records what the
 // installer asked, and which markers of the stand-ins existed at that time. Like layer
-// 00-bootstrap, the bootstrap makes the state bucket of the stand-in for aws, and the
+// 00-bootstrap, the bootstrap makes the state bucket of the fixture account, and the
 // destroy removes it.
 type fakeLayers struct {
 	state     string
@@ -99,7 +99,7 @@ func newInstallStage(t *testing.T) *installStage {
 		clients: &fakeClients{identity: `{"Account":"111122223333",` +
 			`"Arn":"arn:aws:sts::111122223333:assumed-role/Operator/fixture"}`}}
 	s.denials = denialtest.New(t)
-	// The stand-in aws program refuses a launch with this encoded message.
+	// The fixture account refuses a launch with this encoded message.
 	s.denials.Decoded["ENCODED-FIXTURE-MESSAGE-"+strings.Repeat("0", 900)] =
 		denialtest.DecodedMessage
 	s.clients.denials = s.denials

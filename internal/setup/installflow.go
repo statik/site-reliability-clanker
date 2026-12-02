@@ -96,11 +96,7 @@ func (i *Installer) begin(in InstallInput, report *Report) (*installRun, error) 
 		r.output.add(line)
 		report.Line(line)
 	}}
-	run := i.CLI
-	if run == nil {
-		run = realCLI
-	}
-	r.aws = AWS{Profile: in.Profile, Region: vars.Region, Env: in.Env, Run: run, SDK: i.SDK}
+	r.aws = AWS{Profile: in.Profile, Region: vars.Region, Env: in.Env, SDK: i.SDK}
 	if in.Keys != nil {
 		r.aws.Keys = watchedKeys{Keys: in.Keys, live: r.redact.live}
 	}

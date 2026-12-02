@@ -13,7 +13,7 @@ import (
 // wizard would propose, as JSON. It changes nothing in the account.
 func runDiscover(ctx context.Context, o options) error {
 	if o.profile == "" {
-		return errors.New("name the AWS CLI profile of the account: clanker discover " +
+		return errors.New("name the AWS profile of the account: clanker discover " +
 			"--profile NAME. `aws configure list-profiles` lists the profiles")
 	}
 	found, err := setup.DiscoverAccount(ctx, o.profile, o.region)

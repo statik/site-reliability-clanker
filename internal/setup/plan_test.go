@@ -13,9 +13,8 @@ import (
 // Until the person chooses the zone, the tags and the checkout and presses Create, the
 // wizard only reads the account.
 func TestAWSPathOnlyReadsUntilCreate(t *testing.T) {
-	cli := accountCLI()
 	stand := awstest.Start(t, surveyAccount())
-	server, handler := newServer(t, cli)
+	server, handler := newServer(t, accountCaller())
 	steps := []struct{ path, body string }{
 		{"/api/target", `{"target":"aws","env":"prod-1"}`},
 		{"/api/model", `{"choice":"live","key":"sk-or-v1-0123456789abcdef0123456789"}`},
@@ -39,14 +38,6 @@ func TestAWSPathOnlyReadsUntilCreate(t *testing.T) {
 			t.Errorf("%s: status = %d, want 405: the API has no such call", path, code)
 		}
 	}
-	for _, call := range cli.calls {
-		verb, _, _ := strings.Cut(call[1], "-")
-		switch verb {
-		case "describe", "list", "get", "simulate":
-		default:
-			t.Errorf("the wizard made a call that is not a read: aws %s %s", call[0], call[1])
-		}
-	}
 	for _, call := range stand.Calls() {
 		_, operation, _ := strings.Cut(call.Operation, " ")
 		if !strings.HasPrefix(operation, "Describe") && !strings.HasPrefix(operation, "List") &&
@@ -60,7 +51,7 @@ func TestAWSPathOnlyReadsUntilCreate(t *testing.T) {
 }
 
 func TestReviewOnAWSNeedsTheSignInAndTheNetwork(t *testing.T) {
-	server, handler := newServer(t, accountCLI())
+	server, handler := newServer(t, accountCaller())
 	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod-1"}`)
 	code, body := post(t, server, handler, "/api/review", "")
 	if code != http.StatusBadRequest || !strings.Contains(body["error"].(string), "sign in") {

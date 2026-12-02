@@ -15,11 +15,11 @@ import (
 
 // placedServer is a wizard after the survey and the choice of the network of
 // surveyAccount, with an empty directory for the environments.
-func placedServer(t *testing.T) (*Server, http.Handler, *fakeCLI) {
+func placedServer(t *testing.T) (*Server, http.Handler, *fakeCaller) {
 	t.Helper()
-	cli := accountCLI()
+	caller := accountCaller()
 	awstest.Start(t, surveyAccount())
-	server, handler := newServer(t, cli)
+	server, handler := newServer(t, caller)
 	server.installer.Root = t.TempDir()
 	for _, step := range []struct{ path, body string }{
 		{"/api/target", `{"target":"aws","env":"prod-1"}`},
@@ -37,7 +37,7 @@ func placedServer(t *testing.T) (*Server, http.Handler, *fakeCLI) {
 		return []*net.NS{{Host: "ns-1.example.net."}}, nil
 	}
 	t.Cleanup(func() { LookupNS = lookup })
-	return server, handler, cli
+	return server, handler, caller
 }
 
 func repoRoot(t *testing.T) string {

@@ -88,32 +88,6 @@ func (a AWS) environment(ctx context.Context, base []string) ([]string, error) {
 	return append(env, "AWS_REGION="+a.Region), nil
 }
 
-// cliEnvironment returns the environment of a call of the aws program. A profile goes into
-// --profile and keeps the environment of this program; a sign-in with keys replaces the
-// sign-in variables of the environment.
-func (a AWS) cliEnvironment(ctx context.Context) ([]string, error) {
-	if err := a.checkSignIn(); err != nil {
-		return nil, err
-	}
-	if !a.usesKeys() {
-		return nil, nil
-	}
-	variables, err := a.Variables(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return append(withoutSignIn(os.Environ()), variables...), nil
-}
-
-// profileArgs returns --profile with the name of the profile, or nothing for a sign-in
-// with keys.
-func (a AWS) profileArgs() []string {
-	if a.usesKeys() {
-		return nil
-	}
-	return []string{"--profile", a.Profile}
-}
-
 // checkSignIn checks that the session is a valid profile name or a sign-in with keys.
 func (a AWS) checkSignIn() error {
 	switch {

@@ -26,9 +26,10 @@ now:
   four packs in `packs/`.
 - The AWS path is built: the home stack, the core image, bootstrap and destroy, the core in
   AWS mode, the Fargate runners, the EKS layers, the installer, the wizard, Amazon Bedrock
-  and the setting for the number of T3 approvers. It ran only against stand-ins on one
-  machine. **No installer, home stack or layer was ever applied in a real AWS account.**
-  See "The AWS installer and the live run".
+  and the setting for the number of T3 approvers. It ran against stand-ins on one
+  machine. Since 2026-11-30 the installer has also run in a real AWS account: the home
+  stack, `00-bootstrap`, `10-network` and part of `20-cluster`. See "The AWS installer and
+  the live run".
 - `scripts/verify/aws-emulator-check.sh` (#208) runs the AWS path against AWS Emulator, a
   local stand-in for the AWS APIs. It applies the home stack, `00-bootstrap`, `10-network`
   and `20-cluster`, and removes everything again.
@@ -270,11 +271,15 @@ Limits:
   An SDK call whose credentials ended gives the same new sign-in as the check of the
   sign-in: the review answers 409, and a step of the installer waits for the sign-in. A
   check of a bucket follows the region that S3 names for a bucket of another region, as the
-  AWS command line did. Only the calls of the machine image of the core (#269) and
-  `aws sso login` for a profile still use the AWS command line. The Go tests answer the SDK
-  with `internal/setup/awstest`, a stand-in of the account in the wire formats of the SDK;
-  `TestMain` of `internal/setup` and `cmd/clanker` sends any other SDK call to a closed
-  port.
+  AWS command line did. The look-up, the tag and the removal of the machine image of the
+  core, and the sign-in of a profile of IAM Identity Center (the device code flow, which
+  saves the token for that profile), use the SDK too. So the wizard and the installer need
+  no AWS command line, and "Check this machine" does not ask for it (#220). The Go tests
+  answer the SDK with `internal/setup/awstest`, a stand-in of the account in the wire
+  formats of the SDK; `TestMain` of `internal/setup` and `cmd/clanker` sends any other SDK
+  call to a closed port. The stand-ins of `web/scripts/fixtures/aws-account` have no `aws`
+  program: the fixture account of `awstest` reads the images and the snapshots that the
+  `ops` stand-in records, and records their tags and their removal.
 - **Amazon Bedrock.** The core calls the Converse API with the role of its instance (#195).
   The home stack gives that role `bedrock:InvokeModel` on the chosen inference profiles, and
   the installer and the wizard check each model with one call before anything is created
@@ -313,8 +318,8 @@ Limits:
     the images copied between two registries in memory (an image and an index, a manifest
     with another digest refused, the digest checked after the copy), the binary of the core
     from a test server with its SHA-256 checked (a changed binary refused and removed), the
-    stand-ins of `web/scripts/fixtures/aws-account` for aws, tofu and ops, and no call of
-    Docker or make. `make release` with a test images file wrote the manifest into the
+    stand-ins of `web/scripts/fixtures/aws-account` for tofu and ops, the fixture account
+    of `internal/setup/awstest` for the SDK, and no call of Docker or make. `make release` with a test images file wrote the manifest into the
     darwin and linux-amd64 binaries and not into `clanker-linux-arm64`, and the darwin
     binary showed only aws, tofu and ops under "Check this machine". `make publish` ran with
     a stand-in for `gh`. `make release-images` never ran: it pushes to the real registry.
@@ -352,8 +357,9 @@ Limits:
   the console, and the image with 0.1.55 booted. Core images with 0.1.55 then booted on the
   first installation and on two upgrades (2026-12-01 and 2026-12-02), and each time the core
   answered `/healthz` behind the load balancer.
-- Not run: the installer, the home stack, `00-bootstrap` and the layers in a real account.
-  Not tested in AWS itself: IAM and the key policy (only in
+- Ran in a real account since 2026-11-30: the installer, the home stack, `00-bootstrap`,
+  `10-network` and part of `20-cluster`. Not run there: the rest of `20-cluster` and the
+  layers after it. Not tested in AWS itself: IAM and the key policy (only in
   the emulator), trust policies and session tags, Fargate start times, the network between a task and the core, the tag rule
   of the organization for launches by Auto Scaling and EKS, PostgreSQL 18 on `db.t4g.micro`
   in the region.

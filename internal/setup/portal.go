@@ -378,8 +378,7 @@ func (s *Server) signInWithEnvironment(ctx context.Context, region string) (any,
 func (s *Server) candidate(keys Keys, region string) AWS {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return AWS{Keys: keys, Region: cmpRegion(region), Env: s.state.Env, Run: s.cfg.CLI,
-		SDK: s.sdk}
+	return AWS{Keys: keys, Region: cmpRegion(region), Env: s.state.Env, SDK: s.sdk}
 }
 
 // waiting reports whether a job waits for a new sign-in.

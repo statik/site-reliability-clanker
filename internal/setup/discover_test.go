@@ -173,9 +173,9 @@ func sharedAccount() *awstest.Account {
 }
 
 func TestTheSurveyOffersANetworkThatAnotherAccountSharesWithoutARouter(t *testing.T) {
-	cli := accountCLI()
+	caller := accountCaller()
 	awstest.Start(t, sharedAccount())
-	account := AWS{Profile: "team/operator", SDK: NewSDK(&fakeClients{cli: cli})}
+	account := AWS{Profile: "team/operator", SDK: NewSDK(&fakeClients{caller: caller})}
 	found, err := account.Discover(context.Background(), "us-east-1", "eu-west-1")
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +208,7 @@ func TestTheSurveyOffersANetworkThatAnotherAccountSharesWithoutARouter(t *testin
 
 func TestPlaceInASharedNetworkNeedsNoRouterAndKeepsTheAccessRanges(t *testing.T) {
 	awstest.Start(t, sharedAccount())
-	server, handler := newServer(t, accountCLI())
+	server, handler := newServer(t, accountCaller())
 	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod"}`)
 	post(t, server, handler, "/api/aws/discover", `{"profile":"team/operator","region":"eu-west-1"}`)
 	code, body := post(t, server, handler, "/api/aws/place", `{"mode":"existing",
@@ -261,9 +261,9 @@ func TestARouterCoversANetworkOnlyWithItsWholeRange(t *testing.T) {
 	}
 }
 
-// accountCLI answers who signed in, as the account of surveyAccount.
-func accountCLI() *fakeCLI {
-	return &fakeCLI{answers: map[string]string{
+// accountCaller answers who signed in, as the account of surveyAccount.
+func accountCaller() *fakeCaller {
+	return &fakeCaller{answers: map[string]string{
 		"sts get-caller-identity": `{"Account":"111122223333",
 			"Arn":"arn:aws:sts::111122223333:assumed-role/Operator/someone"}`,
 	}}
@@ -412,7 +412,7 @@ func TestDiscoverKeepsTheNetworksWhenTheRightsAreNotKnown(t *testing.T) {
 	stand := awstest.Start(t, account)
 	stand.Fail("iam SimulatePrincipalPolicy", awstest.Error{Status: 403, Code: "AccessDenied",
 		Message: "not authorized to perform: iam:SimulatePrincipalPolicy"})
-	found, err := AWS{Profile: "p", SDK: NewSDK(&fakeClients{cli: accountCLI()})}.Discover(
+	found, err := AWS{Profile: "p", SDK: NewSDK(&fakeClients{caller: accountCaller()})}.Discover(
 		context.Background(), "us-east-1", "")
 	if err != nil {
 		t.Fatal(err)
@@ -430,27 +430,28 @@ func TestDiscoverKeepsTheNetworksWhenTheRightsAreNotKnown(t *testing.T) {
 }
 
 func TestDiscoverStopsWhenTheSessionExpired(t *testing.T) {
-	cli := &fakeCLI{errors: map[string]error{
+	caller := &fakeCaller{errors: map[string]error{
 		"sts get-caller-identity": errors.New("the SSO session has expired")}}
-	_, err := AWS{Profile: "p", Run: cli.run, SDK: NewSDK(&fakeClients{cli: cli})}.Discover(context.Background(), "us-east-1", "")
+	account := AWS{Profile: "p", SDK: NewSDK(&fakeClients{caller: caller})}
+	_, err := account.Discover(context.Background(), "us-east-1", "")
 	if !errors.Is(err, ErrNeedsLogin) {
 		t.Fatalf("error = %v, want ErrNeedsLogin", err)
 	}
 }
 
 func TestDiscoverRefusesNamesThatAreNotNames(t *testing.T) {
-	cli := &fakeCLI{}
+	caller := &fakeCaller{}
 	cases := []struct{ profile, region string }{
 		{"--endpoint-url=http://evil", ""}, {"", ""}, {"p", "us-east-1; rm"}, {"-p", "us-east-1"}}
 	for _, c := range cases {
-		account := AWS{Profile: c.profile, Run: cli.run, SDK: NewSDK(&fakeClients{cli: cli})}
+		account := AWS{Profile: c.profile, SDK: NewSDK(&fakeClients{caller: caller})}
 		_, err := account.Discover(context.Background(), "us-east-1", c.region)
 		if err == nil {
 			t.Errorf("profile %q, region %q: no error", c.profile, c.region)
 		}
 	}
-	if len(cli.calls) != 0 {
-		t.Fatalf("the CLI was called: %v", cli.calls)
+	if len(caller.calls) != 0 {
+		t.Fatalf("STS was called: %v", caller.calls)
 	}
 }
 
@@ -462,7 +463,7 @@ func TestAProfileNameCanHaveASlash(t *testing.T) {
 
 func TestTheWizardServesTheDiscovery(t *testing.T) {
 	awstest.Start(t, surveyAccount())
-	server, handler := newServer(t, accountCLI())
+	server, handler := newServer(t, accountCaller())
 	code, body := post(t, server, handler, "/api/aws/discover",
 		`{"profile":"team/operator","region":"eu-west-1"}`)
 	if code != http.StatusOK {
@@ -495,7 +496,7 @@ func surveyedServer(t *testing.T, cfg func(*awstest.Account)) (*Server, http.Han
 		cfg(account)
 	}
 	awstest.Start(t, account)
-	server, handler := newServer(t, accountCLI())
+	server, handler := newServer(t, accountCaller())
 	code, body := post(t, server, handler, "/api/aws/discover",
 		`{"profile":"team/operator","region":"eu-west-1"}`)
 	if code != http.StatusOK {
@@ -562,7 +563,7 @@ func TestPlaceRefusesWhatTheSurveyDoesNotAllow(t *testing.T) {
 }
 
 func TestPlaceNeedsASurvey(t *testing.T) {
-	server, handler := newServer(t, accountCLI())
+	server, handler := newServer(t, accountCaller())
 	code, body := post(t, server, handler, "/api/aws/place",
 		`{"mode":"existing","network":"vpc-1"}`)
 	message, _ := body["error"].(string)

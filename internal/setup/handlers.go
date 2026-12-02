@@ -229,7 +229,7 @@ func (s *Server) getProfiles(*http.Request) (any, error) {
 		"environment": environment}, nil
 }
 
-// postSignIn signs in with a profile of the AWS command line, or with the keys of the
+// postSignIn signs in with a profile of the AWS configuration, or with the keys of the
 // environment of the wizard when the way is SignInEnvironment.
 func (s *Server) postSignIn(r *http.Request) (any, error) {
 	var body struct{ Profile, Region, Way string }

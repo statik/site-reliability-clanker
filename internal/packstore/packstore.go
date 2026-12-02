@@ -1,6 +1,6 @@
 // Package packstore brings an application pack from a git repository to this machine and
 // reads a pack from a directory. It starts the git program, so it is not a part of the
-// core: the operator runs it, as the wizard runs the aws program.
+// core: the operator runs it, as the wizard runs tofu.
 //
 // A pack comes from outside. The import refuses a symbolic link and a file that is not a
 // plain file, copies no more than a fixed number of files and bytes, and records a hash of

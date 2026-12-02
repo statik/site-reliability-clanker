@@ -100,7 +100,7 @@ Common flags:
                  control plane)
 
 Flags of bootstrap and destroy on AWS:
-  --profile NAME          AWS CLI profile whose session runs OpenTofu
+  --profile NAME          AWS profile whose session runs OpenTofu
   --region NAME           region of the environment
   --broker-principal ARN  IAM role that the control plane runs as, from its home stack
   --parameter-path PATH   Parameter Store path of the settings of the control plane, below
@@ -200,7 +200,7 @@ type options struct {
 	noBrowser   bool
 	// inApp says that the macOS app started the wizard and shows it in its own window.
 	inApp bool
-	// profile and region are the AWS CLI profile and the region of `clanker discover`, and
+	// profile and region are the AWS profile and the region of `clanker discover`, and
 	// of bootstrap and destroy on AWS.
 	profile string
 	region  string
@@ -249,7 +249,7 @@ func parse(command string, args []string) (options, error) {
 	flags.BoolVar(&o.instanceSettings, "instance-settings", false, "up on AWS: read the "+
 		"environment, the region and the path of the settings from the user data of the "+
 		"EC2 instance")
-	flags.StringVar(&o.profile, "profile", "", "AWS CLI profile of the account")
+	flags.StringVar(&o.profile, "profile", "", "AWS profile of the account")
 	flags.StringVar(&o.region, "region", "", "AWS region (discover: default the most used one)")
 	flags.StringVar(&o.brokerPrincipal, "broker-principal", "", "ARN of the IAM role that the "+
 		"control plane runs as")

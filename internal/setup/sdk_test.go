@@ -27,11 +27,11 @@ import (
 )
 
 // fakeClients stands in for the AWS SDK in the tests: a profile has fixed keys, and STS
-// answers from the table of a fakeCLI, as the aws program did, and records the call there.
-// Without a fakeCLI it answers identity. No test that uses it reads the AWS configuration
+// answers from the table of a fakeCaller and records the call there. Without a fakeCaller
+// it answers identity. No test that uses it reads the AWS configuration
 // of the machine or reaches AWS.
 type fakeClients struct {
-	cli      *fakeCLI
+	caller   *fakeCaller
 	identity string
 	mu       sync.Mutex
 	// keys are the access key IDs that STS saw, and expire makes STS refuse the next call as
@@ -96,12 +96,12 @@ func (s fakeSTS) GetCallerIdentity(ctx context.Context, _ *sts.GetCallerIdentity
 			"included in the request is expired"}
 	}
 	answer := f.identity
-	if f.cli != nil {
-		f.cli.calls = append(f.cli.calls, []string{"sts", "get-caller-identity"})
-		if err := f.cli.errors["sts get-caller-identity"]; err != nil {
+	if f.caller != nil {
+		f.caller.calls = append(f.caller.calls, []string{"sts", "get-caller-identity"})
+		if err := f.caller.errors["sts get-caller-identity"]; err != nil {
 			return nil, err
 		}
-		answer = f.cli.answers["sts get-caller-identity"]
+		answer = f.caller.answers["sts get-caller-identity"]
 	}
 	var identity struct{ Account, Arn string }
 	if err := json.Unmarshal([]byte(answer), &identity); err != nil {

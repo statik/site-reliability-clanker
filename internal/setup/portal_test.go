@@ -15,38 +15,24 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/awssso/ssotest"
 )
 
-// keysCLI records the environment of each call of the aws program.
-type keysCLI struct {
-	mu    sync.Mutex
-	calls [][]string
-	envs  [][]string
-	// clients stand in for the AWS SDK, whose STS answers who the caller is.
-	clients *fakeClients
-}
-
-func newKeysCLI() *keysCLI {
-	return &keysCLI{clients: &fakeClients{identity: `{"Account":"111122223333","Arn":` +
-		`"arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Operator_0f1c/person@example.com"}`}}
-}
-
-func (k *keysCLI) run(_ context.Context, env []string, args ...string) ([]byte, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.calls, k.envs = append(k.calls, args), append(k.envs, env)
-	return []byte("{}"), nil
+// portalClients stand in for the AWS SDK, whose STS answers that a role of IAM Identity
+// Center signed in.
+func portalClients() *fakeClients {
+	return &fakeClients{identity: `{"Account":"111122223333","Arn":` +
+		`"arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Operator_0f1c/person@example.com"}`}
 }
 
 // portalServer is a wizard with the stand-in of IAM Identity Center. opened gets the pages
 // that the wizard opens in the browser.
-func portalServer(t *testing.T) (*Server, http.Handler, *keysCLI, *[]string) {
+func portalServer(t *testing.T) (*Server, http.Handler, *fakeClients, *[]string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AWS_CONFIG_FILE", "")
-	cli := newKeysCLI()
+	clients := portalClients()
 	opened := &[]string{}
 	var lock sync.Mutex
 	server, err := New(context.Background(), Config{DataDir: t.TempDir(), Version: "v9.9.9",
-		DashboardURL: "http://127.0.0.1:1", CLI: cli.run, Clients: cli.clients,
+		DashboardURL: "http://127.0.0.1:1", Clients: clients,
 		OpenURL: func(address string) {
 			lock.Lock()
 			defer lock.Unlock()
@@ -60,7 +46,7 @@ func portalServer(t *testing.T) (*Server, http.Handler, *keysCLI, *[]string) {
 		t.Fatal(err)
 	}
 	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod"}`)
-	return server, handler, cli, opened
+	return server, handler, clients, opened
 }
 
 // approve starts a sign-in, opens its page as the person does and waits for the approval.
@@ -117,7 +103,7 @@ func waitForPortal(t *testing.T, server *Server, handler http.Handler, want stri
 
 func TestTheWizardSignsInWithIAMIdentityCenterAndKeepsTheKeysInMemory(t *testing.T) {
 	ssotest.New(t)
-	server, handler, cli, opened := portalServer(t)
+	server, handler, clients, opened := portalServer(t)
 	code, started := post(t, server, handler, "/api/aws/portal",
 		`{"start_url":"https://example.awsapps.com/start","region":"us-east-1"}`)
 	if code != http.StatusOK || started["user_code"] != ssotest.UserCode ||
@@ -151,11 +137,8 @@ func TestTheWizardSignsInWithIAMIdentityCenterAndKeepsTheKeysInMemory(t *testing
 		server.state.Role != "Operator" || server.state.Account != "111122223333" {
 		t.Errorf("state = %+v", server.state)
 	}
-	if seen := cli.clients.seen(); len(seen) != 1 || seen[0] != ssotest.KeyID {
+	if seen := clients.seen(); len(seen) != 1 || seen[0] != ssotest.KeyID {
 		t.Errorf("STS saw the keys %v, want those of the role", seen)
-	}
-	if len(cli.calls) != 0 {
-		t.Errorf("the sign-in ran the aws program: %v", cli.calls)
 	}
 	_, view := request(t, handler, server.Token(), http.MethodGet, "/api/state", "")
 	if view["signed_in"] != true {
@@ -165,12 +148,12 @@ func TestTheWizardSignsInWithIAMIdentityCenterAndKeepsTheKeysInMemory(t *testing
 	if entries, _ := os.ReadDir(filepath.Join(os.Getenv("HOME"), ".aws")); len(entries) != 0 {
 		t.Errorf("the sign-in wrote %v into ~/.aws without being asked", entries)
 	}
-	checkRestart(t, server.cfg, cli)
+	checkRestart(t, server.cfg, clients)
 }
 
 // checkRestart starts the wizard again and checks that it holds no sign-in and refuses the
-// steps that work in the account, without a call of the aws program.
-func checkRestart(t *testing.T, cfg Config, cli *keysCLI) {
+// steps that work in the account, without a call of STS.
+func checkRestart(t *testing.T, cfg Config, clients *fakeClients) {
 	t.Helper()
 	restarted, err := New(context.Background(), cfg)
 	if err != nil {
@@ -183,7 +166,7 @@ func checkRestart(t *testing.T, cfg Config, cli *keysCLI) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := len(cli.calls)
+	calls := len(clients.seen())
 	for _, call := range [][2]string{{http.MethodPost, "/api/aws/remove"},
 		{http.MethodGet, "/api/aws/details"}, {http.MethodPost, "/api/review"},
 		{http.MethodGet, "/api/aws/bedrock"}} {
@@ -192,8 +175,8 @@ func checkRestart(t *testing.T, cfg Config, cli *keysCLI) {
 			t.Errorf("%s %s after a new start: status %d, %v", call[0], call[1], code, body)
 		}
 	}
-	if len(cli.calls) != calls {
-		t.Errorf("the aws program ran without a sign-in: %v", cli.calls[calls:])
+	if seen := clients.seen(); len(seen) != calls {
+		t.Errorf("STS was called without a sign-in: %v", seen[calls:])
 	}
 }
 
@@ -313,9 +296,9 @@ func TestAJobWaitsForTheSameRoleAndGoesOnAfterTheNewSignIn(t *testing.T) {
 }
 
 func TestAJobOfAProfileGoesOnWhenTheProfileWorksAgain(t *testing.T) {
-	cli := &fakeCLI{answers: map[string]string{"sts get-caller-identity": `{"Account":` +
+	caller := &fakeCaller{answers: map[string]string{"sts get-caller-identity": `{"Account":` +
 		`"111122223333","Arn":"arn:aws:sts::111122223333:assumed-role/Operator/someone"}`}}
-	server, handler := newServer(t, cli)
+	server, handler := newServer(t, caller)
 	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod"}`)
 	post(t, server, handler, "/api/aws/signin", `{"profile":"team/operator","region":""}`)
 	if code, _ := post(t, server, handler, "/api/aws/resume", `{}`); code != http.StatusBadRequest {
@@ -349,7 +332,7 @@ func TestTheKeysOfTheEnvironmentAreAWayToSignIn(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "fixture-environment-secret")
 	t.Setenv("AWS_SESSION_TOKEN", "fixture-environment-session")
 	t.Setenv("AWS_CREDENTIAL_EXPIRATION", "")
-	server, handler, cli, _ := portalServer(t)
+	server, handler, clients, _ := portalServer(t)
 	_, profiles := request(t, handler, server.Token(), http.MethodGet, "/api/aws/profiles", "")
 	if profiles["environment"] != true {
 		t.Errorf("the wizard does not offer the keys of the environment: %v", profiles)
@@ -358,7 +341,7 @@ func TestTheKeysOfTheEnvironmentAreAWayToSignIn(t *testing.T) {
 	if code != http.StatusOK || server.state.SignIn != SignInEnvironment {
 		t.Fatalf("status %d, %v, state %+v", code, body, server.state)
 	}
-	if seen := cli.clients.seen(); len(seen) != 1 || seen[0] != "ASIAFIXTUREENV000001" {
+	if seen := clients.seen(); len(seen) != 1 || seen[0] != "ASIAFIXTUREENV000001" {
 		t.Errorf("STS saw the keys %v, want those of the environment", seen)
 	}
 	ended := server.waitForSignIn(&job{})(context.Background())
@@ -414,9 +397,9 @@ func TestASignInWithIAMIdentityCenterAfterAProfileKeepsTheChoicesOfTheSameAccoun
 }
 
 func TestASignInWithAProfileAgainKeepsTheChoicesOfTheSameAccountAndRegion(t *testing.T) {
-	cli := &fakeCLI{answers: map[string]string{"sts get-caller-identity": `{"Account":` +
+	caller := &fakeCaller{answers: map[string]string{"sts get-caller-identity": `{"Account":` +
 		`"111122223333","Arn":"arn:aws:sts::111122223333:assumed-role/Operator/someone"}`}}
-	server, handler := newServer(t, cli)
+	server, handler := newServer(t, caller)
 	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod"}`)
 	if code, body := post(t, server, handler, "/api/aws/signin",
 		`{"profile":"team/operator","region":"us-west-2"}`); code != http.StatusOK {
