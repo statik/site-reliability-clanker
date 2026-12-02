@@ -191,6 +191,7 @@ func (s *Server) Handler() (http.Handler, error) {
 		"GET /api/v1/work-items/{id}":                 s.getWorkItem,
 		"POST /api/v1/work-items/{id}/decision":       s.postDecision,
 		"POST /api/v1/work-items/{id}/run-again":      s.postRunAgain,
+		"POST /api/v1/work-items/{id}/verify-again":   s.postVerifyAgain,
 		"GET /api/v1/work-items/{id}/plans/{layer}":   s.getPlanJSON,
 		"GET /api/v1/jobs/{id}/log":                   s.getJobLog,
 		"GET /api/v1/events":                          s.getEvents,
