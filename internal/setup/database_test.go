@@ -99,7 +99,7 @@ func TestADatabaseInSyncIsNotRestarted(t *testing.T) {
 // available before it decides.
 func TestTheStepWaitsForADatabaseThatChanges(t *testing.T) {
 	run, account, _ := databaseRun(t, awstest.DBInstance{ID: "clanker-test-env-core",
-		Status: "modifying", ParameterGroup: ownGroup, ApplyStatus: "applying"})
+		Status: "backing-up", ParameterGroup: ownGroup, ApplyStatus: "applying"})
 	reads := 0
 	account.OnCall = func(call awstest.Call) error {
 		if call.Operation == databaseCall {
@@ -338,6 +338,40 @@ func TestThePlanNamesTheClassAndTheGrowthOfTheDatabase(t *testing.T) {
 	}
 }
 
+func TestTheDaysOfBackupsSurviveAWriteAndKeepTheirDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "home.tfvars")
+	vars := HomeVars{Env: "e", Region: "r", Network: "vpc-1", Subnets: []string{"a", "b"},
+		ZoneID: "z", Tags: map[string]string{}, BackupDays: 21}
+	if err := WriteHomeVars(path, vars); err != nil {
+		t.Fatal(err)
+	}
+	read, _, err := ReadHomeVars(path)
+	if err != nil || read.BackupDays != 21 {
+		t.Errorf("read %d, %v; want 21", read.BackupDays, err)
+	}
+	for _, text := range []string{"database_backup_days = 6\n", "database_backup_days = 36\n",
+		"database_backup_days = \"week\"\n"} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ReadHomeVars(path); err == nil ||
+			!strings.Contains(err.Error(), "from 7 to 35") {
+			t.Errorf("%q: %v, want a refusal", text, err)
+		}
+	}
+	for _, c := range []struct{ in, saved, want int }{{0, 0, 7}, {0, 14, 14}, {35, 14, 35}} {
+		merged := merge(InstallInput{Env: "e", BackupDays: c.in}, HomeVars{BackupDays: c.saved})
+		if merged.BackupDays != c.want {
+			t.Errorf("input %d, saved %d: %d, want %d", c.in, c.saved, merged.BackupDays, c.want)
+		}
+	}
+	for days, ok := range map[int]bool{6: false, 7: true, 35: true, 36: false} {
+		if err := CheckBackupDays(days); (err == nil) != ok {
+			t.Errorf("%d days: %v", days, err)
+		}
+	}
+}
+
 func TestTheClassOfTheDatabaseSurvivesAWriteAndKeepsItsDefault(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "home.tfvars")
 	vars := HomeVars{Env: "e", Region: "r", Network: "vpc-1", Subnets: []string{"a", "b"},
@@ -377,6 +411,8 @@ func TestTheReviewSaysWhenTheSettingsOfTheDatabaseChange(t *testing.T) {
 	unrecorded.DatabaseCode = ""
 	production := savedInputs()
 	production.DatabaseClass = "db.t4g.small"
+	longer := savedInputs()
+	longer.BackupDays = 14
 	cases := []struct {
 		name   string
 		record installRecord
@@ -385,7 +421,7 @@ func TestTheReviewSaysWhenTheSettingsOfTheDatabaseChange(t *testing.T) {
 		want   []string
 	}{
 		{"a record without the settings of the database", unrecorded, recordedDatabase,
-			savedInputs(), []string{"Change: " + firstDatabaseSettings}},
+			savedInputs(), []string{"Change: " + firstDatabaseSettings(7)}},
 		{"other settings of the database", finishedRecord(), strings.Repeat("d1", 32),
 			savedInputs(), []string{"Change: The settings of the database, from the code of " +
 				"v1.0.0. A new value of a parameter applies without a restart; the database " +
@@ -394,6 +430,9 @@ func TestTheReviewSaysWhenTheSettingsOfTheDatabaseChange(t *testing.T) {
 			[]string{"Change: The class of the database: db.t4g.small (the last run: " +
 				"db.t4g.micro). RDS changes it in place in phase 1: the database and the " +
 				"dashboard are away for a few minutes."}},
+		{"longer backups", finishedRecord(), recordedDatabase, longer,
+			[]string{"Change: The days of the automatic backups of the database: 14 (the last " +
+				"run: 7). RDS changes them online."}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

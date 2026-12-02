@@ -262,7 +262,7 @@ func (r *installRun) iamOnPath(ctx context.Context, kind iamKind, path string) (
 }
 
 // taggedLeft lists the resources that the tagging API finds with the tag of the
-// environment.
+// environment, except the final snapshot of the database that the person chose to keep.
 func (r *installRun) taggedLeft(ctx context.Context) ([]string, error) {
 	arns, err := r.aws.taggedARNs(ctx, r.in.Env)
 	if err != nil {
@@ -271,6 +271,10 @@ func (r *installRun) taggedLeft(ctx context.Context) ([]string, error) {
 	}
 	left := []string{}
 	for _, arn := range arns {
+		if r.record.FinalSnapshot != "" &&
+			strings.HasSuffix(arn, ":snapshot:"+r.record.FinalSnapshot) {
+			continue
+		}
 		gone, err := r.goingAway(ctx, arn)
 		if err != nil {
 			return nil, err

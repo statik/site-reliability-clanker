@@ -20,6 +20,9 @@ const (
 	// RDSStorageGiB is one GiB of gp3 storage of RDS for PostgreSQL in one availability
 	// zone, without extra IOPS or throughput.
 	RDSStorageGiB = "RDS gp3 storage, 1 GiB"
+	// RDSSnapshotGiB is one GiB of the storage of snapshots of RDS beyond the free backup
+	// storage, which a snapshot of a deleted database always is.
+	RDSSnapshotGiB = "RDS snapshot storage, 1 GiB"
 )
 
 // HoursEachMonth is the number of hours of a month in the prices of AWS for each month.
@@ -49,9 +52,9 @@ func (l List) Hourly(size string) (float64, bool) {
 // the load balancer, of Keycloak and of the key were read on 2026-11-25 from the examples
 // of their price pages, which use the prices of US East (N. Virginia); the pages did not
 // show the prices of Oregon. The prices of the EKS cluster and of t4g.medium were read on
-// 2026-11-30 from the AWS price list of US West (Oregon), and those of db.t4g.small and of
-// the storage of RDS on 2026-12-02 from the same list. A price for each month is a price
-// for each hour of HoursEachMonth hours.
+// 2026-11-30 from the AWS price list of US West (Oregon), and those of db.t4g.small, of the
+// storage of RDS and of its snapshots on 2026-12-02 from the same list. A price for each
+// month is a price for each hour of HoursEachMonth hours.
 var AWS = List{Region: "US West (Oregon)", Checked: "2026-11-18", hourly: map[string]float64{
 	"t4g.small":             0.0168,
 	"t4g.medium":            0.0336,
@@ -62,4 +65,5 @@ var AWS = List{Region: "US West (Oregon)", Checked: "2026-11-18", hourly: map[st
 	FargateKeycloak:         0.03238 + 2*0.00356,
 	KMSKey:                  1.0 / HoursEachMonth,
 	RDSStorageGiB:           0.115 / HoursEachMonth,
+	RDSSnapshotGiB:          0.095 / HoursEachMonth,
 }}

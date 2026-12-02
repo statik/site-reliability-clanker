@@ -62,9 +62,14 @@ type liveSecrets struct {
 }
 
 func (l *liveSecrets) add(keys aws.Credentials) {
+	l.addValues(keys.AccessKeyID, keys.SecretAccessKey, keys.SessionToken)
+}
+
+// addValues adds private values that a run read, such as the password of a database.
+func (l *liveSecrets) addValues(values ...string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, value := range []string{keys.AccessKeyID, keys.SecretAccessKey, keys.SessionToken} {
+	for _, value := range values {
 		if value != "" && !slices.Contains(l.values, value) {
 			l.values = append(l.values, value)
 		}

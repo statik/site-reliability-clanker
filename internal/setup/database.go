@@ -26,6 +26,33 @@ const (
 // choose one: the class of a test environment, which every database had before the choice.
 const DefaultDatabaseClass = "db.t4g.micro"
 
+// DefaultBackupDays is the number of days of the automatic backups of a database that
+// does not choose: a week.
+const DefaultBackupDays = 7
+
+// CheckBackupDays refuses a number of days of backups that RDS and the home stack do not
+// accept: 7 to 35.
+func CheckBackupDays(days int) error {
+	if days < DefaultBackupDays || days > 35 {
+		return fmt.Errorf("%d days of backups are not possible: choose 7 to 35", days)
+	}
+	return nil
+}
+
+// checkDatabaseChoice checks the class and the days of backups of the database that the
+// wizard posts. An empty class and zero days keep those of home.tfvars.
+func checkDatabaseChoice(class string, days int) error {
+	if class != "" {
+		if err := CheckDatabaseClass(class); err != nil {
+			return err
+		}
+	}
+	if days != 0 {
+		return CheckBackupDays(days)
+	}
+	return nil
+}
+
 // The storage of the database in database.tf of the home stack: RDS grows it from its size
 // up to its limit. TestTheWizardKnowsTheStorageOfTheDatabase keeps them equal.
 const (

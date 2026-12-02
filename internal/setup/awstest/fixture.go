@@ -173,7 +173,8 @@ var envName = regexp.MustCompile(`(?m)^env_name = "(.*)"$`)
 
 // made sets what the home stack and the layers made, as the stand-ins mark it in the state
 // directory: the role of the core and the record of the core in the delegated zone when
-// the home stack holds resources, with its database, whose parameter group is in sync, the
+// the home stack holds resources, with its database, whose parameter group is in sync and
+// which has deletion protection until the removal turns it off (database-unprotected), the
 // two buckets of 00-bootstrap, the core and the images of the registry. They carry the tag
 // of the environment of the last plan of the home stack.
 func (a *Account) made(state string) {
@@ -196,7 +197,8 @@ func (a *Account) made(state string) {
 		}
 		a.DBInstances = []DBInstance{{Region: fixtureRegion, ID: "clanker-" + env + "-core",
 			Status: "available", ParameterGroup: "clanker-" + env + "-core-pg18-fixture",
-			ApplyStatus: "in-sync"}}
+			ApplyStatus: "in-sync", Storage: 20,
+			DeletionProtection: !exists(filepath.Join(state, "database-unprotected"))}}
 	}
 	if exists(filepath.Join(state, "buckets")) {
 		for _, kind := range []string{"state", "evidence"} {

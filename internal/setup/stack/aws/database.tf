@@ -113,9 +113,14 @@ resource "aws_db_instance" "core" {
   publicly_accessible    = false
   multi_az               = false
 
-  backup_retention_period  = 1
+  # RDS keeps an automatic backup of each day and the log of each change for these days, so
+  # the database can go back to any second of them (point-in-time restore).
+  backup_retention_period = var.database_backup_days
+  # RDS refuses to delete the database. The removal turns the protection off as its own
+  # step, after the person confirmed the removal, and first takes a final snapshot by
+  # itself when the person chose one: the destroy then takes none.
+  deletion_protection      = true
   delete_automated_backups = true
-  deletion_protection      = false
   skip_final_snapshot      = true
   apply_immediately        = true
 }

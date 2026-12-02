@@ -329,12 +329,12 @@ func TestInstallGoesOnFromTheStepThatFailed(t *testing.T) {
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_FAIL", "ops image create")
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 7 of 11") {
+	if err == nil || !strings.Contains(err.Error(), "step 7 of 12") {
 		t.Fatalf("the first run ended with %v, want a failure at step 7", err)
 	}
 	s.checkPrivate(err)
 	s.layers.failBoot = true
-	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 8 of 11") {
+	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 8 of 12") {
 		t.Fatalf("the second run ended with %v, want a failure at step 8", err)
 	}
 	if _, err := s.install(s.input()); err != nil {
@@ -360,7 +360,7 @@ func TestInstallAfterAFailedPhaseTwoRemovesItsCoreFirst(t *testing.T) {
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_FAIL", "tofu stack apply -no-color -input=false "+
 		"-var-file="+filepath.Join(s.dir(), "home.tfvars")+" -var=runner_image_digest=")
-	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 10 of 11") {
+	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 11 of 12") {
 		t.Fatalf("the first run ended with %v, want a failure of phase 2", err)
 	}
 	if _, err := s.install(s.input()); err != nil {
@@ -408,7 +408,7 @@ func TestInstallStopsPhaseTwoWhenTheCoreDoesNotBoot(t *testing.T) {
 func checkStoppedPhaseTwo(t *testing.T, s *installStage, err error, views []CoreView) {
 	t.Helper()
 	checkText(t, "the error", err.Error(),
-		"step 10 of 11 (Start the control plane (phase 2)) failed",
+		"step 11 of 12 (Start the control plane (phase 2)) failed",
 		"the instance i-0f1c7e0000000001 crashed", "  "+bootFault+"\n",
 		"unhealthy (Target.Timeout: Request timed out)", "--nanos", "needs ops on this machine")
 	if interrupts := s.calls("tofu stack apply interrupted"); len(interrupts) != 1 {
@@ -654,7 +654,7 @@ func TestAFailedStepExplainsWhyAWSDeniedAccess(t *testing.T) {
 	})
 	s.layers.denied = true
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 8 of 11") ||
+	if err == nil || !strings.Contains(err.Error(), "step 8 of 12") ||
 		!strings.Contains(err.Error(), "Still creating") {
 		t.Fatalf("err = %v, want the raw failure of the bootstrap", err)
 	}
@@ -761,7 +761,7 @@ func TestInstallRefusesABedrockModelThatTheRegionDoesNotHave(t *testing.T) {
 	in.ModelKey, in.ModelProvider = "", ProviderBedrock
 	in.BedrockModels = map[string]string{"author": "us.anthropic.claude-absent-1"}
 	_, err := s.install(in)
-	if err == nil || !strings.Contains(err.Error(), "step 2 of 11") ||
+	if err == nil || !strings.Contains(err.Error(), "step 2 of 12") ||
 		!strings.Contains(err.Error(), "us.anthropic.claude-absent-1") ||
 		!strings.Contains(err.Error(), "bedrock:GetInferenceProfile") {
 		t.Fatalf("err = %v, want the profile at step 2", err)
@@ -851,7 +851,7 @@ func TestInstallStopsAfterPhaseOneWhenThisMachineCannotReachKeycloak(t *testing.
 	closed.Close()
 	t.Setenv("SRC_FIXTURE_IDP_URL", closed.URL)
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 4 of 11 (Reach Keycloak through "+
+	if err == nil || !strings.Contains(err.Error(), "step 4 of 12 (Reach Keycloak through "+
 		"the load balancer)") || !strings.Contains(err.Error(), "cannot reach the load "+
 		"balancer at 127.0.0.1 (127.0.0.1)") || !strings.Contains(err.Error(), "--access-cidr") {
 		t.Fatalf("err = %v, want the check of Keycloak to stop the run", err)
@@ -911,7 +911,38 @@ func TestUninstallRemovesEverythingInTheOrderOfTheTeardown(t *testing.T) {
 	if err != nil || record.Installed || len(record.Images) > 0 || record.Outputs.CoreRole != "" {
 		t.Errorf("record after the removal = %+v, %v", record, err)
 	}
+	// The stand-in of tofu refuses to destroy a database with deletion protection, so the
+	// removal turned it off before the destroy.
+	if len(s.account.DBSnapshots) != 1 || s.account.DBSnapshots[0].ID != record.FinalSnapshot ||
+		!strings.HasPrefix(record.FinalSnapshot, "clanker-fixture-core-final-") ||
+		!s.account.Called("rds ModifyDBInstance") {
+		t.Errorf("snapshots %+v, record %q: want the final snapshot in the record",
+			s.account.DBSnapshots, record.FinalSnapshot)
+	}
+	if !slices.ContainsFunc(s.lines, func(line string) bool {
+		return strings.Contains(line, "The final snapshot "+record.FinalSnapshot+" stays.")
+	}) {
+		t.Errorf("the removal does not name the final snapshot that it keeps")
+	}
 	s.checkPrivate(nil)
+}
+
+// Without a final snapshot, the removal deletes the database with its backups. A new
+// installation no longer names the final snapshot of a removal before it.
+func TestARemovalWithoutAFinalSnapshotKeepsNothing(t *testing.T) {
+	s := newInstallStage(t)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatal(err)
+	}
+	in := InstallInput{Env: "fixture", Profile: "fixture-operator", NoFinalSnapshot: true}
+	if err := s.installer().Uninstall(context.Background(), in, s.report()); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	record, err := readRecord(filepath.Join(s.dir(), "install.json"))
+	if err != nil || record.FinalSnapshot != "" || len(s.account.DBSnapshots) != 0 {
+		t.Errorf("record %+v, snapshots %+v, %v: want no final snapshot", record,
+			s.account.DBSnapshots, err)
+	}
 }
 
 func TestASecondRemovalPassesWhenTheFirstDestroyedTheLayers(t *testing.T) {
@@ -958,9 +989,9 @@ func TestUninstallReportsWhatIsLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := s.uninstall()
-	if err == nil || !strings.Contains(err.Error(), "step 7 of 7") ||
+	if err == nil || !strings.Contains(err.Error(), "step 10 of 10") ||
 		!strings.Contains(err.Error(), "parts are left: IAM policies: clanker-fixture-boundary") {
-		t.Fatalf("err = %v, want the check of step 7 to find what is left", err)
+		t.Fatalf("err = %v, want the check of step 10 to find what is left", err)
 	}
 	if slices.ContainsFunc(s.lines, func(line string) bool {
 		return strings.Contains(line, "is removed")

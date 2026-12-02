@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"net/http"
@@ -34,6 +35,8 @@ type AWSDetails struct {
 	DatabaseClasses    []DatabaseClass `json:"database_classes"`
 	SavedDatabaseClass string          `json:"saved_database_class"`
 	DatabaseStorage    DatabaseStorage `json:"database_storage"`
+	// SavedBackupDays is the number of days of backups of home.tfvars, or 0.
+	SavedBackupDays int `json:"saved_backup_days"`
 }
 
 // checkoutOf returns the checkout that a run of the state builds from, or "" when the run
@@ -69,13 +72,15 @@ func (s *Server) knowsRun(state State) bool {
 }
 
 // awsPlan returns the plan for the choices of the state and what the run deploys. Without
-// a chosen class of the database it shows the class of home.tfvars, which the run keeps. A
+// a chosen class or days of backups of the database it shows those of home.tfvars, which
+// the run keeps. A
 // home.tfvars that cannot be read shows the default here; the review reads it again and
 // reports the error.
 func (s *Server) awsPlan(state State) *AWSPlan {
-	if state.DatabaseClass == "" && state.Env != "" {
+	if (state.DatabaseClass == "" || state.BackupDays == 0) && state.Env != "" {
 		if saved, _, err := s.installer.Defaults(state.Env); err == nil {
-			state.DatabaseClass = saved.DatabaseClass
+			state.DatabaseClass = cmp.Or(state.DatabaseClass, saved.DatabaseClass)
+			state.BackupDays = cmp.Or(state.BackupDays, saved.BackupDays)
 		}
 	}
 	return awsPlan(state, s.deploysRelease(state))
@@ -129,7 +134,7 @@ func (s *Server) getDetails(r *http.Request) (any, error) {
 		return nil, err
 	}
 	details.SavedZone, details.SavedModelKey = saved.ZoneID, saved.ModelKey != ""
-	details.SavedDatabaseClass = saved.DatabaseClass
+	details.SavedDatabaseClass, details.SavedBackupDays = saved.DatabaseClass, saved.BackupDays
 	details.SavedTagKeys = append(details.SavedTagKeys, slices.Sorted(maps.Keys(saved.Tags))...)
 	details.Directory, err = s.installer.Directory(state.Env)
 	return details, err
@@ -148,14 +153,13 @@ func (s *Server) postDetails(r *http.Request) (any, error) {
 		Checkout      string            `json:"checkout"`
 		Nanos         string            `json:"nanos"`
 		DatabaseClass string            `json:"database_class"`
+		BackupDays    int               `json:"backup_days"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	if body.DatabaseClass != "" {
-		if err := CheckDatabaseClass(body.DatabaseClass); err != nil {
-			return nil, invalid("%v", err)
-		}
+	if err := checkDatabaseChoice(body.DatabaseClass, body.BackupDays); err != nil {
+		return nil, invalid("%v", err)
 	}
 	account, state, err := s.placedAccount()
 	if err != nil {
@@ -186,7 +190,7 @@ func (s *Server) postDetails(r *http.Request) (any, error) {
 	s.state.ZoneID, s.state.ZoneName = zone.ID, zone.Name
 	s.state.TagKeys = slices.Sorted(maps.Keys(tags))
 	s.state.Source, s.state.FromCheckout, s.state.Nanos = source, fromCheckout, nanos
-	s.state.DatabaseClass = body.DatabaseClass
+	s.state.DatabaseClass, s.state.BackupDays = body.DatabaseClass, body.BackupDays
 	s.tags = tags
 	s.review = nil
 	return s.state, s.save()
@@ -269,7 +273,7 @@ func (s *Server) installInput() InstallInput {
 		RouterGroup: state.RouterGroup, AccessCIDRs: append([]string{}, state.AccessCIDRs...),
 		ZoneID: state.ZoneID, Tags: maps.Clone(s.tags), ModelKey: s.key, Nanos: state.Nanos,
 		Source: s.checkoutOf(state), T3Approvers: state.T3Approvers, Downgrade: s.downgrade,
-		DatabaseClass: state.DatabaseClass}
+		DatabaseClass: state.DatabaseClass, BackupDays: state.BackupDays}
 	switch state.KeyChoice {
 	case ModelBedrock:
 		in.ModelProvider, in.BedrockModels = ProviderBedrock, maps.Clone(state.BedrockModels)
@@ -423,7 +427,12 @@ func (s *Server) checkAWSModel(state State) error {
 // postRemove starts the removal of the environment on AWS. The person must type the name
 // of the environment.
 func (s *Server) postRemove(r *http.Request) (any, error) {
-	var body struct{ Env string }
+	var body struct {
+		Env string
+		// FinalSnapshot chooses the final snapshot of the database. Without it the removal
+		// takes one.
+		FinalSnapshot *bool `json:"final_snapshot"`
+	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
@@ -440,7 +449,7 @@ func (s *Server) postRemove(r *http.Request) (any, error) {
 		return nil, invalid("type the name of the environment, %s, to remove it", state.Env)
 	}
 	input := InstallInput{Env: state.Env, Profile: session.Profile, Keys: session.Keys,
-		Region: state.Region}
+		Region: state.Region, NoFinalSnapshot: body.FinalSnapshot != nil && !*body.FinalSnapshot}
 	err := s.startJob("remove", func(ctx context.Context, current *job) error {
 		report := current.report(RemoveSteps)
 		report.SignIn = s.waitForSignIn(current)

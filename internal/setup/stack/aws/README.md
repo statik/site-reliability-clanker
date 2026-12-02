@@ -21,7 +21,7 @@ The stack uses an existing VPC and changes nothing in it.
 |---|---|
 | Load balancer | Internal Application Load Balancer in the private subnets. ACM certificate for `src-<env>.<zone>` and `src-<env>-idp.<zone>`, validated with DNS records in the zone. Alias records for the two names. HTTPS listener (TLS 1.3 and 1.2) with one host rule for each name, and an HTTP listener that redirects to HTTPS |
 | Core (phase 2) | Launch template (the Nanos image, `t4g.small`, IMDSv2 required, no key pair, the instance profile, the required tags on the instance and its volume) and an auto scaling group of one. Its health check is the health check of the load balancer on `/healthz`, port 7070 |
-| Database | RDS for PostgreSQL 18 (the current minor version of RDS), `database_instance_class` (`db.t4g.micro` for a test environment, `db.t4g.small` for production), 20 GiB gp3 that RDS grows by itself up to 100 GiB, encrypted, private, one zone, one day of automatic backups, no deletion protection, no final snapshot. Its own parameter group (see "The parameters of the database") and four CloudWatch alarms. The URL has `sslmode=require` and a statement timeout of 5 minutes |
+| Database | RDS for PostgreSQL 18 (the current minor version of RDS), `database_instance_class` (`db.t4g.micro` for a test environment, `db.t4g.small` for production), 20 GiB gp3 that RDS grows by itself up to 100 GiB, encrypted, private, one zone, automatic backups for `database_backup_days` (7 by default) with point-in-time restore, deletion protection. The destroy takes no final snapshot: the removal takes it before (see "Backups, snapshots and restore"). Its own parameter group (see "The parameters of the database") and four CloudWatch alarms. The URL has `sslmode=require` and a statement timeout of 5 minutes |
 | Settings | A customer KMS key (deletion window of 7 days) and SecureString parameters below `/src/<env>`. Keycloak's own parameters are below `/src/<env>/idp` |
 | Roles | The role of the core (the broker principal of `00-bootstrap`) with its instance profile. It may read why AWS denied a call of a failed job (`iam:GetRequestAuthorizationDetails`, `sts:DecodeAuthorizationMessage`), not the documents of the policies. With `bedrock_models` it may invoke the chosen inference profiles of Amazon Bedrock and the foundation models that they route to. The execution roles of the runner and of Keycloak. No task role |
 | Registry | ECR repositories `clanker-<env>/runner` for the runner image and `clanker-<env>/<application_name>` for the images of the application (`image_registry` is `<registry>/clanker-<env>`) |
@@ -100,6 +100,56 @@ The stack has no notification channel, so they have no action. CloudWatch shows 
 The core can read them later with `cloudwatch:DescribeAlarms` on the names
 `clanker-<env>-database-*` and record an alarm in the state `ALARM` as a finding.
 
+### Backups, snapshots and restore
+
+- **Automatic backups.** RDS keeps a backup of each day and the log of each change for
+  `database_backup_days` (7 to 35, default 7), so the database can go back to any second of
+  them (point-in-time restore). The wizard asks for the days on Names and tags;
+  `clanker install --backup-days` sets them. Backup storage up to the size of the database
+  is free; more costs 0.095 USD per GiB-month.
+- **Deletion protection.** RDS refuses to delete the database. The removal turns the
+  protection off as its own step, after the person confirmed the removal and after the final
+  snapshot (`rds:ModifyDBInstance`). A destroy by hand needs the same step first.
+- **Before an upgrade.** When a run changes the release of the core, the step "Take a
+  snapshot of the database before the upgrade" runs before the restart for the parameters
+  and before phase 2, whose new core can change the schema. It takes the manual snapshot
+  `clanker-<env>-core-upgrade-<from>-to-<to>-<UTC time>` with the required tags and the tag
+  of the environment, waits until it is available (up to 60 minutes), and then deletes the
+  older snapshots of upgrades of the environment except the newest 3. `install.json` keeps
+  the name until the run ends, so a run after a failure waits for the same snapshot. A run
+  of the release that runs, for example a rebuild under the same release, takes none; the
+  automatic backups cover it.
+- **Final snapshot.** The removal takes the manual snapshot `clanker-<env>-core-final-<UTC
+  time>` after it stopped the core, unless the person chose none (the box on Remove,
+  `clanker uninstall --final-snapshot=false`). RDS keeps it until someone deletes it: 0.095
+  USD per GiB of the storage each month, at most 1.90 USD a month for 20 GiB.
+  `install.json` names it after the removal, until a new installation starts, and the
+  check that nothing is left leaves it out. The removal deletes the snapshots of upgrades.
+- **Restore drill.** `clanker restore-drill --cloud aws --env <env> [--snapshot <id>]`
+  proves that a snapshot restores, without a change to the control plane. Without
+  `--snapshot` it takes the newest available snapshot, manual or automatic. It makes a
+  security group that admits PostgreSQL from what the load balancer admits (the ranges of the
+  network, `access_cidrs`, the router group), restores the snapshot into the new private
+  database `clanker-<env>-drill-<UTC time>` (`db.t4g.micro`, one zone, no deletion
+  protection) in the subnets of the database, and waits until it is available (10 to 30
+  minutes). It reads the user and the password from `CLANKER_DATABASE_URL`, connects from
+  this machine with a session that only reads (`default_transaction_read_only`), and checks
+  the whole audit chain. Then it deletes the database and the group, also when a step failed.
+  This machine needs a path into the network, as it does for the dashboard. It calls
+  `rds:DescribeDBSnapshots`, `rds:RestoreDBInstanceFromDBSnapshot`, `rds:AddTagsToResource`,
+  `rds:DescribeDBInstances`, `rds:DeleteDBInstance`, `ec2:DescribeVpcs`,
+  `ec2:CreateSecurityGroup`, `ec2:CreateTags`, `ec2:AuthorizeSecurityGroupIngress`,
+  `ec2:DeleteSecurityGroup` and `ssm:GetParameter` with decryption.
+- **Restore the database.** The installer does not switch the control plane to a restored
+  database. By hand: set the auto scaling group of the core to no instance; rename the
+  database that runs (`clanker-<env>-core-old`); restore the snapshot, or a point in time,
+  as `clanker-<env>-core` with the subnet group `clanker-<env>-core`, the security group
+  `clanker-<env>-database`, the parameter group of the stack and deletion protection; in a
+  copy of this stack with the state of the environment, `tofu state rm aws_db_instance.core`
+  and `tofu import aws_db_instance.core clanker-<env>-core`; then run the installer of the
+  release of the snapshot (`--allow-downgrade` for an older one). The name of the database,
+  and so `CLANKER_DATABASE_URL`, stays the same. Delete the old database when the core runs.
+
 ### Who can read the settings
 
 - The key policy lets the account manage the key, but not use it, so no IAM policy can
@@ -145,6 +195,7 @@ ignores.
 | `required_tags` | The tags that the organization requires. `{}` for none |
 | `keycloak_realm` | The realm, as JSON text |
 | `core_instance_type` | Default `t4g.small`. It must match the architecture of the image |
+| `database_backup_days` | 7 to 35, default 7: the days of the automatic backups of the database. The wizard and `clanker install --backup-days` set it |
 | `database_instance_class` | `db.t4g.micro` (default, a test environment) or `db.t4g.small` (production). The wizard asks what the environment is for; `clanker install --database-class` sets it. RDS changes the class in place, and the database is away for a few minutes |
 | `model_api_key` | Optional. The OpenRouter API key of the core |
 | `bedrock_models` | Optional, instead of `model_api_key`. The inference profile of Amazon Bedrock for each role: `triage`, `explainer`, `author`, `investigator` and `reviewer`. The stack reads the routing of each profile with GetInferenceProfile, so the person who applies it needs `bedrock:GetInferenceProfile` |
@@ -337,8 +388,13 @@ The wizard and the installer make their own calls (the survey, the preflight, th
 the watch above and the image of the core below) with the AWS SDK for Go, and need no AWS
 command line (#220). Each SDK call is the API operation of the AWS command line call that
 it replaced, so the session needs the same rights as before. Before phase 2 the installer
-reads the database with `rds:DescribeDBInstances`, and restarts it once with
-`rds:RebootDBInstance` when its parameter group waits for a restart.
+reads the database with `rds:DescribeDBInstances`, restarts it once with
+`rds:RebootDBInstance` when its parameter group waits for a restart, and before an upgrade
+takes a snapshot with `rds:CreateDBSnapshot` and `rds:AddTagsToResource`, reads the
+snapshots with `rds:DescribeDBSnapshots` and deletes the older ones with
+`rds:DeleteDBSnapshot`. The removal takes the final snapshot with the same actions and turns
+off the deletion protection with `rds:ModifyDBInstance`. The restore drill needs the
+actions in "Backups, snapshots and restore".
 
 The installer makes the image of the core outside the stack, with the same session. From
 the disk image of a release it calls `ebs:StartSnapshot`, `ebs:PutSnapshotBlock`,
@@ -365,6 +421,7 @@ US West (Oregon) prices, so those two rows are not confirmed for Oregon.
 | Keycloak | Fargate ARM64, 1 vCPU, 2 GiB | 0.0395 | 6.64 | 0.03238 per vCPU-hour, 0.00356 per GB-hour, N. Virginia |
 | Runner tasks | 20 jobs of 10 minutes | | about 0.13 | Same Fargate prices |
 | KMS key | 1 key | | 0.23 | 1 USD a month, hourly; no charge while it waits for deletion |
+| Snapshots of upgrades | Up to 3 manual snapshots | | free up to the size of the database, then 0.095 USD per GiB-month | AWS price list of Oregon, read 2026-12-02 |
 | NAT gateway processing | About 10 GB of image downloads | | about 0.45 | 0.045 USD per GB, not confirmed |
 | Logs, ECR storage, standard parameters, ACM certificate, alias queries | Small | | under 0.20 | Not confirmed |
 | **Total**, test | | | **about 17.60** | |
@@ -375,8 +432,10 @@ with no traffic.
 ## Teardown
 
 `clanker uninstall --cloud aws` does these steps and checks each one. It first sets the
-auto scaling group of the core to no instance, so that the core starts no runner task. By
-hand:
+auto scaling group of the core to no instance, so that the core starts no runner task. Then
+it takes the final snapshot of the database, unless the person chose none. After the layers
+it turns off the deletion protection of the database, and after the destroy it deletes the
+snapshots of upgrades. By hand:
 
 1. Stop the runner tasks that still run in the cluster. A cluster with a running task
    cannot be deleted.
@@ -384,9 +443,11 @@ hand:
    --broker-principal <core_role_arn>` removes the layers above `00-bootstrap` that have
    resources, then `00-bootstrap`. Its agent roles trust the role of the core, so they go
    before this stack.
-3. `tofu destroy` here, with the same inputs (the installer plans the destroy and applies
-   the plan after the guard). It terminates the instance, stops Keycloak,
-   deletes the database without a final snapshot and with its automatic backups, deletes the
+3. Turn off the deletion protection of `clanker-<env>-core`, and take a manual snapshot
+   first when the data should stay. `tofu destroy` here, with the same inputs (the
+   installer plans the destroy and applies the plan after the guard). It terminates the
+   instance, stops Keycloak, deletes the database without a final snapshot and with its
+   automatic backups, deletes the
    two repositories with their images, the parameters (with `CLANKER_AWS_BOOTSTRAP`), the
    log groups, the certificate, its validation records and the alias records, and schedules
    the deletion of the key (7 days).
@@ -421,7 +482,9 @@ Validated:
   template changes, and takes the latest version without it, the signing
   key of a known Ed25519 key, the database, its parameter group, its storage growth, its
   class and the plan failure for a class that is not offered, the statement timeout in the
-  URL, the four alarms without an action, the settings that let a destroy remove
+  URL, the four alarms without an action, 7 days of backups with deletion protection, the
+  input for longer backups and the plan failure for fewer than 7 days, the settings that let
+  a destroy remove
   everything, and the plan failure for a realm variable that the container does not get.
 - `tofu test` with the real AWS provider (`tests/upgrade.tftest.hcl`), which reaches no AWS
   API: fake keys, no check of them, every endpoint a closed port of this machine, fixed

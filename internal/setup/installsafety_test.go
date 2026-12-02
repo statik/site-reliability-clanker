@@ -41,7 +41,7 @@ func TestInstallRefusesAPlanThatChangesAResourceOfAnotherOwner(t *testing.T) {
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_FOREIGN", "aws_security_group.shared")
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 3 of 11") ||
+	if err == nil || !strings.Contains(err.Error(), "step 3 of 12") ||
 		!strings.Contains(err.Error(), "it would update aws_security_group.shared "+
 			"(sg-0f1c7e99), which does not carry the tag clanker_env") {
 		t.Fatalf("err = %v, want the refusal of the plan of phase 1", err)
@@ -63,7 +63,7 @@ func TestUninstallRefusesToDestroyAResourceOfAnotherOwner(t *testing.T) {
 	}
 	t.Setenv("SRC_FIXTURE_FOREIGN", "aws_security_group.shared")
 	err := s.uninstall()
-	if err == nil || !strings.Contains(err.Error(), "step 5 of 7") ||
+	if err == nil || !strings.Contains(err.Error(), "step 7 of 10") ||
 		!strings.Contains(err.Error(), "the plan of the home stack (removal)") ||
 		!strings.Contains(err.Error(), "aws_security_group.shared (sg-0f1c7e99)") {
 		t.Fatalf("err = %v, want the refusal of the removal", err)
@@ -81,7 +81,7 @@ func TestInstallRefusesASubnetWithoutRoomAndChecksAgainOnTheNextRun(t *testing.T
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_SMALL_SUBNET", "subnet-0b")
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 2 of 11") ||
+	if err == nil || !strings.Contains(err.Error(), "step 2 of 12") ||
 		!strings.Contains(err.Error(), "the subnet subnet-0b has 10 free addresses, and "+
 			"each chosen subnet needs 16") {
 		t.Fatalf("err = %v, want the refusal of the small subnet", err)

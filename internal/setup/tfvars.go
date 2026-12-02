@@ -38,6 +38,9 @@ type HomeVars struct {
 	// DatabaseClass is the class of the database: db.t4g.micro for a test environment,
 	// db.t4g.small for production. Empty writes no input, and the stack keeps db.t4g.micro.
 	DatabaseClass string
+	// BackupDays is the number of days of the automatic backups of the database, 7 to 35.
+	// Zero writes no input, and the stack keeps 7.
+	BackupDays int
 }
 
 // tfvarsValue is one value of a tfvars file: a string, a list of strings or a map of
@@ -56,7 +59,7 @@ var homeVarNames = map[string]byte{
 	"router_security_group_id": 's', "zone_id": 's', "required_tags": 'm',
 	"model_api_key": 's', "core_instance_type": 's', "application_name": 's',
 	"bedrock_models": 'm', "t3_approvers": 's', "access_cidrs": 'l',
-	"database_instance_class": 's',
+	"database_instance_class": 's', "database_backup_days": 's',
 }
 
 // ReadHomeVars reads home.tfvars. A file that does not exist gives no values.
@@ -120,6 +123,8 @@ func (v *HomeVars) set(name string, kind byte, value tfvarsValue) error {
 		return v.setT3Approvers(*value.text)
 	case "database_instance_class":
 		v.DatabaseClass = *value.text
+	case "database_backup_days":
+		return v.setBackupDays(*value.text)
 	}
 	return nil
 }
@@ -132,6 +137,17 @@ func (v *HomeVars) setT3Approvers(text string) error {
 			"must approve a high-risk (T3) change")
 	}
 	v.T3Approvers = number
+	return nil
+}
+
+// setBackupDays reads the input database_backup_days, which must be 7 to 35.
+func (v *HomeVars) setBackupDays(text string) error {
+	days, err := strconv.Atoi(text)
+	if err != nil || CheckBackupDays(days) != nil {
+		return errors.New("the input database_backup_days must be a whole number of days " +
+			"from 7 to 35")
+	}
+	v.BackupDays = days
 	return nil
 }
 
@@ -157,6 +173,7 @@ func WriteHomeVars(path string, v HomeVars) error {
 	}
 	writeIf(&b, v.T3Approvers != 0, "t3_approvers", strconv.Itoa(v.T3Approvers))
 	writeIf(&b, v.DatabaseClass != "", "database_instance_class", hclString(v.DatabaseClass))
+	writeIf(&b, v.BackupDays != 0, "database_backup_days", strconv.Itoa(v.BackupDays))
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}

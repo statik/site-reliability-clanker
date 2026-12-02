@@ -44,6 +44,7 @@ var InstallSteps = []string{
 	"Put the images of the application into the account",
 	"Make the machine image of the core",
 	"Apply layer 00-bootstrap",
+	"Take a snapshot of the database before the upgrade",
 	"Apply the parameters of the database",
 	"Start the control plane (phase 2)",
 	"Check the dashboard through the load balancer",
@@ -156,10 +157,15 @@ type InstallInput struct {
 	// db.t4g.small for production. Empty keeps the class of home.tfvars, or gives
 	// DefaultDatabaseClass.
 	DatabaseClass string
-	Nanos         string
+	// BackupDays is the number of days of the automatic backups of the database, 7 to 35.
+	// Zero keeps the number of home.tfvars, or gives DefaultBackupDays.
+	BackupDays int
+	Nanos      string
 	// Downgrade confirms that the run may replace the core that runs with the core of an
 	// older release. Without it the installer refuses such a run.
 	Downgrade bool
+	// NoFinalSnapshot says that the removal deletes the database without a final snapshot.
+	NoFinalSnapshot bool
 	// Source is a checkout of this repository, for development: the runner image, the
 	// binary of the core and the images of the application are then built from it. Empty
 	// deploys the release of this binary, which a development build does not have.
@@ -234,7 +240,12 @@ type installRecord struct {
 	// DatabaseCode is the SHA-256 of the settings of the database in the home stack at the
 	// last apply of phase 1 (databaseCode). A record of an earlier version has none.
 	DatabaseCode string `json:"database_code_sha256,omitempty"`
-	Installed    bool   `json:"installed"`
+	// UpgradeSnapshot is the snapshot of the database that a run takes before phase 2 of an
+	// upgrade, until the run ends. FinalSnapshot is the snapshot that the removal took; the
+	// record keeps it after the removal, until a new installation starts.
+	UpgradeSnapshot string `json:"upgrade_snapshot,omitempty"`
+	FinalSnapshot   string `json:"final_snapshot,omitempty"`
+	Installed       bool   `json:"installed"`
 }
 
 func readRecord(path string) (installRecord, error) {
@@ -352,6 +363,7 @@ func merge(in InstallInput, saved HomeVars) HomeVars {
 	vars.ZoneID = pick(in.ZoneID, saved.ZoneID)
 	vars.T3Approvers = cmp.Or(in.T3Approvers, saved.T3Approvers, DefaultT3Approvers)
 	vars.DatabaseClass = cmp.Or(in.DatabaseClass, saved.DatabaseClass, DefaultDatabaseClass)
+	vars.BackupDays = cmp.Or(in.BackupDays, saved.BackupDays, DefaultBackupDays)
 	mergeModel(in, saved, &vars)
 	if len(in.Subnets) > 0 {
 		vars.Subnets = in.Subnets

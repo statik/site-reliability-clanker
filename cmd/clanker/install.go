@@ -30,8 +30,14 @@ type installFlags struct {
 	tags          tagFlags
 	// t3Approvers is the number of people who must approve a change of tier T3, as text.
 	t3Approvers string
-	// databaseClass is the class of the database of the core.
+	// databaseClass is the class of the database of the core, and backupDays the days of
+	// its automatic backups, as text.
 	databaseClass string
+	backupDays    string
+	// finalSnapshot says that uninstall takes a final snapshot of the database. snapshot is
+	// the snapshot that restore-drill restores, or "" for the newest.
+	finalSnapshot bool
+	snapshot      string
 	// portal chooses the sign-in with IAM Identity Center when no --profile is given.
 	portal portalFlags
 	// allowDowngrade confirms that the run may replace the core that runs with the core of
@@ -171,6 +177,10 @@ func installInput(o options) (setup.InstallInput, error) {
 		}
 		in.DatabaseClass = o.install.databaseClass
 	}
+	if in.BackupDays, err = backupDaysFlag(o.install.backupDays); err != nil {
+		return setup.InstallInput{}, err
+	}
+	in.NoFinalSnapshot = !o.install.finalSnapshot
 	if o.install.modelKeyFile != "" {
 		key, err := os.ReadFile(o.install.modelKeyFile)
 		if err != nil {
@@ -197,6 +207,23 @@ func t3ApproversFlag(text string) (int, error) {
 			"people who must approve a high-risk (T3) change", text)
 	}
 	return number, nil
+}
+
+// backupDaysFlag reads --backup-days. No value gives zero: the installer keeps the number of
+// home.tfvars.
+func backupDaysFlag(text string) (int, error) {
+	if text == "" {
+		return 0, nil
+	}
+	days, err := strconv.Atoi(text)
+	if err == nil {
+		err = setup.CheckBackupDays(days)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("--backup-days %q is not valid: give a whole number of days from 7 "+
+			"to 35", text)
+	}
+	return days, nil
 }
 
 // modelInput reads the choice of the model. A --bedrock-model alone chooses Bedrock, and a
@@ -273,6 +300,23 @@ func runInstall(ctx context.Context, o options) error {
 	}
 	_, err = installer(o).Install(ctx, in, report)
 	return err
+}
+
+// runRestoreDrill restores a snapshot of the database into a new database, checks its audit
+// chain and removes it again.
+func runRestoreDrill(ctx context.Context, o options) error {
+	in, report, err := signedInInput(ctx, o)
+	if err != nil {
+		return err
+	}
+	result, err := installer(o).RestoreDrill(ctx, in, o.install.snapshot, report)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("The snapshot %s restores: its audit chain of %d events verifies, with the "+
+		"head %s. The restored database %s is removed.\n", result.Snapshot, result.Events,
+		result.HeadHash, result.Database)
+	return nil
 }
 
 func runUninstall(ctx context.Context, o options) error {
