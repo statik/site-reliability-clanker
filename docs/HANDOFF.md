@@ -363,6 +363,64 @@ what each AWS service does in the emulator, and the workarounds.
   evaluated for ECS, and S3 Control cannot be reached. Layers `40-platform` and `50-app` and
   Paperboat do not run there.
 
+### The AWS permission audit
+
+`platform/stacks/aws/permissions.yaml` (#272) lists the AWS calls that the planner and the
+appliers make for the layers 10 to 50, so that one pass finds each missing permission before
+an apply. Each entry names the actions, the resource ARN that IAM tests, the context keys
+that decide the call, and its source. It has:
+
+- the calls of the provider to create, read, update, delete and tag each resource;
+- the calls that a service makes with the rights of the role: the service-linked roles,
+  `iam:PassRole`, KMS for the default keys, the admin secret of RDS in Secrets Manager, the
+  tag action of each tagged create, and `ec2:RunInstances` and `ec2:CreateTags` for the
+  launch template of the node group;
+- the reads of a plan, and the state in S3.
+
+Two tools read it:
+
+- **The CI check** (job `platform`, `aws`): `scripts/verify/aws-permissions-check.sh`. OpenTofu
+  renders the policies of `00-bootstrap` with the real AWS provider and fake keys
+  (`tests/permissions.tftest.hcl`); no call goes to AWS. Then `permaudit check` evaluates
+  each entry against the inline policy, the two scope policies and the boundary of its role:
+  Allow, Deny, `NotResource`, wildcards and the condition operators of the policies. An entry
+  with `gap` must stay refused, so that the fix of the gap must remove the mark. An entry
+  fails when its decision depends on a context key that it neither gives nor lists as
+  absent. The check does not see: resource policies (an entry with
+  `expect: resource-policy` trusts the key policy of an AWS managed key), service control
+  policies, and calls that the table does not list. It takes the resource type of each
+  action from the Service Authorization Reference; where AWS authorizes otherwise, the check
+  is wrong in the same way as the table. `eks:CreateCluster` has no resource type there, but
+  a live apply showed that EKS tests the cluster ARN. A Go test also fails when a layer, or a
+  module that it calls, uses an AWS resource or data source type that the table lacks.
+- **The live audit** (read only, never in CI). Run it with the credentials of the account:
+
+  ```
+  go run ./scripts/verify/permaudit simulate -env <env> -account <account-id> \
+    -region <region> -out "${TMPDIR}/permaudit-<env>.txt" \
+    -instance-tag <key>=<value> -context aws:RequestedRegion=<region>
+  ```
+
+  Give one `-instance-tag` for each tag of `instance_tags` of `20-cluster`, so that a service
+  control policy that requires the tags on a launch sees them. Give each global key that the
+  first report lists as missing with `-context KEY=VALUE`. The tool takes the
+  credentials from the standard chain of the AWS SDK (`AWS_PROFILE` or the keys of the
+  shell) and refuses them when `sts:GetCallerIdentity` names another account. It calls
+  `iam:SimulatePrincipalPolicy` for `planner` and each `applier-<layer>`
+  (`arn:aws:iam::<account>:role/clanker/clanker-<env>-<role>`); the caller needs that action
+  on those roles, and nothing else. It refuses an `-out` path inside a git checkout, because
+  the report has account details. The report lists each refusal with its decision, the
+  matched statements (policy and position), whether the boundary and the organization allow
+  the call, and the context values that the simulator missed. A batch that IAM refuses is an
+  ERROR row, and the audit goes on. The header says what the simulator does not evaluate:
+  resource policies (IAM cannot simulate them for a role), resource control policies and
+  rights in Kubernetes.
+
+First result (2026-12-02), offline: each entry is allowed. The only refusals were
+`iam:GetRole` on the service-linked roles of EKS, the EKS node group, Auto Scaling, RDS and
+EFS (#271); only the one of the node group was seen live, and #274 allows all five. The live
+audit has not run yet, so the service control policies of the organization are not checked.
+
 ### Before the first live apply
 
 - #182 is open: the first fetch of a job needs only the job token, which `RunTask` carries.

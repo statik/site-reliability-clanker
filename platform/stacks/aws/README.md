@@ -186,6 +186,20 @@ These calls are not scoped, and why that is acceptable:
   `ViewOnlyAccess` and `CloudWatchReadOnlyAccess`, inside the scope.
 - `sts:GetCallerIdentity` needs no permission.
 
+### The calls that the layers need
+
+`permissions.yaml` lists each AWS call that the planner and the appliers make for the layers
+10 to 50, with the resource ARN and the context keys that decide it: the calls of the
+provider, the calls that a service makes with the rights of the role (service-linked roles,
+`iam:PassRole`, the default KMS keys, the admin secret of RDS, the tag action of a tagged
+create, `ec2:RunInstances` for the launch template of the nodes) and the reads of a plan.
+CI checks that the policies of this README allow each entry
+(`scripts/verify/aws-permissions-check.sh`). A change to a layer that makes a new call adds
+it to the table: a new AWS resource or data source type without an entry fails a Go test of
+`scripts/verify/permaudit`. A change to a policy that drops a needed call fails the check.
+`docs/HANDOFF.md`, "The AWS permission audit", tells how to check the roles of a live
+environment with `iam:SimulatePrincipalPolicy`.
+
 ## Bootstrap sequence
 
 1. The `terraform.tfvars` files do not set `env_name`, `state_location`, `region` or
