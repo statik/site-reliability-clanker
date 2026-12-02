@@ -20,7 +20,9 @@ const (
 // core sets the group of the core, its instance, its target and its console, as the tofu
 // stand-in marks them in the state directory: phase2 after phase 2, core-launched while a
 // core that crashes runs (SRC_FIXTURE_CORE_CRASH=1), core-stopped after the removal
-// stopped the core, and count-refresh for each instance refresh that an apply started.
+// stopped the core, and count-refresh for each instance refresh that an apply started. A
+// test marks core-unhealthy for a core that answers /healthz with 503 until a refresh
+// replaces it.
 func (a *Account) core(state, env string) {
 	a.Groups, a.TargetGroups, a.Consoles = nil, map[string][]Target{FixtureTargetGroup: {}},
 		map[string]string{}
@@ -41,6 +43,11 @@ func (a *Account) core(state, env string) {
 		VPC: FixtureVPC, State: "running"})
 	a.Consoles[fixtureCore] = "en1: assigned 10.2.0.10\r\nThe core listens on :8080\r\n"
 	a.TargetGroups[FixtureTargetGroup] = []Target{{ID: fixtureCore, State: "healthy"}}
+	if exists(filepath.Join(state, "core-unhealthy")) {
+		a.TargetGroups[FixtureTargetGroup] = []Target{{ID: fixtureCore, State: "unhealthy",
+			Reason:      "Target.ResponseCodeMismatch",
+			Description: "Health checks failed with these codes: [503]"}}
+	}
 	if launched {
 		a.Consoles[fixtureCore] = "UEFI firmware (fixture)\r\n" +
 			"Synchronous Exception at 0x00000000BF7A1C24\r\n"

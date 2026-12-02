@@ -43,16 +43,52 @@ func URL(t testing.TB) string {
 	return baseURL
 }
 
+// Database returns the address of an empty database of its own on the PostgreSQL server of
+// the tests. An advisory lock belongs to one database, so a test that takes the writer lock
+// in its own database does not wait for a test of another package. The database is removed
+// when the test ends.
+func Database(t testing.TB) string {
+	t.Helper()
+	baseURL := URL(t)
+	name := randomName(t)
+	admin, err := sql.Open("pgx", baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(`CREATE DATABASE ` + name); err != nil {
+		admin.Close()
+		t.Fatalf("create the database of the test: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(`DROP DATABASE ` + name + ` WITH (FORCE)`); err != nil {
+			t.Errorf("remove the database of the test: %v", err)
+		}
+		admin.Close()
+	})
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.Path = "/" + name
+	return parsed.String()
+}
+
+// randomName returns a name for a schema or a database of one test.
+func randomName(t testing.TB) string {
+	t.Helper()
+	raw := make([]byte, 8)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	return "t_" + hex.EncodeToString(raw)
+}
+
 // Open returns a database with the schema of the control plane and no rows. The schema is
 // removed when the test ends.
 func Open(t testing.TB) *sql.DB {
 	t.Helper()
 	baseURL := URL(t)
-	raw := make([]byte, 8)
-	if _, err := rand.Read(raw); err != nil {
-		t.Fatal(err)
-	}
-	schema := "t_" + hex.EncodeToString(raw)
+	schema := randomName(t)
 	admin, err := sql.Open("pgx", baseURL)
 	if err != nil {
 		t.Fatal(err)

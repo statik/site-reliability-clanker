@@ -144,6 +144,26 @@ variable "core_image_id" {
   }
 }
 
+variable "core_launch_template_version" {
+  description = <<-EOT
+    The version of the launch template of the core that its group keeps, or null for the
+    latest version. Phase 1 of a run on an installation that exists sets the version that
+    the group runs: a change of the launch template in phase 1, such as new user data or
+    new tags, then starts no instance refresh. Phase 2 leaves it null, so the group replaces
+    the core once, with the new image and the new launch template together.
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition = (
+      var.core_launch_template_version == null ||
+      can(regex("^[1-9][0-9]*$", var.core_launch_template_version))
+    )
+    error_message = "core_launch_template_version must be the number of a version."
+  }
+}
+
 variable "application_name" {
   description = <<-EOT
     Name of the application pack. Its images are <image_registry>/<application_name>, in a

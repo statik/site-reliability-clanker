@@ -563,11 +563,55 @@ func (r *installRun) phaseOne(ctx context.Context) error {
 	if err := r.stack.prepare(ctx); err != nil {
 		return err
 	}
-	if err := r.stack.apply(ctx, "phase 1", r.record.Applied); err != nil {
+	phase, err := r.keepCore(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.stack.apply(ctx, "phase 1", phase); err != nil {
 		return err
 	}
 	return r.readOutputs(ctx)
 }
+
+// keepCore returns the inputs of phase 1. When the record shows a core and the load
+// balancer reports it healthy, phase 1 keeps its group on the version of the launch
+// template that it runs. The stack of a new release can change the launch template, such as
+// its user data or its tags: without this, phase 1 would replace the core with the old image
+// and the new template, and phase 2 would replace it again. The old core would also start
+// again on settings of the new release that phase 1 wrote, which it may not read. Now phase
+// 2 replaces the core once. A core that is not healthy, such as after a phase 2 that failed,
+// is not kept: phase 1 returns the group to the image of the last phase 2 that passed.
+func (r *installRun) keepCore(ctx context.Context) (phaseVars, error) {
+	phase := r.record.Applied
+	group := r.record.Outputs.AutoScalingGroup
+	if phase.CoreImage == "" || group == "" {
+		return phase, nil
+	}
+	groups, err := r.aws.scalingGroups(ctx, group)
+	if err != nil {
+		return phase, fmt.Errorf("read the group %s of the core before phase 1: %w", group, err)
+	}
+	if len(groups) != 1 {
+		return phase, nil
+	}
+	health, err := r.healthOf(ctx, groups[0])
+	if err != nil {
+		return phase, err
+	}
+	if health.current() == "" || !templateNumber.MatchString(health.version) {
+		r.log("The load balancer reports no healthy core of version %s of the launch template "+
+			"of the group %s, so phase 1 does not keep that version.", health.version, group)
+		return phase, nil
+	}
+	phase.KeptTemplate = health.version
+	r.log("Phase 1 keeps the core as it runs: the group %s stays on version %s of the "+
+		"launch template. Phase 2 replaces the core.", group, health.version)
+	return phase, nil
+}
+
+// templateNumber matches a version of a launch template by its number, not $Latest or
+// $Default.
+var templateNumber = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 func (r *installRun) readOutputs(ctx context.Context) error {
 	outputs, err := r.stack.outputs(ctx)

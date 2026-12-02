@@ -115,6 +115,7 @@ ignores.
 | `t3_approvers` | 1 or 2: the number of people who must approve a T3 change, the parameter `CLANKER_T3_APPROVERS`. The installer always gives it: 1 unless the wizard, `--t3-approvers` or `home.tfvars` says 2. Default `null`: no parameter |
 | `runner_image_digest` | Phase 2 |
 | `core_image_id` | Phase 2. It needs `runner_image_digest` |
+| `core_launch_template_version` | Phase 1 of a run on an installation that exists: the version of the launch template that the group of the core runs, which the group keeps (see Upgrade below). Default `null`: the latest version |
 
 ## Order
 
@@ -246,6 +247,33 @@ By hand:
    when a healthy target of the load balancer is an instance of the launch template
    version that the group uses.
 
+   Phase 1 of the upgrade applies the stack of the new release with the image that runs.
+   The new release can change the launch template, such as its user data or its tags. So
+   the installer reads the version of the launch template that the group runs and the
+   health of its target (`autoscaling:DescribeAutoScalingGroups`,
+   `elasticloadbalancing:DescribeTargetHealth`). When the load balancer reports the core of
+   that version healthy, the installer gives the version as `core_launch_template_version`:
+   a change of the template gets a new version that no instance uses, and the group keeps
+   its version, so phase 1 starts no instance refresh. Phase 2 leaves the variable out, and
+   the group replaces the core once, with the new image and the new template together
+   (#293). A core that is not healthy, such as after a phase 2 that failed, is not kept:
+   phase 1 returns the group to the image of the last phase 2 that passed. Phase 1 also
+   writes the settings of the new release to Parameter Store while the old core runs. The
+   old core read its settings when it started and does not start again in phase 1. If the
+   group replaces it between the two phases, for a failed health check, the new instance
+   starts from the old version, with the old image and the new settings.
+
+The core holds the writer lock of its database (a session advisory lock of PostgreSQL)
+while it runs, so that a second core waits instead of writing. The database uses the
+default parameter group of RDS, whose TCP keepalives are those of the operating system:
+a session whose core stopped without closing it would hold the lock for about two hours.
+So the session of the lock sets short keepalives for itself (`tcp_keepalives_idle` 20 s,
+`tcp_keepalives_interval` 10 s, `tcp_keepalives_count` 3, `tcp_user_timeout` 60 s), and
+the server ends such a session after about a minute, within the grace period of 300
+seconds. A core that waits for the lock answers `/healthz` with 503 and the start and the
+last activity of the session that holds it, and logs that session with its client address
+at once and then every minute.
+
 The core reads its settings and the discovery document of Keycloak only when it starts, and
 stops when one of them is missing. Phase 2 therefore comes after step 5, and the auto
 scaling group depends on the Keycloak service, the DNS names, the listener rules and every
@@ -344,7 +372,9 @@ Validated:
   principals of the key policy, the statements of the role of the core, no task role, the
   value of `CLANKER_AWS_RUNNER` and of `CLANKER_AWS_LAYER_VARIABLES`, the repository of the
   application, the parameter of the model key, the parameter of `t3_approvers` and the plan
-  failure for a value that is not 1 or 2, the tags of the launch template, the signing
+  failure for a value that is not 1 or 2, the tags of the launch template, the group that
+  keeps a version of the launch template given in `core_launch_template_version` while the
+  template changes, and takes the latest version without it, the signing
   key of a known Ed25519 key, the database, the settings that let a destroy remove
   everything, and the plan failure for a realm variable that the container does not get.
 - The conversion of the signing key with 300 keys of the real `tls` provider, each checked

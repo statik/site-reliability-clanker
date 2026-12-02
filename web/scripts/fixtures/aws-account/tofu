@@ -181,14 +181,19 @@ boot_fails() {
 }
 
 # refresh_core starts an instance refresh of the group of the core, as the provider does,
-# when an apply gives a core that runs another image. The fixture account reports it.
+# when an apply gives the group a new version of the launch template: another image, or,
+# with SRC_FIXTURE_TEMPLATE_CHANGE=1, a stack that changes the launch template, such as its
+# user data. The fixture account reports it. An apply that keeps the version of the group
+# (core_launch_template_version) starts none, and the core keeps its image.
 refresh_core() {
   local image last
+  case "$1" in *-var=core_launch_template_version=*) return ;; esac
   image="$(echo "$1" | sed -n 's/.*-var=core_image_id=\([^ ]*\).*/\1/p')"
   last="$(cat "${state}/core-image" 2>/dev/null || true)"
-  if [ -f "${state}/phase2" ] && [ "${last}" != "${image}" ]; then
+  if [ -f "${state}/phase2" ] &&
+    { [ "${last}" != "${image}" ] || [ "${SRC_FIXTURE_TEMPLATE_CHANGE:-}" = 1 ]; }; then
     count refresh >/dev/null
-    rm -f "${state}/count-refresh-reads"
+    rm -f "${state}/count-refresh-reads" "${state}/core-unhealthy"
   fi
   echo "${image}" >"${state}/core-image"
 }

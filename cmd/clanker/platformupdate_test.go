@@ -138,13 +138,14 @@ func TestTwoStartsAtOnceOpenOnePullRequest(t *testing.T) {
 	changePlatform(t, dir, "stacks/local/40-platform/main.tf", "module \"gateway\" {}\n")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+	lockDatabase := storetest.Database(t)
 	var wait sync.WaitGroup
 	results := make([]error, 2)
 	opened := make([]int, 2)
 	for i := range 2 {
 		wait.Go(func() {
 			// Each start holds the writer lock of the database before it seeds the forge.
-			writer, err := store.HoldWriter(ctx, storetest.URL(t), func() {})
+			writer, err := store.HoldWriter(ctx, lockDatabase, func(store.Holder) {})
 			if err != nil {
 				results[i] = err
 				return
