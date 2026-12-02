@@ -101,6 +101,10 @@ const (
 var ErrWriterLost = errors.New("the session that held the writer lock of the database ended; " +
 	"this control plane writes again only on a new session that holds the lock")
 
+// ErrWaitEnded is the error of HoldWriter when the session that waited for the lock ended
+// before it got the lock, such as at a restart of the database.
+var ErrWaitEnded = errors.New("the session that waited for the writer lock ended")
+
 // Writer is the hold of one control plane on its database: one session that holds the
 // writer lock and runs every statement of the control plane.
 //
@@ -149,6 +153,9 @@ func holdWriter(ctx context.Context, url string, waiting func(Holder),
 	w.settings, err = keepAlive(ctx, conn)
 	if err == nil {
 		err = waitForLock(ctx, conn, waiting, report)
+		if err != nil && ctx.Err() == nil {
+			err = fmt.Errorf("%w: %w", ErrWaitEnded, err)
+		}
 	}
 	// The session goes back to the pool and keeps the lock there.
 	if closeErr := conn.Close(); err == nil {

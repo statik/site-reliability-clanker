@@ -790,9 +790,15 @@ func up(ctx context.Context, o options) error {
 		go serveSink(ctx, o.sinkAddr)
 	}
 	c, err := start(ctx, o, gate, model, time.Time{})
-	for err == nil {
-		var lost bool
-		if lost, err = front.serve(ctx, c.writer.Lost()); !lost {
+	if errors.Is(err, store.ErrWaitEnded) {
+		slog.Warn("the database connection broke while this control plane waited for the "+
+			"writer lock: it connects again", "error", err)
+		c, err = restart(ctx, o, gate, model, time.Time{}), nil
+	}
+	for c != nil {
+		lost, serveErr := front.serve(ctx, c.writer.Lost())
+		if !lost {
+			err = serveErr
 			break
 		}
 		lostAt := time.Now()
@@ -800,9 +806,7 @@ func up(ctx context.Context, o options) error {
 			"answers 503 and connects again")
 		gate.wait(lostReason)
 		c.stop()
-		if c = restart(ctx, o, gate, model, lostAt); c == nil {
-			break
-		}
+		c = restart(ctx, o, gate, model, lostAt)
 	}
 	front.stop()
 	if c != nil {
@@ -869,11 +873,13 @@ func startControlPlane(work context.Context, o options, gate *startGate,
 	return c, nil
 }
 
-// maxRestartPause is the longest pause between two tries of restart.
-const maxRestartPause = 30 * time.Second
+// maxRestartPause is the longest pause between two tries of restart. A try costs one
+// connection, and each second of the pause after the database is back is a second more of 503.
+const maxRestartPause = 5 * time.Second
 
 // restart starts the control plane again after its session of the writer lock ended at
-// lostAt. It takes the lock as at the first start: it waits while another control plane
+// lostAt, or with a zero lostAt after the session that waited for the lock at the first start
+// ended. It takes the lock as at the first start: it waits while another control plane
 // holds it. After a start that fails, such as on a database that does not answer yet, it
 // tries again after a pause that doubles up to maxRestartPause. It returns nil when ctx ends.
 func restart(ctx context.Context, o options, gate *startGate, model *ollama.Control,

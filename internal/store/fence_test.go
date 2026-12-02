@@ -8,6 +8,7 @@ import (
 	"net"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,6 +77,46 @@ func TestAWriterThatLostItsSessionNeverWritesAgain(t *testing.T) {
 	}
 	if got, err := store.GetKV(second.DB(), "writer"); err != nil || got != "second" {
 		t.Errorf("value = %q, %v; want the value of the second writer", got, err)
+	}
+}
+
+// A writer whose session ends while it waits for the lock says so with ErrWaitEnded, so that
+// the control plane connects again instead of stopping.
+func TestAWaitThatLosesItsSessionEndsWithErrWaitEnded(t *testing.T) {
+	url := storetest.Database(t)
+	first, err := store.HoldWriter(context.Background(), url, func(store.Holder) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	waiting := make(chan struct{})
+	var once sync.Once
+	held := make(chan error, 1)
+	go func() {
+		second, err := store.HoldWriter(ctx, url, func(store.Holder) {
+			once.Do(func() { close(waiting) })
+		})
+		if err == nil {
+			second.Close()
+		}
+		held <- err
+	}()
+	<-waiting
+	admin, err := sql.Open("pgx", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	if _, err := admin.Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+		WHERE datname = current_database() AND pid <> pg_backend_pid()
+			AND pid NOT IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted
+				AND objid = $1)`, store.WriterLock); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-held; !errors.Is(err, store.ErrWaitEnded) {
+		t.Errorf("the wait after its session ended: %v, want %v", err, store.ErrWaitEnded)
 	}
 }
 

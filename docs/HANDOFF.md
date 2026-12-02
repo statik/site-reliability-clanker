@@ -177,7 +177,7 @@ Limits:
   program keeps running: each request gets 503 "the database connection was lost;
   reconnecting", the work of the control plane stops (its context ends), the core takes the
   lock again as at its start (it waits while another core holds it; tries again after 1 s,
-  2 s and so on up to 30 s), builds the control plane again, ends the interrupted work as
+  2 s, 4 s and then every 5 s), builds the control plane again, ends the interrupted work as
   `Reconcile` does at a start (a running job is lost, an apply in progress fails), and
   records `core.database_reconnected` with `lost_at` and `outage_seconds`; the Audit page of
   the dashboard lists it (the Activity page lists work items only). The dashboard shows
@@ -487,6 +487,19 @@ Limits:
     below runs a core that stands by, so no monitor, detector or plan ran in it.
   - `web`: the provider of the event stream opens a new stream 5 seconds after the browser
     closed one (fails without the reopen) and leaves a reconnect of the browser alone.
+  - `internal/store`: a writer whose session ends while it waits for the lock returns
+    `ErrWaitEnded`; `up` then connects again instead of stopping.
+  - Two cores of the branch (`clanker up --cloud aws --fake-aws`, stand-by, fake sign-in) on
+    one PostgreSQL 18.7 container on this machine. A `docker restart` (under a second): the
+    holder found it at its next ping and held the lock again 40 ms later. A `docker stop`
+    of 30 s: `/healthz`, a write and a read answered 503 "the database connection was lost;
+    reconnecting"; 2 s after `docker start` the core answered 200 and wrote. With the second
+    core waiting, a stop of 15 s: both answered 503 during it, the first took the lock again
+    and the second waited ("waiting for the writer lock; held by …"), one session held the
+    lock, and both programs kept running; after a SIGTERM to the first, the second answered
+    200 about 1.5 s later. In a browser the Audit page listed `core.database_reconnected`,
+    the header showed "Reconnecting" during an outage and "Live" after it, and the list got
+    the new event without a reload.
   - `cmd/clanker`: `up` on AWS in stand-by, with a fake sign-in. The test ends the session
     of the core and keeps new sessions out of the database: `/healthz`, a write and a read
     answer 503 "the database connection was lost; reconnecting". Another session takes the
