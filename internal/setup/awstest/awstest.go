@@ -92,8 +92,12 @@ type Account struct {
 	Tagged    map[string]map[string]string
 	Images    []Image
 	Snapshots []Snapshot
-	// DBInstances are the RDS DB instances.
-	DBInstances []DBInstance
+	// DBInstances are the RDS DB instances and DBSnapshots their snapshots. An instance that
+	// a snapshot restores gets the endpoint RestoredAddress and RestoredPort.
+	DBInstances     []DBInstance
+	DBSnapshots     []DBSnapshot
+	RestoredAddress string
+	RestoredPort    int
 	// PageSize is the number of items of a page of a list, 2 when it is 0.
 	PageSize int
 	// Log gets one line for each call, when it is set.
@@ -106,6 +110,8 @@ type Account struct {
 	mu       sync.Mutex
 	calls    []Call
 	failures []failure
+	// snapshotsMade counts the snapshots of RDS that the account created.
+	snapshotsMade int
 }
 
 // Call is one call that the account answered.

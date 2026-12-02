@@ -360,6 +360,20 @@ Limits:
   the removal that replaces or deletes the database. `tests/upgrade.tftest.hcl` plans an
   upgrade of a database that runs with the real AWS provider, which reaches no API, and fails
   on a replacement.
+- **The data of the database (#297).** Automatic backups for 7 days by default, with
+  point-in-time restore (`database_backup_days`, 7 to 35: Names and tags, `--backup-days`),
+  and deletion protection. A run that changes the release takes the manual snapshot
+  `clanker-<env>-core-upgrade-<from>-to-<to>-<time>` before phase 2, waits for it, keeps the
+  newest 3 of upgrades, and logs how to restore; `install.json` keeps its name until the run
+  ends. The removal takes `clanker-<env>-core-final-<time>` after it stops the core (default
+  yes: the box on Remove, `--final-snapshot=false`), turns off the deletion protection as its
+  own step before the destroy, deletes the snapshots of upgrades, and keeps the name of the
+  final one in `install.json`; the proof of the removal leaves it out.
+  `clanker restore-drill --cloud aws --env <env> [--snapshot <id>]` restores a snapshot into
+  a new database next to the one that runs, checks its audit chain over a read-only session
+  from this machine, and deletes it again. The Go tests ran it against the stand-in of RDS
+  with a real PostgreSQL; it has not run against AWS. The README of the home stack says how
+  to switch the control plane to a restored database by hand.
 - **Secrets.** The permission boundary of the agent roles denies the parameters of the core,
   parameter reads by path and `ecs:DescribeTasks` (#146, #153). The key of the parameters is
   used only through Parameter Store, by the role that applies the home stack, the core role

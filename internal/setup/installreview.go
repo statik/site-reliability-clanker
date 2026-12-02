@@ -304,21 +304,26 @@ func appliedChanges(facts runFacts) ([]Change, []string) {
 
 // firstDatabaseSettings is the line of the settings of the database when the record does
 // not show them: the run gives an earlier database its own parameter group, which RDS
-// applies only at a restart.
-const firstDatabaseSettings = "The settings of the database (the last apply is not " +
-	"recorded): its own parameter group, with TCP keepalives that end a dead session " +
-	"within a minute, an end to a transaction that waits for a minute, and a log of lock " +
-	"waits; a limit of 5 minutes for each statement of the control plane; storage that " +
-	"grows by itself up to 100 GiB; and four alarms in CloudWatch. RDS applies a new " +
-	"parameter group only at a restart, so the database restarts once before phase 2, for " +
-	"about a minute. The control plane that runs loses its database for that time, the auto " +
-	"scaling group can replace it once, and phase 2 then replaces it."
+// applies only at a restart, backups for the chosen days and deletion protection.
+func firstDatabaseSettings(days int) string {
+	return fmt.Sprintf("The settings of the database (the last apply is not recorded): its "+
+		"own parameter group, with TCP keepalives that end a dead session within a minute, "+
+		"an end to a transaction that waits for a minute, and a log of lock waits; a limit "+
+		"of 5 minutes for each statement of the control plane; storage that grows by itself "+
+		"up to 100 GiB; automatic backups for %d days, with point-in-time restore; deletion "+
+		"protection, which only the removal turns off; and four alarms in CloudWatch. RDS "+
+		"applies a new parameter group only at a restart, so the database restarts once "+
+		"before phase 2, for about a minute. The control plane that runs loses its database "+
+		"for that time, the auto scaling group can replace it once, and phase 2 then "+
+		"replaces it.", days)
+}
 
-// databaseChanges compares the database of the run with the last run: its class, an input,
-// and its settings in the code of the home stack. It returns the lines and the part of the
-// plan that they cover.
+// databaseChanges compares the database of the run with the last run: its class and the
+// days of its backups, which are inputs, and its settings in the code of the home stack.
+// A run that changes the release takes a snapshot before phase 2. It returns the lines and
+// the part of the plan that they cover.
 func databaseChanges(facts runFacts) ([]Change, []string) {
-	changes := []Change{}
+	changes, touched := []Change{}, []string{}
 	from := cmp.Or(facts.saved.DatabaseClass, DefaultDatabaseClass)
 	to := cmp.Or(facts.chosen.DatabaseClass, DefaultDatabaseClass)
 	if to != from {
@@ -326,20 +331,39 @@ func databaseChanges(facts runFacts) ([]Change, []string) {
 			" (the last run: " + from + "). RDS changes it in place in phase 1: the " +
 			"database and the dashboard are away for a few minutes.", TargetAWS})
 	}
+	days := cmp.Or(facts.chosen.BackupDays, DefaultBackupDays)
+	if last := cmp.Or(facts.saved.BackupDays, DefaultBackupDays); days != last {
+		changes = append(changes, Change{actionChange, fmt.Sprintf("The days of the "+
+			"automatic backups of the database: %d (the last run: %d). RDS changes them "+
+			"online.", days, last), TargetAWS})
+	}
 	switch facts.record.DatabaseCode {
 	case facts.databaseCode:
 	case "":
-		changes = append(changes, Change{actionChange, firstDatabaseSettings, TargetAWS})
+		changes = append(changes, Change{actionChange, firstDatabaseSettings(days), TargetAWS})
 	default:
 		changes = append(changes, Change{actionChange, "The settings of the database, from " +
 			"the code of " + facts.release + ". A new value of a parameter applies without a " +
 			"restart; the database restarts before phase 2 only when RDS asks for it.",
 			TargetAWS})
 	}
-	if len(changes) == 0 {
-		return changes, []string{}
+	if len(changes) > 0 {
+		touched = append(touched, partDatabase)
 	}
-	return changes, []string{partDatabase}
+	return append(changes, upgradeSnapshotChange(facts)...), touched
+}
+
+// upgradeSnapshotChange says that a run that changes the release of the core takes a
+// snapshot of the database before phase 2.
+func upgradeSnapshotChange(facts runFacts) []Change {
+	running := facts.record.runningRelease()
+	if running == "" || running == facts.release {
+		return nil
+	}
+	return []Change{{actionAdd, "A snapshot of the database before phase 2, " +
+		snapshotPrefix(facts.record.Env, upgradeKind) + identifierPart(running) + "-to-" +
+		identifierPart(facts.release) + "-<time>. The installer keeps the newest " +
+		strconv.Itoa(upgradeSnapshotsKept) + " snapshots of upgrades.", TargetAWS}}
 }
 
 // settingChange compares the digests of the settings that the run writes with those of

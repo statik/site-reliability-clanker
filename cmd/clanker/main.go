@@ -55,9 +55,20 @@ Usage:
                                     check. A run after a failure goes on from the step that
                                     failed. The inputs that are not given come from
                                     ~/.clanker/aws/NAME/home.tfvars
-  clanker uninstall --cloud aws --env NAME [--profile NAME]
+  clanker uninstall --cloud aws --env NAME [--profile NAME] [--final-snapshot=false]
                                     remove all that install created, in the order of the
-                                    teardown, and check that nothing is left
+                                    teardown, and check that nothing is left. It first takes
+                                    a final snapshot of the database, which RDS keeps until
+                                    you delete it (0.095 USD per GiB each month), unless
+                                    --final-snapshot=false; then it turns off the deletion
+                                    protection of the database
+  clanker restore-drill --cloud aws --env NAME [--profile NAME] [--snapshot ID]
+                                    prove that a snapshot of the database restores: restore
+                                    it into a new database next to the one that runs (10 to
+                                    30 minutes), connect to it read-only from this machine,
+                                    check its audit chain, and delete it again. Without
+                                    --snapshot it takes the newest snapshot. It changes
+                                    nothing of the control plane
   clanker password --env NAME [--user admin|approver]
                                     print the password of a user of Keycloak of the
                                     environment on AWS, and nothing else. It needs no AWS
@@ -161,6 +172,8 @@ Flags of install on AWS (each one replaces the value of home.tfvars):
   --database-class CLASS  the class of the database: db.t4g.micro for a test environment
                           (default), or db.t4g.small for production. RDS changes the class
                           in place, and the database is away for a few minutes
+  --backup-days N         the days of the automatic backups of the database, 7 to 35 (default
+                          7). The database can go back to any second of them
   --allow-downgrade       replace the core that runs with the core of an older release.
                           Without it the installer refuses such a run: the database keeps
                           what the newer core wrote
@@ -283,6 +296,12 @@ func parse(command string, args []string) (options, error) {
 		"approve a high-risk (T3) change")
 	flags.StringVar(&o.install.databaseClass, "database-class", "", "install: the class of "+
 		"the database, db.t4g.micro (test) or db.t4g.small (production)")
+	flags.StringVar(&o.install.backupDays, "backup-days", "", "install: the days of the "+
+		"automatic backups of the database, 7 to 35")
+	flags.BoolVar(&o.install.finalSnapshot, "final-snapshot", true, "uninstall: keep a "+
+		"final snapshot of the database")
+	flags.StringVar(&o.install.snapshot, "snapshot", "", "restore-drill: the snapshot of "+
+		"the database to restore (default: the newest)")
 	flags.StringVar(&o.install.portal.startURL, "sso-start-url", "", "install without "+
 		"--profile: start URL of the AWS access portal of IAM Identity Center")
 	flags.StringVar(&o.install.portal.region, "sso-region", "", "install without --profile: "+
@@ -584,6 +603,8 @@ func run() error {
 		return runInstall(ctx, o)
 	case "uninstall":
 		return runUninstall(ctx, o)
+	case "restore-drill":
+		return runRestoreDrill(ctx, o)
 	case "destroy":
 		if o.cloud == setup.TargetAWS {
 			if err := preflight(o, o.cloud); err != nil {

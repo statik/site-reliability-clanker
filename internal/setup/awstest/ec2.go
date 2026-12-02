@@ -90,6 +90,9 @@ type SecurityGroup struct {
 	// Owner is the account that owns the group, the account itself when empty.
 	Owner string
 	Tags  map[string]string
+	// Ingress are the sources that its rules admit, each as an address range or a group
+	// and its ports, such as "10.2.0.0/16 5432-5432".
+	Ingress []string
 }
 
 func init() {

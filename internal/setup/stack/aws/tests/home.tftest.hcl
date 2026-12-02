@@ -898,8 +898,7 @@ run "the_database_is_private_and_everything_can_be_removed" {
 
   assert {
     condition = (
-      !aws_db_instance.core.deletion_protection && aws_db_instance.core.skip_final_snapshot &&
-      aws_db_instance.core.delete_automated_backups &&
+      aws_db_instance.core.skip_final_snapshot && aws_db_instance.core.delete_automated_backups &&
       aws_ecr_repository.runner.force_delete &&
       aws_ecr_repository.runner.name == "clanker-test/runner" &&
       aws_kms_key.settings.deletion_window_in_days == 7 &&
@@ -909,6 +908,40 @@ run "the_database_is_private_and_everything_can_be_removed" {
     )
     error_message = "A destroy must remove the database, the repository and the records."
   }
+}
+
+run "the_database_keeps_a_week_of_backups_and_refuses_a_delete" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_db_instance.core.backup_retention_period == 7 && aws_db_instance.core.deletion_protection
+    )
+    error_message = "The database must keep 7 days of backups, with deletion protection."
+  }
+}
+
+run "the_input_keeps_the_backups_longer" {
+  command = apply
+
+  variables {
+    database_backup_days = 35
+  }
+
+  assert {
+    condition     = aws_db_instance.core.backup_retention_period == 35
+    error_message = "The input must set the days of the backups."
+  }
+}
+
+run "the_backups_last_a_week_or_more" {
+  command = plan
+
+  variables {
+    database_backup_days = 3
+  }
+
+  expect_failures = [var.database_backup_days]
 }
 
 run "the_database_has_its_own_parameters_and_grows_its_storage" {

@@ -37,7 +37,8 @@ func (s *Server) localCreates() []Change {
 // names on /healthz, or "", and dashboard_error says why it does not answer. The wizard
 // keeps the answer for a few seconds; ?fresh=1 checks again. Before the installation
 // ends, the URL is empty. For any other target they describe the control plane on this
-// machine.
+// machine. final_snapshot is the price of the final snapshot of the database that Remove
+// offers.
 func (s *Server) getState(r *http.Request) (any, error) {
 	s.mu.Lock()
 	state, review, current, preflight := s.state, s.review, s.job, s.preflight
@@ -64,6 +65,7 @@ func (s *Server) getState(r *http.Request) (any, error) {
 		"default_region":    cmp.Or(s.cfg.Region, state.Region),
 		"signed_in":         signedIn,
 		"portal":            portal,
+		"final_snapshot":    finalSnapshotPrice(),
 	}, nil
 }
 

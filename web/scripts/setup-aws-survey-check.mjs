@@ -465,6 +465,10 @@ for (const want of ["db.t4g.micro. The smaller class, for a test environment. 0.
   if (!details.includes(want)) problems.push(`the step Names and tags lacks "${want}"`);
 }
 await purposes.getByRole("radio", { name: /^Production/ }).check();
+if ((await page.getByLabel("Days of automatic backups").inputValue()) !== "7") {
+  problems.push("a new environment does not keep its backups for 7 days by default");
+}
+await page.getByLabel("Days of automatic backups").fill("14");
 await page.getByLabel("example:owner").fill(tagValue);
 await press("Continue");
 
@@ -490,11 +494,12 @@ if (preflight?.need_each !== 16 || preflight.need_total !== 76 || preflight.free
 }
 const weekly = state.aws_plan.weekly_usd.toFixed(2);
 const review = await page.locator("main").textContent();
-if (state.state.database_class !== "db.t4g.small") {
-  problems.push(`the wizard keeps the database class ${state.state.database_class}, want db.t4g.small`);
+if (state.state.database_class !== "db.t4g.small" || state.state.backup_days !== 14) {
+  problems.push(`the wizard keeps ${state.state.database_class} for ${state.state.backup_days} days, want db.t4g.small for 14`);
 }
 for (const want of ["t4g.small", "auto scaling group of one", "db.t4g.small, the class for production",
-  "which RDS grows by itself up to 100 GiB", "Storage of the database, 20 GiB gp3", "machine image and its snapshot",
+  "which RDS grows by itself up to 100 GiB", "Storage of the database, 20 GiB gp3",
+  "RDS keeps automatic backups for 14 days, with point-in-time restore", "machine image and its snapshot",
   "Two names in example.com", "src-clanker.example.com", "Layer 00-bootstrap", "Images", "Log groups",
   "example:owner (values not shown)", "admits only the address ranges of the network and the access ranges " +
   "192.168.40.0/24", "The test from this machine: not reachable from this machine", "clanker_env=clanker",
@@ -619,7 +624,7 @@ if (!installed.job.lines.some((line) => line.trim() === '~ access_cidrs = ["192.
   installed.job.lines.some((line) => line.includes("router_security_group_id"))) {
   problems.push("Create did not give the home stack the access range without a router");
 }
-if (installed.job.steps.length !== 11 || installed.job.status !== "done") {
+if (installed.job.steps.length !== 12 || installed.job.status !== "done") {
   problems.push(`the installation ended ${installed.job.status} with ${installed.job.steps.length} steps`);
 }
 checkPrivate("the log of Create", installed.job.lines.join("\n"));
@@ -743,6 +748,14 @@ await shoot("remove");
 
 const remove = page.getByRole("button", { name: "Remove clanker" });
 if (!(await remove.isDisabled())) problems.push("Remove is possible without the name of the environment");
+// A final snapshot of the database is the default, with its price.
+if (!(await page.getByRole("checkbox", { name: "Keep a final snapshot of the database" }).isChecked())) {
+  problems.push("Remove does not keep a final snapshot of the database by default");
+}
+if (!(await page.locator("main").textContent()).includes("It costs 0.095 USD per GiB each month: at most 1.90 USD a " +
+  "month for the 20 GiB that the database starts with")) {
+  problems.push("Remove does not say what a final snapshot costs");
+}
 // Typing keeps the focus in the field, and the button follows the text.
 const confirm = page.getByLabel("Name of the environment");
 await confirm.pressSequentially("clanker");
@@ -752,7 +765,7 @@ await remove.click();
 await heading("S.R.C. is removed from your AWS account.", 300000);
 await shoot("removed");
 const removed = await api("/api/state");
-if (removed.job.steps.length !== 7 || removed.state.installed) {
+if (removed.job.steps.length !== 10 || removed.state.installed) {
   problems.push(`the removal ended with ${removed.job.steps.length} steps and installed=${removed.state.installed}`);
 }
 if (!removed.job.lines.some((line) => line.startsWith("Nothing is left"))) problems.push("the removal did not check what is left");
@@ -760,6 +773,9 @@ const removal = removed.job.plans.map((plan) => `${plan.title}: ${plan.add}/${pl
 if (removal.join(", ") !== "removal: 0/0/1") problems.push(`the plans of Remove are ${removal.join(", ")}`);
 if (!(await page.locator("main").textContent()).includes("Plans of the home stack")) {
   problems.push("the page of the removal does not show the plan of the home stack");
+}
+if (!removed.job.lines.some((line) => /^The final snapshot clanker-clanker-core-final-\d{8}-\d{6} keeps the database/.test(line))) {
+  problems.push("the removal did not take the final snapshot of the database");
 }
 checkPrivate("the log of Remove", removed.job.lines.join("\n"));
 
@@ -799,9 +815,9 @@ console.log("RESULT: the wizard signed in with the region of --region and showed
   "Amazon Bedrock after one call of each model, blocked Create while a subnet had too few free addresses and " +
   "allowed it after Check again, stopped " +
   "Create at the image of the core with the reason of the access denial, went on from there, reached Keycloak through the stand-in of the load balancer, " +
-  "created the control plane with the stand-ins in 11 steps, " +
+  "created the control plane with the stand-ins in 12 steps, " +
   "kept Done after a reload, filled and copied the passwords of the two users there, showed that a second run of the same checkout changes nothing under Apply changes, " +
   "started again with no sign-in on the page of the control plane, said that the dashboard did not answer and found " +
   "it after Check again with its release, opened it, went on to the review after the sign-in of Change or upgrade… " +
   "and to the removal after the sign-in of Remove… in another new start, " +
-  "removed it in 7 steps, and showed no private value");
+  "removed it in 10 steps, and showed no private value");

@@ -36,7 +36,7 @@ const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, key: ""
   roles: null, role: "", cache: false,
   checks: null, found: null, surveying: false, place: "", reach: {}, access: null, newAccess: "",
   details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", databaseClass: "",
-  confirm: "", downgrade: false };
+  backupDays: 7, confirm: "", finalSnapshot: true, downgrade: false };
 
 async function call(method, path, body) {
   const response = await fetch(path, {
@@ -1054,6 +1054,7 @@ async function loadDetails() {
     form.checkout = details.checkout;
     form.nanos = details.nanos;
     form.databaseClass = state.database_class || details.saved_database_class || details.database_classes[0].class;
+    form.backupDays = state.backup_days || details.saved_backup_days || 7;
     form.details = details;
   } catch (error) { form.details = { failed: true }; fail(error); return; }
   draw();
@@ -1095,6 +1096,12 @@ function databaseBlock(details) {
       `to ${storage.limit_gib} GiB: ${money(storage.monthly_usd)} USD a month now, at most ` +
       `${money(storage.limit_monthly_usd)} USD a month. A later run can change the class in place; the database is ` +
       "then away for a few minutes."),
+    el("label", { class: "field" }, "Days of automatic backups",
+      el("input", { type: "number", min: "7", max: "35", step: "1", value: String(form.backupDays),
+        oninput: (event) => { form.backupDays = Number(event.target.value); } }),
+      el("span", { class: "help" }, "7 to 35. RDS keeps a backup of each day and can bring the database back to any " +
+        "second of these days. Backups up to the size of the database are free; more cost 0.095 USD per GiB each " +
+        "month.")),
   ];
 }
 
@@ -1200,7 +1207,7 @@ async function saveDetails() {
   const tags = Object.fromEntries(form.tags.map((tag) => [tag.key, tag.value]));
   try {
     await call("POST", "/api/aws/details", { zone_id: form.zone, tags, from_checkout: form.fromCheckout,
-      checkout: form.checkout, nanos: form.nanos, database_class: form.databaseClass });
+      checkout: form.checkout, nanos: form.nanos, database_class: form.databaseClass, backup_days: form.backupDays });
     form.tags = form.tags.map((tag) => ({ key: tag.key, value: "" }));
     await refresh();
     go("review");
@@ -1677,10 +1684,18 @@ function copyPassword(user) {
 function removeBlock(title, back = null) {
   const env = view.state.env;
   const remove = button(`Remove ${env}`, "danger", startRemove, form.confirm !== env || jobRunning());
+  const price = view.final_snapshot;
   return [
     title ? el("h2", {}, title) : null,
     el("p", { class: "help" }, "Remove deletes everything that Create made, in the order of the teardown, and checks at " +
       `the end that nothing is left. Type ${env} to confirm.`),
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.finalSnapshot,
+        onchange: (event) => { form.finalSnapshot = event.target.checked; } }),
+      " Keep a final snapshot of the database"),
+    el("p", { class: "help" }, "The snapshot keeps the history of the control plane until you delete it in RDS. It " +
+      `costs ${price.gib_monthly_usd.toFixed(3)} USD per GiB each month: at most ${money(price.monthly_usd)} USD a ` +
+      `month for the ${price.gib} GiB that the database starts with, more when its storage grew.`),
     el("label", { class: "field" }, "Name of the environment",
       el("input", { type: "text", value: form.confirm, autocomplete: "off", spellcheck: "false",
         oninput: (event) => {
@@ -1693,7 +1708,7 @@ function removeBlock(title, back = null) {
 
 async function startRemove() {
   try {
-    await call("POST", "/api/aws/remove", { env: form.confirm });
+    await call("POST", "/api/aws/remove", { env: form.confirm, final_snapshot: form.finalSnapshot });
     form.confirm = "";
     await refresh();
     go("remove");
@@ -1730,7 +1745,7 @@ function drawRemoveConfirm() {
   return [
     el("h1", {}, "Remove S.R.C. from your AWS account."),
     el("p", { class: "lead" }, `The control plane ${state.env} in the account ${state.account} goes away, with its ` +
-      "dashboard and its history. You cannot undo it."),
+      "dashboard. Its history goes too, unless you keep a final snapshot of the database. You cannot undo it."),
     notice(),
     removeBlock(null, button("Back", "secondary", () => go("done"))),
   ];

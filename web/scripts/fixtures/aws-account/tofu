@@ -231,6 +231,10 @@ home() {
     env="$(sed -n 's/^env_name = "\(.*\)"$/\1/p' "${state}/home.tfvars")"
     case "${plan}" in
     *-destroy*)
+      if [ ! -f "${state}/database-unprotected" ]; then
+        echo "Error: deleting RDS DB Instance (clanker-${env}-core): InvalidParameterCombination: Cannot delete protected DB Instance, please disable deletion protection and try again." >&2
+        exit 1
+      fi
       echo '{"version":4,"resources":[]}' >"${file}"
       rm -f "${state}/home-applied" "${state}/phase2" "${state}/core-stopped"
       printf '%s INACTIVE\n' \
@@ -243,10 +247,12 @@ home() {
       home_state "${env}" >"${file}"
       refresh_core "${plan}"
       touch "${state}/home-applied" "${state}/phase2"
+      rm -f "${state}/database-unprotected"
       ;;
     *)
       home_state "${env}" >"${file}"
       touch "${state}/home-applied"
+      rm -f "${state}/database-unprotected"
       ;;
     esac
     ;;

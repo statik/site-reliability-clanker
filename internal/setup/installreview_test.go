@@ -81,6 +81,13 @@ func withApplied(facts runFacts) runFacts {
 	return facts
 }
 
+// snapshotLine is the line of the review of an upgrade of test-env between two releases,
+// as parts of an identifier, which takes a snapshot of the database before phase 2.
+func snapshotLine(from, to string) string {
+	return "Add: A snapshot of the database before phase 2, clanker-test-env-core-upgrade-" +
+		from + "-to-" + to + "-<time>. The installer keeps the newest 3 snapshots of upgrades."
+}
+
 // savedInputs are the inputs of the last run in home.tfvars.
 func savedInputs() HomeVars {
 	return HomeVars{Env: "test-env", Region: "us-west-2", Network: "vpc-1",
@@ -111,6 +118,7 @@ func TestTheReviewSaysWhatTheRunDoes(t *testing.T) {
 	removing.Applied = phaseVars{}
 	replace := "Replace: The instance of the core, which starts from the image of v1.1.0. " +
 		"The dashboard is away for a few minutes."
+	snapshot := snapshotLine("v1-0-0", "v1-1-0")
 	cases := []struct {
 		name    string
 		record  installRecord
@@ -139,12 +147,12 @@ func TestTheReviewSaysWhatTheRunDoes(t *testing.T) {
 				"Build: The runner image of v1.1.0 (now v1.0.0). New runner tasks use it.",
 				"Build: The images of the application of v1.1.0 (now v1.0.0)",
 				"Build: The machine image of the core of v1.1.0 with Nanos 0.1.55 (now v1.0.0 " +
-					"with Nanos 0.1.55)", replace},
+					"with Nanos 0.1.55)", replace, snapshot},
 				keptParts(plan, partCore, partMachineImage, partRunners, partImages)...)},
 		{name: "an upgrade that stopped before phase 2", record: upgraded, release: "v1.1.0",
 			upgrade: true, want: append([]string{"Upgrade: Upgrade from v1.0.0 to v1.1.0",
 				"Change: The runners: new tasks use the runner image of v1.1.0, which the last " +
-					"run pushed.", replace},
+					"run pushed.", replace, snapshot},
 				keptParts(plan, partCore, partRunners)...)},
 		{name: "another kernel", record: finishedRecord(), release: "v1.0.0", nanos: "0.1.56",
 			upgrade: true, want: append([]string{"Build: The machine image of the core of " +
@@ -285,8 +293,10 @@ func TestTheReviewOfAnInstallationThatExistsOffersApplyChanges(t *testing.T) {
 	}
 	for _, line := range lines {
 		// The line of the release of the core depends on the name of the checkout, which is
-		// a bare commit hash in a clone without tags.
-		if strings.HasPrefix(line, "Change: The release of the control plane") {
+		// a bare commit hash in a clone without tags, and the release changes, so the run
+		// takes a snapshot of the database.
+		if strings.HasPrefix(line, "Change: The release of the control plane") ||
+			strings.HasPrefix(line, "Add: A snapshot of the database before phase 2") {
 			continue
 		}
 		if strings.HasPrefix(line, "Change:") || strings.HasPrefix(line, "Add:") {
@@ -402,7 +412,8 @@ func TestTheReviewOfAnUpgradeBetweenTwoBuildsAfterATag(t *testing.T) {
 			". The dashboard is away for a few minutes.",
 		"Change: Layer 00-bootstrap, from the code of " + next + " (the last apply is not " +
 			"recorded)",
-		"Change: Parameters (the settings of the last run are not recorded)"},
+		"Change: Parameters (the settings of the last run are not recorded)",
+		snapshotLine("v0-4-0-76-gb108597", "v0-4-0-93-g15b4430")},
 		keptParts(plan, partCore, partMachineImage, partRunners, partImages, partBootstrap,
 			partParameters)...)
 	if !slices.Equal(got, want) {

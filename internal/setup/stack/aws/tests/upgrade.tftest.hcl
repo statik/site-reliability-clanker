@@ -325,3 +325,32 @@ run "a_production_class_changes_the_database_in_place" {
     error_message = "A new class must change the database in place."
   }
 }
+
+run "longer_backups_change_the_database_in_place" {
+  command = plan
+
+  plan_options {
+    refresh = false
+  }
+
+  variables {
+    database_backup_days = 35
+  }
+
+  override_resource {
+    target = aws_db_parameter_group.core
+    values = {
+      id   = "clanker-test-core-pg18-20261202000000000000000001"
+      name = "clanker-test-core-pg18-20261202000000000000000001"
+      arn  = "arn:aws:rds:us-west-2:000000000000:pg:clanker-test-core-pg18-20261202000000000000000001"
+    }
+  }
+
+  assert {
+    condition = (
+      aws_db_instance.core.resource_id == "db-EXISTINGINSTANCE0000000000" &&
+      aws_db_instance.core.backup_retention_period == 35
+    )
+    error_message = "Longer backups must change the database in place."
+  }
+}
