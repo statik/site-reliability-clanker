@@ -455,6 +455,14 @@ entries:
     absent: [aws:RequestTag/clanker_env]
     source: [pike, provider ec2/vpc_subnet.go]
   - layer: 10-network
+    roles: [planner, applier]
+    resource: aws_subnet
+    phases: [read, delete]
+    actions: [ec2:DescribeSubnets, ec2:DescribeNetworkInterfaces, ec2:DescribeVpcEndpoints]
+    arn: "*"
+    source: [pike, provider ec2/vpc_subnet.go]
+    note: DescribeVpcEndpoints on delete, for the endpoints of GuardDuty.
+  - layer: 10-network
     roles: [applier]
     resource: aws_eip
     phases: [create]
@@ -1260,6 +1268,30 @@ entries:
   - layer: 20-cluster
     roles: [applier]
     resource: aws_eks_addon
+    phases: [create]
+    actions: [eks:TagResource]
+    arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/eks-pod-identity-agent/*"
+    context: *tag_on_create
+    source: [SAR eks CreateAddon]
+  - layer: 20-cluster
+    roles: [planner, applier]
+    resource: aws_eks_addon
+    phases: [read]
+    actions: [eks:DescribeAddon]
+    arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/eks-pod-identity-agent/*"
+    context: *env
+    source: [pike, provider eks/addon.go]
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_addon
+    phases: [update, delete]
+    actions: [eks:UpdateAddon, eks:DescribeUpdate, eks:DeleteAddon]
+    arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/eks-pod-identity-agent/*"
+    context: *env
+    source: [pike, provider eks/addon.go]
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_addon
     phases: [update, delete]
     actions: [eks:UpdateAddon, eks:DeleteAddon]
     arn: "arn:{partition}:eks:{region}:{account}:podidentityassociation/clanker-{env}/*"
@@ -1815,8 +1847,7 @@ entries:
     roles: [applier]
     resource: aws_s3_bucket
     phases: [create, update]
-    actions: [s3:CreateBucket, s3:TagResource, s3:PutBucketTagging, s3:PutBucketVersioning,
-      s3:PutEncryptionConfiguration, s3:PutBucketPublicAccessBlock, s3:PutBucketPolicy]
+    actions: [s3:CreateBucket, s3:TagResource, s3:PutBucketTagging]
     arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
     context: *tag_on_create
     source: [pike, provider s3/bucket.go, provider s3/tags.go, SAR s3 CreateBucket]
@@ -1830,16 +1861,72 @@ entries:
       s3:GetBucketWebsite, s3:GetBucketVersioning, s3:GetAccelerateConfiguration,
       s3:GetBucketRequestPayment, s3:GetBucketLogging, s3:GetLifecycleConfiguration,
       s3:GetReplicationConfiguration, s3:GetEncryptionConfiguration,
-      s3:GetBucketObjectLockConfiguration, s3:GetBucketTagging, s3:GetBucketPublicAccessBlock]
+      s3:GetBucketObjectLockConfiguration, s3:GetBucketTagging]
     arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
     source: [pike, provider s3/bucket.go]
   - layer: 30-data
     roles: [applier]
     resource: aws_s3_bucket
     phases: [delete]
-    actions: [s3:DeleteBucketPolicy, s3:DeleteBucket, s3:ListBucketVersions]
+    actions: [s3:DeleteBucket, s3:ListBucketVersions]
     arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
     source: [pike, provider s3/bucket.go]
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: aws_s3_bucket_versioning
+    phases: [read]
+    actions: [s3:GetBucketVersioning]
+    arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
+    source: [pike, provider s3/bucket_versioning.go]
+  - layer: 30-data
+    roles: [applier]
+    resource: aws_s3_bucket_versioning
+    phases: [create, update]
+    actions: [s3:PutBucketVersioning]
+    arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
+    source: [pike, provider s3/bucket_versioning.go]
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: aws_s3_bucket_server_side_encryption_configuration
+    phases: [read]
+    actions: [s3:GetEncryptionConfiguration]
+    arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
+    source: [pike, provider s3/bucket_server_side_encryption_configuration.go]
+  - layer: 30-data
+    roles: [applier]
+    resource: aws_s3_bucket_server_side_encryption_configuration
+    phases: [create, update]
+    actions: [s3:PutEncryptionConfiguration]
+    arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
+    source: [pike, provider s3/bucket_server_side_encryption_configuration.go]
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: aws_s3_bucket_public_access_block
+    phases: [read]
+    actions: [s3:GetBucketPublicAccessBlock]
+    arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
+    source: [pike, provider s3/bucket_public_access_block.go]
+  - layer: 30-data
+    roles: [applier]
+    resource: aws_s3_bucket_public_access_block
+    phases: [create, update, delete]
+    actions: [s3:PutBucketPublicAccessBlock]
+    arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
+    source: [pike, provider s3/bucket_public_access_block.go]
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: aws_s3_bucket_policy
+    phases: [read]
+    actions: [s3:GetBucketPolicy]
+    arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
+    source: [pike, provider s3/bucket_policy.go]
+  - layer: 30-data
+    roles: [applier]
+    resource: aws_s3_bucket_policy
+    phases: [create, update, delete]
+    actions: [s3:PutBucketPolicy, s3:DeleteBucketPolicy]
+    arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
+    source: [pike, provider s3/bucket_policy.go]
   - layer: 30-data
     roles: [applier]
     resource: aws_s3_bucket

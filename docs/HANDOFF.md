@@ -323,17 +323,19 @@ Two tools read it:
   policies, and calls that the table does not list. It takes the resource type of each
   action from the Service Authorization Reference; where AWS authorizes otherwise, the check
   is wrong in the same way as the table. `eks:CreateCluster` has no resource type there, but
-  a live apply showed that EKS tests the cluster ARN.
+  a live apply showed that EKS tests the cluster ARN. A Go test also fails when a layer, or a
+  module that it calls, uses an AWS resource or data source type that the table lacks.
 - **The live audit** (read only, never in CI). Run it with the credentials of the account:
 
   ```
   go run ./scripts/verify/permaudit simulate -env <env> -account <account-id> \
     -region <region> -out "${TMPDIR}/permaudit-<env>.txt" \
-    -instance-tag <key>=<value>
+    -instance-tag <key>=<value> -context aws:RequestedRegion=<region>
   ```
 
   Give one `-instance-tag` for each tag of `instance_tags` of `20-cluster`, so that a service
-  control policy that requires the tags on a launch sees them. The tool takes the
+  control policy that requires the tags on a launch sees them. Give each global key that the
+  first report lists as missing with `-context KEY=VALUE`. The tool takes the
   credentials from the standard chain of the AWS SDK (`AWS_PROFILE` or the keys of the
   shell) and refuses them when `sts:GetCallerIdentity` names another account. It calls
   `iam:SimulatePrincipalPolicy` for `planner` and each `applier-<layer>`
@@ -341,13 +343,15 @@ Two tools read it:
   on those roles, and nothing else. It refuses an `-out` path inside a git checkout, because
   the report has account details. The report lists each refusal with its decision, the
   matched statements (policy and position), whether the boundary and the organization allow
-  the call, and the context values that the simulator missed. The header says what the
-  simulator does not evaluate: resource policies (IAM cannot simulate them for a role),
-  resource control policies and rights in Kubernetes.
+  the call, and the context values that the simulator missed. A batch that IAM refuses is an
+  ERROR row, and the audit goes on. The header says what the simulator does not evaluate:
+  resource policies (IAM cannot simulate them for a role), resource control policies and
+  rights in Kubernetes.
 
 First result (2026-12-02), offline: each entry is allowed except `iam:GetRole` on the
-service-linked roles of EKS, the EKS node group, Auto Scaling, RDS and EFS (#271). The live
-audit has not run yet.
+service-linked roles of EKS, the EKS node group, Auto Scaling, RDS and EFS (#271). Only the
+one of the node group was seen live; #271 allows all five as a precaution. The live audit has
+not run yet, so the service control policies of the organization are not checked.
 
 ### Before the first live apply
 

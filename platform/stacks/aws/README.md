@@ -195,7 +195,8 @@ provider, the calls that a service makes with the rights of the role (service-li
 create, `ec2:RunInstances` for the launch template of the nodes) and the reads of a plan.
 CI checks that the policies of this README allow each entry
 (`scripts/verify/aws-permissions-check.sh`). A change to a layer that makes a new call adds
-it to the table; a change to a policy that drops a needed call fails the check.
+it to the table: a new AWS resource or data source type without an entry fails a Go test of
+`scripts/verify/permaudit`. A change to a policy that drops a needed call fails the check.
 `docs/HANDOFF.md`, "The AWS permission audit", tells how to check the roles of a live
 environment with `iam:SimulatePrincipalPolicy`.
 
