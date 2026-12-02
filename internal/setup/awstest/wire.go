@@ -20,9 +20,18 @@ type protocol struct {
 
 // protocols are the wire formats by the signing name of the service.
 var protocols = map[string]protocol{
-	"ec2": {read: readQuery, write: writeXML, writeError: writeEC2Error},
-	"iam": {read: readQuery, write: writeXML, writeError: writeQueryError},
-	"ecs": {read: readJSON, write: writeJSON, writeError: writeJSONError},
+	"ec2":                  {read: readQuery, write: writeXML, writeError: writeEC2Error},
+	"iam":                  {read: readQuery, write: writeXML, writeError: writeQueryError},
+	"elasticloadbalancing": {read: readQuery, write: writeXML, writeError: writeQueryError},
+	"ecs":                  {read: readJSON, write: writeJSON, writeError: writeJSONError},
+	"ssm":                  {read: readJSON, write: writeJSON, writeError: writeJSONError},
+	"servicequotas":        {read: readJSON, write: writeJSON, writeError: writeJSONError},
+	"monitoring":           {read: readCBOR, write: writeCBOR, writeError: writeCBORError},
+	"route53": {read: readREST(route53Routes), write: writeREST,
+		writeError: writeQueryError},
+	"s3":      {read: readREST(s3Routes), write: writeREST, writeError: writeS3Error},
+	"bedrock": {read: readREST(bedrockRoutes), write: writeREST, writeError: writeRESTJSONError},
+	"eks":     {read: readREST(eksRoutes), write: writeREST, writeError: writeRESTJSONError},
 }
 
 // readQuery reads a call of the EC2 or the AWS query protocol: a form with its Action.

@@ -421,8 +421,8 @@ await shoot("review");
 // Until Create, every call reads, or makes a dry run.
 const beforeCreate = await fixtureCalls();
 // The one small call of each Bedrock model changes nothing either.
-const reads = /^([a-z0-9-]+ (Describe|List|Get|Simulate)[A-Za-z]*|(ec2|ecs) (describe|list)-[a-z-]+|iam (get-role|simulate-principal-policy|list-roles|list-role-tags)|route53 (list-hosted-zones|get-hosted-zone|list-resource-record-sets)|ssm get-parameter|ec2 run-instances .*--dry-run|bedrock (list|get)-inference-profiles?|bedrock-runtime converse|service-quotas get-service-quota|elbv2 describe-load-balancers|eks list-clusters|cloudwatch get-metric-statistics|s3api (head-bucket|get-bucket-tagging)) /;
-const converse = beforeCreate.filter((call) => call.startsWith("bedrock-runtime converse")).length;
+const reads = /^([a-z0-9-]+ (Describe|List|Get|Simulate|Head)[A-Za-z]*|ec2 RunInstances .*DryRun=true\S*|bedrock-runtime Converse|(ec2|ecs) (describe|list)-[a-z-]+|iam (get-role|simulate-principal-policy|list-roles|list-role-tags)|route53 (list-hosted-zones|get-hosted-zone|list-resource-record-sets)|ssm get-parameter|ec2 run-instances .*--dry-run|bedrock (list|get)-inference-profiles?|bedrock-runtime converse|service-quotas get-service-quota|elbv2 describe-load-balancers|eks list-clusters|cloudwatch get-metric-statistics|s3api (head-bucket|get-bucket-tagging)) /;
+const converse = beforeCreate.filter((call) => call.startsWith("bedrock-runtime Converse")).length;
 if (converse !== 2) problems.push(`the wizard called Converse ${converse} times, want once for each of the 2 models`);
 for (const call of beforeCreate) {
   if (!reads.test(`${call} `)) problems.push(`the wizard made a call that is not a read before Create: aws ${call}`);
@@ -589,18 +589,19 @@ health.close();
 identityCenter.close();
 if (sso.signIns !== 2) problems.push(`the person signed in ${sso.signIns} times on the portal, want 2`);
 
-// No launch: every call of ec2 run-instances is a dry run.
+// No launch: every call of RunInstances is a dry run.
 const calls = await fixtureCalls();
 if (calls.slice(callsBeforePortal).some((call) => call.includes("--profile") || call.includes(" key=AKIA"))) {
   problems.push("a call after the sign-in on the portal names a profile or is signed with its long-term keys");
 }
 for (const call of calls) {
-  if (call.startsWith("ec2 run-instances") && !call.includes("--dry-run")) problems.push(`a launch: aws ${call}`);
+  const launch = call.startsWith("ec2 RunInstances ");
+  if (launch && !call.includes("DryRun=true")) problems.push(`a launch: ${call}`);
   // A participant of a shared network cannot use the default group of its owner.
-  if (call.startsWith("ec2 run-instances") && call.includes("--subnet-id") && !call.includes("--security-group-ids")) {
-    problems.push(`a dry run in a subnet of the shared network without a group of this account: aws ${call}`);
+  if (launch && call.includes("SubnetId=") && !call.includes("SecurityGroupId.1=")) {
+    problems.push(`a dry run in a subnet of the shared network without a group of this account: ${call}`);
   }
-  checkPrivate("a call of the aws program", call.startsWith("ec2 run-instances") ? "" : call);
+  checkPrivate("a call of the aws program or the SDK", launch ? "" : call);
 }
 
 if (problems.length > 0) {

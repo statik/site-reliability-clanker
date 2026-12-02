@@ -7,6 +7,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/route53"
+	route53types "github.com/aws/aws-sdk-go-v2/service/route53/types"
 )
 
 var zoneIDPattern = regexp.MustCompile(`^Z[0-9A-Z]{1,32}$`)
@@ -28,18 +32,14 @@ var LookupNS = net.DefaultResolver.LookupNS
 
 // Zones lists the public Route 53 zones of the account and checks the delegation of each.
 func (a AWS) Zones(ctx context.Context) ([]Zone, error) {
-	var found []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	if err := a.query(ctx, a.Region, &found, "route53", "list-hosted-zones", "--query",
-		"HostedZones[?Config.PrivateZone==`false`].{id:Id,name:Name}"); err != nil {
+	found, err := a.publicZones(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("list the public zones of Route 53: %w", err)
 	}
 	zones := make([]Zone, 0, len(found))
 	for _, one := range found {
-		zone, err := a.zone(ctx, strings.TrimPrefix(one.ID, "/hostedzone/"),
-			strings.TrimSuffix(one.Name, "."))
+		zone, err := a.zone(ctx, strings.TrimPrefix(aws.ToString(one.Id), "/hostedzone/"),
+			strings.TrimSuffix(aws.ToString(one.Name), "."))
 		if err != nil {
 			return nil, err
 		}
@@ -49,34 +49,71 @@ func (a AWS) Zones(ctx context.Context) ([]Zone, error) {
 	return zones, nil
 }
 
+// publicZones lists the hosted zones of the account that are not private.
+func (a AWS) publicZones(ctx context.Context) ([]route53types.HostedZone, error) {
+	client, err := sdkClient(ctx, a, "", newRoute53)
+	if err != nil {
+		return nil, err
+	}
+	found := []route53types.HostedZone{}
+	pages := route53.NewListHostedZonesPaginator(client, &route53.ListHostedZonesInput{})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		for _, zone := range page.HostedZones {
+			if zone.Config == nil || !zone.Config.PrivateZone {
+				found = append(found, zone)
+			}
+		}
+	}
+	return found, nil
+}
+
+// hostedZone reads one hosted zone with the name servers of its delegation set.
+func (a AWS) hostedZone(ctx context.Context, id string) (*route53.GetHostedZoneOutput, error) {
+	client, err := sdkClient(ctx, a, "", newRoute53)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := client.GetHostedZone(ctx, &route53.GetHostedZoneInput{Id: aws.String(id)})
+	if err != nil {
+		return nil, a.sdkFailure(err)
+	}
+	return answer, nil
+}
+
 // PublicZone returns one zone of the account with the check of its delegation.
 func (a AWS) PublicZone(ctx context.Context, id string) (Zone, error) {
 	if !zoneIDPattern.MatchString(id) {
 		return Zone{}, fmt.Errorf("the zone ID %q is not valid: use an ID such as Z0123EXAMPLE",
 			id)
 	}
-	var found struct {
-		Name    string `json:"name"`
-		Private bool   `json:"private"`
-	}
-	if err := a.query(ctx, a.Region, &found, "route53", "get-hosted-zone", "--id", id,
-		"--query", "HostedZone.{name:Name,private:Config.PrivateZone}"); err != nil {
+	found, err := a.hostedZone(ctx, id)
+	if err != nil {
 		return Zone{}, fmt.Errorf("read the zone %s: %w", id, err)
 	}
-	if found.Private {
+	if found.HostedZone == nil {
+		return Zone{}, fmt.Errorf("read the zone %s: Route 53 gave no zone", id)
+	}
+	if found.HostedZone.Config != nil && found.HostedZone.Config.PrivateZone {
 		return Zone{}, fmt.Errorf("the zone %s is private: the certificate needs a public zone",
 			id)
 	}
-	return a.zone(ctx, id, strings.TrimSuffix(found.Name, "."))
+	return a.zone(ctx, id, strings.TrimSuffix(aws.ToString(found.HostedZone.Name), "."))
 }
 
 // zone compares the name servers of the zone with the name servers of its domain.
 func (a AWS) zone(ctx context.Context, id, name string) (Zone, error) {
 	zone := Zone{ID: id, Name: name}
-	var own []string
-	if err := a.query(ctx, a.Region, &own, "route53", "get-hosted-zone", "--id", id,
-		"--query", "DelegationSet.NameServers"); err != nil {
+	found, err := a.hostedZone(ctx, id)
+	if err != nil {
 		return Zone{}, fmt.Errorf("read the name servers of the zone %s: %w", id, err)
+	}
+	own := []string{}
+	if found.DelegationSet != nil {
+		own = found.DelegationSet.NameServers
 	}
 	published, err := LookupNS(ctx, name)
 	if err != nil {

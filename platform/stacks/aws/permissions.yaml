@@ -878,7 +878,6 @@ entries:
     actions: [iam:GetRole]
     arn: "arn:{partition}:iam::{account}:role/aws-service-role/eks.amazonaws.com/AWSServiceRoleForAmazonEKS"
     context: *via_service
-    gap: "#271"
     source: [pike]
     note: >-
       Not seen live (the cluster of #248 was made without it); #271 allows it as for the
@@ -1021,7 +1020,6 @@ entries:
     actions: [iam:GetRole]
     arn: "arn:{partition}:iam::{account}:role/aws-service-role/eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup"
     context: *via_service
-    gap: "#271"
     source: [pike, "seen live #271"]
     note: EKS checks with the rights of the caller whether the service-linked role exists.
   - layer: 20-cluster
@@ -1054,7 +1052,6 @@ entries:
     actions: [iam:GetRole]
     arn: "arn:{partition}:iam::{account}:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
     context: *via_service
-    gap: "#271"
     source: ["#271"]
     note: >-
       Not seen live; #271 allows it as for the node group.
@@ -1665,7 +1662,6 @@ entries:
     actions: [iam:GetRole]
     arn: "arn:{partition}:iam::{account}:role/aws-service-role/rds.amazonaws.com/AWSServiceRoleForRDS"
     context: *via_service
-    gap: "#271"
     source: [pike]
     note: >-
       Not seen live; #271 allows it as for the node group.
@@ -1828,7 +1824,6 @@ entries:
     actions: [iam:GetRole]
     arn: "arn:{partition}:iam::{account}:role/aws-service-role/elasticfilesystem.amazonaws.com/AWSServiceRoleForAmazonElasticFileSystem"
     context: *via_service
-    gap: "#271"
     source: ["#271"]
     note: >-
       Not seen live; #271 allows it as for the node group.

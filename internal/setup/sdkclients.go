@@ -6,9 +6,20 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/bedrock"
+	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
+	"github.com/aws/aws-sdk-go-v2/service/eks"
+	elb "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/route53"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	"github.com/aws/smithy-go"
 )
 
 // serviceEndpoint returns the endpoint that the environment gives a service of the AWS SDK,
@@ -49,6 +60,89 @@ func newIAM(cfg aws.Config) *iam.Client {
 	})
 }
 
+// newRoute53 returns a client of Route 53 with a configuration of the session.
+func newRoute53(cfg aws.Config) *route53.Client {
+	return route53.NewFromConfig(cfg, func(o *route53.Options) {
+		if endpoint := serviceEndpoint(route53.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newS3 returns a client of S3 with a configuration of the session. At an endpoint of the
+// environment it names the bucket in the path, as a stand-in on this machine needs.
+func newS3(cfg aws.Config) *s3.Client {
+	return s3.NewFromConfig(cfg, func(o *s3.Options) {
+		if endpoint := serviceEndpoint(s3.ServiceID); endpoint != nil {
+			o.BaseEndpoint, o.UsePathStyle = endpoint, true
+		}
+	})
+}
+
+// newSSM returns a client of Systems Manager with a configuration of the session.
+func newSSM(cfg aws.Config) *ssm.Client {
+	return ssm.NewFromConfig(cfg, func(o *ssm.Options) {
+		if endpoint := serviceEndpoint(ssm.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newServiceQuotas returns a client of Service Quotas with a configuration of the session.
+func newServiceQuotas(cfg aws.Config) *servicequotas.Client {
+	return servicequotas.NewFromConfig(cfg, func(o *servicequotas.Options) {
+		if endpoint := serviceEndpoint(servicequotas.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newELB returns a client of Elastic Load Balancing with a configuration of the session.
+func newELB(cfg aws.Config) *elb.Client {
+	return elb.NewFromConfig(cfg, func(o *elb.Options) {
+		if endpoint := serviceEndpoint(elb.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newEKS returns a client of EKS with a configuration of the session.
+func newEKS(cfg aws.Config) *eks.Client {
+	return eks.NewFromConfig(cfg, func(o *eks.Options) {
+		if endpoint := serviceEndpoint(eks.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newCloudWatch returns a client of CloudWatch with a configuration of the session.
+func newCloudWatch(cfg aws.Config) *cloudwatch.Client {
+	return cloudwatch.NewFromConfig(cfg, func(o *cloudwatch.Options) {
+		if endpoint := serviceEndpoint(cloudwatch.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newBedrock returns a client of Amazon Bedrock with a configuration of the session.
+func newBedrock(cfg aws.Config) *bedrock.Client {
+	return bedrock.NewFromConfig(cfg, func(o *bedrock.Options) {
+		if endpoint := serviceEndpoint(bedrock.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newBedrockRuntime returns a client of the runtime of Amazon Bedrock with a configuration
+// of the session.
+func newBedrockRuntime(cfg aws.Config) *bedrockruntime.Client {
+	return bedrockruntime.NewFromConfig(cfg, func(o *bedrockruntime.Options) {
+		if endpoint := serviceEndpoint(bedrockruntime.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
 // sdkClient returns a client of the AWS SDK with the sign-in of the session in a region, or
 // in the region of the session when region is "". build is one of the new functions of this
 // file.
@@ -78,4 +172,36 @@ func (a AWS) sdkFailure(err error) error {
 		a.SDK.forget(a.Profile)
 	}
 	return err
+}
+
+// apiCode returns the code of the error of AWS in a failed call, such as
+// InvalidSubnetID.NotFound, or "".
+func apiCode(err error) string {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.ErrorCode()
+	}
+	return ""
+}
+
+// httpStatus returns the HTTP status of the answer of AWS to a failed call, or 0 without
+// an answer. An answer to HEAD has no body, so its status is all that it says.
+func httpStatus(err error) int {
+	var response *awshttp.ResponseError
+	if errors.As(err, &response) {
+		return response.HTTPStatusCode()
+	}
+	return 0
+}
+
+// bucketRegion returns the region that S3 names in its answer to a call in another region
+// than the one of the bucket, or "". The AWS command line follows that answer; the SDK
+// does not.
+func bucketRegion(err error) string {
+	var response *awshttp.ResponseError
+	if errors.As(err, &response) && response.Response != nil &&
+		response.HTTPStatusCode() == 301 {
+		return response.Response.Header.Get("X-Amz-Bucket-Region")
+	}
+	return ""
 }
