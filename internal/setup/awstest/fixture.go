@@ -252,9 +252,9 @@ func appendLog(path string, call Call) error {
 	return err
 }
 
-// failOnce fails a call once when its text starts with SRC_FIXTURE_FAIL or
-// SRC_FIXTURE_EXPIRE, as the fail_once and expire_once of fixture-lib.sh do: a marker in
-// the state directory makes it once for all the stand-ins.
+// failOnce fails a call once when its text starts with SRC_FIXTURE_FAIL, as fail_once of
+// fixture-lib.sh does, or with SRC_FIXTURE_EXPIRE: a marker in the state directory makes it
+// once for all the stand-ins.
 func failOnce(state, text string) error {
 	if state == "" {
 		return nil

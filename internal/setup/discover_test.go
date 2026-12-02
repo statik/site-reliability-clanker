@@ -269,13 +269,6 @@ func accountCaller() *fakeCaller {
 	}}
 }
 
-func argumentAfter(call []string, flag string) string {
-	if at := slices.Index(call, flag); at >= 0 && at+1 < len(call) {
-		return call[at+1]
-	}
-	return ""
-}
-
 // surveyAccount is an account with one network that a Tailscale router serves, a stopped
 // service and a service without subnets of its own.
 func surveyAccount() *awstest.Account {

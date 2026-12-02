@@ -21,15 +21,6 @@ type fakeCaller struct {
 	errors  map[string]error
 }
 
-func (f *fakeCaller) called(key string) bool {
-	for _, call := range f.calls {
-		if call[0]+" "+call[1] == key {
-			return true
-		}
-	}
-	return false
-}
-
 func newServer(t *testing.T, caller *fakeCaller) (*Server, http.Handler) {
 	t.Helper()
 	server, err := New(context.Background(), Config{DataDir: t.TempDir(), Version: "v9.9.9",

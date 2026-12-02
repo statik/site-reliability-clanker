@@ -360,19 +360,8 @@ func (a AWS) RemoveImage(ctx context.Context, image Image) error {
 	if err != nil {
 		return err
 	}
-	images, err := a.ownImages(ctx, ec2Filter("image-id", image.ID))
-	if err != nil {
-		return fmt.Errorf("look for the image %s: %w", image.ID, err)
-	}
-	if len(images) > 0 {
-		if images[0].Name != image.Name {
-			return fmt.Errorf("the image %s has the tag Name=%q, not %q: the record does not "+
-				"match it, so nothing was removed", image.ID, images[0].Name, image.Name)
-		}
-		if _, err := client.DeregisterImage(ctx, &ec2.DeregisterImageInput{
-			ImageId: aws.String(image.ID)}); err != nil {
-			return fmt.Errorf("deregister the image %s: %w", image.ID, a.sdkFailure(err))
-		}
+	if err := a.deregisterImage(ctx, client, image); err != nil {
+		return err
 	}
 	snapshots := imageImport{ec2: client, fail: a.sdkFailure}
 	refusal, err := snapshots.deleteSnapshot(ctx, image.SnapshotID)
@@ -382,6 +371,27 @@ func (a AWS) RemoveImage(ctx context.Context, image Image) error {
 	if refusal != "" {
 		return fmt.Errorf("delete the snapshot %s of the image %s: %s", image.SnapshotID,
 			image.ID, refusal)
+	}
+	return nil
+}
+
+// deregisterImage deregisters the image of a record when it exists. It refuses an image
+// whose tag Name is not the recorded one.
+func (a AWS) deregisterImage(ctx context.Context, client *ec2.Client, image Image) error {
+	images, err := a.ownImages(ctx, ec2Filter("image-id", image.ID))
+	if err != nil {
+		return fmt.Errorf("look for the image %s: %w", image.ID, err)
+	}
+	if len(images) == 0 {
+		return nil
+	}
+	if images[0].Name != image.Name {
+		return fmt.Errorf("the image %s has the tag Name=%q, not %q: the record does not "+
+			"match it, so nothing was removed", image.ID, images[0].Name, image.Name)
+	}
+	if _, err := client.DeregisterImage(ctx, &ec2.DeregisterImageInput{
+		ImageId: aws.String(image.ID)}); err != nil {
+		return fmt.Errorf("deregister the image %s: %w", image.ID, a.sdkFailure(err))
 	}
 	return nil
 }

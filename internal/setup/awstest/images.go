@@ -125,24 +125,24 @@ func (a *Account) createTags(req *request) (any, error) {
 // resource has none.
 func (a *Account) tagsOf(id, region string) (map[string]string, bool) {
 	for index := range a.Images {
-		one := &a.Images[index]
-		if one.ID == id && inRegion(one.Region, region) {
-			if one.Tags == nil {
-				one.Tags = map[string]string{}
-			}
-			return one.Tags, true
+		if one := &a.Images[index]; one.ID == id && inRegion(one.Region, region) {
+			return tagMap(&one.Tags), true
 		}
 	}
 	for index := range a.Snapshots {
-		one := &a.Snapshots[index]
-		if one.ID == id && inRegion(one.Region, region) {
-			if one.Tags == nil {
-				one.Tags = map[string]string{}
-			}
-			return one.Tags, true
+		if one := &a.Snapshots[index]; one.ID == id && inRegion(one.Region, region) {
+			return tagMap(&one.Tags), true
 		}
 	}
 	return nil, false
+}
+
+// tagMap returns the tags of a resource, which it makes when the resource has none.
+func tagMap(tags *map[string]string) map[string]string {
+	if *tags == nil {
+		*tags = map[string]string{}
+	}
+	return *tags
 }
 
 func (a *Account) deregisterImage(req *request) (any, error) {

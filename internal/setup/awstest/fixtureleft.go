@@ -113,19 +113,24 @@ func removed(call Call, state string) {
 	case "ecs DeleteTaskDefinitions":
 		drop(filepath.Join(state, "taskdefs"), call.Params["taskDefinitions"])
 	case "ec2 CreateTags":
-		tagged := list(call.Params, "ResourceId")
-		for _, name := range []string{"images", "snapshots"} {
-			rewrite(filepath.Join(state, name), func(line []string) []string {
-				if slices.Contains(tagged, line[0]) {
-					line[len(line)-1] = "tagged"
-				}
-				return line
-			})
-		}
+		markTagged(state, list(call.Params, "ResourceId"))
 	case "ec2 DeregisterImage":
 		drop(filepath.Join(state, "images"), call.Params["ImageId"])
 	case "ec2 DeleteSnapshot":
 		drop(filepath.Join(state, "snapshots"), call.Params["SnapshotId"])
+	}
+}
+
+// markTagged marks the images and the snapshots of the state with the IDs as tagged with
+// the environment.
+func markTagged(state string, ids []string) {
+	for _, name := range []string{"images", "snapshots"} {
+		rewrite(filepath.Join(state, name), func(line []string) []string {
+			if slices.Contains(ids, line[0]) {
+				line[len(line)-1] = "tagged"
+			}
+			return line
+		})
 	}
 }
 
