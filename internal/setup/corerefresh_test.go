@@ -2,8 +2,6 @@ package setup
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -13,78 +11,75 @@ import (
 	"testing"
 	"time"
 
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 	"github.com/statik/site-reliability-clanker/internal/setup/stack"
 )
 
 const (
-	refreshesCall = "autoscaling describe-instance-refreshes"
-	groupCall     = "autoscaling describe-auto-scaling-groups"
-	targetsCall   = "elbv2 describe-target-health"
+	refreshesCall = "autoscaling DescribeInstanceRefreshes"
+	groupCall     = "autoscaling DescribeAutoScalingGroups"
+	targetsCall   = "elasticloadbalancing DescribeTargetHealth"
+	coreTargets   = "arn:aws:elasticloadbalancing:us-west-2:000000000000:targetgroup/core/1"
 	warmingUp     = "Waiting for instances to warm up before continuing. For example: " +
 		"i-new is warming up."
 )
 
-// coreRun is a run of the installer after the apply of phase 2, with a fake AWS command
-// line and a dashboard at healthz.
-func coreRun(cli *fakeCLI, healthz string) (*installRun, *[]string) {
+// coreRun is a run of the installer after the apply of phase 2, with a dashboard at
+// healthz.
+func coreRun(healthz string) (*installRun, *[]string) {
 	lines := []string{}
 	run := &installRun{Installer: &Installer{Wait: time.Millisecond},
 		aws: AWS{Profile: "fixture-operator", Region: "us-west-2", Env: "fixture",
-			Run: cli.run},
+			SDK: NewSDK(&fakeClients{})},
 		out: &lineWriter{send: func(line string) { lines = append(lines, line) }}}
 	run.record.Outputs = HomeOutputs{AutoScalingGroup: "clanker-fixture-core",
-		TargetGroup: "arn:aws:elasticloadbalancing:us-west-2:000000000000:targetgroup/core/1",
-		CoreURL:     healthz}
+		TargetGroup: coreTargets, CoreURL: healthz}
 	return run, &lines
 }
 
-// inTurn makes the fake answer the calls of each key with its answers in turn, and then
-// with the last one again.
-func inTurn(cli *fakeCLI, answers map[string][]string) {
-	if cli.answers == nil {
-		cli.answers = map[string]string{}
-	}
-	cli.onCall = func(args []string) {
-		key := args[0] + " " + args[1]
-		if next := answers[key]; len(next) > 0 {
-			cli.answers[key] = next[0]
+// change sets fields of the account before a call is answered.
+type change func(*awstest.Account)
+
+// inTurn starts an account that answers the calls of each operation with its changes in
+// turn, and then with the last one again.
+func inTurn(t *testing.T, changes map[string][]change) *awstest.Account {
+	t.Helper()
+	account := &awstest.Account{}
+	account.OnCall = func(call awstest.Call) error {
+		if next := changes[call.Operation]; len(next) > 0 {
+			next[0](account)
 			if len(next) > 1 {
-				answers[key] = next[1:]
+				changes[call.Operation] = next[1:]
 			}
 		}
+		return nil
+	}
+	return awstest.Start(t, account)
+}
+
+// refreshes gives the group of the core one instance refresh. An empty end means that the
+// refresh runs.
+func refreshes(id, status, reason string, percent int, end string) change {
+	return func(a *awstest.Account) {
+		a.Groups = []awstest.Group{{Name: "clanker-fixture-core", Refreshes: []awstest.Refresh{{
+			ID: id, Status: status, Reason: reason, Percent: percent,
+			Start: "2026-11-30T12:00:00Z", End: end}}}}
 	}
 }
 
-// countCalls counts the calls of the fake with a key.
-func countCalls(cli *fakeCLI, key string) int {
-	count := 0
-	for _, call := range cli.calls {
-		if call[0]+" "+call[1] == key {
-			count++
-		}
-	}
-	return count
-}
-
-// refreshes is the answer of describe-instance-refreshes with one refresh. An empty end
-// means that the refresh runs.
-func refreshes(id, status, reason string, percent int, end string) string {
-	ended := "null"
-	if end != "" {
-		ended = fmt.Sprintf("%q", end)
-	}
-	return fmt.Sprintf(`[{"id":%q,"status":%q,"reason":%q,"percent":%d,`+
-		`"start":"2026-11-30T12:00:00+00:00","end":%s}]`, id, status, reason, percent, ended)
+// noRefresh gives the group of the core no instance refresh.
+func noRefresh(a *awstest.Account) {
+	a.Groups = []awstest.Group{{Name: "clanker-fixture-core"}}
 }
 
 func TestPhaseTwoDoesNotWaitWithoutARefresh(t *testing.T) {
-	cli := &fakeCLI{answers: map[string]string{refreshesCall: "[]"}}
-	run, lines := coreRun(cli, "")
+	account := inTurn(t, map[string][]change{refreshesCall: {noRefresh}})
+	run, lines := coreRun("")
 	if err := run.waitForRefresh(context.Background(), "", refreshTimeout); err != nil {
 		t.Fatal(err)
 	}
-	if len(*lines) != 0 || len(cli.calls) != 1 {
-		t.Errorf("a run without a refresh logged %q and made %d calls", *lines, len(cli.calls))
+	if calls := account.Calls(); len(*lines) != 0 || len(calls) != 1 {
+		t.Errorf("a run without a refresh logged %q and made %d calls", *lines, len(calls))
 	}
 }
 
@@ -92,9 +87,9 @@ func TestPhaseTwoDoesNotWaitWithoutARefresh(t *testing.T) {
 // old failure does not fail the step.
 func TestPhaseTwoLeavesOutARefreshThatEndedBeforeTheApply(t *testing.T) {
 	for _, status := range []string{"Successful", "Failed"} {
-		cli := &fakeCLI{answers: map[string]string{
-			refreshesCall: refreshes("refresh-old", status, "", 100, "2026-11-30T12:02:00Z")}}
-		run, lines := coreRun(cli, "")
+		inTurn(t, map[string][]change{refreshesCall: {
+			refreshes("refresh-old", status, "", 100, "2026-11-30T12:02:00Z")}})
+		run, lines := coreRun("")
 		if err := run.waitForRefresh(context.Background(), "refresh-old",
 			refreshTimeout); err != nil {
 			t.Errorf("%s: %v", status, err)
@@ -106,19 +101,18 @@ func TestPhaseTwoLeavesOutARefreshThatEndedBeforeTheApply(t *testing.T) {
 }
 
 func TestPhaseTwoWaitsUntilTheRefreshSucceeds(t *testing.T) {
-	cli := &fakeCLI{}
-	inTurn(cli, map[string][]string{refreshesCall: {
+	account := inTurn(t, map[string][]change{refreshesCall: {
 		refreshes("refresh-new", "Pending", "", 0, ""),
 		refreshes("refresh-new", "InProgress", warmingUp, 0, ""),
 		refreshes("refresh-new", "InProgress", warmingUp, 0, ""),
-		refreshes("refresh-new", "Successful", "", 100, "2026-11-30T12:02:31+00:00"),
+		refreshes("refresh-new", "Successful", "", 100, "2026-11-30T12:02:31Z"),
 	}})
-	run, lines := coreRun(cli, "")
+	run, lines := coreRun("")
 	if err := run.waitForRefresh(context.Background(), "refresh-old",
 		refreshTimeout); err != nil {
 		t.Fatalf("%v\n%s", err, strings.Join(*lines, "\n"))
 	}
-	if reads := countCalls(cli, refreshesCall); reads != 4 {
+	if reads := len(account.Calls(refreshesCall)); reads != 4 {
 		t.Errorf("the run read the refresh %d times, want until it ended", reads)
 	}
 	log := strings.Join(*lines, "\n")
@@ -136,12 +130,11 @@ func TestPhaseTwoWaitsUntilTheRefreshSucceeds(t *testing.T) {
 // A run after an interrupted wait waits for the refresh that still runs, though the apply
 // started none.
 func TestPhaseTwoWaitsForARefreshThatStillRuns(t *testing.T) {
-	cli := &fakeCLI{}
-	inTurn(cli, map[string][]string{refreshesCall: {
+	inTurn(t, map[string][]change{refreshesCall: {
 		refreshes("refresh-new", "InProgress", warmingUp, 0, ""),
 		refreshes("refresh-new", "Successful", "", 100, "2026-11-30T12:05:00Z"),
 	}})
-	run, lines := coreRun(cli, "")
+	run, lines := coreRun("")
 	if err := run.waitForRefresh(context.Background(), "refresh-new",
 		refreshTimeout); err != nil {
 		t.Fatal(err)
@@ -151,13 +144,12 @@ func TestPhaseTwoWaitsForARefreshThatStillRuns(t *testing.T) {
 
 func TestPhaseTwoFailsWithTheReasonOfARefreshThatFailed(t *testing.T) {
 	for _, status := range refreshFailures {
-		cli := &fakeCLI{}
-		inTurn(cli, map[string][]string{refreshesCall: {
+		inTurn(t, map[string][]change{refreshesCall: {
 			refreshes("refresh-new", "InProgress", warmingUp, 0, ""),
 			refreshes("refresh-new", status, "The instance i-new failed its health checks.", 0,
 				"2026-11-30T12:09:00Z"),
 		}})
-		run, _ := coreRun(cli, "")
+		run, _ := coreRun("")
 		err := run.waitForRefresh(context.Background(), "", refreshTimeout)
 		if err == nil {
 			t.Fatalf("a refresh that ended %s passed", status)
@@ -169,9 +161,9 @@ func TestPhaseTwoFailsWithTheReasonOfARefreshThatFailed(t *testing.T) {
 }
 
 func TestPhaseTwoStopsWaitingForARefreshAfterTheLimit(t *testing.T) {
-	cli := &fakeCLI{answers: map[string]string{
-		refreshesCall: refreshes("refresh-new", "InProgress", warmingUp, 0, "")}}
-	run, _ := coreRun(cli, "")
+	inTurn(t, map[string][]change{refreshesCall: {
+		refreshes("refresh-new", "InProgress", warmingUp, 0, "")}})
+	run, _ := coreRun("")
 	err := run.waitForRefresh(context.Background(), "", 20*time.Millisecond)
 	if err == nil {
 		t.Fatal("a refresh that does not end passed")
@@ -181,12 +173,13 @@ func TestPhaseTwoStopsWaitingForARefreshAfterTheLimit(t *testing.T) {
 }
 
 func TestPhaseTwoFailsWhenItCannotReadTheRefreshes(t *testing.T) {
-	cli := &fakeCLI{errors: map[string]error{refreshesCall: errors.New("aws autoscaling " +
-		"describe-instance-refreshes: AccessDenied")}}
-	run, _ := coreRun(cli, "")
+	account := inTurn(t, map[string][]change{})
+	account.Fail(refreshesCall, awstest.Error{Status: 403, Code: "AccessDenied",
+		Message: "not authorized to perform: autoscaling:DescribeInstanceRefreshes"})
+	run, _ := coreRun("")
 	if _, err := run.refreshBefore(context.Background()); err == nil ||
 		!strings.Contains(err.Error(), "read the instance refreshes of the group "+
-			"clanker-fixture-core: aws autoscaling describe-instance-refreshes: AccessDenied") {
+			"clanker-fixture-core: ") || !strings.Contains(err.Error(), "AccessDenied") {
 		t.Errorf("err = %v, want the failed read", err)
 	}
 	run.record.Outputs.AutoScalingGroup = ""
@@ -195,19 +188,24 @@ func TestPhaseTwoFailsWhenItCannotReadTheRefreshes(t *testing.T) {
 	}
 }
 
-// groups is the answer of describe-auto-scaling-groups for the check of the health: the
-// version of the group, and instances as pairs of ID and version.
-func groups(version string, instances ...string) string {
-	parts := []string{}
-	for index := 0; index+1 < len(instances); index += 2 {
-		parts = append(parts, fmt.Sprintf(`{"id":%q,"version":%q}`, instances[index],
-			instances[index+1]))
+// groups gives the group of the core the version of its launch template, and instances as
+// pairs of ID and version.
+func groups(version string, instances ...string) change {
+	return func(a *awstest.Account) {
+		group := awstest.Group{Name: "clanker-fixture-core", Version: version}
+		for index := 0; index+1 < len(instances); index += 2 {
+			group.Instances = append(group.Instances, awstest.GroupInstance{
+				ID: instances[index], Version: instances[index+1]})
+		}
+		a.Groups = []awstest.Group{group}
 	}
-	return fmt.Sprintf(`[{"version":%q,"instances":[%s]}]`, version, strings.Join(parts, ","))
 }
 
-func targets(entries ...string) string {
-	return "[" + strings.Join(entries, ",") + "]"
+// targets gives the target group of the core its targets.
+func targets(entries ...awstest.Target) change {
+	return func(a *awstest.Account) {
+		a.TargetGroups = map[string][]awstest.Target{coreTargets: entries}
+	}
 }
 
 // dashboard stands in for the dashboard behind the load balancer.
@@ -223,20 +221,19 @@ func dashboard(t *testing.T) string {
 }
 
 func TestCheckHealthPassesForAHealthyInstanceOfTheVersionOfTheGroup(t *testing.T) {
-	cli := &fakeCLI{}
 	// The group replaces i-old of version 2 with i-new of version 3.
-	inTurn(cli, map[string][]string{
+	account := inTurn(t, map[string][]change{
 		groupCall: {groups("3", "i-old", "2"), groups("3", "i-old", "2", "i-new", "3"),
 			groups("3", "i-new", "3")},
 		targetsCall: {targets(target("i-old", "healthy", "", "")),
 			targets(target("i-old", "draining", "", ""), target("i-new", "initial", "", "")),
 			targets(target("i-new", "healthy", "", ""))},
 	})
-	run, lines := coreRun(cli, dashboard(t))
+	run, lines := coreRun(dashboard(t))
 	if err := run.checkHealth(context.Background()); err != nil {
 		t.Fatalf("%v\n%s", err, strings.Join(*lines, "\n"))
 	}
-	if reads := countCalls(cli, targetsCall); reads != 3 {
+	if reads := len(account.Calls(targetsCall)); reads != 3 {
 		t.Errorf("the check read the targets %d times, want 3", reads)
 	}
 	if !slices.Contains(*lines, "The load balancer reports the core healthy: the instance "+
@@ -247,16 +244,16 @@ func TestCheckHealthPassesForAHealthyInstanceOfTheVersionOfTheGroup(t *testing.T
 }
 
 func TestCheckHealthFailsWhenOnlyAnInstanceOfAnOlderVersionIsHealthy(t *testing.T) {
-	cli := &fakeCLI{answers: map[string]string{
-		groupCall:   groups("3", "i-old", "2", "i-new", "3"),
-		targetsCall: targets(target("i-old", "healthy", "", ""))}}
-	run, lines := coreRun(cli, dashboard(t))
+	account := inTurn(t, map[string][]change{
+		groupCall:   {groups("3", "i-old", "2", "i-new", "3")},
+		targetsCall: {targets(target("i-old", "healthy", "", ""))}})
+	run, lines := coreRun(dashboard(t))
 	err := run.checkHealth(context.Background())
 	if err == nil {
 		t.Fatalf("the check passed for an instance of an older version:\n%s",
 			strings.Join(*lines, "\n"))
 	}
-	if reads := countCalls(cli, targetsCall); reads != 30 {
+	if reads := len(account.Calls(targetsCall)); reads != 30 {
 		t.Errorf("the check read the targets %d times, want 30 before it fails", reads)
 	}
 	checkText(t, "the error", err.Error(), "healthy only instances that are not of version 3 "+
@@ -266,11 +263,11 @@ func TestCheckHealthFailsWhenOnlyAnInstanceOfAnOlderVersionIsHealthy(t *testing.
 }
 
 func TestCheckHealthFailsWhenNoInstanceIsHealthy(t *testing.T) {
-	cli := &fakeCLI{answers: map[string]string{
-		groupCall: groups("3", "i-new", "3"),
-		targetsCall: targets(target("i-new", "unhealthy", "Target.Timeout",
-			"Request timed out"))}}
-	run, _ := coreRun(cli, dashboard(t))
+	inTurn(t, map[string][]change{
+		groupCall: {groups("3", "i-new", "3")},
+		targetsCall: {targets(target("i-new", "unhealthy", "Target.Timeout",
+			"Request timed out"))}})
+	run, _ := coreRun(dashboard(t))
 	err := run.checkHealth(context.Background())
 	if err == nil {
 		t.Fatal("the check passed without a healthy target")
@@ -281,8 +278,9 @@ func TestCheckHealthFailsWhenNoInstanceIsHealthy(t *testing.T) {
 }
 
 func TestCheckHealthFailsWhenTheGroupIsMissing(t *testing.T) {
-	cli := &fakeCLI{answers: map[string]string{groupCall: "[]", targetsCall: "[]"}}
-	run, _ := coreRun(cli, dashboard(t))
+	inTurn(t, map[string][]change{groupCall: {func(a *awstest.Account) { a.Groups = nil }},
+		targetsCall: {targets()}})
+	run, _ := coreRun(dashboard(t))
 	err := run.checkHealth(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "the group clanker-fixture-core of the "+
 		"core does not exist") {
