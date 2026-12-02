@@ -360,6 +360,13 @@ Limits:
   the removal that replaces or deletes the database. `tests/upgrade.tftest.hcl` plans an
   upgrade of a database that runs with the real AWS provider, which reaches no API, and fails
   on a replacement.
+- **A standby database in a second zone (#299).** `database_multi_az`: a check box under
+  "Environment for" on Names and tags with what it adds each week (about twice the price
+  of the database), on by default for production and off for a test environment, and
+  `--multi-az true|false`. An environment that exists keeps its choice. The review says
+  Change when it changes, and that RDS changes it online. Open point from #296: the target
+  group marks the core unhealthy after about 45 seconds of 503, so a failover of one to two
+  minutes can still make the group replace the core.
 - **The data of the database (#297).** Automatic backups for 7 days by default, with
   point-in-time restore (`database_backup_days`, 7 to 35: Names and tags, `--backup-days`),
   and deletion protection. A run that changes the release takes the manual snapshot
@@ -520,6 +527,15 @@ Limits:
     writer lock; held by …" and refuses a write. When that session gives the lock back, the
     same process holds it again, answers 200, writes, and the audit log has one
     `core.database_reconnected` with the outage.
+- The gateway on EKS (#304): `40-platform` made one Envoy pod behind the internal NLB, with
+  `externalTrafficPolicy: Local` and no cross-zone load balancing. The two nodes are in two
+  zones. The node without the pod never passed the health check of the NLB, and 6 of 10
+  requests got an answer. The fix runs two Envoy pods spread over the zones, with a
+  `PodDisruptionBudget`, and turns on cross-zone load balancing of the NLB (see
+  `platform/stacks/aws/README.md`). It ran on throwaway kind clusters only, not on AWS: on
+  two workers in two zones, the upgrade from one pod and three restarts each ended with one
+  pod in each zone; on one node with no zone label both pods ran. It reaches the live
+  environment as a platform update.
 - A live blank slate on 2026-12-02 (#305) applied every layer, and then its verification
   failed after 90 s: "check ready got no answer, version unknown". The new NLB of
   `40-platform` was still in its first health checks (`Elb.InitialHealthChecking`). The

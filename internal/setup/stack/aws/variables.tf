@@ -128,6 +128,17 @@ variable "database_instance_class" {
   }
 }
 
+variable "database_multi_az" {
+  description = <<-EOT
+    A standby database in a second zone (Multi-AZ), which takes over when the database or
+    its zone fails. It about doubles the price of the database. RDS adds or removes it
+    online.
+  EOT
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "database_backup_days" {
   description = <<-EOT
     The days that RDS keeps the automatic backups of the database, 7 to 35. The database

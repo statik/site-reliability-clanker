@@ -311,7 +311,7 @@ func TestThePriceOfOneWeekFollowsTheClassOfTheDatabase(t *testing.T) {
 	if math.Abs(production-test-0.016*168) > 1e-9 {
 		t.Errorf("production costs %.4f a week and test %.4f, want 2.69 more", production, test)
 	}
-	lines := homeStackPrices("db.t4g.small")
+	lines := homeStackPrices(databaseShape{class: "db.t4g.small"})
 	if lines[1].Size != "db.t4g.small" || lines[2].Size != "20 GiB gp3" ||
 		math.Abs(lines[2].Weekly-0.115*20/730*168) > 1e-9 {
 		t.Errorf("lines = %+v, want the class and 20 GiB of storage", lines)

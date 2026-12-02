@@ -138,6 +138,9 @@ type State struct {
 	// BackupDays is the number of days of the automatic backups of the database that the
 	// person chose, 7 to 35. Zero keeps the number of home.tfvars, or gives 7.
 	BackupDays int `json:"backup_days"`
+	// MultiAZ is the choice of a standby database in a second zone, or nil to keep the
+	// choice of home.tfvars.
+	MultiAZ *bool `json:"multi_az,omitempty"`
 	// Installed says that the installer on AWS ended with every step, and Result is what
 	// it printed at the end.
 	Installed bool           `json:"installed"`

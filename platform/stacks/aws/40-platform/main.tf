@@ -34,6 +34,15 @@ locals {
     "service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags" = join(",", [
       for key, value in local.default_tags : "${key}=${value}"
     ])
+
+    # The Service has externalTrafficPolicy Local: only a node with a ready Envoy pod passes
+    # the health check, and Envoy sees the address of the client. Without cross-zone load
+    # balancing, the NLB node of a zone sends only to the targets in that zone, so a zone
+    # without a ready Envoy pod drops its part of the requests. With it, each NLB node
+    # sends to the Envoy nodes of all zones. AWS charges inter-zone data for the requests
+    # that cross. externalTrafficPolicy Cluster would also fix this, but it adds a hop
+    # through kube-proxy, which can cross zones too, and Envoy no longer sees the client.
+    "service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled" = "true"
   }
 }
 

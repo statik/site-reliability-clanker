@@ -36,7 +36,7 @@ const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, key: ""
   roles: null, role: "", cache: false,
   checks: null, found: null, surveying: false, place: "", reach: {}, access: null, newAccess: "",
   details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", databaseClass: "",
-  backupDays: 7, confirm: "", finalSnapshot: true, downgrade: false };
+  backupDays: 7, multiAZ: false, multiAZChosen: false, confirm: "", finalSnapshot: true, downgrade: false };
 
 async function call(method, path, body) {
   const response = await fetch(path, {
@@ -1055,6 +1055,10 @@ async function loadDetails() {
     form.nanos = details.nanos;
     form.databaseClass = state.database_class || details.saved_database_class || details.database_classes[0].class;
     form.backupDays = state.backup_days || details.saved_backup_days || 7;
+    // An environment that exists keeps its choice of a standby; a new one follows its purpose until the person chooses.
+    const multiAZ = state.multi_az ?? details.saved_multi_az;
+    form.multiAZChosen = multiAZ !== undefined && multiAZ !== null;
+    form.multiAZ = form.multiAZChosen ? multiAZ : purposeOf(details, form.databaseClass) === "production";
     form.details = details;
   } catch (error) { form.details = { failed: true }; fail(error); return; }
   draw();
@@ -1074,14 +1078,36 @@ function zoneChoice(zone) {
 const PURPOSES = { test: "Test", production: "Production" };
 const PURPOSE_TEXT = { test: "The smaller class, for a test environment.", production: "Twice the memory, for production." };
 
+const purposeOf = (details, databaseClass) =>
+  details.database_classes.find((option) => option.class === databaseClass)?.purpose ?? "test";
+
 function databaseChoice(option) {
   const selected = form.databaseClass === option.class;
   return el("label", { class: `choice${selected ? " is-selected" : ""}` },
     el("input", { type: "radio", name: "database-class", value: option.class, checked: selected,
-      onchange: () => { form.databaseClass = option.class; draw(); } }),
+      onchange: () => {
+        form.databaseClass = option.class;
+        if (!form.multiAZChosen) form.multiAZ = option.purpose === "production";
+        draw();
+      } }),
     el("span", { class: "choice-title" }, PURPOSES[option.purpose] ?? option.purpose),
     el("span", { class: "choice-text" }, el("code", {}, option.class), `. ${PURPOSE_TEXT[option.purpose] ?? ""} ` +
       `${option.hourly_usd} USD each hour, about ${money(option.weekly_usd)} USD each week.`));
+}
+
+// multiAZBlock offers a standby database in a second zone, with what it adds to the price of the chosen class. It is
+// on by default for production and off for a test environment.
+function multiAZBlock(details) {
+  const option = details.database_classes.find((item) => item.class === form.databaseClass) ?? details.database_classes[0];
+  return [
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.multiAZ,
+        onchange: (event) => { form.multiAZ = event.target.checked; form.multiAZChosen = true; draw(); } }),
+      " A standby database in a second zone (Multi-AZ)"),
+    el("p", { class: "help" }, "The standby takes over when the database or its zone fails, after a minute or two. " +
+      `It adds about ${money(option.multi_az_extra_weekly_usd)} USD each week to ${option.class}: about twice the ` +
+      "price of the database. RDS adds or removes it later without a restart."),
+  ];
 }
 
 // databaseBlock chooses the class of the database by the purpose of the environment, with the price of each, and
@@ -1092,6 +1118,7 @@ function databaseBlock(details) {
     el("h2", {}, "Environment for"),
     el("div", { class: "choices", role: "radiogroup", "aria-label": "Environment for" },
       details.database_classes.map(databaseChoice)),
+    ...multiAZBlock(details),
     el("p", { class: "help" }, `The database starts with ${storage.gib} GiB of storage, and RDS grows it by itself up ` +
       `to ${storage.limit_gib} GiB: ${money(storage.monthly_usd)} USD a month now, at most ` +
       `${money(storage.limit_monthly_usd)} USD a month. A later run can change the class in place; the database is ` +
@@ -1207,7 +1234,8 @@ async function saveDetails() {
   const tags = Object.fromEntries(form.tags.map((tag) => [tag.key, tag.value]));
   try {
     await call("POST", "/api/aws/details", { zone_id: form.zone, tags, from_checkout: form.fromCheckout,
-      checkout: form.checkout, nanos: form.nanos, database_class: form.databaseClass, backup_days: form.backupDays });
+      checkout: form.checkout, nanos: form.nanos, database_class: form.databaseClass, backup_days: form.backupDays,
+      multi_az: form.multiAZ });
     form.tags = form.tags.map((tag) => ({ key: tag.key, value: "" }));
     await refresh();
     go("review");

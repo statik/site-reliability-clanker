@@ -934,6 +934,19 @@ run "the_input_keeps_the_backups_longer" {
   }
 }
 
+run "the_input_adds_a_standby_in_a_second_zone" {
+  command = apply
+
+  variables {
+    database_multi_az = true
+  }
+
+  assert {
+    condition     = aws_db_instance.core.multi_az
+    error_message = "The input must add a standby database in a second zone."
+  }
+}
+
 run "the_backups_last_a_week_or_more" {
   command = plan
 

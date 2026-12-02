@@ -35,15 +35,19 @@ type pricedPart struct {
 }
 
 // homeStackParts names each thing of the home stack that runs all the time, with the size
-// that AWS bills for it. class is the class of the database, or "" for the default.
-func homeStackParts(class string) []pricedPart {
-	class = cmp.Or(class, DefaultDatabaseClass)
+// that AWS bills for it, for the chosen database.
+func homeStackParts(db databaseShape) []pricedPart {
+	class := cmp.Or(db.class, DefaultDatabaseClass)
+	instance, storage, size := class, price.RDSStorageGiB, fmt.Sprintf("%d GiB gp3",
+		databaseStorageGiB)
+	if db.multiAZ {
+		instance, storage, size = class+price.MultiAZ, price.RDSStorageMultiAZGiB, size+", Multi-AZ"
+	}
 	return []pricedPart{
 		{item: "Virtual machine of the control plane", size: "t4g.small", key: "t4g.small",
 			units: 1},
-		{item: "PostgreSQL database", size: class, key: class, units: 1},
-		{item: "Storage of the database", size: fmt.Sprintf("%d GiB gp3", databaseStorageGiB),
-			key: price.RDSStorageGiB, units: databaseStorageGiB},
+		{item: "PostgreSQL database", size: instance, key: instance, units: 1},
+		{item: "Storage of the database", size: size, key: storage, units: databaseStorageGiB},
 		{item: "Internal load balancer", size: price.ApplicationLoadBalancer,
 			key: price.ApplicationLoadBalancer, units: 1},
 		{item: "Keycloak, the identity provider", size: price.FargateKeycloak,
@@ -52,12 +56,11 @@ func homeStackParts(class string) []pricedPart {
 	}
 }
 
-// homeStackPrices returns the lines of the home stack with their prices, for a class of
-// the database. A size without a price is an error in this program, and it stops the
-// program.
-func homeStackPrices(class string) []PriceLine {
+// homeStackPrices returns the lines of the home stack with their prices, for the chosen
+// database. A size without a price is an error in this program, and it stops the program.
+func homeStackPrices(db databaseShape) []PriceLine {
 	lines := []PriceLine{}
-	for _, part := range homeStackParts(class) {
+	for _, part := range homeStackParts(db) {
 		hourly, ok := price.AWS.Hourly(part.key)
 		if !ok {
 			panic("the price list of " + price.AWS.Region + " has no price for " + part.key)
@@ -144,7 +147,7 @@ func awsPlan(state State, version string) *AWSPlan {
 			"a TLS certificate that DNS records in the zone validate"},
 		PlanItem{partCore, "t4g.small, in an auto scaling group of one, which " +
 			"replaces a machine that fails. It runs the control plane as a Nanos unikernel."},
-		PlanItem{partDatabase, databaseText(state.DatabaseClass, state.BackupDays)},
+		PlanItem{partDatabase, databaseText(state.databaseShape())},
 		PlanItem{partMachineImage, machineImageText(version, state.Nanos)},
 		PlanItem{"One internal load balancer", "with TLS: a certificate and two names in " +
 			"your DNS zone, one for the control plane and one for its identity provider"},
@@ -165,26 +168,31 @@ func awsPlan(state State, version string) *AWSPlan {
 		PlanItem{"Security groups", "the load balancer admits only " + admitted(state) +
 			"; each other part admits only its callers"})
 	plan.addModel(state)
-	plan.Prices.Lines = homeStackPrices(state.DatabaseClass)
+	plan.Prices.Lines = homeStackPrices(state.databaseShape())
 	for _, line := range plan.Prices.Lines {
 		plan.Weekly += line.Weekly
 	}
 	return &plan
 }
 
-// databaseText says what the database is, with its class and the days of its backups, or
-// the defaults.
-func databaseText(class string, days int) string {
-	class = cmp.Or(class, DefaultDatabaseClass)
+// databaseText says what the database is: its class, its zones and the days of its
+// backups, or the defaults.
+func databaseText(db databaseShape) string {
+	class := cmp.Or(db.class, DefaultDatabaseClass)
 	purpose := "a test environment"
 	if class != DefaultDatabaseClass {
 		purpose = "production"
 	}
-	return class + ", the class for " + purpose + ". It holds all state of the control " +
+	zones := " in one zone"
+	if db.multiAZ {
+		zones = ", with a standby in a second zone that takes over when the first fails " +
+			"(Multi-AZ)"
+	}
+	return class + ", the class for " + purpose + zones + ". It holds all state of the control " +
 		"plane. " + storageText() + ". Its own parameter group ends a dead session within " +
 		"a minute, and four alarms in CloudWatch watch its free storage, CPU credits, " +
 		"connections and free memory. RDS keeps automatic backups for " +
-		strconv.Itoa(cmp.Or(days, DefaultBackupDays)) + " days, with point-in-time restore, " +
+		strconv.Itoa(cmp.Or(db.days, DefaultBackupDays)) + " days, with point-in-time restore, " +
 		"and the deletion protection stays on until the removal turns it off."
 }
 
