@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/release"
 )
@@ -413,25 +415,20 @@ func checkNetworkIDs(v HomeVars, profile string) error {
 // checkSubnets checks that the subnets are in the network, in two zones or more.
 func (r *installRun) checkSubnets(ctx context.Context) error {
 	v := r.vars
-	var subnets []struct {
-		ID      string `json:"id"`
-		Network string `json:"vpc"`
-		Zone    string `json:"zone"`
-	}
-	args := append([]string{"ec2", "describe-subnets", "--subnet-ids"}, v.Subnets...)
-	args = append(args, "--query", "Subnets[].{id:SubnetId,vpc:VpcId,zone:AvailabilityZone}")
-	if err := r.aws.query(ctx, r.aws.Region, &subnets, args...); err != nil {
+	subnets, err := r.aws.describeSubnets(ctx, v.Subnets)
+	if err != nil {
 		return fmt.Errorf("read the subnets: %w", err)
 	}
 	zones := map[string]bool{}
 	for _, subnet := range subnets {
-		if subnet.Network != v.Network {
-			return fmt.Errorf("the subnet %s is in %s, not in %s", subnet.ID, subnet.Network,
-				v.Network)
+		id, network := aws.ToString(subnet.SubnetId), aws.ToString(subnet.VpcId)
+		if network != v.Network {
+			return fmt.Errorf("the subnet %s is in %s, not in %s", id, network, v.Network)
 		}
-		zones[subnet.Zone] = true
-		if subnet.ID == v.Subnets[0] {
-			r.zone = subnet.Zone
+		zone := aws.ToString(subnet.AvailabilityZone)
+		zones[zone] = true
+		if id == v.Subnets[0] {
+			r.zone = zone
 		}
 	}
 	if len(subnets) != len(v.Subnets) || len(zones) < zonesNeeded {
@@ -456,12 +453,11 @@ func (r *installRun) checkRouterGroup(ctx context.Context) error {
 	if !groupIDPattern.MatchString(v.RouterGroup) {
 		return fmt.Errorf("%q is not the ID of a security group", v.RouterGroup)
 	}
-	var groups []string
-	if err := r.aws.query(ctx, r.aws.Region, &groups, "ec2", "describe-security-groups",
-		"--group-ids", v.RouterGroup, "--query", "SecurityGroups[].VpcId"); err != nil {
+	groups, err := r.aws.describeGroups(ctx, []string{v.RouterGroup})
+	if err != nil {
 		return fmt.Errorf("read the security group of the router: %w", err)
 	}
-	if len(groups) != 1 || groups[0] != v.Network {
+	if len(groups) != 1 || aws.ToString(groups[0].VpcId) != v.Network {
 		return fmt.Errorf("the security group %s of the router is not in %s: give the group "+
 			"of a router in this network, or none", v.RouterGroup, v.Network)
 	}

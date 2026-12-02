@@ -48,6 +48,25 @@ type Account struct {
 	// Decisions are the answers of the IAM policy simulator by action. An action that it
 	// does not name is allowed.
 	Decisions map[string]string
+	// RequiredTags are the tag keys that a launch must give its instance and its volume. A
+	// dry run without one is refused with the encoded message EncodedRefusal.
+	RequiredTags   []string
+	EncodedRefusal string
+	// NoDefaultVPC refuses a launch that names no subnet: the region has no default network.
+	NoDefaultVPC bool
+	// Parameters are the parameters of Parameter Store by name.
+	Parameters map[string]string
+	// Quotas are the service quotas that apply to the account by code, and DefaultQuotas
+	// the defaults of AWS. A code without a value of its own has none.
+	Quotas        map[string]float64
+	DefaultQuotas map[string]float64
+	LoadBalancers []LoadBalancer
+	EKSClusters   []string
+	// Maximums are the maximums of the data points of a CloudWatch metric by its name.
+	Maximums          map[string][]float64
+	Zones             []Zone
+	Buckets           []Bucket
+	InferenceProfiles []InferenceProfile
 	// PageSize is the number of items of a page of a list, 2 when it is 0.
 	PageSize int
 	// Log gets one line for each call, when it is set.
@@ -81,6 +100,10 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
+	// Header holds headers of the answer, such as the region of a bucket of S3.
+	Header map[string]string
+	// head says that the answer is to HEAD, so it has no body.
+	head bool
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -203,7 +226,9 @@ func (a *Account) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req.Region, req.Key = region, key
 	out, err := a.answer(req)
 	if err != nil {
-		proto.writeError(w, toError(err))
+		refusal := *toError(err)
+		refusal.head = req.head
+		proto.writeError(w, &refusal)
 		return
 	}
 	proto.write(w, out)
@@ -280,6 +305,8 @@ type request struct {
 	Params                 url.Values
 	// body is the JSON body of a call of AWS JSON.
 	body map[string]any
+	// head says that the call is HEAD, whose answer has no body.
+	head bool
 }
 
 // handler answers one operation. Its answer is what the protocol of the service writes.
@@ -323,7 +350,12 @@ func flatten(body map[string]any) url.Values {
 			params.Add(name, typed)
 		case []any:
 			for _, item := range typed {
-				params.Add(name, fmt.Sprint(item))
+				if text, ok := item.(string); ok {
+					params.Add(name, text)
+					continue
+				}
+				data, _ := json.Marshal(item)
+				params.Add(name, string(data))
 			}
 		default:
 			text, _ := json.Marshal(typed)
