@@ -30,6 +30,8 @@ type installFlags struct {
 	tags          tagFlags
 	// t3Approvers is the number of people who must approve a change of tier T3, as text.
 	t3Approvers string
+	// databaseClass is the class of the database of the core.
+	databaseClass string
 	// portal chooses the sign-in with IAM Identity Center when no --profile is given.
 	portal portalFlags
 	// allowDowngrade confirms that the run may replace the core that runs with the core of
@@ -162,6 +164,12 @@ func installInput(o options) (setup.InstallInput, error) {
 	var err error
 	if in.T3Approvers, err = t3ApproversFlag(o.install.t3Approvers); err != nil {
 		return setup.InstallInput{}, err
+	}
+	if o.install.databaseClass != "" {
+		if err := setup.CheckDatabaseClass(o.install.databaseClass); err != nil {
+			return setup.InstallInput{}, fmt.Errorf("--database-class: %w", err)
+		}
+		in.DatabaseClass = o.install.databaseClass
 	}
 	if o.install.modelKeyFile != "" {
 		key, err := os.ReadFile(o.install.modelKeyFile)

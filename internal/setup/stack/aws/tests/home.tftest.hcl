@@ -60,6 +60,10 @@ mock_provider "aws" {
     defaults = { address = "clanker-test.abcdefghijkl.us-west-2.rds.amazonaws.com" }
   }
 
+  mock_resource "aws_db_parameter_group" {
+    defaults = { name = "clanker-test-core-pg18-20261202000000000000000001" }
+  }
+
   mock_resource "aws_lb" {
     defaults = {
       arn      = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/test/1"
@@ -390,8 +394,9 @@ run "no_value_holds_an_instance_address" {
     condition = aws_ssm_parameter.core["CLANKER_DATABASE_URL"].value == join("", [
       "postgres://clanker:", random_password.database.result,
       "@clanker-test.abcdefghijkl.us-west-2.rds.amazonaws.com:5432/clanker?sslmode=require",
+      "&options=-c%20statement_timeout%3D5min",
     ])
-    error_message = "The database URL must name the RDS host and require TLS."
+    error_message = "The database URL must name the RDS host, require TLS and limit each statement."
   }
 }
 
@@ -904,6 +909,107 @@ run "the_database_is_private_and_everything_can_be_removed" {
     )
     error_message = "A destroy must remove the database, the repository and the records."
   }
+}
+
+run "the_database_has_its_own_parameters_and_grows_its_storage" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_db_parameter_group.core.family == "postgres18" &&
+      aws_db_parameter_group.core.name_prefix == "clanker-test-core-pg18-" &&
+      aws_db_instance.core.parameter_group_name == aws_db_parameter_group.core.name
+    )
+    error_message = "The database must use its own parameter group of the family of PostgreSQL 18."
+  }
+
+  assert {
+    condition = (
+      { for parameter in aws_db_parameter_group.core.parameter : parameter.name => parameter.value } ==
+      {
+        tcp_keepalives_idle                 = "30"
+        tcp_keepalives_interval             = "10"
+        tcp_keepalives_count                = "3"
+        idle_in_transaction_session_timeout = "60000"
+        log_lock_waits                      = "1"
+      }
+    )
+    error_message = "The parameter group must end a dead session within a minute, a stuck transaction after a minute, and log lock waits."
+  }
+
+  assert {
+    condition = alltrue([
+      for parameter in aws_db_parameter_group.core.parameter : parameter.apply_method == "immediate"
+    ])
+    error_message = "Each parameter must apply without a restart."
+  }
+
+  assert {
+    condition = (
+      aws_db_instance.core.allocated_storage == 20 &&
+      aws_db_instance.core.max_allocated_storage == 100
+    )
+    error_message = "The storage must start at 20 GiB and grow by itself up to 100 GiB."
+  }
+
+  assert {
+    condition = endswith(nonsensitive(aws_ssm_parameter.core["CLANKER_DATABASE_URL"].value),
+    "/clanker?sslmode=require&options=-c%20statement_timeout%3D5min")
+    error_message = "Each connection of the core must stop a statement after 5 minutes."
+  }
+}
+
+run "the_alarms_watch_the_database_without_an_action" {
+  command = apply
+
+  assert {
+    condition = (
+      { for key, alarm in aws_cloudwatch_metric_alarm.database :
+        alarm.alarm_name => "${alarm.metric_name} ${alarm.comparison_operator} ${alarm.threshold}"
+      } ==
+      {
+        "clanker-test-database-free-storage"    = "FreeStorageSpace LessThanThreshold 1073741824"
+        "clanker-test-database-cpu-credits"     = "CPUCreditBalance LessThanThreshold 20"
+        "clanker-test-database-connections"     = "DatabaseConnections GreaterThanThreshold 20"
+        "clanker-test-database-freeable-memory" = "FreeableMemory LessThanThreshold 104857600"
+      }
+    )
+    error_message = "The alarms must watch the free storage, the CPU credits, the connections and the free memory."
+  }
+
+  assert {
+    condition = alltrue([
+      for alarm in aws_cloudwatch_metric_alarm.database :
+      alarm.namespace == "AWS/RDS" && length(alarm.dimensions) == 1 &&
+      alarm.dimensions["DBInstanceIdentifier"] == "clanker-test-core" &&
+      alarm.period == 300 && alarm.evaluation_periods == 3 &&
+      length(coalesce(alarm.alarm_actions, [])) == 0 && length(coalesce(alarm.ok_actions, [])) == 0
+    ])
+    error_message = "Each alarm must watch the database of the core for 15 minutes and have no action."
+  }
+}
+
+run "a_production_database_is_a_db_t4g_small" {
+  command = apply
+
+  variables {
+    database_instance_class = "db.t4g.small"
+  }
+
+  assert {
+    condition     = aws_db_instance.core.instance_class == "db.t4g.small"
+    error_message = "The input must choose the class of the database."
+  }
+}
+
+run "the_database_has_one_of_the_two_offered_classes" {
+  command = plan
+
+  variables {
+    database_instance_class = "db.r7g.large"
+  }
+
+  expect_failures = [var.database_instance_class]
 }
 
 run "a_missing_realm_variable_fails_the_plan" {

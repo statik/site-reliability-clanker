@@ -113,6 +113,21 @@ variable "core_instance_type" {
   default     = "t4g.small"
 }
 
+variable "database_instance_class" {
+  description = <<-EOT
+    The class of the database of the core: db.t4g.micro for a test environment, or
+    db.t4g.small for production. RDS changes the class in place, and the database is away
+    for a few minutes.
+  EOT
+  type        = string
+  default     = "db.t4g.micro"
+
+  validation {
+    condition     = contains(["db.t4g.micro", "db.t4g.small"], var.database_instance_class)
+    error_message = "database_instance_class must be db.t4g.micro or db.t4g.small."
+  }
+}
+
 variable "runner_image_digest" {
   description = <<-EOT
     Phase 2. Digest of the runner image in the repository that this stack creates, for

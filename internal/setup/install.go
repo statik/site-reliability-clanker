@@ -44,6 +44,7 @@ var InstallSteps = []string{
 	"Put the images of the application into the account",
 	"Make the machine image of the core",
 	"Apply layer 00-bootstrap",
+	"Apply the parameters of the database",
 	"Start the control plane (phase 2)",
 	"Check the dashboard through the load balancer",
 }
@@ -151,7 +152,11 @@ type InstallInput struct {
 	// T3Approvers is the number of people who must approve a change of tier T3: 1 or 2.
 	// Zero keeps the number of home.tfvars, or gives DefaultT3Approvers.
 	T3Approvers int
-	Nanos       string
+	// DatabaseClass is the class of the database: db.t4g.micro for a test environment,
+	// db.t4g.small for production. Empty keeps the class of home.tfvars, or gives
+	// DefaultDatabaseClass.
+	DatabaseClass string
+	Nanos         string
 	// Downgrade confirms that the run may replace the core that runs with the core of an
 	// older release. Without it the installer refuses such a run.
 	Downgrade bool
@@ -226,7 +231,10 @@ type installRecord struct {
 	// record of an earlier version has neither.
 	BootstrapCode string            `json:"bootstrap_code_sha256,omitempty"`
 	Settings      map[string]string `json:"settings_sha256,omitempty"`
-	Installed     bool              `json:"installed"`
+	// DatabaseCode is the SHA-256 of the settings of the database in the home stack at the
+	// last apply of phase 1 (databaseCode). A record of an earlier version has none.
+	DatabaseCode string `json:"database_code_sha256,omitempty"`
+	Installed    bool   `json:"installed"`
 }
 
 func readRecord(path string) (installRecord, error) {
@@ -343,6 +351,7 @@ func merge(in InstallInput, saved HomeVars) HomeVars {
 	}
 	vars.ZoneID = pick(in.ZoneID, saved.ZoneID)
 	vars.T3Approvers = cmp.Or(in.T3Approvers, saved.T3Approvers, DefaultT3Approvers)
+	vars.DatabaseClass = cmp.Or(in.DatabaseClass, saved.DatabaseClass, DefaultDatabaseClass)
 	mergeModel(in, saved, &vars)
 	if len(in.Subnets) > 0 {
 		vars.Subnets = in.Subnets
@@ -440,10 +449,10 @@ func layerVariables(vars HomeVars, outputs HomeOutputs, operator string) (map[st
 		"required_tags": string(tags), "operator_principal_arn": operator}, nil
 }
 
-// weeklyPrice is the price of one week of what runs all the time.
-func weeklyPrice() float64 {
+// weeklyPrice is the price of one week of what runs all the time with the inputs.
+func weeklyPrice(vars HomeVars) float64 {
 	total := 0.0
-	for _, line := range homeStackPrices() {
+	for _, line := range homeStackPrices(vars.DatabaseClass) {
 		total += line.Weekly
 	}
 	return total

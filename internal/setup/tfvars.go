@@ -35,6 +35,9 @@ type HomeVars struct {
 	// T3Approvers is the number of people who must approve a change of tier T3: 1 or 2.
 	// Zero writes no input, and the core keeps the number of its source files.
 	T3Approvers int
+	// DatabaseClass is the class of the database: db.t4g.micro for a test environment,
+	// db.t4g.small for production. Empty writes no input, and the stack keeps db.t4g.micro.
+	DatabaseClass string
 }
 
 // tfvarsValue is one value of a tfvars file: a string, a list of strings or a map of
@@ -53,6 +56,7 @@ var homeVarNames = map[string]byte{
 	"router_security_group_id": 's', "zone_id": 's', "required_tags": 'm',
 	"model_api_key": 's', "core_instance_type": 's', "application_name": 's',
 	"bedrock_models": 'm', "t3_approvers": 's', "access_cidrs": 'l',
+	"database_instance_class": 's',
 }
 
 // ReadHomeVars reads home.tfvars. A file that does not exist gives no values.
@@ -114,6 +118,8 @@ func (v *HomeVars) set(name string, kind byte, value tfvarsValue) error {
 		v.Application = *value.text
 	case "t3_approvers":
 		return v.setT3Approvers(*value.text)
+	case "database_instance_class":
+		v.DatabaseClass = *value.text
 	}
 	return nil
 }
@@ -150,6 +156,7 @@ func WriteHomeVars(path string, v HomeVars) error {
 		table(&b, "bedrock_models", v.BedrockModels)
 	}
 	writeIf(&b, v.T3Approvers != 0, "t3_approvers", strconv.Itoa(v.T3Approvers))
+	writeIf(&b, v.DatabaseClass != "", "database_instance_class", hclString(v.DatabaseClass))
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}

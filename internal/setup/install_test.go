@@ -329,12 +329,12 @@ func TestInstallGoesOnFromTheStepThatFailed(t *testing.T) {
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_FAIL", "ops image create")
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 7 of 10") {
+	if err == nil || !strings.Contains(err.Error(), "step 7 of 11") {
 		t.Fatalf("the first run ended with %v, want a failure at step 7", err)
 	}
 	s.checkPrivate(err)
 	s.layers.failBoot = true
-	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 8 of 10") {
+	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 8 of 11") {
 		t.Fatalf("the second run ended with %v, want a failure at step 8", err)
 	}
 	if _, err := s.install(s.input()); err != nil {
@@ -360,7 +360,7 @@ func TestInstallAfterAFailedPhaseTwoRemovesItsCoreFirst(t *testing.T) {
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_FAIL", "tofu stack apply -no-color -input=false "+
 		"-var-file="+filepath.Join(s.dir(), "home.tfvars")+" -var=runner_image_digest=")
-	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 9 of 10") {
+	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 10 of 11") {
 		t.Fatalf("the first run ended with %v, want a failure of phase 2", err)
 	}
 	if _, err := s.install(s.input()); err != nil {
@@ -408,7 +408,7 @@ func TestInstallStopsPhaseTwoWhenTheCoreDoesNotBoot(t *testing.T) {
 func checkStoppedPhaseTwo(t *testing.T, s *installStage, err error, views []CoreView) {
 	t.Helper()
 	checkText(t, "the error", err.Error(),
-		"step 9 of 10 (Start the control plane (phase 2)) failed",
+		"step 10 of 11 (Start the control plane (phase 2)) failed",
 		"the instance i-0f1c7e0000000001 crashed", "  "+bootFault+"\n",
 		"unhealthy (Target.Timeout: Request timed out)", "--nanos", "needs ops on this machine")
 	if interrupts := s.calls("tofu stack apply interrupted"); len(interrupts) != 1 {
@@ -654,7 +654,7 @@ func TestAFailedStepExplainsWhyAWSDeniedAccess(t *testing.T) {
 	})
 	s.layers.denied = true
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 8 of 10") ||
+	if err == nil || !strings.Contains(err.Error(), "step 8 of 11") ||
 		!strings.Contains(err.Error(), "Still creating") {
 		t.Fatalf("err = %v, want the raw failure of the bootstrap", err)
 	}
@@ -761,7 +761,7 @@ func TestInstallRefusesABedrockModelThatTheRegionDoesNotHave(t *testing.T) {
 	in.ModelKey, in.ModelProvider = "", ProviderBedrock
 	in.BedrockModels = map[string]string{"author": "us.anthropic.claude-absent-1"}
 	_, err := s.install(in)
-	if err == nil || !strings.Contains(err.Error(), "step 2 of 10") ||
+	if err == nil || !strings.Contains(err.Error(), "step 2 of 11") ||
 		!strings.Contains(err.Error(), "us.anthropic.claude-absent-1") ||
 		!strings.Contains(err.Error(), "bedrock:GetInferenceProfile") {
 		t.Fatalf("err = %v, want the profile at step 2", err)
@@ -851,7 +851,7 @@ func TestInstallStopsAfterPhaseOneWhenThisMachineCannotReachKeycloak(t *testing.
 	closed.Close()
 	t.Setenv("SRC_FIXTURE_IDP_URL", closed.URL)
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 4 of 10 (Reach Keycloak through "+
+	if err == nil || !strings.Contains(err.Error(), "step 4 of 11 (Reach Keycloak through "+
 		"the load balancer)") || !strings.Contains(err.Error(), "cannot reach the load "+
 		"balancer at 127.0.0.1 (127.0.0.1)") || !strings.Contains(err.Error(), "--access-cidr") {
 		t.Fatalf("err = %v, want the check of Keycloak to stop the run", err)

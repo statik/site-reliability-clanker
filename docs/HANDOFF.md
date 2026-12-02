@@ -322,6 +322,22 @@ Limits:
   (#198).
 - **T3 approvers.** `--t3-approvers` and the choice on the first page of the wizard become
   the parameter `CLANKER_T3_APPROVERS`. The default is 1 (#201).
+- **The database of the core (#298).** Its own parameter group (family `postgres18`): TCP
+  keepalives 30/10/3, so PostgreSQL ends the session of a core that stopped within about a
+  minute; `idle_in_transaction_session_timeout` of 1 minute; `log_lock_waits`. The URL of
+  the core sets `statement_timeout` to 5 minutes on each of its connections. The storage
+  grows from 20 GiB up to 100 GiB. Four CloudWatch alarms (free storage, CPU credits,
+  connections, free memory) have no action, because the stack has no notification channel;
+  the core can read them later with `cloudwatch:DescribeAlarms`. The class is
+  `db.t4g.micro` for a test environment and `db.t4g.small` for production: "Environment
+  for" on Names and tags, `--database-class`, the input `database_instance_class`. A
+  database without a choice keeps `db.t4g.micro`. The step "Apply the parameters of the
+  database" before phase 2 restarts the database once when RDS shows the new group as
+  `pending-reboot`, and the record keeps the SHA-256 of `database.tf`, so the review says
+  Change when the settings of the database change. The plan guard refuses a plan other than
+  the removal that replaces or deletes the database. `tests/upgrade.tftest.hcl` plans an
+  upgrade of a database that runs with the real AWS provider, which reaches no API, and fails
+  on a replacement.
 - **Secrets.** The permission boundary of the agent roles denies the parameters of the core,
   parameter reads by path and `ecs:DescribeTasks` (#146, #153). The key of the parameters is
   used only through Parameter Store, by the role that applies the home stack, the core role
@@ -557,6 +573,14 @@ policy (`PolicyExclusionList`) of that entry has not run live.
   passed, as before. In phase 1 the template can still get a new version that no instance
   uses. The review of a run shows a line Replace only for a new image: a release that
   changes only the launch template replaces the core in phase 2 without that line.
+- The first upgrade after #298, once: phase 1 gives the database its own parameter group,
+  and the step before phase 2 restarts the database for about a minute so that RDS applies
+  it. The core that runs loses its database for that time; when its health check fails,
+  the auto scaling group can replace it from the launch template that it ran, and phase 2
+  then replaces it. The watch of
+  phase 2 leaves out an instance of an older version of the launch template, so that
+  replacement is no fault of the new core. The review of that run says so. Later runs
+  restart nothing.
 - The network must exist and have a Tailscale subnet router. The installer creates no
   network.
 - The proof of the removal matches names by prefix: a sibling environment `<env>-x` shows up

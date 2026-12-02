@@ -70,6 +70,8 @@ type fakeGroup struct {
 	failures map[string]int
 	// onCall runs before each call is answered.
 	onCall func(awstest.Call)
+	// version is the version of the launch template of the group.
+	version string
 }
 
 func newFakeGroup(t *testing.T) *fakeGroup {
@@ -89,7 +91,8 @@ func (f *fakeGroup) answer(call awstest.Call) error {
 		f.failures[call.Operation]--
 		return &err
 	}
-	f.account.Groups = []awstest.Group{{Name: "clanker-fixture-core", Instances: f.members}}
+	f.account.Groups = []awstest.Group{{Name: "clanker-fixture-core", Instances: f.members,
+		Version: f.version}}
 	f.account.Instances = f.states
 	f.account.TargetGroups = map[string][]awstest.Target{watchTargets: f.targets}
 	f.account.Consoles = f.consoles
@@ -393,6 +396,50 @@ func TestCoreWatchStopsWhenTheGroupReplacesTheCore(t *testing.T) {
 				t.Fatalf("fault = %v, want %q with the console", fault, test.want)
 			}
 		})
+	}
+}
+
+// A restart of the database before phase 2 stops the core that runs, and the group starts
+// it again from the version of the launch template that it ran. Phase 2 then changes the
+// template, and its refresh replaces that instance: no fault of the core of this apply.
+func TestCoreWatchLeavesOutAnInstanceOfAnOlderTemplate(t *testing.T) {
+	s := newWatchStage(t)
+	s.fake.version = "4"
+	s.fake.members = []awstest.GroupInstance{{ID: "i-old", Lifecycle: "Terminating",
+		Health: "Unhealthy", Version: "4"}}
+	s.calm()
+	again := awstest.GroupInstance{ID: "i-again", Lifecycle: "Pending", Health: "Healthy",
+		Version: "4"}
+	s.fake.members = []awstest.GroupInstance{again}
+	s.calm()
+	s.fake.version = "5"
+	again.Lifecycle, again.Health = "Terminating", "Unhealthy"
+	s.fake.members = []awstest.GroupInstance{again, {ID: "i-new", Lifecycle: "Pending",
+		Health: "Healthy", Version: "5"}}
+	s.calm()
+	s.fake.members = []awstest.GroupInstance{{ID: "i-new", Lifecycle: "InService",
+		Health: "Healthy", Version: "5"}}
+	s.fake.targets = []awstest.Target{target("i-new", "healthy", "", "")}
+	if fault, done := s.watch.look(context.Background()); fault != nil || !done {
+		t.Fatalf("the watch ended with %v, %v; want the healthy new core", fault, done)
+	}
+	checkText(t, "the step output", strings.Join(s.lines, "\n"), "The instance i-again "+
+		"started from version 4 of the launch template, and the group now has version 5: "+
+		"the watch leaves it out.", "The load balancer reports the instance i-new of the "+
+		"core healthy.")
+}
+
+// An instance of the version that the group has now is judged as before.
+func TestCoreWatchJudgesAnInstanceOfTheTemplateOfTheGroup(t *testing.T) {
+	s := newWatchStage(t)
+	s.fake.version = "5"
+	s.calm()
+	s.fake.members = []awstest.GroupInstance{{ID: "i-new", Lifecycle: "Terminating",
+		Health: "Unhealthy", Version: "5"}}
+	fault := s.look()
+	if fault == nil || !strings.Contains(fault.Error(), "the instance i-new is Terminating "+
+		"and Unhealthy in the group") {
+		t.Fatalf("fault = %v, want the replacement of the new core", fault)
 	}
 }
 

@@ -131,6 +131,10 @@ type State struct {
 	Source       string   `json:"source"`
 	FromCheckout bool     `json:"from_checkout"`
 	Nanos        string   `json:"nanos"`
+	// DatabaseClass is the class of the database that the person chose on Names and tags:
+	// db.t4g.micro for a test environment, db.t4g.small for production. Empty keeps the
+	// class of home.tfvars, or gives DefaultDatabaseClass.
+	DatabaseClass string `json:"database_class"`
 	// Installed says that the installer on AWS ended with every step, and Result is what
 	// it printed at the end.
 	Installed bool           `json:"installed"`

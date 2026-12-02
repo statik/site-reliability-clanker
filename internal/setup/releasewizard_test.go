@@ -186,9 +186,10 @@ func TestTheReviewOfAReleaseCopiesWhatTheRecordLacks(t *testing.T) {
 		"Replace: The instance of the core, which starts from the image of v0.5.0. The " +
 			"dashboard is away for a few minutes.",
 		"Change: Layer 00-bootstrap, from the code of v0.5.0 (the last apply is not recorded)",
-		"Change: Parameters (the settings of the last run are not recorded)"},
+		"Change: Parameters (the settings of the last run are not recorded)",
+		"Change: " + firstDatabaseSettings},
 		keptParts(plan, partImages, partRunners, partMachineImage, partCore, partBootstrap,
-			partParameters)...)
+			partParameters, partDatabase)...)
 	if !slices.Equal(got, want) {
 		t.Errorf("review =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}

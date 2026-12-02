@@ -120,6 +120,23 @@ func TestTheAccessCIDRFlagRepeatsAndRefusesWhatIsNotARange(t *testing.T) {
 	}
 }
 
+func TestTheInstallFlagChoosesTheClassOfTheDatabase(t *testing.T) {
+	o := options{cloud: setup.TargetAWS, env: "prod-1", profile: "team/operator"}
+	for _, flag := range []string{"", "db.t4g.micro", "db.t4g.small"} {
+		o.install.databaseClass = flag
+		in, err := installInput(o)
+		if err != nil || in.DatabaseClass != flag {
+			t.Errorf("--database-class %q: %q and error %v", flag, in.DatabaseClass, err)
+		}
+	}
+	o.install.databaseClass = "db.r7g.large"
+	_, err := installInput(o)
+	if err == nil || !strings.Contains(err.Error(), "--database-class") ||
+		!strings.Contains(err.Error(), "db.t4g.small for production") {
+		t.Errorf("--database-class db.r7g.large: error %v", err)
+	}
+}
+
 func TestTheInstallFlagChoosesTheNumberOfT3Approvers(t *testing.T) {
 	o := options{cloud: setup.TargetAWS, env: "prod-1", profile: "team/operator"}
 	for flag, want := range map[string]int{"": 0, "1": 1, "2": 2} {

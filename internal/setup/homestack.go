@@ -246,7 +246,7 @@ func (s homeStack) check(ctx context.Context, title, file string) error {
 // destroy destroys the stack through a guarded plan and checks that its state holds no
 // resource.
 func (s homeStack) destroy(ctx context.Context, phase phaseVars) error {
-	if err := s.guarded(ctx, "removal", append([]string{"-destroy"}, phase.args()...)); err != nil {
+	if err := s.guarded(ctx, removalTitle, append([]string{"-destroy"}, phase.args()...)); err != nil {
 		return err
 	}
 	left, err := s.resources(ctx)

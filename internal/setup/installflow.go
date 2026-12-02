@@ -221,7 +221,7 @@ func (i *Installer) Install(ctx context.Context, in InstallInput, report Report)
 	}
 	err = r.steps(ctx, report, InstallSteps, []func(context.Context) error{r.preflight,
 		r.checkInputs, r.phaseOne, r.checkIdentity, r.pushRunner, r.pushApplication,
-		r.buildCore, r.bootstrap,
+		r.buildCore, r.bootstrap, r.applyDatabaseParameters,
 		r.phaseTwo, r.checkHealth})
 	if err != nil {
 		return InstallResult{}, err
@@ -243,7 +243,7 @@ func (r *installRun) result() InstallResult {
 	outputs := r.record.Outputs
 	return InstallResult{DashboardURL: outputs.CoreURL, KeycloakURL: outputs.IDPURL,
 		AdminEmail: outputs.AdminEmail, ApproverEmail: outputs.ApproverEmail,
-		Directory: r.home.dir, WeeklyUSD: weeklyPrice()}
+		Directory: r.home.dir, WeeklyUSD: weeklyPrice(r.vars)}
 }
 
 // session checks the names, the sign-in and the account. The log names the role of the

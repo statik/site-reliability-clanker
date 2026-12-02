@@ -50,6 +50,9 @@ type runFacts struct {
 	chosen        HomeVars
 	bootstrapCode string
 	settings      map[string]string
+	// databaseCode is the SHA-256 of the settings of the database in the home stack that the
+	// run applies.
+	databaseCode string
 }
 
 // fromRelease reports whether the run deploys the release of this binary.
@@ -199,6 +202,8 @@ func upgradeReview(plan *AWSPlan, facts runFacts) []Change {
 	changes = append(changes, inputChanges(facts.saved, facts.chosen)...)
 	applied, parts := appliedChanges(facts)
 	changes, touched = append(changes, applied...), append(touched, parts...)
+	database, parts := databaseChanges(facts)
+	changes, touched = append(changes, database...), append(touched, parts...)
 	if len(changes) == 0 {
 		return []Change{{actionKeep, fmt.Sprintf("Everything. The images of %s with Nanos "+
 			"%s run, and the inputs are those of the last run: the run changes nothing.",
@@ -295,6 +300,46 @@ func appliedChanges(facts runFacts) ([]Change, []string) {
 		touched = append(touched, partParameters)
 	}
 	return changes, touched
+}
+
+// firstDatabaseSettings is the line of the settings of the database when the record does
+// not show them: the run gives an earlier database its own parameter group, which RDS
+// applies only at a restart.
+const firstDatabaseSettings = "The settings of the database (the last apply is not " +
+	"recorded): its own parameter group, with TCP keepalives that end a dead session " +
+	"within a minute, an end to a transaction that waits for a minute, and a log of lock " +
+	"waits; a limit of 5 minutes for each statement of the control plane; storage that " +
+	"grows by itself up to 100 GiB; and four alarms in CloudWatch. RDS applies a new " +
+	"parameter group only at a restart, so the database restarts once before phase 2, for " +
+	"about a minute. The control plane that runs loses its database for that time, the auto " +
+	"scaling group can replace it once, and phase 2 then replaces it."
+
+// databaseChanges compares the database of the run with the last run: its class, an input,
+// and its settings in the code of the home stack. It returns the lines and the part of the
+// plan that they cover.
+func databaseChanges(facts runFacts) ([]Change, []string) {
+	changes := []Change{}
+	from := cmp.Or(facts.saved.DatabaseClass, DefaultDatabaseClass)
+	to := cmp.Or(facts.chosen.DatabaseClass, DefaultDatabaseClass)
+	if to != from {
+		changes = append(changes, Change{actionChange, "The class of the database: " + to +
+			" (the last run: " + from + "). RDS changes it in place in phase 1: the " +
+			"database and the dashboard are away for a few minutes.", TargetAWS})
+	}
+	switch facts.record.DatabaseCode {
+	case facts.databaseCode:
+	case "":
+		changes = append(changes, Change{actionChange, firstDatabaseSettings, TargetAWS})
+	default:
+		changes = append(changes, Change{actionChange, "The settings of the database, from " +
+			"the code of " + facts.release + ". A new value of a parameter applies without a " +
+			"restart; the database restarts before phase 2 only when RDS asks for it.",
+			TargetAWS})
+	}
+	if len(changes) == 0 {
+		return changes, []string{}
+	}
+	return changes, []string{partDatabase}
 }
 
 // settingChange compares the digests of the settings that the run writes with those of
@@ -442,6 +487,9 @@ func (s *Server) runFacts(ctx context.Context, state State, home awsHome,
 	facts.record, facts.nanos = record, cmp.Or(state.Nanos, releaseNanos(s.cfg.Release))
 	facts.appBuild, facts.saved, facts.chosen = app.Deploy.Build != "", saved, chosen
 	if facts.bootstrapCode, err = s.installer.bootstrapCode(); err != nil {
+		return runFacts{}, err
+	}
+	if facts.databaseCode, err = databaseCode(); err != nil {
 		return runFacts{}, err
 	}
 	facts.settings, err = settingDigests(chosen, record.Outputs)

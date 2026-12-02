@@ -20,6 +20,7 @@ import (
 	elb "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/aws/aws-sdk-go-v2/service/rds"
 	tagging "github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi"
 	"github.com/aws/aws-sdk-go-v2/service/route53"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -180,6 +181,15 @@ func newECR(cfg aws.Config) *ecr.Client {
 func newLogs(cfg aws.Config) *logs.Client {
 	return logs.NewFromConfig(cfg, func(o *logs.Options) {
 		if endpoint := serviceEndpoint(logs.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newRDS returns a client of RDS with a configuration of the session.
+func newRDS(cfg aws.Config) *rds.Client {
+	return rds.NewFromConfig(cfg, func(o *rds.Options) {
+		if endpoint := serviceEndpoint(rds.ServiceID); endpoint != nil {
 			o.BaseEndpoint = endpoint
 		}
 	})

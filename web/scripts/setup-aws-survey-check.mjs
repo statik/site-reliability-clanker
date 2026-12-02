@@ -2,7 +2,8 @@
 // the sign-in with IAM Identity Center on the access portal with the code of the page, the survey of a
 // network that another account shares and that no router of this account serves, the test of the path from this
 // machine, an access range, Amazon Bedrock as the
-// language model, the names and tags, the review with the preflight of the account (Create blocked by a small subnet,
+// language model, the names and tags with a database for production, the review with the preflight of the account
+// (Create blocked by a small subnet,
 // then Check again), a Create that fails at the image of the core, Create again, a reload, the review of a second run
 // of the same checkout, and Remove with the summaries of the plans of the home stack. During Create again the sign-in
 // ends: the step waits, the person signs in again on the portal, and the step goes on. The walk runs against the
@@ -448,10 +449,22 @@ if ((await zones.count()) !== 2) problems.push(`the page lists ${await zones.cou
 if (!(await page.getByRole("radio", { name: /not delegated/ }).isDisabled())) {
   problems.push("the zone that the parent does not delegate can be chosen");
 }
-if ((await page.getByRole("radio", { checked: true }).count()) !== 1) problems.push("no zone is chosen");
+if ((await zones.and(page.getByRole("radio", { checked: true })).count()) !== 1) problems.push("no zone is chosen");
 const details = await page.locator("main").textContent();
 if (!details.includes("The rule names the tags example:owner")) problems.push("the page does not name the required tag");
 if (sso.decoded === 0) problems.push("the refusal of the dry run was not decoded with STS");
+// The class of the database follows the purpose of the environment: a test environment by default.
+const purposes = page.getByRole("radiogroup", { name: "Environment for" });
+if (!(await purposes.getByRole("radio", { name: /^Test/ }).isChecked())) {
+  problems.push("a new environment is not a test environment by default");
+}
+for (const want of ["db.t4g.micro. The smaller class, for a test environment. 0.016 USD each hour, about 2.69 USD " +
+  "each week.", "db.t4g.small. Twice the memory, for production. 0.032 USD each hour, about 5.38 USD each week.",
+"The database starts with 20 GiB of storage, and RDS grows it by itself up to 100 GiB: 2.30 USD a month now, at " +
+  "most 11.50 USD a month."]) {
+  if (!details.includes(want)) problems.push(`the step Names and tags lacks "${want}"`);
+}
+await purposes.getByRole("radio", { name: /^Production/ }).check();
 await page.getByLabel("example:owner").fill(tagValue);
 await press("Continue");
 
@@ -477,7 +490,11 @@ if (preflight?.need_each !== 16 || preflight.need_total !== 76 || preflight.free
 }
 const weekly = state.aws_plan.weekly_usd.toFixed(2);
 const review = await page.locator("main").textContent();
-for (const want of ["t4g.small", "auto scaling group of one", "db.t4g.micro", "machine image and its snapshot",
+if (state.state.database_class !== "db.t4g.small") {
+  problems.push(`the wizard keeps the database class ${state.state.database_class}, want db.t4g.small`);
+}
+for (const want of ["t4g.small", "auto scaling group of one", "db.t4g.small, the class for production",
+  "which RDS grows by itself up to 100 GiB", "Storage of the database, 20 GiB gp3", "machine image and its snapshot",
   "Two names in example.com", "src-clanker.example.com", "Layer 00-bootstrap", "Images", "Log groups",
   "example:owner (values not shown)", "admits only the address ranges of the network and the access ranges " +
   "192.168.40.0/24", "The test from this machine: not reachable from this machine", "clanker_env=clanker",
@@ -602,7 +619,7 @@ if (!installed.job.lines.some((line) => line.trim() === '~ access_cidrs = ["192.
   installed.job.lines.some((line) => line.includes("router_security_group_id"))) {
   problems.push("Create did not give the home stack the access range without a router");
 }
-if (installed.job.steps.length !== 10 || installed.job.status !== "done") {
+if (installed.job.steps.length !== 11 || installed.job.status !== "done") {
   problems.push(`the installation ended ${installed.job.status} with ${installed.job.steps.length} steps`);
 }
 checkPrivate("the log of Create", installed.job.lines.join("\n"));
@@ -782,7 +799,7 @@ console.log("RESULT: the wizard signed in with the region of --region and showed
   "Amazon Bedrock after one call of each model, blocked Create while a subnet had too few free addresses and " +
   "allowed it after Check again, stopped " +
   "Create at the image of the core with the reason of the access denial, went on from there, reached Keycloak through the stand-in of the load balancer, " +
-  "created the control plane with the stand-ins in 10 steps, " +
+  "created the control plane with the stand-ins in 11 steps, " +
   "kept Done after a reload, filled and copied the passwords of the two users there, showed that a second run of the same checkout changes nothing under Apply changes, " +
   "started again with no sign-in on the page of the control plane, said that the dashboard did not answer and found " +
   "it after Check again with its release, opened it, went on to the review after the sign-in of Change or upgrade… " +

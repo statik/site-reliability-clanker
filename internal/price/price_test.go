@@ -8,7 +8,8 @@ import (
 
 func TestTheListHasThePriceOfAKnownSize(t *testing.T) {
 	cases := map[string]float64{"t4g.medium": 0.0336, "db.t4g.micro": 0.016,
-		price.EKSCluster: 0.10}
+		"db.t4g.small": 0.032, price.EKSCluster: 0.10,
+		price.RDSStorageGiB: 0.115 / price.HoursEachMonth}
 	for size, want := range cases {
 		got, ok := price.AWS.Hourly(size)
 		if !ok || got != want {

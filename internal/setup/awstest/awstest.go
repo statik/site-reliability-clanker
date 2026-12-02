@@ -92,6 +92,8 @@ type Account struct {
 	Tagged    map[string]map[string]string
 	Images    []Image
 	Snapshots []Snapshot
+	// DBInstances are the RDS DB instances.
+	DBInstances []DBInstance
 	// PageSize is the number of items of a page of a list, 2 when it is 0.
 	PageSize int
 	// Log gets one line for each call, when it is set.
