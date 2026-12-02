@@ -217,8 +217,9 @@ func placeNew(networks []Network, rejected []Rejection) Placement {
 // run the control plane. The wizard checks them before it proposes a change.
 var neededActions = []string{
 	"iam:CreateRole", "iam:PassRole", "iam:PutRolePolicy", "iam:DeleteRole",
-	"ec2:CreateVpc", "ec2:CreateSecurityGroup", "ec2:RunInstances", "ec2:ImportSnapshot",
-	"ec2:RegisterImage", "autoscaling:CreateAutoScalingGroup", "rds:CreateDBInstance",
+	"ec2:CreateVpc", "ec2:CreateSecurityGroup", "ec2:RunInstances", "ebs:StartSnapshot",
+	"ebs:PutSnapshotBlock", "ebs:CompleteSnapshot", "ec2:RegisterImage",
+	"autoscaling:CreateAutoScalingGroup", "rds:CreateDBInstance",
 	"ecs:RegisterTaskDefinition", "ecs:RunTask", "s3:CreateBucket", "ssm:PutParameter",
 	"logs:CreateLogGroup",
 }
