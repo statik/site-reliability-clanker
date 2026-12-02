@@ -6,17 +6,21 @@
 // then Check again), a Create that fails at the image of the core, Create again, a reload, the review of a second run
 // of the same checkout, and Remove with the summaries of the plans of the home stack. During Create again the sign-in
 // ends: the step waits, the person signs in again on the portal, and the step goes on. The walk runs against the
-// stand-ins of scripts/fixtures/aws-account for aws, tofu, docker, ops, make and pnpm, never against an account. The
+// stand-ins of scripts/fixtures/aws-account for aws, tofu, docker, ops, make and pnpm, and against the fixture account of
+// scripts/verify/fakeaccount for the calls of the AWS SDK, never against an account. The
 // failed Create ends with the reason of an access denial, which the wizard reads with the IAM toolbox. It serves
 // /healthz for the stand-in of the load balancer, and a stand-in of IAM Identity Center, of STS and of the IAM toolbox
 // at 127.0.0.1:7183. After Create, the wizard starts again twice, as after a restart of the machine or of the app:
 // the page of the control plane checks the dashboard with no AWS sign-in, says when it does not answer, opens it, and
 // asks for the sign-in only for Change or upgrade… and Remove…, which then go on to the review and to the removal.
-// Usage: node scripts/setup-aws-survey-check.mjs <clanker binary> <empty work directory> [screenshot directory]
-// Build the binary first, for example with go build -o <directory>/clanker ./cmd/clanker. The walk starts it as
-// `clanker setup` on 127.0.0.1:7179, from the root of the repository, with the stand-ins first in PATH, a home in the
-// work directory whose AWS credentials file has the profile fixture-operator, a data directory there, and no other
-// variable. The log of each start of the wizard goes to wizard-N.log in the work directory.
+// Usage: node scripts/setup-aws-survey-check.mjs <clanker binary> <fakeaccount binary> <empty work directory>
+//   [screenshot directory]
+// Build the binaries first, for example with go build -o <directory>/clanker ./cmd/clanker and
+// go build -o <directory>/fakeaccount ./scripts/verify/fakeaccount. The walk starts the fixture account on
+// 127.0.0.1:7184, and `clanker setup` on 127.0.0.1:7179 from the root of the repository. Both get the stand-ins first
+// in PATH, a home in the work directory whose AWS credentials file has the profile fixture-operator, the variables of
+// the stand-ins and no other variable; the wizard also gets the endpoints of the stand-ins. The log of each start of
+// the wizard goes to wizard-N.log in the work directory, and that of the fixture account to fakeaccount.log.
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -25,10 +29,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
-const [binary, work, shots] = process.argv.slice(2);
-if (binary === undefined || work === undefined) {
-  console.error("usage: node scripts/setup-aws-survey-check.mjs <clanker binary> <empty work directory> " +
-    "[screenshot directory]");
+const [binary, fakeaccount, work, shots] = process.argv.slice(2);
+if (binary === undefined || fakeaccount === undefined || work === undefined) {
+  console.error("usage: node scripts/setup-aws-survey-check.mjs <clanker binary> <fakeaccount binary> " +
+    "<empty work directory> [screenshot directory]");
   process.exit(2);
 }
 if ((await readdir(work).catch(() => [])).length > 0) {
@@ -194,32 +198,54 @@ await mkdir(join(home, ".aws"), { recursive: true });
 await mkdir(join(work, "fixture-state"));
 await writeFile(join(home, ".aws", "credentials"),
   "[fixture-operator]\naws_access_key_id = AKIAWALKPROFILE00001\naws_secret_access_key = walk-profile-secret\n");
-const wizardEnv = { HOME: home, PATH: `${repo}/web/scripts/fixtures/aws-account:/usr/bin:/bin`,
+const fixtureEnv = { HOME: home, PATH: `${repo}/web/scripts/fixtures/aws-account:/usr/bin:/bin`,
   SRC_FIXTURE_LOG: fixtureLog, SRC_FIXTURE_STATE: join(work, "fixture-state"), SRC_FIXTURE_CORE_URL: dashboard.url,
   SRC_FIXTURE_FAIL: "ops image create", SRC_FIXTURE_DENIED: deniedID, SRC_FIXTURE_SMALL_SUBNET: "subnet-0b",
-  SRC_FIXTURE_SHARED: "1", SRC_FIXTURE_IDP_URL: dashboard.url, AWS_ENDPOINT_URL_SSO_OIDC: portalURL,
+  SRC_FIXTURE_SHARED: "1", SRC_FIXTURE_IDP_URL: dashboard.url };
+const accountURL = "http://127.0.0.1:7184";
+const wizardEnv = { ...fixtureEnv, AWS_ENDPOINT_URL: accountURL, AWS_ENDPOINT_URL_SSO_OIDC: portalURL,
   AWS_ENDPOINT_URL_SSO: portalURL, AWS_ENDPOINT_URL_STS: portalURL, AWS_ENDPOINT_URL_IAM_TOOLBOX: portalURL };
 const wizardArgs = ["setup", "--no-browser", "--region", "us-west-2", "--data", join(work, "data"), "--source", repo,
   "--setup-addr", "127.0.0.1:7179"];
 let wizard = null;
 let starts = 0;
-process.on("exit", () => wizard?.kill("SIGKILL"));
+let account = null;
+process.on("exit", () => {
+  wizard?.kill("SIGKILL");
+  account?.kill("SIGKILL");
+});
+
+// startProgram starts a program of the walk, writes its errors to log in the work directory, and returns its
+// process and the first line of its output that matches ready.
+function startProgram(file, args, env, log, ready) {
+  const child = spawn(file, args, { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
+  child.stderr.pipe(createWriteStream(join(work, log)));
+  let printed = "";
+  const line = new Promise((resolve, reject) => {
+    child.stdout.on("data", (chunk) => {
+      printed += chunk;
+      const found = ready.exec(printed);
+      if (found) resolve(found[0]);
+    });
+    child.once("exit", (status) => reject(new Error(`${file} stopped with status ${status}: ${printed}. ` +
+      `Its log is ${log} in ${work}.`)));
+  });
+  return { child, line };
+}
+
+// The fixture account answers the calls of the AWS SDK for every start of the wizard.
+const started = startProgram(fakeaccount, ["--addr", "127.0.0.1:7184"], fixtureEnv, "fakeaccount.log",
+  /the fixture account answers at/);
+account = started.child;
+await started.line;
 
 // startWizard starts the wizard and returns the address with the token that it prints.
 function startWizard() {
   starts += 1;
-  wizard = spawn(binary, wizardArgs, { cwd: repo, env: wizardEnv, stdio: ["ignore", "pipe", "pipe"] });
-  wizard.stderr.pipe(createWriteStream(join(work, `wizard-${starts}.log`)));
-  let printed = "";
-  return new Promise((resolve, reject) => {
-    wizard.stdout.on("data", (chunk) => {
-      printed += chunk;
-      const found = /http:\/\/127\.0\.0\.1:7179\/\?token=[0-9a-f]+/.exec(printed);
-      if (found) resolve(found[0]);
-    });
-    wizard.once("exit", (status) => reject(new Error(`the wizard stopped with status ${status}: ${printed}. ` +
-      `Its log is wizard-${starts}.log in ${work}.`)));
-  });
+  const { child, line } = startProgram(binary, wizardArgs, wizardEnv, `wizard-${starts}.log`,
+    /http:\/\/127\.0\.0\.1:7179\/\?token=[0-9a-f]+/);
+  wizard = child;
+  return line;
 }
 
 // stopWizard stops the wizard as Ctrl+C does.
@@ -272,7 +298,9 @@ const shoot = async (name) => {
 };
 const heading = (text, timeout = 15000) => page.getByRole("heading", { level: 1, name: text }).waitFor({ timeout });
 const press = (name) => page.getByRole("button", { name, exact: true }).click();
-// fixtureCalls returns the calls of the aws program so far. The sign-in makes none, so the log may not exist yet.
+// fixtureCalls returns the calls of the aws program and of the AWS SDK so far, one line each: "ec2 describe-subnets ..."
+// for the aws program, "ec2 DescribeVpcs region=us-west-2 key=AKIA ..." for the SDK, with the kind of the key that signed
+// it. The sign-in makes none, so the log may not exist yet.
 const fixtureCalls = async () => {
   const text = await readFile(fixtureLog, "utf8").catch((error) => (error.code === "ENOENT" ? "" : Promise.reject(error)));
   return text.trim() === "" ? [] : text.trim().split("\n");
@@ -468,7 +496,7 @@ await shoot("review");
 // Until Create, every call reads, or makes a dry run.
 const beforeCreate = await fixtureCalls();
 // The one small call of each Bedrock model changes nothing either.
-const reads = /^((ec2|ecs) (describe|list)-[a-z-]+|iam (get-role|simulate-principal-policy|list-roles|list-role-tags)|route53 (list-hosted-zones|get-hosted-zone|list-resource-record-sets)|ssm get-parameter|ec2 run-instances .*--dry-run|bedrock (list|get)-inference-profiles?|bedrock-runtime converse|service-quotas get-service-quota|elbv2 describe-load-balancers|eks list-clusters|cloudwatch get-metric-statistics|s3api (head-bucket|get-bucket-tagging)) /;
+const reads = /^([a-z0-9-]+ (Describe|List|Get|Simulate)[A-Za-z]*|(ec2|ecs) (describe|list)-[a-z-]+|iam (get-role|simulate-principal-policy|list-roles|list-role-tags)|route53 (list-hosted-zones|get-hosted-zone|list-resource-record-sets)|ssm get-parameter|ec2 run-instances .*--dry-run|bedrock (list|get)-inference-profiles?|bedrock-runtime converse|service-quotas get-service-quota|elbv2 describe-load-balancers|eks list-clusters|cloudwatch get-metric-statistics|s3api (head-bucket|get-bucket-tagging)) /;
 const converse = beforeCreate.filter((call) => call.startsWith("bedrock-runtime converse")).length;
 if (converse !== 2) problems.push(`the wizard called Converse ${converse} times, want once for each of the 2 models`);
 for (const call of beforeCreate) {
@@ -719,12 +747,14 @@ await browser.close();
 health.close();
 identityCenter.close();
 await stopWizard();
+account.kill("SIGINT");
 if (sso.signIns !== 3) problems.push(`the person signed in ${sso.signIns} times on the portal, want 3`);
 
 // No launch: every call of ec2 run-instances is a dry run.
 const calls = await fixtureCalls();
-if (calls.slice(callsBeforePortal, callsBeforeProfile).some((call) => call.includes("--profile"))) {
-  problems.push("a call after the sign-in on the portal names a profile");
+if (calls.slice(callsBeforePortal, callsBeforeProfile).some((call) => call.includes("--profile") ||
+  call.includes(" key=AKIA"))) {
+  problems.push("a call after the sign-in on the portal names a profile or is signed with its long-term keys");
 }
 for (const call of calls) {
   if (call.startsWith("ec2 run-instances") && !call.includes("--dry-run")) problems.push(`a launch: aws ${call}`);

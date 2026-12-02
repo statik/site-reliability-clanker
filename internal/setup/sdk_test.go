@@ -42,9 +42,12 @@ type fakeClients struct {
 	denials *denialtest.Server
 }
 
+// fakeProfileKey is the access key ID of each profile of fakeClients.
+const fakeProfileKey = "AKIAFIXTUREPROFILE01"
+
 func (f *fakeClients) Profile(_ context.Context, profile, region string) (aws.Config, error) {
 	return aws.Config{Region: region, Credentials: credentials.NewStaticCredentialsProvider(
-		"AKIAFIXTUREPROFILE01", "fixture-profile-secret-of-"+profile, "")}, nil
+		fakeProfileKey, "fixture-profile-secret-of-"+profile, "")}, nil
 }
 
 func (f *fakeClients) STS(cfg aws.Config) STSAPI { return fakeSTS{clients: f, cfg: cfg} }

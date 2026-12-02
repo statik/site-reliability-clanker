@@ -171,6 +171,9 @@ func signInFailure(err error) error {
 	if errors.Is(err, ErrNeedsLogin) {
 		return err
 	}
+	if errors.Is(err, awssso.ErrSignInEnded) {
+		return fmt.Errorf("%w: %v", ErrNeedsLogin, err)
+	}
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.ErrorCode() {

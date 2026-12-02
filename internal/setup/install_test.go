@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/awsdenial/denialtest"
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 )
 
 // The private values of the stand-in account. No output of the installer may show them.
@@ -84,6 +85,8 @@ type installStage struct {
 	// STS.
 	clients *fakeClients
 	denials *denialtest.Server
+	// account stands in for the services of the account that the SDK calls.
+	account *awstest.Account
 }
 
 func newInstallStage(t *testing.T) *installStage {
@@ -115,6 +118,7 @@ func newInstallStage(t *testing.T) *installStage {
 	}
 	t.Setenv("SRC_FIXTURE_STATE", s.state)
 	t.Setenv("SRC_FIXTURE_LOG", s.awsLog)
+	s.account = awstest.Start(t, awstest.Fixture())
 	// The stand-in of the load balancer: the core answers /healthz, and Keycloak its
 	// discovery document.
 	s.healthz = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +155,7 @@ func (s *installStage) installer() *Installer {
 
 func (s *installStage) input() InstallInput {
 	return InstallInput{Env: "fixture", Profile: "fixture-operator", Region: "us-west-2",
-		Network: "vpc-0f1c7e01", Subnets: []string{"subnet-0a", "subnet-0b"},
+		Network: awstest.FixtureVPC, Subnets: []string{"subnet-0a", "subnet-0b"},
 		RouterGroup: "sg-0f1c7e02", ZoneID: "Z0F1C7E1",
 		Tags:     map[string]string{"example:owner": fixtureTagValue},
 		ModelKey: fixtureModelKey, Source: s.repo}
