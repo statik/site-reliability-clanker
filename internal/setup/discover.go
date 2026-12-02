@@ -10,6 +10,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
 // Discovery is what the wizard finds in an AWS account before it proposes where to
@@ -137,23 +141,41 @@ func (a AWS) query(ctx context.Context, region string, out any, args ...string) 
 // regionUse counts the running instances and the VPCs of one region.
 func (a AWS) regionUse(ctx context.Context, region string) (RegionUse, error) {
 	use := RegionUse{Name: region}
-	if err := a.query(ctx, region, &use.Instances, "ec2", "describe-instances", "--filters",
-		"Name=instance-state-name,Values=running",
-		"--query", "length(Reservations[].Instances[])"); err != nil {
+	client, err := sdkClient(ctx, a, region, newEC2)
+	if err != nil {
 		return use, err
 	}
-	err := a.query(ctx, region, &use.Networks, "ec2", "describe-vpcs",
-		"--query", "length(Vpcs[?!IsDefault])")
-	return use, err
+	running, err := a.runningVPCs(ctx, client)
+	if err != nil {
+		return use, err
+	}
+	use.Instances = len(running)
+	vpcs, err := a.vpcs(ctx, client)
+	if err != nil {
+		return use, err
+	}
+	for _, vpc := range vpcs {
+		if !vpc.Default {
+			use.Networks++
+		}
+	}
+	return use, nil
 }
 
 // Regions returns the enabled regions of the account with what runs in each one, the most
 // used first. start is a region that answers for the list.
 func (a AWS) Regions(ctx context.Context, start string) ([]RegionUse, error) {
-	var names []string
-	if err := a.query(ctx, start, &names, "ec2", "describe-regions",
-		"--query", "Regions[].RegionName"); err != nil {
+	client, err := sdkClient(ctx, a, start, newEC2)
+	if err != nil {
 		return nil, err
+	}
+	answer, err := client.DescribeRegions(ctx, &ec2.DescribeRegionsInput{})
+	if err != nil {
+		return nil, a.sdkFailure(err)
+	}
+	names := make([]string, 0, len(answer.Regions))
+	for _, region := range answer.Regions {
+		names = append(names, aws.ToString(region.RegionName))
 	}
 	uses := make([]RegionUse, len(names))
 	failures := make([]error, len(names))
@@ -189,39 +211,35 @@ func moreUsed(a, b RegionUse) bool {
 	return a.Name < b.Name
 }
 
-type awsTag struct {
-	Key   string `json:"Key"`
-	Value string `json:"Value"`
-}
-
+// awsVPC is what the survey reads of a VPC. Tags is nil without tags.
 type awsVPC struct {
-	ID      string   `json:"id"`
-	CIDR    string   `json:"cidr"`
-	CIDRs   []string `json:"cidrs"`
-	Default bool     `json:"default"`
-	Owner   string   `json:"owner"`
-	Tags    []awsTag `json:"tags"`
+	ID      string
+	CIDR    string
+	CIDRs   []string
+	Default bool
+	Owner   string
+	Tags    map[string]string
 }
 
 type awsSubnet struct {
-	ID   string   `json:"id"`
-	VPC  string   `json:"vpc"`
-	CIDR string   `json:"cidr"`
-	Zone string   `json:"zone"`
-	Tags []awsTag `json:"tags"`
+	ID   string
+	VPC  string
+	CIDR string
+	Zone string
+	Tags map[string]string
 }
 
 // awsRouteTable is a route table with its default route: NAT and Gateway are its NAT
 // gateway and its gateway, Others its transit gateway, network interface, instance,
 // peering connection and core network, and State whether it is active or a blackhole.
 type awsRouteTable struct {
-	VPC     string   `json:"vpc"`
-	Main    bool     `json:"main"`
-	Subnets []string `json:"subnets"`
-	NAT     string   `json:"nat"`
-	Gateway string   `json:"gateway"`
-	Others  []string `json:"others"`
-	State   string   `json:"state"`
+	VPC     string
+	Main    bool
+	Subnets []string
+	NAT     string
+	Gateway string
+	Others  []string
+	State   string
 }
 
 // route returns where the default route goes and its target.
@@ -243,13 +261,14 @@ func (t awsRouteTable) route() (string, string) {
 	}
 }
 
-func tagMap(tags []awsTag) map[string]string {
+// tagsOf returns the tags of EC2 by key, or nil without tags.
+func tagsOf(tags []ec2types.Tag) map[string]string {
 	if len(tags) == 0 {
 		return nil
 	}
 	named := make(map[string]string, len(tags))
 	for _, tag := range tags {
-		named[tag.Key] = tag.Value
+		named[aws.ToString(tag.Key)] = aws.ToString(tag.Value)
 	}
 	return named
 }
@@ -305,32 +324,24 @@ func outboundOf(subnets []awsSubnet, tables []awsRouteTable) map[string]defaultR
 // too, with their subnets, the number of running instances and the Tailscale subnet
 // router, when one runs there.
 func (a AWS) Networks(ctx context.Context, region string) ([]Network, error) {
-	var vpcs []awsVPC
-	if err := a.query(ctx, region, &vpcs, "ec2", "describe-vpcs", "--query",
-		"Vpcs[].{id:VpcId,cidr:CidrBlock,default:IsDefault,owner:OwnerId,tags:Tags,"+
-			"cidrs:CidrBlockAssociationSet[?CidrBlockState.State=='associated'].CidrBlock}"); err != nil {
+	client, err := sdkClient(ctx, a, region, newEC2)
+	if err != nil {
 		return nil, err
 	}
-	var subnets []awsSubnet
-	if err := a.query(ctx, region, &subnets, "ec2", "describe-subnets", "--query",
-		"Subnets[].{id:SubnetId,vpc:VpcId,cidr:CidrBlock,zone:AvailabilityZone,tags:Tags}"); err != nil {
+	vpcs, err := a.vpcs(ctx, client)
+	if err != nil {
 		return nil, err
 	}
-	var tables []awsRouteTable
-	if err := a.query(ctx, region, &tables, "ec2", "describe-route-tables", "--query",
-		"RouteTables[].{vpc:VpcId,main:length(Associations[?Main])>`0`,"+
-			"subnets:Associations[].SubnetId,"+
-			"nat:Routes[?DestinationCidrBlock=='0.0.0.0/0']|[0].NatGatewayId,"+
-			"gateway:Routes[?DestinationCidrBlock=='0.0.0.0/0']|[0].GatewayId,"+
-			"others:Routes[?DestinationCidrBlock=='0.0.0.0/0']|[0].[TransitGatewayId,"+
-			"NetworkInterfaceId,InstanceId,VpcPeeringConnectionId,CoreNetworkArn],"+
-			"state:Routes[?DestinationCidrBlock=='0.0.0.0/0']|[0].State}"); err != nil {
+	subnets, err := a.subnets(ctx, client)
+	if err != nil {
 		return nil, err
 	}
-	var instances []string
-	if err := a.query(ctx, region, &instances, "ec2", "describe-instances", "--filters",
-		"Name=instance-state-name,Values=running",
-		"--query", "Reservations[].Instances[].VpcId"); err != nil {
+	tables, err := a.routeTables(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	instances, err := a.runningVPCs(ctx, client)
+	if err != nil {
 		return nil, err
 	}
 	routers, err := a.routers(ctx, region)
@@ -340,13 +351,114 @@ func (a AWS) Networks(ctx context.Context, region string) ([]Network, error) {
 	return assemble(vpcs, subnets, outboundOf(subnets, tables), instances, routers), nil
 }
 
+// vpcs reads the VPCs of a region, those that other accounts share with this one too, with
+// their associated address ranges.
+func (a AWS) vpcs(ctx context.Context, client *ec2.Client) ([]awsVPC, error) {
+	found := []awsVPC{}
+	pages := ec2.NewDescribeVpcsPaginator(client, &ec2.DescribeVpcsInput{})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		for _, vpc := range page.Vpcs {
+			one := awsVPC{ID: aws.ToString(vpc.VpcId), CIDR: aws.ToString(vpc.CidrBlock),
+				Default: aws.ToBool(vpc.IsDefault), Owner: aws.ToString(vpc.OwnerId),
+				Tags: tagsOf(vpc.Tags)}
+			for _, association := range vpc.CidrBlockAssociationSet {
+				if association.CidrBlockState != nil && association.CidrBlockState.State ==
+					ec2types.VpcCidrBlockStateCodeAssociated {
+					one.CIDRs = append(one.CIDRs, aws.ToString(association.CidrBlock))
+				}
+			}
+			found = append(found, one)
+		}
+	}
+	return found, nil
+}
+
+// subnets reads the subnets of a region.
+func (a AWS) subnets(ctx context.Context, client *ec2.Client) ([]awsSubnet, error) {
+	found := []awsSubnet{}
+	pages := ec2.NewDescribeSubnetsPaginator(client, &ec2.DescribeSubnetsInput{})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		for _, subnet := range page.Subnets {
+			found = append(found, awsSubnet{ID: aws.ToString(subnet.SubnetId),
+				VPC: aws.ToString(subnet.VpcId), CIDR: aws.ToString(subnet.CidrBlock),
+				Zone: aws.ToString(subnet.AvailabilityZone), Tags: tagsOf(subnet.Tags)})
+		}
+	}
+	return found, nil
+}
+
+// routeTables reads the route tables of a region with their default routes.
+func (a AWS) routeTables(ctx context.Context, client *ec2.Client) ([]awsRouteTable, error) {
+	found := []awsRouteTable{}
+	pages := ec2.NewDescribeRouteTablesPaginator(client, &ec2.DescribeRouteTablesInput{})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		for _, table := range page.RouteTables {
+			found = append(found, routeTableOf(table))
+		}
+	}
+	return found, nil
+}
+
+// routeTableOf returns a route table with its first route to 0.0.0.0/0.
+func routeTableOf(table ec2types.RouteTable) awsRouteTable {
+	found := awsRouteTable{VPC: aws.ToString(table.VpcId)}
+	for _, association := range table.Associations {
+		found.Main = found.Main || aws.ToBool(association.Main)
+		found.Subnets = append(found.Subnets, aws.ToString(association.SubnetId))
+	}
+	for _, route := range table.Routes {
+		if aws.ToString(route.DestinationCidrBlock) != "0.0.0.0/0" {
+			continue
+		}
+		found.NAT, found.Gateway = aws.ToString(route.NatGatewayId), aws.ToString(route.GatewayId)
+		found.Others = []string{aws.ToString(route.TransitGatewayId),
+			aws.ToString(route.NetworkInterfaceId), aws.ToString(route.InstanceId),
+			aws.ToString(route.VpcPeeringConnectionId), aws.ToString(route.CoreNetworkArn)}
+		found.State = string(route.State)
+		break
+	}
+	return found
+}
+
+// runningVPCs returns the VPC of each running instance of a region.
+func (a AWS) runningVPCs(ctx context.Context, client *ec2.Client) ([]string, error) {
+	found := []string{}
+	pages := ec2.NewDescribeInstancesPaginator(client, &ec2.DescribeInstancesInput{
+		Filters: []ec2types.Filter{{Name: aws.String("instance-state-name"),
+			Values: []string{"running"}}}})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		for _, reservation := range page.Reservations {
+			for _, instance := range reservation.Instances {
+				found = append(found, aws.ToString(instance.VpcId))
+			}
+		}
+	}
+	return found, nil
+}
+
 // assemble joins the answers of the read calls into one list of networks, in the order of
 // their names.
 func assemble(vpcs []awsVPC, subnets []awsSubnet, routes map[string]defaultRoute,
 	instances []string, routers []foundRouter) []Network {
 	networks := make([]Network, 0, len(vpcs))
 	for _, vpc := range vpcs {
-		network := Network{ID: vpc.ID, CIDR: vpc.CIDR, Default: vpc.Default, Tags: tagMap(vpc.Tags),
+		network := Network{ID: vpc.ID, CIDR: vpc.CIDR, Default: vpc.Default, Tags: vpc.Tags,
 			Subnets: []Subnet{}, owner: vpc.Owner,
 			CIDRs: slices.Compact(slices.Sorted(slices.Values(append([]string{vpc.CIDR},
 				vpc.CIDRs...))))}
@@ -355,7 +467,7 @@ func assemble(vpcs []awsVPC, subnets []awsSubnet, routes map[string]defaultRoute
 			if subnet.VPC == vpc.ID {
 				route := routes[subnet.ID]
 				network.Subnets = append(network.Subnets, Subnet{ID: subnet.ID,
-					Name: tagMap(subnet.Tags)["Name"], CIDR: subnet.CIDR, Zone: subnet.Zone,
+					Name: subnet.Tags["Name"], CIDR: subnet.CIDR, Zone: subnet.Zone,
 					Outbound: route.outbound, Route: route.target})
 			}
 		}

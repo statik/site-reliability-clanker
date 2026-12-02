@@ -6,20 +6,25 @@
 // then Check again), a Create that fails at the image of the core, Create again, a reload, the review of a second run
 // of the same checkout, and Remove with the summaries of the plans of the home stack. During Create again the sign-in
 // ends: the step waits, the person signs in again on the portal, and the step goes on. The walk runs against the
-// stand-ins of scripts/fixtures/aws-account for aws, tofu, docker, ops, make and pnpm, never against an account. The
+// stand-ins of scripts/fixtures/aws-account for aws, tofu, docker, ops, make and pnpm, and against the fixture account of
+// scripts/verify/fakeaccount for the calls of the AWS SDK, never against an account. The
 // failed Create ends with the reason of an access denial, which the wizard reads with the IAM toolbox. It serves
 // /healthz for the stand-in of the load balancer, and a stand-in of IAM Identity Center, of STS and of the IAM toolbox
 // at 127.0.0.1:7183.
 // Usage: node scripts/setup-aws-survey-check.mjs <wizard address with token> <fixture log> [screenshot directory]
-// Start the wizard first, from the root of the repository, with an empty home whose AWS credentials file has the
-// profile fixture-operator, an empty data directory and no other AWS variables:
+// Start the fixture account and the wizard first, from the root of the repository, with an empty home whose AWS
+// credentials file has the profile fixture-operator, an empty data directory and no other AWS variables. Both get the
+// same variables of the stand-ins:
 //   mkdir -p <home>/.aws && printf '[fixture-operator]\naws_access_key_id = AKIAWALKPROFILE00001\naws_secret_access_key = walk-profile-secret\n' >
 //     <home>/.aws/credentials
-//   env -i HOME=<home> PATH="$PWD/web/scripts/fixtures/aws-account:/usr/bin:/bin" \
-//     SRC_FIXTURE_LOG=<fixture log> SRC_FIXTURE_STATE=<empty directory> \
-//     SRC_FIXTURE_CORE_URL=http://127.0.0.1:7182 SRC_FIXTURE_FAIL="ops image create" \
-//     SRC_FIXTURE_DENIED=d0e1f2g3h4i5j6k7l8m9n0o1p \
-//     SRC_FIXTURE_SMALL_SUBNET=subnet-0b SRC_FIXTURE_SHARED=1 SRC_FIXTURE_IDP_URL=http://127.0.0.1:7182 \
+//   go build -o bin/fakeaccount ./scripts/verify/fakeaccount
+//   fixture=(HOME=<home> PATH="$PWD/web/scripts/fixtures/aws-account:/usr/bin:/bin"
+//     SRC_FIXTURE_LOG=<fixture log> SRC_FIXTURE_STATE=<empty directory>
+//     SRC_FIXTURE_CORE_URL=http://127.0.0.1:7182 SRC_FIXTURE_FAIL="ops image create"
+//     SRC_FIXTURE_DENIED=d0e1f2g3h4i5j6k7l8m9n0o1p
+//     SRC_FIXTURE_SMALL_SUBNET=subnet-0b SRC_FIXTURE_SHARED=1 SRC_FIXTURE_IDP_URL=http://127.0.0.1:7182)
+//   env -i "${fixture[@]}" bin/fakeaccount --addr 127.0.0.1:7184 &
+//   env -i "${fixture[@]}" AWS_ENDPOINT_URL=http://127.0.0.1:7184 \
 //     AWS_ENDPOINT_URL_SSO_OIDC=http://127.0.0.1:7183 AWS_ENDPOINT_URL_SSO=http://127.0.0.1:7183 \
 //     AWS_ENDPOINT_URL_STS=http://127.0.0.1:7183 AWS_ENDPOINT_URL_IAM_TOOLBOX=http://127.0.0.1:7183 \
 //     clanker setup --no-browser --region us-west-2 --data <empty directory> --source "$PWD"
@@ -218,7 +223,9 @@ const shoot = async (name) => {
 };
 const heading = (text, timeout = 15000) => page.getByRole("heading", { level: 1, name: text }).waitFor({ timeout });
 const press = (name) => page.getByRole("button", { name, exact: true }).click();
-// fixtureCalls returns the calls of the aws program so far. The sign-in makes none, so the log may not exist yet.
+// fixtureCalls returns the calls of the aws program and of the AWS SDK so far, one line each: "ec2 describe-subnets ..."
+// for the aws program, "ec2 DescribeVpcs region=us-west-2 key=AKIA ..." for the SDK, with the kind of the key that signed
+// it. The sign-in makes none, so the log may not exist yet.
 const fixtureCalls = async () => {
   const text = await readFile(fixtureLog, "utf8").catch((error) => (error.code === "ENOENT" ? "" : Promise.reject(error)));
   return text.trim() === "" ? [] : text.trim().split("\n");
@@ -413,7 +420,7 @@ await shoot("review");
 // Until Create, every call reads, or makes a dry run.
 const beforeCreate = await fixtureCalls();
 // The one small call of each Bedrock model changes nothing either.
-const reads = /^((ec2|ecs) (describe|list)-[a-z-]+|iam (get-role|simulate-principal-policy|list-roles|list-role-tags)|route53 (list-hosted-zones|get-hosted-zone|list-resource-record-sets)|ssm get-parameter|ec2 run-instances .*--dry-run|bedrock (list|get)-inference-profiles?|bedrock-runtime converse|service-quotas get-service-quota|elbv2 describe-load-balancers|eks list-clusters|cloudwatch get-metric-statistics|s3api (head-bucket|get-bucket-tagging)) /;
+const reads = /^([a-z0-9-]+ (Describe|List|Get|Simulate)[A-Za-z]*|(ec2|ecs) (describe|list)-[a-z-]+|iam (get-role|simulate-principal-policy|list-roles|list-role-tags)|route53 (list-hosted-zones|get-hosted-zone|list-resource-record-sets)|ssm get-parameter|ec2 run-instances .*--dry-run|bedrock (list|get)-inference-profiles?|bedrock-runtime converse|service-quotas get-service-quota|elbv2 describe-load-balancers|eks list-clusters|cloudwatch get-metric-statistics|s3api (head-bucket|get-bucket-tagging)) /;
 const converse = beforeCreate.filter((call) => call.startsWith("bedrock-runtime converse")).length;
 if (converse !== 2) problems.push(`the wizard called Converse ${converse} times, want once for each of the 2 models`);
 for (const call of beforeCreate) {
@@ -559,8 +566,8 @@ if (sso.signIns !== 2) problems.push(`the person signed in ${sso.signIns} times 
 
 // No launch: every call of ec2 run-instances is a dry run.
 const calls = await fixtureCalls();
-if (calls.slice(callsBeforePortal).some((call) => call.includes("--profile"))) {
-  problems.push("a call after the sign-in on the portal names a profile");
+if (calls.slice(callsBeforePortal).some((call) => call.includes("--profile") || call.includes(" key=AKIA"))) {
+  problems.push("a call after the sign-in on the portal names a profile or is signed with its long-term keys");
 }
 for (const call of calls) {
   if (call.startsWith("ec2 run-instances") && !call.includes("--dry-run")) problems.push(`a launch: aws ${call}`);

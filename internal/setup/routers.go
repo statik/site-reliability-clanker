@@ -4,6 +4,10 @@ import (
 	"context"
 	"slices"
 	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ecs"
+	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
 
 // foundRouter is an ECS service that runs the Tailscale image as a subnet router.
@@ -15,42 +19,62 @@ type foundRouter struct {
 }
 
 type ecsService struct {
-	Name    string   `json:"name"`
-	Task    string   `json:"task"`
-	Running int      `json:"running"`
-	Subnets []string `json:"subnets"`
-	Groups  []string `json:"groups"`
-}
-
-type ecsContainer struct {
-	Image  string `json:"image"`
-	Routes string `json:"routes"`
+	Name    string
+	Task    string
+	Running int32
+	Subnets []string
+	Groups  []string
 }
 
 // describeLimit is the number of services that one describe call of ECS takes.
 const describeLimit = 10
 
+// serviceARNs lists the services of one cluster.
+func (a AWS) serviceARNs(ctx context.Context, client *ecs.Client, cluster string) ([]string,
+	error) {
+	arns := []string{}
+	pages := ecs.NewListServicesPaginator(client, &ecs.ListServicesInput{
+		Cluster: aws.String(cluster)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		arns = append(arns, page.ServiceArns...)
+	}
+	return arns, nil
+}
+
+// serviceOf returns what the survey reads of a service: its task, its running tasks, and the
+// subnets and security groups of its network.
+func serviceOf(service ecstypes.Service) ecsService {
+	found := ecsService{Name: aws.ToString(service.ServiceName),
+		Task: aws.ToString(service.TaskDefinition), Running: service.RunningCount}
+	if network := service.NetworkConfiguration; network != nil &&
+		network.AwsvpcConfiguration != nil {
+		found.Subnets = network.AwsvpcConfiguration.Subnets
+		found.Groups = network.AwsvpcConfiguration.SecurityGroups
+	}
+	return found
+}
+
 // services returns the running services of one cluster that have subnets of their own.
-func (a AWS) services(ctx context.Context, region, cluster string) ([]ecsService, error) {
-	var arns []string
-	if err := a.query(ctx, region, &arns, "ecs", "list-services", "--cluster", cluster,
-		"--query", "serviceArns"); err != nil {
+func (a AWS) services(ctx context.Context, client *ecs.Client, cluster string) ([]ecsService,
+	error) {
+	arns, err := a.serviceARNs(ctx, client, cluster)
+	if err != nil {
 		return nil, err
 	}
 	running := []ecsService{}
 	for chunk := range slices.Chunk(arns, describeLimit) {
-		var described []ecsService
-		args := append([]string{"ecs", "describe-services", "--cluster", cluster, "--services"},
-			chunk...)
-		args = append(args, "--query", "services[].{name:serviceName,task:taskDefinition,"+
-			"running:runningCount,subnets:networkConfiguration.awsvpcConfiguration.subnets,"+
-			"groups:networkConfiguration.awsvpcConfiguration.securityGroups}")
-		if err := a.query(ctx, region, &described, args...); err != nil {
-			return nil, err
+		described, err := client.DescribeServices(ctx, &ecs.DescribeServicesInput{
+			Cluster: aws.String(cluster), Services: chunk})
+		if err != nil {
+			return nil, a.sdkFailure(err)
 		}
-		for _, service := range described {
-			if service.Running > 0 && len(service.Subnets) > 0 {
-				running = append(running, service)
+		for _, service := range described.Services {
+			if found := serviceOf(service); found.Running > 0 && len(found.Subnets) > 0 {
+				running = append(running, found)
 			}
 		}
 	}
@@ -60,50 +84,97 @@ func (a AWS) services(ctx context.Context, region, cluster string) ([]ecsService
 // advertised returns the routes of the Tailscale container of a task definition, or nil
 // when the task has none. The call reads only the image and the TS_ROUTES setting, and
 // no secret of the task.
-func (a AWS) advertised(ctx context.Context, region, task string) ([]string, error) {
-	var containers []ecsContainer
-	if err := a.query(ctx, region, &containers, "ecs", "describe-task-definition",
-		"--task-definition", task, "--query", "taskDefinition.containerDefinitions[]."+
-			"{image:image,routes:environment[?name=='TS_ROUTES']|[0].value}"); err != nil {
-		return nil, err
+func (a AWS) advertised(ctx context.Context, client *ecs.Client, task string) ([]string,
+	error) {
+	answer, err := client.DescribeTaskDefinition(ctx, &ecs.DescribeTaskDefinitionInput{
+		TaskDefinition: aws.String(task)})
+	if err != nil {
+		return nil, a.sdkFailure(err)
 	}
-	for _, container := range containers {
-		if !strings.Contains(container.Image, "tailscale") || container.Routes == "" {
-			continue
+	if answer.TaskDefinition == nil {
+		return nil, nil
+	}
+	for _, container := range answer.TaskDefinition.ContainerDefinitions {
+		routes := tailscaleRoutes(container)
+		if strings.Contains(aws.ToString(container.Image), "tailscale") && routes != "" {
+			return splitRoutes(routes), nil
 		}
-		routes := []string{}
-		for _, route := range strings.Split(container.Routes, ",") {
-			if route = strings.TrimSpace(route); route != "" {
-				routes = append(routes, route)
-			}
-		}
-		return routes, nil
 	}
 	return nil, nil
 }
 
+// splitRoutes returns the routes of a TS_ROUTES setting.
+func splitRoutes(routes string) []string {
+	split := []string{}
+	for _, route := range strings.Split(routes, ",") {
+		if route = strings.TrimSpace(route); route != "" {
+			split = append(split, route)
+		}
+	}
+	return split
+}
+
+// tailscaleRoutes returns the first TS_ROUTES setting of a container, or "".
+func tailscaleRoutes(container ecstypes.ContainerDefinition) string {
+	for _, setting := range container.Environment {
+		if aws.ToString(setting.Name) == "TS_ROUTES" {
+			return aws.ToString(setting.Value)
+		}
+	}
+	return ""
+}
+
+// clusterARNs lists the ECS clusters of a region.
+func (a AWS) clusterARNs(ctx context.Context, client *ecs.Client) ([]string, error) {
+	clusters := []string{}
+	pages := ecs.NewListClustersPaginator(client, &ecs.ListClustersInput{})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		clusters = append(clusters, page.ClusterArns...)
+	}
+	return clusters, nil
+}
+
 // routers finds the Tailscale subnet routers that run as ECS services in a region.
 func (a AWS) routers(ctx context.Context, region string) ([]foundRouter, error) {
-	var clusters []string
-	if err := a.query(ctx, region, &clusters, "ecs", "list-clusters",
-		"--query", "clusterArns"); err != nil {
+	client, err := sdkClient(ctx, a, region, newECS)
+	if err != nil {
+		return nil, err
+	}
+	clusters, err := a.clusterARNs(ctx, client)
+	if err != nil {
 		return nil, err
 	}
 	found := []foundRouter{}
 	for _, cluster := range clusters {
-		services, err := a.services(ctx, region, cluster)
+		routers, err := a.clusterRouters(ctx, client, cluster)
 		if err != nil {
 			return nil, err
 		}
-		for _, service := range services {
-			routes, err := a.advertised(ctx, region, service.Task)
-			if err != nil {
-				return nil, err
-			}
-			if len(routes) > 0 {
-				found = append(found, foundRouter{Service: service.Name, Subnets: service.Subnets,
-					Groups: service.Groups, Routes: routes})
-			}
+		found = append(found, routers...)
+	}
+	return found, nil
+}
+
+// clusterRouters finds the Tailscale subnet routers that run as services of one cluster.
+func (a AWS) clusterRouters(ctx context.Context, client *ecs.Client, cluster string) (
+	[]foundRouter, error) {
+	services, err := a.services(ctx, client, cluster)
+	if err != nil {
+		return nil, err
+	}
+	found := []foundRouter{}
+	for _, service := range services {
+		routes, err := a.advertised(ctx, client, service.Task)
+		if err != nil {
+			return nil, err
+		}
+		if len(routes) > 0 {
+			found = append(found, foundRouter{Service: service.Name, Subnets: service.Subnets,
+				Groups: service.Groups, Routes: routes})
 		}
 	}
 	return found, nil
