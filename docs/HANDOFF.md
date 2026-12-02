@@ -223,8 +223,14 @@ Limits:
   environment. Before each step the installer renews the keys or checks the profile; a
   sign-in that ends makes the step wait for a new one and then go on (#220). The check of
   the sign-in calls STS through the SDK, and the profiles come from `~/.aws/config` and
-  `~/.aws/credentials`, so the step Sign in needs no AWS command line. The other AWS calls
-  of the installer still use the AWS command line; #220 lists them by area.
+  `~/.aws/credentials`, so the step Sign in needs no AWS command line. The survey of the
+  wizard (the regions, the networks, the Tailscale routers in ECS, the IAM policy
+  simulator) and the test of the path to a network call AWS through the SDK too, with the
+  same API operations, so the rights do not change. An SDK call whose credentials ended
+  gives the same new sign-in as the check of the sign-in. The other AWS calls of the
+  installer still use the AWS command line; #220 lists them by area. The Go tests answer
+  the SDK with `internal/setup/awstest`, a stand-in of the account in the wire formats of
+  the SDK; `TestMain` of `internal/setup` sends any other SDK call to a closed port.
 - **Amazon Bedrock.** The core calls the Converse API with the role of its instance (#195).
   The home stack gives that role `bedrock:InvokeModel` on the chosen inference profiles, and
   the installer and the wizard check each model with one call before anything is created
@@ -249,7 +255,8 @@ Limits:
     laptop (#155).
   - `tofu test` of the home stack: 19 runs (#201).
   - `web/scripts/setup-aws-survey-check.mjs`: the AWS wizard in a real browser against the
-    stand-ins of `web/scripts/fixtures/aws-account`, with Create, Create again after a
+    stand-ins of `web/scripts/fixtures/aws-account` and the fixture account of
+    `scripts/verify/fakeaccount` for the SDK (#220), with Create, Create again after a
     failure, Done and Remove (#177, #198, #201), a sign-in with a stand-in of IAM
     Identity Center that ends during Create again and goes on after a new sign-in (#220),
     and the review of a second run of the same checkout under Apply changes (#254), and
@@ -328,6 +335,10 @@ what each AWS service does in the emulator, and the workarounds.
 
 ### Limits to know
 
+- The first upgrade of an installation from before #269: phase 1 applies the home stack with
+  the image that runs and now adds the user data to the launch template, so the group starts
+  an instance refresh with the old image, which ignores the user data. Phase 2 then replaces
+  the core with the new image. The core can be replaced twice in that run; no test ran it.
 - The network must exist and have a Tailscale subnet router. The installer creates no
   network.
 - The proof of the removal matches names by prefix: a sibling environment `<env>-x` shows up

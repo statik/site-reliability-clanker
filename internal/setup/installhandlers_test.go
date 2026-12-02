@@ -9,14 +9,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 )
 
-// placedServer is a wizard after the survey and the choice of the network of accountCLI,
-// with an empty directory for the environments.
+// placedServer is a wizard after the survey and the choice of the network of
+// surveyAccount, with an empty directory for the environments.
 func placedServer(t *testing.T) (*Server, http.Handler, *fakeCLI) {
 	t.Helper()
 	cli := accountCLI()
-	cli.answers["ec2 describe-regions"] = `[]`
+	awstest.Start(t, surveyAccount())
 	server, handler := newServer(t, cli)
 	server.installer.Root = t.TempDir()
 	for _, step := range []struct{ path, body string }{

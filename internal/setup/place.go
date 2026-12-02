@@ -5,6 +5,10 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
+	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 )
 
 // Placement modes: install into a network that exists, or make a new one.
@@ -239,10 +243,18 @@ func (a AWS) principalARN(ctx context.Context, identity Identity) (string, error
 		return identity.Arn, nil
 	}
 	role, _, _ := strings.Cut(identity.Arn[at+len(marker):], "/")
-	var arn string
-	err := a.query(ctx, a.Region, &arn, "iam", "get-role", "--role-name", role,
-		"--query", "Role.Arn")
-	return arn, err
+	client, err := sdkClient(ctx, a, "", newIAM)
+	if err != nil {
+		return "", err
+	}
+	answer, err := client.GetRole(ctx, &iam.GetRoleInput{RoleName: aws.String(role)})
+	if err != nil {
+		return "", a.sdkFailure(err)
+	}
+	if answer.Role == nil {
+		return "", fmt.Errorf("IAM gave no role %s", role)
+	}
+	return aws.ToString(answer.Role.Arn), nil
 }
 
 // Rights asks the IAM policy simulator whether the identity can make the calls of the
@@ -253,19 +265,24 @@ func (a AWS) Rights(ctx context.Context, identity Identity) ([]Right, error) {
 	if err != nil {
 		return nil, fmt.Errorf("find the role of %s: %w", identity.Arn, err)
 	}
-	var results []struct {
-		Action   string `json:"action"`
-		Decision string `json:"decision"`
+	client, err := sdkClient(ctx, a, "", newIAM)
+	if err != nil {
+		return nil, err
 	}
-	args := append([]string{"iam", "simulate-principal-policy", "--policy-source-arn", arn,
-		"--action-names"}, neededActions...)
-	args = append(args, "--query", "EvaluationResults[].{action:EvalActionName,decision:EvalDecision}")
-	if err := a.query(ctx, a.Region, &results, args...); err != nil {
-		return nil, fmt.Errorf("simulate the policies of %s: %w", arn, err)
+	results := []iamtypes.EvaluationResult{}
+	pages := iam.NewSimulatePrincipalPolicyPaginator(client, &iam.SimulatePrincipalPolicyInput{
+		PolicySourceArn: aws.String(arn), ActionNames: neededActions})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("simulate the policies of %s: %w", arn, a.sdkFailure(err))
+		}
+		results = append(results, page.EvaluationResults...)
 	}
 	rights := make([]Right, 0, len(results))
 	for _, result := range results {
-		rights = append(rights, Right{Action: result.Action, Allowed: result.Decision == "allowed"})
+		rights = append(rights, Right{Action: aws.ToString(result.EvalActionName),
+			Allowed: result.EvalDecision == iamtypes.PolicyEvaluationDecisionTypeAllowed})
 	}
 	return rights, nil
 }

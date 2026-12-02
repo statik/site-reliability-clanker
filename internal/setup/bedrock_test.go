@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 )
 
 // bedrockModels is a choice of the step Language model for every role.
@@ -77,7 +79,7 @@ func TestTheWizardChecksEachBedrockModelBeforeItKeepsTheChoice(t *testing.T) {
 	if err := server.checkAWSModel(server.state); err != nil {
 		t.Errorf("Create refuses the choice: %v", err)
 	}
-	cli.answers["ec2 describe-vpcs"] = `[]`
+	awstest.Start(t, &awstest.Account{})
 	post(t, server, handler, "/api/aws/discover", `{"profile":"team/operator","region":"us-east-2"}`)
 	post(t, server, handler, "/api/aws/place", `{"mode":"new"}`)
 	if server.state.KeyChoice != "" || server.state.BedrockModels != nil {

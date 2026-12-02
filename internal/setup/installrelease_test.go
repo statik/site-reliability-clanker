@@ -53,7 +53,7 @@ func newReleaseStage(t *testing.T) *releaseStage {
 		account: newTestRegistry(t, nil)}
 	t.Setenv("SRC_FIXTURE_REGISTRY", s.account.host)
 	s.volumes = newFakeVolumes(t)
-	s.volumes.state = s.state
+	s.volumes.state, s.volumes.account = s.state, os.Getenv("AWS_ENDPOINT_URL")
 	t.Setenv("AWS_ENDPOINT_URL_EBS", s.volumes.server.URL)
 	t.Setenv("AWS_ENDPOINT_URL_EC2", s.volumes.server.URL)
 	core := arm64Header()

@@ -14,6 +14,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,6 +41,9 @@ type fakeVolumes struct {
 	t      *testing.T
 	server *httptest.Server
 	state  string
+	// account is the address of the stand-in of the account (awstest), which answers the
+	// other calls of EC2.
+	account string
 
 	mu        sync.Mutex
 	calls     []string
@@ -216,11 +221,18 @@ func ec2Error(w http.ResponseWriter, code string) {
 }
 
 func (f *fakeVolumes) ec2(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
+	body, err := io.ReadAll(r.Body)
+	form, parseErr := url.ParseQuery(string(body))
+	if err != nil || parseErr != nil {
 		ec2Error(w, "InvalidParameterValue")
 		return
 	}
-	form := r.PostForm
+	switch form.Get("Action") {
+	case "DescribeSnapshots", "DeleteSnapshot", "RegisterImage":
+	default:
+		f.otherEC2(w, r, body)
+		return
+	}
 	f.record(form.Get("Action") + " " + form.Get("SnapshotId.1") + form.Get("SnapshotId") +
 		form.Get("Name"))
 	switch form.Get("Action") {
@@ -228,11 +240,25 @@ func (f *fakeVolumes) ec2(w http.ResponseWriter, r *http.Request) {
 		f.describeSnapshot(w, form.Get("SnapshotId.1"))
 	case "DeleteSnapshot":
 		f.deleteSnapshot(w, form.Get("SnapshotId"))
-	case "RegisterImage":
-		f.registerImage(w, form)
 	default:
-		ec2Error(w, "InvalidAction")
+		f.registerImage(w, form)
 	}
+}
+
+// otherEC2 sends a call of EC2 that the stand-in does not answer to the stand-in of the
+// account (awstest) when there is one.
+func (f *fakeVolumes) otherEC2(w http.ResponseWriter, r *http.Request, body []byte) {
+	if f.account == "" {
+		ec2Error(w, "InvalidAction")
+		return
+	}
+	target, err := url.Parse(f.account)
+	if err != nil {
+		f.t.Error(err)
+		return
+	}
+	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
 }
 
 func (f *fakeVolumes) describeSnapshot(w http.ResponseWriter, id string) {
