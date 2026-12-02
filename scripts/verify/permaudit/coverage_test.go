@@ -1,0 +1,78 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"testing"
+)
+
+var (
+	awsDeclaration = regexp.MustCompile(`(?m)^(resource|data) "(aws_[a-z0-9_]+)"`)
+	localModule    = regexp.MustCompile(`(?m)^\s*source\s*=\s*"(\.\.?/[^"]+)"`)
+)
+
+// noPermission are the AWS data sources that call no AWS API that needs a permission: the
+// provider computes them, or sts:GetCallerIdentity answers them.
+var noPermission = []string{"data.aws_iam_policy_document", "data.aws_partition",
+	"data.aws_default_tags", "data.aws_caller_identity"}
+
+// awsTypes collects the AWS resource and data source types of the configuration in dir and
+// of the local modules that it calls.
+func awsTypes(t *testing.T, dir string, found map[string]bool, seen map[string]bool) {
+	t.Helper()
+	if seen[dir] {
+		return
+	}
+	seen[dir] = true
+	files, err := filepath.Glob(filepath.Join(dir, "*.tf"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no configuration in %s: %v", dir, err)
+	}
+	for _, file := range files {
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range awsDeclaration.FindAllStringSubmatch(string(text), -1) {
+			found[typeKey(match[1], match[2])] = true
+		}
+		for _, match := range localModule.FindAllStringSubmatch(string(text), -1) {
+			awsTypes(t, filepath.Clean(filepath.Join(dir, match[1])), found, seen)
+		}
+	}
+}
+
+// typeKey names a type as the table does: aws_vpc for a resource, data.aws_vpc for a data
+// source.
+func typeKey(block, kind string) string {
+	if block == "data" {
+		return "data." + kind
+	}
+	return kind
+}
+
+// Each AWS resource type of a layer, with the modules that it calls, needs an entry in the
+// table, so that a new resource type cannot skip the table.
+func TestEachAWSResourceTypeOfALayerIsInTheTable(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	table, err := LoadTable(filepath.Join(root, defaultTable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, entry := range table.Entries {
+		listed[entry.Layer+" "+entry.Resource] = true
+	}
+	for _, layer := range Layers {
+		found := map[string]bool{}
+		awsTypes(t, filepath.Join(root, "platform", "stacks", "aws", layer), found,
+			map[string]bool{})
+		for _, kind := range sortedKeys(found) {
+			if !slices.Contains(noPermission, kind) && !listed[layer+" "+kind] {
+				t.Errorf("%s uses %s, which has no entry in %s", layer, kind, defaultTable)
+			}
+		}
+	}
+}
