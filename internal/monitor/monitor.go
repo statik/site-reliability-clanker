@@ -33,12 +33,16 @@ type Monitor struct {
 	// verifyWait is how long Verify waits for the application to be healthy at the wanted
 	// version, and verifyPause is the pause between two tries.
 	verifyWait, verifyPause time.Duration
+	// firstAnswerWait is how long Verify waits on a first deployment for the address of the
+	// application to answer at all, before verifyWait starts.
+	firstAnswerWait time.Duration
 }
 
 // New returns a monitor.
 func New(db *sql.DB, clock Clock) *Monitor {
 	return &Monitor{DB: db, Clock: clock, client: &http.Client{Timeout: 4 * time.Second},
-		verifyWait: 90 * time.Second, verifyPause: 3 * time.Second}
+		verifyWait: 90 * time.Second, verifyPause: 3 * time.Second,
+		firstAnswerWait: 10 * time.Minute}
 }
 
 // AppURL returns the URL of the application in env, or "" when it is not deployed.
@@ -221,6 +225,10 @@ func instancesOf(record observation.Observation, component string) []observation
 // probe with an error rate under ten percent. With the version source image, only an
 // observation that arrived after the start of Verify, which is the end of the apply,
 // counts: each instance of the component must be ok there and run the wanted version.
+//
+// On a first deployment, Verify first waits up to firstAnswerWait for the address of the
+// application to answer at all, and the wait of verifyWait for a healthy application starts
+// after that. See firstAnswer.
 func (m *Monitor) Verify(ctx context.Context, wi orchestrator.WorkItem) (orchestrator.VerifyResult, error) {
 	applied := m.wallNow()
 	outputs, err := store.LayerOutputs(m.DB, wi.Env, m.App.Layer)
@@ -237,28 +245,113 @@ func (m *Monitor) Verify(ctx context.Context, wi orchestrator.WorkItem) (orchest
 		return orchestrator.VerifyResult{Reason: fmt.Sprintf("the layer %s has no output %s "+
 			"with the address of the application", m.App.Layer, m.App.URLOutput)}, nil
 	}
-	result := orchestrator.VerifyResult{}
+	result, err := m.firstAnswer(ctx, wi, base)
+	if err != nil || result.Reason != "" {
+		return result, err
+	}
+	if err := m.waitForHealthy(ctx, &result, wi.Env, base, want, applied); err != nil ||
+		result.Reason != "" {
+		return result, err
+	}
+	return m.canary(ctx, result, wi.Env, want)
+}
+
+// firstAnswer waits on a first deployment until the address of the application answers at
+// all, with any status, for at most firstAnswerWait. A new load balancer answers only after
+// the first health checks of its targets pass, which can take several minutes. Other work
+// does not wait here: its address answered before, and a change that leaves it with no
+// answer must fail, and roll back, within verifyWait. The result has a line in Checks, or
+// the Reason of the failure.
+func (m *Monitor) firstAnswer(ctx context.Context, wi orchestrator.WorkItem,
+	base string) (orchestrator.VerifyResult, error) {
+	if wi.Kind != orchestrator.KindBlankSlate {
+		return orchestrator.VerifyResult{}, nil
+	}
+	waited, answered, err := m.waitForAnswer(ctx, base, m.firstAnswerWait)
+	if err != nil {
+		return orchestrator.VerifyResult{}, err
+	}
+	if !answered {
+		return orchestrator.VerifyResult{Reason: fmt.Sprintf("the address of the "+
+			"application gave no answer for %s; a new load balancer can take several "+
+			"minutes", waitText(m.firstAnswerWait))}, nil
+	}
+	return orchestrator.VerifyResult{Checks: []string{fmt.Sprintf("the address of the "+
+		"application answered after %s", waitText(waited))}}, nil
+}
+
+// waitForAnswer asks the address until it answers, for at most limit. It returns how long it
+// waited and whether an answer came.
+func (m *Monitor) waitForAnswer(ctx context.Context, url string,
+	limit time.Duration) (time.Duration, bool, error) {
+	start := time.Now()
+	for {
+		answered, err := m.answers(ctx, url)
+		if err != nil || answered {
+			return time.Since(start), answered, err
+		}
+		if time.Since(start) >= limit {
+			return time.Since(start), false, nil
+		}
+		if err := pause(ctx, m.verifyPause); err != nil {
+			return time.Since(start), false, err
+		}
+	}
+}
+
+// answers reports whether a request to the address gets an HTTP answer, of any status. It
+// does not follow a redirect: the redirect is the answer. The error is for an address that
+// is not a URL.
+func (m *Monitor) answers(ctx context.Context, url string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return false, fmt.Errorf("the address of the application %q is not a URL: %w", url, err)
+	}
+	client := *m.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, nil
+	}
+	_ = resp.Body.Close()
+	return true, nil
+}
+
+// waitForHealthy waits for at most verifyWait until each check of the application passes
+// and it runs the version want. It adds the passed checks to the result, or sets its Reason.
+func (m *Monitor) waitForHealthy(ctx context.Context, result *orchestrator.VerifyResult, env,
+	base, want string, applied time.Time) error {
 	deadline := time.Now().Add(m.verifyWait)
 	for {
 		failed := m.failedCheck(ctx, base)
-		running, wanted, err := m.versionCheck(ctx, wi.Env, base, want, applied)
+		running, wanted, err := m.versionCheck(ctx, env, base, want, applied)
 		if err != nil {
-			return orchestrator.VerifyResult{}, err
+			return err
 		}
 		if failed == "" && wanted {
 			result.Checks = append(result.Checks, m.passedChecks()...)
 			result.Checks = append(result.Checks, "running version is "+want)
-			break
+			return nil
 		}
 		if time.Now().After(deadline) {
 			result.Reason = fmt.Sprintf("after %.0f s the application does not report healthy "+
 				"version %s (%s, %s)", m.verifyWait.Seconds(), want,
 				orText(failed, "each check passes"), running)
-			return result, nil
+			return nil
 		}
-		time.Sleep(m.verifyPause)
+		if err := pause(ctx, m.verifyPause); err != nil {
+			return err
+		}
 	}
-	sample, err := m.Probe(ctx, wi.Env, 40)
+}
+
+// canary probes the primary check of the application 40 times, records the sample, and
+// passes the result when under ten percent of the requests fail.
+func (m *Monitor) canary(ctx context.Context, result orchestrator.VerifyResult, env,
+	want string) (orchestrator.VerifyResult, error) {
+	sample, err := m.Probe(ctx, env, 40)
 	if err != nil {
 		return orchestrator.VerifyResult{}, err
 	}
@@ -276,6 +369,27 @@ func (m *Monitor) Verify(ctx context.Context, wi orchestrator.WorkItem) (orchest
 	}
 	result.OK = true
 	return result, nil
+}
+
+// pause waits for d, or returns an error when ctx ends first.
+func pause(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("the verification stopped while it waited: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
+}
+
+// waitText says how long a wait was or can be: in minutes when it is a whole number of
+// minutes above one, and else in seconds.
+func waitText(d time.Duration) string {
+	if d > time.Minute && d%time.Minute == 0 {
+		return fmt.Sprintf("%d minutes", d/time.Minute)
+	}
+	return fmt.Sprintf("%.0f s", d.Seconds())
 }
 
 // versionCheck reports whether the application runs the version want, with a text that
