@@ -40,91 +40,6 @@ left() {
   if applied; then list "$1"; else list; fi
 }
 
-# The instance of the core in the group. With SRC_FIXTURE_CORE_CRASH=1, the apply of phase 2
-# launches it once the watch of the installer has read the group (core-group-read), keeps it
-# in core-launched until an interrupt, and its kernel faults in early boot.
-core_instance="i-0f1c7e0000000001"
-
-# core_members prints the instances of the group of the core, as the watch of phase 2 reads
-# them.
-core_members() {
-  if [ -f "${state}/core-launched" ]; then
-    echo "[{\"id\":\"${core_instance}\",\"lifecycle\":\"InService\",\"health\":\"Healthy\"}]"
-  elif [ -f "${state}/phase2" ] && [ ! -f "${state}/core-stopped" ]; then
-    echo "[{\"id\":\"${core_instance}\",\"lifecycle\":\"InService\",\"health\":\"Healthy\"}]"
-  else
-    touch "${state}/core-group-read"
-    echo '[]'
-  fi
-}
-
-# core_version prints the version of the launch template of the core: 1, and one more for
-# each instance refresh that an apply of phase 2 with another image started (count-refresh).
-core_version() {
-  local refreshes=0
-  if [ -f "${state}/count-refresh" ]; then refreshes="$(cat "${state}/count-refresh")"; fi
-  echo $((refreshes + 1))
-}
-
-# core_versions prints the version of the launch template that the group uses, and the
-# version of each instance, as the check of the health reads them.
-core_versions() {
-  local version
-  version="$(core_version)"
-  if [ ! -f "${state}/phase2" ]; then
-    echo '[]'
-  elif [ -f "${state}/core-stopped" ]; then
-    echo "[{\"version\":\"${version}\",\"instances\":[]}]"
-  else
-    echo "[{\"version\":\"${version}\",\"instances\":[{\"id\":\"${core_instance}\",\"version\":\"${version}\"}]}]"
-  fi
-}
-
-# core_refreshes prints the instance refreshes of the group of the core, the newest first, as
-# the installer reads them. The newest is InProgress at its first read and Successful after.
-core_refreshes() {
-  local number reads status percent end
-  if [ ! -f "${state}/count-refresh" ]; then
-    echo '[]'
-    return
-  fi
-  number="$(cat "${state}/count-refresh")"
-  reads="$(count refresh-reads)"
-  status=Successful percent=100 end='"2026-11-30T12:02:31Z"'
-  if [ "${reads}" -le 1 ]; then
-    status=InProgress percent=0 end=null
-  fi
-  echo "[{\"id\":\"0f1c7e00-0000-4000-8000-00000000000${number}\",\"status\":\"${status}\",
-    \"reason\":\"Waiting for instances to warm up before continuing.\",\"percent\":${percent},
-    \"start\":\"2026-11-30T12:00:00Z\",\"end\":${end}}]"
-}
-
-# core_targets prints the health of the targets of the core, as the watch of phase 2 reads it.
-core_targets() {
-  if [ -f "${state}/core-launched" ]; then
-    echo "[{\"id\":\"${core_instance}\",\"state\":\"unhealthy\",\"reason\":\"Target.Timeout\",\"description\":\"Request timed out\"}]"
-  elif [ -f "${state}/phase2" ]; then
-    echo "[{\"id\":\"${core_instance}\",\"state\":\"healthy\",\"reason\":null,\"description\":null}]"
-  else
-    echo '[]'
-  fi
-}
-
-# core_states prints the state of the core in EC2, as the watch of phase 2 reads it.
-core_states() {
-  echo "[{\"id\":\"${core_instance}\",\"state\":\"running\",\"reason\":null,\"message\":null}]"
-}
-
-# core_console prints the latest console of the core as the AWS CLI does: decoded, in a
-# JSON string.
-core_console() {
-  if [ -f "${state}/core-launched" ]; then
-    printf '%s\n' '"UEFI firmware (fixture)\r\nSynchronous Exception at 0x00000000BF7A1C24\r\n"'
-  else
-    printf '%s\n' '"en1: assigned 10.2.0.10\r\nThe core listens on :8080\r\n"'
-  fi
-}
-
 describe_images() {
   local filters
   filters="$*"
@@ -164,37 +79,9 @@ describe_images() {
   esac
 }
 
-ecr_images() {
-  local name image dir
-  name="$(arg --repository-name "$@")"
-  image="$(arg --image-ids "$@")"
-  dir="${state}/ecr/$(echo "${name}" | tr / _)"
-  case "${image}" in
-  imageTag=*)
-    if [ -f "${dir}/${image#imageTag=}" ]; then
-      printf '"%s"\n' "$(cat "${dir}/${image#imageTag=}")"
-      return
-    fi
-    ;;
-  imageDigest=*)
-    if [ -d "${dir}" ] && grep -rqx "${image#imageDigest=}" "${dir}"; then
-      printf '"%s"\n' "${image#imageDigest=}"
-      return
-    fi
-    ;;
-  esac
-  not_found ImageNotFoundException DescribeImages "The image with imageId ${image} does not exist"
-}
-
 case "${call}" in
 "ec2 describe-security-groups") list ;;
 "ec2 describe-network-interfaces") list ;;
-"ecr get-login-password") echo "fixture-registry-token" ;;
-"ecr describe-images") ecr_images "$@" ;;
-"ecr list-images")
-  dir="${state}/ecr/$(arg --repository-name "$@" | tr / _)"
-  if [ -d "${dir}" ]; then find "${dir}" -type f | wc -l | tr -d ' '; else echo 0; fi
-  ;;
 "ec2 describe-images") describe_images "$@" ;;
 "ec2 create-tags")
   for resource in $(arg --resources "$@") $(echo "$*" | sed -n 's/.*--resources [^ ]* \(snap-[^ ]*\).*/\1/p'); do
@@ -231,14 +118,6 @@ case "${call}" in
   mv "${snapshots}.new" "${snapshots}"
   echo '{}'
   ;;
-"elbv2 describe-target-health")
-  case "$*" in
-  *Target.Id*) core_targets ;;
-  *) if [ -f "${state}/phase2" ]; then echo '["healthy"]'; else echo '[]'; fi ;;
-  esac
-  ;;
-"ec2 get-console-output") core_console ;;
-"ec2 describe-instances") core_states ;;
 "ssm put-parameter")
   mkdir -p "${state}/parameters"
   value="$(arg --value "$@")"
@@ -254,17 +133,10 @@ case "${call}" in
   if [ -f "${state}/buckets" ]; then echo '{}'; else not_found 404 HeadBucket "Not Found"; fi
   ;;
 "autoscaling describe-auto-scaling-groups")
-  case "$*" in
-  *"length(Instances)"*)
-    if [ ! -f "${state}/phase2" ]; then echo '[]'; elif [ -f "${state}/core-stopped" ]; then
-      echo '[0]'
-    else echo '[1]'; fi
-    ;;
-  *LaunchTemplate.Version*) core_versions ;;
-  *) core_members ;;
-  esac
+  if [ ! -f "${state}/phase2" ]; then echo '[]'; elif [ -f "${state}/core-stopped" ]; then
+    echo '[0]'
+  else echo '[1]'; fi
   ;;
-"autoscaling describe-instance-refreshes") core_refreshes ;;
 "autoscaling update-auto-scaling-group")
   touch "${state}/core-stopped"
   echo '{}'

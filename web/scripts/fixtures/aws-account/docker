@@ -3,7 +3,7 @@
 # A stand-in for Docker, for the installer on AWS. It builds nothing and pushes nothing: it
 # records the images in SRC_FIXTURE_STATE, writes the header of an arm64 program for
 # `buildx build --target core --output type=local,dest=DIR`, and gives each push a digest
-# that the aws stand-in answers for `ecr describe-images`.
+# that the fixture account of internal/setup/awstest answers for DescribeImages of ECR.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

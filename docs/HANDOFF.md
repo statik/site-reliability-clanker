@@ -262,8 +262,10 @@ Limits:
   `~/.aws/credentials`, so the step Sign in needs no AWS command line. The survey of the
   wizard (the regions, the networks, the Tailscale routers in ECS, the IAM policy
   simulator), the test of the path to a network, the zones, the dry run of a launch, the
-  check of the Bedrock models, the preflight of the review and step 2 of the installer
-  call AWS through the SDK too, with the same API operations, so the rights do not change.
+  check of the Bedrock models, the preflight of the review, step 2 of the installer, the
+  token and the images of the registry, the watch of the core in phase 2, the wait for an
+  instance refresh and the check of the health call AWS through the SDK too, with the same
+  API operations, so the rights do not change.
   An SDK call whose credentials ended gives the same new sign-in as the check of the
   sign-in: the review answers 409, and a step of the installer waits for the sign-in. The
   check of a bucket name follows the region that S3 names for a bucket of another region,

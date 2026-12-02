@@ -10,6 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	scalingtypes "github.com/aws/aws-sdk-go-v2/service/autoscaling/types"
+
 	"github.com/statik/site-reliability-clanker/internal/release"
 )
 
@@ -84,27 +87,19 @@ type coreHealth struct {
 
 // readCoreHealth reads the group of the core and the health of its targets.
 func (r *installRun) readCoreHealth(ctx context.Context, group string) (coreHealth, error) {
-	var groups []struct {
-		Version   string `json:"version"`
-		Instances []struct {
-			ID      string `json:"id"`
-			Version string `json:"version"`
-		} `json:"instances"`
-	}
-	if err := r.aws.query(ctx, r.aws.Region, &groups, "autoscaling",
-		"describe-auto-scaling-groups", "--auto-scaling-group-names", group, "--query",
-		"AutoScalingGroups[].{version:LaunchTemplate.Version,"+
-			"instances:Instances[].{id:InstanceId,version:LaunchTemplate.Version}}"); err != nil {
+	groups, err := r.aws.scalingGroups(ctx, group)
+	if err != nil {
 		return coreHealth{}, fmt.Errorf("read the group %s of the core: %w", group, err)
 	}
 	if len(groups) != 1 {
 		return coreHealth{}, fmt.Errorf("the group %s of the core does not exist: run the "+
 			"installation again", group)
 	}
-	health := coreHealth{group: group, version: groups[0].Version,
+	health := coreHealth{group: group, version: templateVersion(groups[0].LaunchTemplate),
 		instances: map[string]string{}}
 	for _, instance := range groups[0].Instances {
-		health.instances[instance.ID] = instance.Version
+		health.instances[aws.ToString(instance.InstanceId)] =
+			templateVersion(instance.LaunchTemplate)
 	}
 	targets, err := r.aws.targetHealth(ctx, r.record.Outputs.TargetGroup)
 	if err != nil {
@@ -113,6 +108,14 @@ func (r *installRun) readCoreHealth(ctx context.Context, group string) (coreHeal
 	}
 	health.targets = targets
 	return health, nil
+}
+
+// templateVersion returns the version of a launch template, or "" without one.
+func templateVersion(template *scalingtypes.LaunchTemplateSpecification) string {
+	if template == nil {
+		return ""
+	}
+	return aws.ToString(template.Version)
 }
 
 // current returns the ID of a healthy target that is an instance of the version of the

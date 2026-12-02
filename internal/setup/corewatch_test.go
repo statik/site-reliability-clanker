@@ -2,7 +2,6 @@ package setup
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"regexp"
@@ -11,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 	"github.com/statik/site-reliability-clanker/internal/setup/stack"
 )
 
@@ -53,80 +53,88 @@ func checkFault(t *testing.T, fault *coreFault, wants ...string) {
 	checkText(t, "the failure", fault.Error(), wants...)
 }
 
-// fakeGroup answers the reads of the watch of the core, as the AWS CLI does with --query.
-// A test changes its answers between two looks.
+// watchTargets is the target group of the core in the tests of the watch.
+const watchTargets = "arn:aws:elasticloadbalancing:us-west-2:111122223333:targetgroup/core-1/1"
+
+// fakeGroup answers the reads of the watch of the core with an account of awstest. A test
+// changes its answers between two looks.
 type fakeGroup struct {
-	members  string
-	states   string
-	targets  string
+	account  *awstest.Account
+	members  []awstest.GroupInstance
+	states   []awstest.Instance
+	targets  []awstest.Target
 	consoles map[string]string
-	// fail holds an error for the calls of one operation, such as "ec2 get-console-output".
+	// fail holds an error for the calls of one operation, such as "ec2 GetConsoleOutput".
 	// failures counts down the calls that fail; a negative count fails each call.
-	fail     map[string]error
+	fail     map[string]awstest.Error
 	failures map[string]int
-	calls    []string
+	// onCall runs before each call is answered.
+	onCall func(awstest.Call)
 }
 
-func newFakeGroup() *fakeGroup {
-	return &fakeGroup{members: "[]", states: "[]", targets: "[]",
-		consoles: map[string]string{}, fail: map[string]error{}, failures: map[string]int{}}
+func newFakeGroup(t *testing.T) *fakeGroup {
+	f := &fakeGroup{consoles: map[string]string{}, fail: map[string]awstest.Error{},
+		failures: map[string]int{}}
+	f.account = &awstest.Account{OnCall: f.answer}
+	awstest.Start(t, f.account)
+	return f
 }
 
-func (f *fakeGroup) run(_ context.Context, _ []string, args ...string) ([]byte, error) {
-	f.calls = append(f.calls, strings.Join(args, " "))
-	operation := args[0] + " " + args[1]
-	if err := f.fail[operation]; err != nil && f.failures[operation] != 0 {
-		f.failures[operation]--
-		return nil, err
+// answer gives the account the answers of the test before each call, or fails the call.
+func (f *fakeGroup) answer(call awstest.Call) error {
+	if f.onCall != nil {
+		f.onCall(call)
 	}
-	switch operation {
-	case "autoscaling describe-auto-scaling-groups":
-		return []byte(f.members), nil
-	case "ec2 describe-instances":
-		return []byte(f.states), nil
-	case "elbv2 describe-target-health":
-		return []byte(f.targets), nil
-	case "ec2 get-console-output":
-		answer, found := f.consoles[args[3]]
-		if !found {
-			answer = "null"
-		}
-		return []byte(answer), nil
+	if err, found := f.fail[call.Operation]; found && f.failures[call.Operation] != 0 {
+		f.failures[call.Operation]--
+		return &err
 	}
-	return nil, fmt.Errorf("the fake has no answer for %v", args)
+	f.account.Groups = []awstest.Group{{Name: "clanker-fixture-core", Instances: f.members}}
+	f.account.Instances = f.states
+	f.account.TargetGroups = map[string][]awstest.Target{watchTargets: f.targets}
+	f.account.Consoles = f.consoles
+	return nil
 }
 
 // failing makes the calls of an operation fail count times, or each time when count < 0.
-func (f *fakeGroup) failing(operation string, count int, err error) {
+func (f *fakeGroup) failing(operation string, count int, err awstest.Error) {
 	f.fail[operation], f.failures[operation] = err, count
+}
+
+// calls returns the calls of the watch, each as its operation and its parameters.
+func (f *fakeGroup) calls() []string {
+	calls := []string{}
+	for _, call := range f.account.Calls() {
+		calls = append(calls, call.Operation+" "+call.Params.Encode())
+	}
+	return calls
 }
 
 // consoleReads counts the reads of the console of an instance.
 func (f *fakeGroup) consoleReads(id string) int {
 	count := 0
-	for _, call := range f.calls {
-		if strings.HasPrefix(call, "ec2 get-console-output --instance-id "+id+" ") {
+	for _, call := range f.account.Calls("ec2 GetConsoleOutput") {
+		if call.Params.Get("InstanceId") == id {
 			count++
 		}
 	}
 	return count
 }
 
-func member(id, lifecycle, health string) string {
-	return fmt.Sprintf(`{"id":%q,"lifecycle":%q,"health":%q}`, id, lifecycle, health)
+func member(id, lifecycle, health string) awstest.GroupInstance {
+	return awstest.GroupInstance{ID: id, Lifecycle: lifecycle, Health: health}
 }
 
-func state(id, name, reason, message string) string {
-	return fmt.Sprintf(`{"id":%q,"state":%q,"reason":%q,"message":%q}`, id, name, reason, message)
+func state(id, name, reason, message string) awstest.Instance {
+	return awstest.Instance{ID: id, State: name, Reason: reason, Message: message}
 }
 
-func target(id, state, reason, description string) string {
-	return fmt.Sprintf(`{"id":%q,"state":%q,"reason":%q,"description":%q}`, id, state, reason,
-		description)
+func target(id, state, reason, description string) awstest.Target {
+	return awstest.Target{ID: id, State: state, Reason: reason, Description: description}
 }
 
 func console(lines ...string) string {
-	return fmt.Sprintf("%q", strings.Join(lines, "\r\n")+"\r\n")
+	return strings.Join(lines, "\r\n") + "\r\n"
 }
 
 // watchStage is a watch of the group of the core with a fake AWS and a clock that the test
@@ -142,11 +150,11 @@ type watchStage struct {
 
 func newWatchStage(t *testing.T) *watchStage {
 	t.Helper()
-	s := &watchStage{t: t, fake: newFakeGroup(),
+	s := &watchStage{t: t, fake: newFakeGroup(t),
 		clock: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
 	s.watch = &coreWatch{aws: AWS{Profile: "fixture-operator", Region: "us-west-2",
-		Env: "fixture", Run: s.fake.run}, group: "clanker-fixture-core",
-		targets: "arn:aws:elasticloadbalancing:us-west-2:111122223333:targetgroup/core-1/1",
+		Env: "fixture", SDK: NewSDK(&fakeClients{})}, group: "clanker-fixture-core",
+		targets: watchTargets,
 		every:   time.Millisecond, now: s.tick,
 		say:    func(line string) { s.lines = append(s.lines, line) },
 		show:   func(view CoreView) { s.views = append(s.views, view) },
@@ -191,14 +199,14 @@ func (s *watchStage) launch(lifecycle, health string) {
 	if fault := s.look(); fault != nil {
 		s.t.Fatalf("the first look failed: %v", fault)
 	}
-	s.fake.members = "[" + member("i-new", lifecycle, health) + "]"
+	s.fake.members = []awstest.GroupInstance{member("i-new", lifecycle, health)}
 }
 
 func TestCoreWatchStopsAtAFaultOfTheKernel(t *testing.T) {
 	s := newWatchStage(t)
 	s.launch("InService", "Healthy")
-	s.fake.targets = "[" + target("i-new", "initial", "Elb.RegistrationInProgress",
-		"Target registration is in progress") + "]"
+	s.fake.targets = []awstest.Target{target("i-new", "initial", "Elb.RegistrationInProgress",
+		"Target registration is in progress")}
 	s.fake.consoles["i-new"] = console(bootBanner, bootFault)
 	checkFault(t, s.look(), "the instance i-new crashed", "fault of the kernel",
 		"  "+bootBanner+"\n  "+bootFault+"\n",
@@ -236,11 +244,11 @@ func TestCoreWatchStopsWhenTheCoreExits(t *testing.T) {
 	s := newWatchStage(t)
 	s.watch.every = watchEvery
 	s.launch("InService", "Healthy")
-	s.fake.states = "[" + state("i-new", "running", "", "") + "]"
-	s.fake.consoles["i-new"] = `""`
+	s.fake.states = []awstest.Instance{state("i-new", "running", "", "")}
+	s.fake.consoles["i-new"] = ""
 	s.calm()
-	stopping := "[" + state("i-new", "stopping", shutDown,
-		"Client.InstanceInitiatedShutdown: Instance initiated shutdown") + "]"
+	stopping := []awstest.Instance{state("i-new", "stopping", shutDown,
+		"Client.InstanceInitiatedShutdown: Instance initiated shutdown")}
 	s.fake.states = stopping
 	s.calm()
 	if s.watch.pause() != fastEvery {
@@ -248,9 +256,10 @@ func TestCoreWatchStopsWhenTheCoreExits(t *testing.T) {
 	}
 	s.fake.consoles["i-new"] = console(bootBanner, exitLine)
 	s.calm()
-	s.fake.consoles["i-new"] = `""`
+	s.fake.consoles["i-new"] = ""
 	s.calm()
-	s.fake.states = strings.Replace(stopping, `"stopping"`, `"stopped"`, 1)
+	stopping[0].State = "stopped"
+	s.fake.states = stopping
 	fault := s.look()
 	checkFault(t, fault, "the instance i-new started and exited",
 		"stopped (Client.InstanceInitiatedShutdown)", "  "+exitLine+"\n", "fix that cause")
@@ -267,7 +276,7 @@ func TestCoreWatchStopsWhenTheCoreExits(t *testing.T) {
 func TestCoreWatchStopsAtOnceWhenTheStartOfTheCoreFails(t *testing.T) {
 	s := newWatchStage(t)
 	s.launch("InService", "Healthy")
-	s.fake.states = "[" + state("i-new", "running", "", "") + "]"
+	s.fake.states = []awstest.Instance{state("i-new", "running", "", "")}
 	s.fake.consoles["i-new"] = console("[0.001529] en1: assigned 10.0.2.15", startErrorLine,
 		startWaitLine)
 	fault := s.look()
@@ -288,7 +297,7 @@ func TestCoreWatchStopsAtOnceWhenTheStartOfTheCoreFails(t *testing.T) {
 func TestCoreWatchGoesOnAtAnErrorOfTheCoreWithoutTheWaitLine(t *testing.T) {
 	s := newWatchStage(t)
 	s.launch("InService", "Healthy")
-	s.fake.states = "[" + state("i-new", "running", "", "") + "]"
+	s.fake.states = []awstest.Instance{state("i-new", "running", "", "")}
 	s.fake.consoles["i-new"] = console("[0.001529] en1: assigned 10.0.2.15", startErrorLine)
 	s.calm()
 	s.calm()
@@ -334,21 +343,21 @@ func TestCoreWatchLooksFastAtAYoungOrStoppingInstance(t *testing.T) {
 	if s.watch.pause() != fastEvery {
 		t.Errorf("the pause after a launch is %s, want %s", s.watch.pause(), fastEvery)
 	}
-	before := len(s.fake.calls)
+	before := len(s.fake.calls())
 	s.calm()
-	glance := s.fake.calls[before:]
-	if len(glance) != 2 || !strings.HasPrefix(glance[0], "ec2 describe-instances") ||
-		!strings.HasPrefix(glance[1], "ec2 get-console-output") {
+	glance := s.fake.calls()[before:]
+	if len(glance) != 2 || !strings.HasPrefix(glance[0], "ec2 DescribeInstances") ||
+		!strings.HasPrefix(glance[1], "ec2 GetConsoleOutput") {
 		t.Errorf("a fast look made the calls %q, want the state and the console", glance)
 	}
 	s.clock = s.clock.Add(fastFor)
-	s.fake.states = "[" + state("i-new", "running", "", "") + "]"
+	s.fake.states = []awstest.Instance{state("i-new", "running", "", "")}
 	s.calm()
 	if s.watch.pause() != watchEvery {
 		t.Errorf("the pause at a running instance after %s is %s, want %s", fastFor,
 			s.watch.pause(), watchEvery)
 	}
-	s.fake.states = "[" + state("i-new", "stopping", shutDown, "") + "]"
+	s.fake.states = []awstest.Instance{state("i-new", "stopping", shutDown, "")}
 	s.calm()
 	if s.watch.pause() != fastEvery {
 		t.Errorf("the pause while the instance stops is %s, want %s", s.watch.pause(), fastEvery)
@@ -357,13 +366,15 @@ func TestCoreWatchLooksFastAtAYoungOrStoppingInstance(t *testing.T) {
 
 func TestCoreWatchStopsWhenTheGroupReplacesTheCore(t *testing.T) {
 	for _, test := range []struct {
-		name, members, want string
+		name    string
+		members []awstest.GroupInstance
+		want    string
 	}{
-		{"terminating", "[" + member("i-new", "Terminating", "Unhealthy") + "]",
+		{"terminating", []awstest.GroupInstance{member("i-new", "Terminating", "Unhealthy")},
 			"is Terminating and Unhealthy in the group: the group replaces it"},
-		{"unhealthy", "[" + member("i-new", "InService", "Unhealthy") + "]",
+		{"unhealthy", []awstest.GroupInstance{member("i-new", "InService", "Unhealthy")},
 			"is InService and Unhealthy in the group"},
-		{"left the group", "[" + member("i-next", "Pending", "Healthy") + "]",
+		{"left the group", []awstest.GroupInstance{member("i-next", "Pending", "Healthy")},
 			"left the group: the group replaced it"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -388,8 +399,8 @@ func TestCoreWatchStopsWhenTheGroupReplacesTheCore(t *testing.T) {
 func TestCoreWatchStopsWhenTheTargetStaysUnhealthyPastTheGrace(t *testing.T) {
 	s := newWatchStage(t)
 	s.launch("InService", "Healthy")
-	s.fake.targets = "[" + target("i-new", "unhealthy", "Target.Timeout", "Request timed out") +
-		"]"
+	s.fake.targets = []awstest.Target{target("i-new", "unhealthy", "Target.Timeout",
+		"Request timed out")}
 	s.fake.consoles["i-new"] = console(bootBanner, "en1: assigned 10.2.0.10")
 	if fault := s.look(); fault != nil {
 		t.Fatalf("the watch stopped at once: %v", fault)
@@ -400,8 +411,8 @@ func TestCoreWatchStopsWhenTheTargetStaysUnhealthyPastTheGrace(t *testing.T) {
 	}
 	// Past the grace period, a look that cannot read the targets judges nothing on them.
 	s.clock = s.clock.Add(2 * time.Second)
-	s.fake.failing("elbv2 describe-target-health", 1,
-		errors.New("aws elbv2 describe-target-health: Throttling"))
+	s.fake.failing("elasticloadbalancing DescribeTargetHealth", 1,
+		awstest.Error{Code: "InvalidParameter", Message: "the targets cannot be read now"})
 	if fault := s.look(); fault != nil {
 		t.Fatalf("the watch stopped on targets that it could not read: %v", fault)
 	}
@@ -419,18 +430,19 @@ func TestCoreWatchStopsWhenTheTargetStaysUnhealthyPastTheGrace(t *testing.T) {
 
 func TestCoreWatchEndsQuietlyWhenTheCoreIsHealthy(t *testing.T) {
 	s := newWatchStage(t)
-	s.fake.members = "[" + member("i-new", "InService", "Healthy") + "]"
-	s.fake.targets = "[" + target("i-new", "healthy", "", "") + "]"
+	s.fake.members = []awstest.GroupInstance{member("i-new", "InService", "Healthy")}
+	s.fake.targets = []awstest.Target{target("i-new", "healthy", "", "")}
 	s.fake.consoles["i-new"] = console(bootBanner, "The core listens on :8080")
 	// The first look finds the group empty; the group launches the core after it.
-	first := true
-	run := s.fake.run
-	s.watch.aws.Run = func(ctx context.Context, env []string, args ...string) ([]byte, error) {
-		if first && args[0] == "autoscaling" {
-			first = false
-			return []byte("[]"), nil
+	members, first := s.fake.members, true
+	s.fake.onCall = func(call awstest.Call) {
+		if call.Operation != "autoscaling DescribeAutoScalingGroups" {
+			return
 		}
-		return run(ctx, env, args...)
+		s.fake.members = members
+		if first {
+			first, s.fake.members = false, nil
+		}
 	}
 	if fault := s.watch.run(context.Background()); fault != nil {
 		t.Fatalf("the watch failed a healthy core: %v", fault)
@@ -444,14 +456,14 @@ func TestCoreWatchEndsQuietlyWhenTheCoreIsHealthy(t *testing.T) {
 func TestCoreWatchWaitsWhileTheConsoleIsEmpty(t *testing.T) {
 	s := newWatchStage(t)
 	s.launch("Pending", "Healthy")
-	s.fake.targets = "[" + target("i-new", "initial", "Elb.RegistrationInProgress", "") + "]"
+	s.fake.targets = []awstest.Target{target("i-new", "initial", "Elb.RegistrationInProgress", "")}
 	for range 5 {
 		s.clock = s.clock.Add(watchEvery)
 		if fault := s.look(); fault != nil {
 			t.Fatalf("the watch stopped while the console is empty: %v", fault)
 		}
 	}
-	s.fake.consoles["i-new"] = `""`
+	s.fake.consoles["i-new"] = ""
 	if fault := s.look(); fault != nil {
 		t.Fatalf("the watch stopped at an empty console: %v", fault)
 	}
@@ -463,38 +475,36 @@ func TestCoreWatchWaitsWhileTheConsoleIsEmpty(t *testing.T) {
 func TestCoreWatchLeavesOutTheInstancesOfAnEarlierApply(t *testing.T) {
 	s := newWatchStage(t)
 	// An instance refresh replaces the core of the last apply, whose console shows a fault.
-	s.fake.members = "[" + member("i-old", "InService", "Healthy") + "]"
+	s.fake.members = []awstest.GroupInstance{member("i-old", "InService", "Healthy")}
 	s.fake.consoles["i-old"] = console(bootBanner, bootFault)
 	if fault := s.look(); fault != nil {
 		t.Fatalf("the first look failed: %v", fault)
 	}
-	s.fake.members = "[" + member("i-old", "Terminating", "Healthy") + "," +
-		member("i-new", "Pending", "Healthy") + "]"
-	s.fake.targets = "[" + target("i-old", "draining", "Target.DeregistrationInProgress", "") +
-		"]"
+	s.fake.members = []awstest.GroupInstance{member("i-old", "Terminating", "Healthy"),
+		member("i-new", "Pending", "Healthy")}
+	s.fake.targets = []awstest.Target{target("i-old", "draining",
+		"Target.DeregistrationInProgress", "")}
 	if fault := s.look(); fault != nil {
 		t.Fatalf("the watch judged the instance of an earlier apply: %v", fault)
 	}
 	if !s.logged("The group holds i-old of an earlier apply") ||
-		slices.ContainsFunc(s.fake.calls, func(call string) bool {
-			return strings.Contains(call, "get-console-output --instance-id i-old")
-		}) {
+		s.fake.consoleReads("i-old") != 0 {
 		t.Errorf("the watch read the instance of an earlier apply:\n%s",
-			strings.Join(s.fake.calls, "\n"))
+			strings.Join(s.fake.calls(), "\n"))
 	}
 }
 
 func TestCoreWatchShowsAFailedReadOfTheGroupAndGoesOn(t *testing.T) {
 	s := newWatchStage(t)
-	s.fake.failing("autoscaling describe-auto-scaling-groups", 1, errors.New("aws autoscaling "+
-		"describe-auto-scaling-groups: Throttling: Rate exceeded"))
+	s.fake.failing("autoscaling DescribeAutoScalingGroups", 1, awstest.Error{
+		Code: "ValidationError", Message: "the group cannot be read now"})
 	if fault, done := s.watch.look(context.Background()); fault != nil || done {
 		t.Fatalf("a failed read ended the watch: %v, %v", fault, done)
 	}
 	checkText(t, "the step output", strings.Join(s.lines, "\n"),
-		"The installer could not read the group: aws autoscaling")
+		"The installer could not read the group: operation error Auto Scaling")
 	s.launch("InService", "Healthy")
-	s.fake.members = "[" + member("i-new", "Terminating", "Unhealthy") + "]"
+	s.fake.members = []awstest.GroupInstance{member("i-new", "Terminating", "Unhealthy")}
 	checkFault(t, s.look(), "is Terminating and Unhealthy")
 }
 
@@ -503,8 +513,8 @@ func TestCoreWatchShowsAFailedReadOfTheGroupAndGoesOn(t *testing.T) {
 func TestCoreWatchGoesOnWithoutTheConsole(t *testing.T) {
 	s := newWatchStage(t)
 	s.launch("InService", "Healthy")
-	s.fake.failing("ec2 get-console-output", -1,
-		errors.New("aws ec2 get-console-output: UnauthorizedOperation"))
+	s.fake.failing("ec2 GetConsoleOutput", -1, awstest.Error{Status: 403,
+		Code: "UnauthorizedOperation", Message: "You are not authorized"})
 	s.calm()
 	s.calm()
 	shown := slices.DeleteFunc(slices.Clone(s.lines), func(line string) bool {
@@ -513,20 +523,20 @@ func TestCoreWatchGoesOnWithoutTheConsole(t *testing.T) {
 	if len(shown) != 1 {
 		t.Errorf("the step output shows the denied console %d times, want once", len(shown))
 	}
-	s.fake.members = "[" + member("i-new", "Terminating", "Unhealthy") + "]"
+	s.fake.members = []awstest.GroupInstance{member("i-new", "Terminating", "Unhealthy")}
 	checkFault(t, s.look(), "Its console is empty", "holds no line that names the cause")
 }
 
 func TestCoreWatchStopsWatchingAfterFailedReadsInARow(t *testing.T) {
 	s := newWatchStage(t)
-	s.fake.failing("autoscaling describe-auto-scaling-groups", -1,
-		errors.New("aws autoscaling: ExpiredToken"))
+	s.fake.failing("autoscaling DescribeAutoScalingGroups", -1, awstest.Error{
+		Code: "ExpiredToken", Message: "The security token included in the request is expired"})
 	if fault := s.watch.run(context.Background()); fault != nil {
 		t.Fatalf("failed reads stopped the apply: %v", fault)
 	}
-	if len(s.fake.calls) != watchFailures || !s.logged("stops watching the core after 4 "+
+	if len(s.fake.calls()) != watchFailures || !s.logged("stops watching the core after 4 "+
 		"failed reads") {
-		t.Errorf("calls = %d, log:\n%s", len(s.fake.calls), strings.Join(s.lines, "\n"))
+		t.Errorf("calls = %d, log:\n%s", len(s.fake.calls()), strings.Join(s.lines, "\n"))
 	}
 }
 

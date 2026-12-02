@@ -2,12 +2,20 @@ package setup
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
+	scalingtypes "github.com/aws/aws-sdk-go-v2/service/autoscaling/types"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	elb "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 )
 
 // coreGrace is health_check_grace_period of the group of the core in stack/aws/core.tf:
@@ -171,17 +179,17 @@ func tail(lines []string, count int) []string {
 
 // groupMember is an instance of the group of the core, as the group reports it.
 type groupMember struct {
-	ID        string `json:"id"`
-	Lifecycle string `json:"lifecycle"`
-	Health    string `json:"health"`
+	ID        string
+	Lifecycle string
+	Health    string
 }
 
 // targetHealth is the health of one target of the target group of the core.
 type targetHealth struct {
-	ID          string `json:"id"`
-	State       string `json:"state"`
-	Reason      string `json:"reason"`
-	Description string `json:"description"`
+	ID          string
+	State       string
+	Reason      string
+	Description string
 }
 
 func (t targetHealth) String() string {
@@ -197,10 +205,10 @@ func (t targetHealth) String() string {
 
 // instanceState is the state of an instance in EC2, with the reason of its last change.
 type instanceState struct {
-	ID      string `json:"id"`
-	State   string `json:"state"`
-	Reason  string `json:"reason"`
-	Message string `json:"message"`
+	ID      string
+	State   string
+	Reason  string
+	Message string
 }
 
 func (s instanceState) String() string {
@@ -461,12 +469,39 @@ func (w *coreWatch) remember(members []groupMember) {
 }
 
 func (w *coreWatch) members(ctx context.Context) ([]groupMember, error) {
-	var members []groupMember
-	err := w.aws.query(ctx, w.aws.Region, &members, "autoscaling",
-		"describe-auto-scaling-groups", "--auto-scaling-group-names", w.group, "--query",
-		"AutoScalingGroups[].Instances[].{id:InstanceId,lifecycle:LifecycleState,"+
-			"health:HealthStatus}")
-	return members, err
+	groups, err := w.aws.scalingGroups(ctx, w.group)
+	if err != nil {
+		return nil, err
+	}
+	members := []groupMember{}
+	for _, group := range groups {
+		for _, instance := range group.Instances {
+			members = append(members, groupMember{ID: aws.ToString(instance.InstanceId),
+				Lifecycle: string(instance.LifecycleState),
+				Health:    aws.ToString(instance.HealthStatus)})
+		}
+	}
+	return members, nil
+}
+
+// scalingGroups reads Auto Scaling groups by their names.
+func (a AWS) scalingGroups(ctx context.Context, names ...string) (
+	[]scalingtypes.AutoScalingGroup, error) {
+	client, err := sdkClient(ctx, a, "", newAutoScaling)
+	if err != nil {
+		return nil, err
+	}
+	found := []scalingtypes.AutoScalingGroup{}
+	pages := autoscaling.NewDescribeAutoScalingGroupsPaginator(client,
+		&autoscaling.DescribeAutoScalingGroupsInput{AutoScalingGroupNames: names})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		found = append(found, page.AutoScalingGroups...)
+	}
+	return found, nil
 }
 
 // track watches the instances that the group launched since the first look, and marks
@@ -505,14 +540,12 @@ func (w *coreWatch) track(members []groupMember) {
 // leave the group before the next look, so the watch reads the instances that left too.
 func (w *coreWatch) readStates(ctx context.Context) {
 	read := "the state of the core in EC2"
-	args := []string{"ec2", "describe-instances", "--instance-ids"}
+	ids := []string{}
 	for _, core := range w.cores {
-		args = append(args, core.id)
+		ids = append(ids, core.id)
 	}
-	args = append(args, "--query", "Reservations[].Instances[].{id:InstanceId,"+
-		"state:State.Name,reason:StateReason.Code,message:StateReason.Message}")
-	var states []instanceState
-	if err := w.aws.query(ctx, w.aws.Region, &states, args...); err != nil {
+	states, err := w.aws.instanceStates(ctx, ids)
+	if err != nil {
 		if ctx.Err() == nil {
 			w.warn(read, err)
 		}
@@ -530,14 +563,86 @@ func (w *coreWatch) readStates(ctx context.Context) {
 	}
 }
 
+// instanceStates reads the state of instances from EC2, with the reason of the state.
+func (a AWS) instanceStates(ctx context.Context, ids []string) ([]instanceState, error) {
+	client, err := sdkClient(ctx, a, "", newEC2)
+	if err != nil {
+		return nil, err
+	}
+	states := []instanceState{}
+	pages := ec2.NewDescribeInstancesPaginator(client, &ec2.DescribeInstancesInput{
+		InstanceIds: ids})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		for _, reservation := range page.Reservations {
+			for _, instance := range reservation.Instances {
+				states = append(states, instanceStateOf(instance))
+			}
+		}
+	}
+	return states, nil
+}
+
+// instanceStateOf returns the state of an instance and the reason of the state.
+func instanceStateOf(instance ec2types.Instance) instanceState {
+	state := instanceState{ID: aws.ToString(instance.InstanceId)}
+	if instance.State != nil {
+		state.State = string(instance.State.Name)
+	}
+	if instance.StateReason != nil {
+		state.Reason = aws.ToString(instance.StateReason.Code)
+		state.Message = aws.ToString(instance.StateReason.Message)
+	}
+	return state
+}
+
 // targetHealth reads the health of each target of a target group.
 func (a AWS) targetHealth(ctx context.Context, targetGroup string) ([]targetHealth, error) {
-	var targets []targetHealth
-	err := a.query(ctx, a.Region, &targets, "elbv2", "describe-target-health",
-		"--target-group-arn", targetGroup, "--query", "TargetHealthDescriptions[].{id:Target.Id,"+
-			"state:TargetHealth.State,reason:TargetHealth.Reason,"+
-			"description:TargetHealth.Description}")
-	return targets, err
+	client, err := sdkClient(ctx, a, "", newELB)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := client.DescribeTargetHealth(ctx, &elb.DescribeTargetHealthInput{
+		TargetGroupArn: aws.String(targetGroup)})
+	if err != nil {
+		return nil, a.sdkFailure(err)
+	}
+	targets := []targetHealth{}
+	for _, one := range answer.TargetHealthDescriptions {
+		target := targetHealth{}
+		if one.Target != nil {
+			target.ID = aws.ToString(one.Target.Id)
+		}
+		if one.TargetHealth != nil {
+			target.State = string(one.TargetHealth.State)
+			target.Reason = string(one.TargetHealth.Reason)
+			target.Description = aws.ToString(one.TargetHealth.Description)
+		}
+		targets = append(targets, target)
+	}
+	return targets, nil
+}
+
+// latestConsole reads the latest console output of an instance, decoded: EC2 gives it in
+// base64.
+func (a AWS) latestConsole(ctx context.Context, id string) (string, error) {
+	client, err := sdkClient(ctx, a, "", newEC2)
+	if err != nil {
+		return "", err
+	}
+	answer, err := client.GetConsoleOutput(ctx, &ec2.GetConsoleOutputInput{
+		InstanceId: aws.String(id), Latest: aws.Bool(true)})
+	if err != nil {
+		return "", a.sdkFailure(err)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(aws.ToString(answer.Output))
+	if err != nil {
+		return "", fmt.Errorf("decode the console of %s: %w", id, err)
+	}
+	return string(decoded), nil
 }
 
 // readTargets reads the health of the targets of the core from the load balancer.
@@ -574,9 +679,7 @@ func (w *coreWatch) readConsoles(ctx context.Context) {
 			continue
 		}
 		read := "the console of " + core.id
-		var output string
-		err := w.aws.query(ctx, w.aws.Region, &output, "ec2", "get-console-output",
-			"--instance-id", core.id, "--latest", "--query", "Output")
+		output, err := w.aws.latestConsole(ctx, core.id)
 		if err != nil {
 			if ctx.Err() == nil {
 				w.warn(read, err)

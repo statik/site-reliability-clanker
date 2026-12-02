@@ -67,6 +67,17 @@ type Account struct {
 	Zones             []Zone
 	Buckets           []Bucket
 	InferenceProfiles []InferenceProfile
+	Groups            []Group
+	// TargetGroups are the targets of each target group by its ARN.
+	TargetGroups map[string][]Target
+	// Consoles are the console outputs of the instances by their IDs.
+	Consoles map[string]string
+	// RegistryToken is the password of the registry of the account for the user AWS.
+	RegistryToken string
+	// Repositories are the images of the ECR repositories by name. With AllRepositories a
+	// repository that it does not name exists without images.
+	Repositories    map[string][]RepositoryImage
+	AllRepositories bool
 	// PageSize is the number of items of a page of a list, 2 when it is 0.
 	PageSize int
 	// Log gets one line for each call, when it is set.

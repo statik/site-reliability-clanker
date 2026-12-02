@@ -14,7 +14,7 @@
 #
 # Usage: put the directory of this file first in PATH, then start `clanker setup`.
 # With SRC_FIXTURE_LOG set, it appends each call to that file. SRC_FIXTURE_FAIL makes the
-# first call that starts with its text fail once, for example "aws ecr get-login-password",
+# first call that starts with its text fail once, for example "aws ecr GetAuthorizationToken",
 # and SRC_FIXTURE_EXPIRE makes it fail once as for credentials that have ended.
 set -euo pipefail
 
