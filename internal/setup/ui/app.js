@@ -1082,8 +1082,8 @@ function drawDetails() {
     el("label", { class: "field" }, "Release of the Nanos kernel",
       el("input", { type: "text", value: form.nanos, autocomplete: "off", spellcheck: "false",
         oninput: (event) => { form.nanos = event.target.value; } }),
-      el("span", { class: "help" }, "The machine image of the control plane boots this kernel. 0.1.55 is the fallback " +
-        "when an image does not boot.")),
+      el("span", { class: "help" }, "The machine image of the control plane boots this kernel. A release brings " +
+        "its image with its own kernel; another release of Nanos is for development and needs ops on this machine.")),
     el("p", { class: "help" }, `The inputs go to ${details.directory}/home.tfvars, readable only by you.`),
     notice(),
     buttons(
@@ -1265,7 +1265,7 @@ function drawAwsReview() {
       el("div", {}, el("dt", {}, "Required tags"), el("dd", {}, tags)),
       el("div", {}, el("dt", {}, "Language model"), el("dd", {}, MODELS[state.key_choice] ?? "Not chosen")),
       approversFact(),
-      el("div", {}, el("dt", {}, "Nanos kernel"), el("dd", {}, state.nanos || "Not chosen"))),
+      el("div", {}, el("dt", {}, "Nanos kernel"), el("dd", {}, state.nanos || "The kernel of the release"))),
     el("p", { class: "block" }, el("strong", {}, "Language model. "), plan.model),
     view.upgrade ? reviewTable(view.review) : [continueNotice(view.review),
       el("table", {},

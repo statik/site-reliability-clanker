@@ -292,8 +292,8 @@ func (f *coreFault) Error() string {
 	switch {
 	case f.kind == kernelFault:
 		text.WriteString("The kernel of the image does not boot: choose another release of " +
-			"the Nanos kernel, on Names and tags in the wizard or with --nanos (" + fallbackNanos +
-			" is the fallback). ")
+			"the Nanos kernel, on Names and tags in the wizard or with --nanos. A kernel " +
+			"other than the one of the release needs ops on this machine. ")
 	case len(f.excerpt) > 0:
 		text.WriteString("The console shows why the core stopped or did not answer /healthz: " +
 			"fix that cause. ")

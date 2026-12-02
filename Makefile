@@ -42,14 +42,18 @@ release-images: release-check bundle
 
 # RELEASE_IMAGES is the file of `make release-images`. With it, each binary except
 # dist/clanker-linux-arm64 carries the manifest of the release (internal/release): the
-# runner and application images by digest and the SHA-256 of dist/clanker-linux-arm64,
-# which is the binary of the core and is built first, without a manifest.
+# runner and application images by digest, the SHA-256 of dist/clanker-linux-arm64, which
+# is the binary of the core and is built first, without a manifest, and the disk image of
+# the core. scripts/release/coreimage builds that disk image from the binary with ops and
+# the Nanos kernel of the release (release.Nanos), into dist/clanker-core-arm64.img.gz.
 # dist/release.json is the manifest with the SHA-256 of every binary. Without
-# RELEASE_IMAGES no binary carries a manifest, nothing reads a registry, and the installer
-# on AWS builds the images from a checkout.
+# RELEASE_IMAGES no binary carries a manifest, nothing reads a registry, ops is not needed,
+# and the installer on AWS builds the images from a checkout.
 RELEASE_IMAGES ?=
-MANIFEST_TOOL = go run ./scripts/release/manifest -images $(RELEASE_IMAGES) -version $(VERSION) \
-	-commit "$$(git rev-parse HEAD)"
+OPS ?= $(shell command -v ops || echo $(HOME)/.ops/bin/ops)
+CORE_IMAGE_WORK := build/core-image
+MANIFEST_TOOL = go run ./scripts/release/manifest -images $(RELEASE_IMAGES) \
+	-core-image $(CORE_IMAGE_WORK)/info.json -version $(VERSION) -commit "$$(git rev-parse HEAD)"
 
 # Self-contained binaries for each platform, with checksums, in dist/.
 release: $(if $(RELEASE_IMAGES),release-check) bundle
@@ -57,6 +61,9 @@ release: $(if $(RELEASE_IMAGES),release-check) bundle
 	GOOS=linux GOARCH=arm64 $(GO_RELEASE_BUILD) -tags bundle -o dist/clanker-linux-arm64 ./cmd/clanker
 	tags=bundle; \
 	if [ -n "$(RELEASE_IMAGES)" ]; then \
+		go run ./scripts/release/coreimage -ops "$(OPS)" -work $(CORE_IMAGE_WORK) \
+			-binary dist/clanker-linux-arm64 -out dist/clanker-core-arm64.img.gz \
+			-info $(CORE_IMAGE_WORK)/info.json || exit 1; \
 		$(MANIFEST_TOOL) -out internal/release/release.json dist/clanker-linux-arm64 || exit 1; \
 		tags=bundle,release; \
 	fi; \

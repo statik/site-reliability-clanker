@@ -113,27 +113,34 @@ var DockerBuilds = func() bool {
 }
 
 // InstallChecks returns the requirements of the installer on AWS and whether this machine
-// meets each one: the programs of awsTools and ops, which makes the machine image of the
-// core. With checkout, also the programs of a build from a checkout.
+// meets each one: the programs of awsTools. With checkout, also the programs of a build from
+// a checkout. A release makes the machine image of the core from its disk image, with the
+// AWS SDK, and needs no ops.
 func InstallChecks(checkout bool) []Check {
 	checks, _ := Checks(TargetAWS)
-	ops := Check{Name: "ops", Why: "makes the machine image of the core"}
-	if path, err := findOps(); err == nil {
-		ops.OK, ops.Detail = true, path
-	} else {
-		ops.Detail, ops.Fix = "not installed", "Install it from https://ops.city."
-	}
-	checks = append(checks, ops)
 	if checkout {
 		checks = append(checks, CheckoutChecks()...)
 	}
 	return checks
 }
 
+// opsCheck checks ops, which makes the machine image of the core for a build from a
+// checkout, or for another kernel than the one of the release.
+func opsCheck() Check {
+	ops := Check{Name: "ops", Why: "makes the machine image of the core"}
+	if path, err := findOps(); err == nil {
+		ops.OK, ops.Detail = true, path
+	} else {
+		ops.Detail, ops.Fix = "not installed", "Install it from https://ops.city."
+	}
+	return ops
+}
+
 // CheckoutChecks returns the requirements of a build of the images from a checkout, for
-// development, and whether this machine meets each one.
+// development, and whether this machine meets each one: ops and the programs of
+// checkoutTools.
 func CheckoutChecks() []Check {
-	checks := []Check{}
+	checks := []Check{opsCheck()}
 	for _, t := range checkoutTools {
 		check := Check{Name: t.name, Why: t.why}
 		if path, err := LookPath(t.name); err == nil {

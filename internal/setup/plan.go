@@ -120,7 +120,7 @@ func awsPlan(state State, version string) *AWSPlan {
 		PlanItem{partCore, "t4g.small, in an auto scaling group of one, which " +
 			"replaces a machine that fails. It runs the control plane as a Nanos unikernel."},
 		PlanItem{"One PostgreSQL database", "db.t4g.micro. It holds all state of the control plane."},
-		PlanItem{partMachineImage, machineImageText(version)},
+		PlanItem{partMachineImage, machineImageText(version, state.Nanos)},
 		PlanItem{"One internal load balancer", "with TLS: a certificate and two names in " +
 			"your DNS zone, one for the control plane and one for its identity provider"},
 		PlanItem{"One identity provider", "Keycloak on Fargate with two users, for the " +
@@ -208,13 +208,18 @@ func (plan *AWSPlan) addModel(state State) {
 	}
 }
 
-// machineImageText says how the machine image of the core is made.
-func machineImageText(version string) string {
-	if version == "" {
+// machineImageText says how the machine image of the core is made. nanos is the kernel that
+// the person chose, or "" for the kernel of the release.
+func machineImageText(version, nanos string) string {
+	switch {
+	case version == "":
 		return "built on this machine with the ops tool, from the checkout"
+	case nanos != "":
+		return "made on this machine with the ops tool and Nanos " + nanos + " from the core " +
+			"of the release " + version + ", which the checksum of the release proves"
 	}
-	return "made on this machine with the ops tool from the core of the release " + version +
-		", which the checksum of the release proves"
+	return "the disk image of the release " + version + ", written into a snapshot of this " +
+		"account with the AWS SDK and checked against the checksum of the release"
 }
 
 // imagesText says where the runner image and the images of the application come from.

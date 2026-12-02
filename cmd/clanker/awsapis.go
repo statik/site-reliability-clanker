@@ -55,6 +55,7 @@ type awsAPIs struct {
 	sts        func(region string) awstarget.STS
 	ecs        func(region string) awsrunner.ECS
 	metadata   func() awsrunner.Metadata
+	userData   func() instanceUserData
 	bedrock    func(region string) agent.ConverseAPI
 	// toolbox and decode read the reasons of the access denials of a failed job.
 	toolbox func(region string) awsdenial.ToolboxAPI
@@ -63,7 +64,8 @@ type awsAPIs struct {
 
 // realAWS are the clients of AWS, with the credentials of the role of the instance.
 var realAWS = awsAPIs{parameters: awsparams.NewStore, sts: awstarget.NewSTS,
-	ecs: awsrunner.NewECS, metadata: awsrunner.NewMetadata, bedrock: agent.NewBedrockRuntime,
+	ecs: awsrunner.NewECS, metadata: awsrunner.NewMetadata, userData: newUserData,
+	bedrock: agent.NewBedrockRuntime,
 	toolbox: awsdenial.NewToolbox, decode: awsdenial.NewSTS}
 
 // chooseAWSAPIs returns the clients of AWS, or with --fake-aws the clients of the

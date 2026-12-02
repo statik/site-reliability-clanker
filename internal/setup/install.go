@@ -20,12 +20,18 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/release"
 )
 
-// DefaultNanos is the Nanos release whose kernel the image of the core boots.
-const DefaultNanos = "0.1.56"
+// DefaultNanos is the Nanos release whose kernel the image of the core boots: the kernel of
+// the disk image of a release, and the default of a build from a checkout.
+const DefaultNanos = release.Nanos
 
-// fallbackNanos is the release of Nanos to choose when the kernel of DefaultNanos does not
-// boot on EC2 (#133).
-const fallbackNanos = "0.1.55"
+// releaseNanos returns the kernel of the disk image of a release, or DefaultNanos for a
+// development build. Another kernel makes the image with ops.
+func releaseNanos(manifest *release.Manifest) string {
+	if manifest == nil {
+		return DefaultNanos
+	}
+	return manifest.CoreImage.Nanos
+}
 
 // InstallSteps are the steps of the installation, in order. The wizard lists them.
 var InstallSteps = []string{
@@ -201,6 +207,9 @@ type installRecord struct {
 	Application string `json:"application_release"`
 	// Images are the machine images that the installer built and did not remove.
 	Images []recordedImage `json:"images"`
+	// UnfinishedSnapshots are the snapshots of uploads of the disk image of the core that
+	// did not end with an image. The next run and the removal delete them.
+	UnfinishedSnapshots []string `json:"unfinished_snapshots,omitempty"`
 	// Applied are the inputs of phase 2 of the last apply of the home stack.
 	Applied   phaseVars `json:"applied"`
 	Installed bool      `json:"installed"`

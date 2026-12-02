@@ -37,6 +37,9 @@ func startUp(ctx context.Context, o options) error {
 	if o.aws, err = chooseAWSAPIs(o.fakeAWS, os.Getenv); err != nil {
 		return err
 	}
+	if err := readInstanceSettings(ctx, &o); err != nil {
+		return err
+	}
 	if err := loadParameters(ctx, o, o.aws.parameters); err != nil {
 		return err
 	}

@@ -481,11 +481,11 @@ func checkAccessCIDRs(ranges []string) error {
 	return nil
 }
 
-// checkNanos takes the default release of Nanos when none is chosen, and checks the
-// version.
+// checkNanos takes the kernel of the release, or DefaultNanos for a build from a checkout,
+// when none is chosen, and checks the version.
 func (r *installRun) checkNanos() error {
 	if r.in.Nanos == "" {
-		r.in.Nanos = DefaultNanos
+		r.in.Nanos = releaseNanos(r.manifest)
 	}
 	if !nanosVersionPattern.MatchString(r.in.Nanos) {
 		return fmt.Errorf("the Nanos version %q is not valid: use the version of a release, "+

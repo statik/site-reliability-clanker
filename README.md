@@ -59,11 +59,13 @@ step asks for a new one, and the step goes on after it.
 
 A released program deploys its own release on AWS: it copies the runner image and the images
 of the application of that release from `ghcr.io` by their digests, and makes the machine
-image of the core with `ops` from `clanker-linux-arm64` of the same release. The digests and
-the SHA-256 of that binary are in the program itself, so the installer trusts no tag and no
-download that they do not name. It needs `aws`, `tofu` and `ops`, and no Docker and no
-checkout. `clanker-linux-arm64` is the binary of the core and carries no release, so on a
-Linux arm64 machine the installer builds from a checkout.
+image of the core from the disk image of the same release, which it writes into an EBS
+snapshot with the AWS SDK. The digests and the SHA-256 of that disk image are in the program
+itself, so the installer trusts no tag and no download that they do not name. It needs `aws`
+and `tofu`, and no `ops`, no Docker and no checkout. Another Nanos kernel than the one of the
+release (`--nanos`) is for development and makes the image with `ops`. `clanker-linux-arm64`
+is the binary of the core and carries no release, so on a Linux arm64 machine the installer
+builds from a checkout.
 
 For development, the AWS flow builds the images from a checkout instead: `--source DIR`, or
 the option "Build from a checkout of S.R.C. (development)" of the wizard. A program that

@@ -61,7 +61,7 @@ func TestDetailsKeepTheValuesOfTheTagsOutOfTheState(t *testing.T) {
 	if code, answer := post(t, server, handler, "/api/aws/details", body); code != http.StatusOK {
 		t.Fatalf("status = %d, body = %v", code, answer)
 	}
-	if server.state.ZoneName != "example.org" || server.state.Nanos != DefaultNanos ||
+	if server.state.ZoneName != "example.org" || server.state.Nanos != "" ||
 		strings.Join(server.state.TagKeys, ",") != "example:owner" ||
 		server.tags["example:owner"] != "owner@example.com" {
 		t.Errorf("state = %+v, tags = %v", server.state, server.tags)

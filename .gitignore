@@ -15,6 +15,7 @@ internal/release/release.json
 web/test-results/
 .claude/worktrees/
 /build/macos/
+/build/core-image/
 # The inputs of the home stack describe one AWS account.
 internal/setup/stack/**/*.tfvars
 /macos/.build/
