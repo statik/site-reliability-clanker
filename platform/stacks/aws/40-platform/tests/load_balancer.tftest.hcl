@@ -65,8 +65,9 @@ run "load_balancer_is_an_internal_nlb_in_the_private_subnets" {
       "service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags" = join(",", [
         "clanker_env=test-env", "clanker_layer=40-platform", "clanker_ttl=168",
       ])
+      "service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled" = "true"
     }
-    error_message = "The Envoy Service must ask for an internal NLB in the private subnets."
+    error_message = "The Envoy Service must ask for an internal NLB with cross-zone load balancing."
   }
 }
 

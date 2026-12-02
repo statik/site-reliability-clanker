@@ -85,6 +85,38 @@ resource "helm_release" "envoy_gateway" {
   version          = "v1.10.0"
 }
 
+locals {
+  # Two Envoy pods, so that the loss of a node or a zone leaves one. The spread over the
+  # zones is a preference only: the nodes of kind have no zone label, and a cluster in one
+  # zone must still run both pods. Envoy Gateway copies the constraint as it is, so the
+  # constraint names the labels of the Envoy pods of this Gateway. With pod-template-hash
+  # the constraint counts only the pods of one rollout, so a rollout also ends with one pod
+  # in each zone.
+  envoy_deployment = {
+    replicas = 2
+    pod = {
+      topologySpreadConstraints = [{
+        maxSkew           = 1
+        topologyKey       = "topology.kubernetes.io/zone"
+        whenUnsatisfiable = "ScheduleAnyway"
+        labelSelector = {
+          matchLabels = {
+            "gateway.envoyproxy.io/owning-gateway-name"      = local.gateway_name
+            "gateway.envoyproxy.io/owning-gateway-namespace" = local.gateway_namespace
+          }
+        }
+        matchLabelKeys = ["pod-template-hash"]
+      }]
+    }
+  }
+
+  # NodePort (local target): the host port maps to the node port on one node only, so every
+  # node must forward to Envoy. LoadBalancer: only a node with a ready Envoy pod passes the
+  # health check of the load balancer, there is no second hop, and Envoy sees the address
+  # of the client.
+  envoy_traffic_policy = var.node_port > 0 ? "Cluster" : "Local"
+}
+
 resource "helm_release" "gateway" {
   name      = local.gateway_name
   namespace = kubernetes_namespace_v1.gateway.metadata[0].name
@@ -101,11 +133,14 @@ resource "helm_release" "gateway" {
     }
     envoyProxyName = "clanker"
     envoyService = {
-      name        = local.envoy_service_name
-      type        = var.node_port > 0 ? "NodePort" : "LoadBalancer"
-      nodePort    = var.node_port
-      annotations = var.service_annotations
+      name                  = local.envoy_service_name
+      type                  = var.node_port > 0 ? "NodePort" : "LoadBalancer"
+      nodePort              = var.node_port
+      externalTrafficPolicy = local.envoy_traffic_policy
+      annotations           = var.service_annotations
     }
+    envoyDeployment = local.envoy_deployment
+    envoyPDB        = { minAvailable = 1 }
   })]
 
   depends_on = [helm_release.envoy_gateway]
