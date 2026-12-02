@@ -130,6 +130,43 @@ func Configured(path string) ([]Portal, error) {
 	return portals, nil
 }
 
+// ProfilePortal returns the access portal of a profile of the AWS configuration file that
+// signs in with IAM Identity Center: the portal of its sso_session, or its own
+// sso_start_url and sso_region. It reports false for a profile that does not, or that the
+// file does not have.
+func ProfilePortal(path, profile string) (Portal, bool, error) {
+	sections, err := readSections(path)
+	if err != nil {
+		return Portal{}, false, err
+	}
+	for _, one := range sections {
+		named := (one.kind == "profile" && one.name == profile) ||
+			(one.header == "default" && profile == "default")
+		if !named {
+			continue
+		}
+		if session := one.keys["sso_session"]; session != "" {
+			return sessionPortal(sections, session)
+		}
+		portal := Portal{StartURL: one.keys["sso_start_url"], Region: one.keys["sso_region"]}
+		return portal, portal.StartURL != "" && portal.Region != "", nil
+	}
+	return Portal{}, false, nil
+}
+
+// sessionPortal returns the portal of an [sso-session] section.
+func sessionPortal(sections []section, name string) (Portal, bool, error) {
+	for _, one := range sections {
+		if one.kind == "sso-session" && one.name == name {
+			portal := Portal{StartURL: one.keys["sso_start_url"],
+				Region: one.keys["sso_region"], Session: name}
+			return portal, portal.StartURL != "" && portal.Region != "", nil
+		}
+	}
+	return Portal{}, false, fmt.Errorf("the AWS configuration names the sso-session %s, "+
+		"and has no section [sso-session %s]", name, name)
+}
+
 // Profiles returns the names of the profiles of the AWS configuration file and of the
 // credentials file, in the order of their names: what `aws configure list-profiles` lists.
 func Profiles(configPath, credentialsPath string) ([]string, error) {

@@ -108,7 +108,7 @@ func TestTheWizardKeepsNoBedrockChoiceThatAModelRefused(t *testing.T) {
 }
 
 func TestBedrockIsForTheAWSTarget(t *testing.T) {
-	server, handler := newServer(t, &fakeCLI{})
+	server, handler := newServer(t, &fakeCaller{})
 	post(t, server, handler, "/api/target", `{"target":"local","operator":"Sam Lee"}`)
 	code, answer := post(t, server, handler, "/api/model", `{"choice":"bedrock","models":`+
 		bedrockModels+`}`)

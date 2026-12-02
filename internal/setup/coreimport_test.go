@@ -35,8 +35,8 @@ import (
 // fakeVolumes stands in for the EBS direct APIs and the image calls of EC2 on one HTTP
 // server, at the level of the wire: the clients of the SDK send it what they send AWS. It
 // checks the checksum of each block and of each snapshot as EBS does. With state, it also
-// writes the files of the stand-in of the aws program (images and snapshots), so that a
-// later `aws ec2 describe-images` finds the image.
+// writes the files of the fixture account (images and snapshots), so that a later
+// DescribeImages of the fixture account finds the image.
 type fakeVolumes struct {
 	t      *testing.T
 	server *httptest.Server
@@ -299,12 +299,12 @@ func (f *fakeVolumes) deleteSnapshot(w http.ResponseWriter, id string) {
 	}
 }
 
-// inUse reports whether an image uses a snapshot: an image of the state of the stand-in of
-// the aws program, which deregisters images, or else one that the stand-in registered.
+// inUse reports whether an image uses a snapshot: an image of the state of the fixture
+// account, which deregisters images, or else one that this stand-in registered.
 func (f *fakeVolumes) inUse(id string) bool {
 	if f.state != "" {
 		data, err := os.ReadFile(filepath.Join(f.state, "images"))
-		if err != nil {
+		if err != nil && !os.IsNotExist(err) {
 			f.t.Error(err)
 		}
 		return slices.ContainsFunc(strings.Split(string(data), "\n"), func(line string) bool {

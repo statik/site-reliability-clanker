@@ -187,7 +187,7 @@ The credentials depend on where the control plane runs:
   line has the same choice: `clanker install --cloud aws --model-provider bedrock`, with
   `--bedrock-model ROLE=ID` for a role that needs another profile.
 - On this machine, `clanker up` uses the AWS credentials of the environment: the keys in
-  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or the AWS CLI profile in `AWS_PROFILE`.
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or the AWS profile in `AWS_PROFILE`.
   It reads them once at the start, and stops with an error when it finds none or the
   session of the profile has expired.
 

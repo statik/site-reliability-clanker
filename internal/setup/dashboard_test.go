@@ -59,16 +59,16 @@ func (d *fakeDashboard) asked() []string {
 }
 
 // wizardFor is a new start of the wizard on saved, with the control plane of this machine
-// at local. The returned CLI records each AWS call.
-func wizardFor(t *testing.T, saved, local string) (*Server, http.Handler, *fakeCLI) {
+// at local. The returned caller records each call of STS.
+func wizardFor(t *testing.T, saved, local string) (*Server, http.Handler, *fakeCaller) {
 	t.Helper()
 	data := t.TempDir()
 	if err := os.WriteFile(filepath.Join(data, "setup.json"), []byte(saved), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cli := &fakeCLI{}
+	caller := &fakeCaller{}
 	server, err := New(context.Background(), Config{DataDir: data, Version: "v9.9.9",
-		DashboardURL: local, CLI: cli.run, Clients: &fakeClients{cli: cli},
+		DashboardURL: local, Clients: &fakeClients{caller: caller},
 		AWSRoot: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func wizardFor(t *testing.T, saved, local string) (*Server, http.Handler, *fakeC
 	if err != nil {
 		t.Fatal(err)
 	}
-	return server, handler, cli
+	return server, handler, caller
 }
 
 func askState(t *testing.T, server *Server, handler http.Handler, query string) map[string]any {
@@ -108,7 +108,7 @@ func checkDashboard(t *testing.T, state map[string]any, url string, up bool, ver
 func TestStateDescribesTheControlPlaneOnAWSThatAnswers(t *testing.T) {
 	aws := newFakeDashboard(t, http.StatusOK, "v1.4.0")
 	local := newFakeDashboard(t, http.StatusOK, "")
-	server, handler, cli := wizardFor(t, awsInstalled(aws.URL), local.URL)
+	server, handler, caller := wizardFor(t, awsInstalled(aws.URL), local.URL)
 	if server.signedIn() {
 		t.Fatal("the restarted wizard is signed in; the test needs a sign-in that ended")
 	}
@@ -123,8 +123,8 @@ func TestStateDescribesTheControlPlaneOnAWSThatAnswers(t *testing.T) {
 	if got := local.asked(); len(got) != 0 {
 		t.Errorf("the control plane of this machine was asked for %v", got)
 	}
-	if len(cli.calls) != 0 {
-		t.Errorf("the check called AWS: %v", cli.calls)
+	if len(caller.calls) != 0 {
+		t.Errorf("the check called AWS: %v", caller.calls)
 	}
 }
 

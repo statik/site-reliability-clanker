@@ -2,7 +2,9 @@ package awstest
 
 import (
 	"encoding/xml"
+	"maps"
 	"slices"
+	"strconv"
 )
 
 // Image is a machine image of the account with the snapshot of its root volume.
@@ -25,6 +27,9 @@ func init() {
 	register("ec2", map[string]handler{
 		"DescribeImages":    (*Account).describeImages,
 		"DescribeSnapshots": (*Account).describeSnapshots,
+		"CreateTags":        (*Account).createTags,
+		"DeregisterImage":   (*Account).deregisterImage,
+		"DeleteSnapshot":    (*Account).deleteSnapshot,
 	})
 }
 
@@ -88,4 +93,88 @@ func (a *Account) describeSnapshots(req *request) (any, error) {
 		Snapshots []snapshot `xml:"snapshotSet>item"`
 		NextToken string     `xml:"nextToken,omitempty"`
 	}{Snapshots: items, NextToken: next}, err
+}
+
+// createTags gives images and snapshots of the region the tags of the call. It refuses
+// the call when one of them does not exist, and then tags nothing.
+func (a *Account) createTags(req *request) (any, error) {
+	tags := map[string]string{}
+	for index := 1; ; index++ {
+		prefix := "Tag." + strconv.Itoa(index)
+		key, found := req.Params[prefix+".Key"]
+		if !found {
+			break
+		}
+		tags[key[0]] = req.Params.Get(prefix + ".Value")
+	}
+	targets := []map[string]string{}
+	for _, id := range list(req.Params, "ResourceId") {
+		target, found := a.tagsOf(id, req.Region)
+		if !found {
+			return nil, &Error{Code: "InvalidID", Message: "The ID '" + id + "' is not valid"}
+		}
+		targets = append(targets, target)
+	}
+	for _, target := range targets {
+		maps.Copy(target, tags)
+	}
+	return done("CreateTagsResponse"), nil
+}
+
+// tagsOf returns the tags of an image or a snapshot of the region, which it makes when the
+// resource has none.
+func (a *Account) tagsOf(id, region string) (map[string]string, bool) {
+	for index := range a.Images {
+		if one := &a.Images[index]; one.ID == id && inRegion(one.Region, region) {
+			return tagMap(&one.Tags), true
+		}
+	}
+	for index := range a.Snapshots {
+		if one := &a.Snapshots[index]; one.ID == id && inRegion(one.Region, region) {
+			return tagMap(&one.Tags), true
+		}
+	}
+	return nil, false
+}
+
+// tagMap returns the tags of a resource, which it makes when the resource has none.
+func tagMap(tags *map[string]string) map[string]string {
+	if *tags == nil {
+		*tags = map[string]string{}
+	}
+	return *tags
+}
+
+func (a *Account) deregisterImage(req *request) (any, error) {
+	id := req.Params.Get("ImageId")
+	at := slices.IndexFunc(a.Images, func(one Image) bool {
+		return one.ID == id && inRegion(one.Region, req.Region)
+	})
+	if at < 0 {
+		return nil, &Error{Code: "InvalidAMIID.NotFound",
+			Message: "The image id '[" + id + "]' does not exist"}
+	}
+	a.Images = slices.Delete(a.Images, at, at+1)
+	return done("DeregisterImageResponse"), nil
+}
+
+func (a *Account) deleteSnapshot(req *request) (any, error) {
+	id := req.Params.Get("SnapshotId")
+	at := slices.IndexFunc(a.Snapshots, func(one Snapshot) bool {
+		return one.ID == id && inRegion(one.Region, req.Region)
+	})
+	if at < 0 {
+		return nil, &Error{Code: "InvalidSnapshot.NotFound",
+			Message: "The snapshot '" + id + "' does not exist."}
+	}
+	a.Snapshots = slices.Delete(a.Snapshots, at, at+1)
+	return done("DeleteSnapshotResponse"), nil
+}
+
+// done is the answer of an EC2 call that changes something and returns no data.
+func done(name string) any {
+	return struct {
+		XMLName xml.Name
+		Return  bool `xml:"return"`
+	}{XMLName: xml.Name{Local: name}, Return: true}
 }

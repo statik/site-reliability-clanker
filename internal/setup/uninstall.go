@@ -291,11 +291,8 @@ func (r *installRun) removeCoreImages(ctx context.Context) error {
 // removeImages removes the machine images of the core, recorded or tagged with the
 // environment, and the task definitions that the destroy left inactive.
 func (r *installRun) removeImages(ctx context.Context) error {
-	var tagged []Image
-	if err := r.aws.query(ctx, r.aws.Region, &tagged, "ec2", "describe-images", "--owners",
-		"self", "--filters", "Name=tag:"+planTagKey+",Values="+r.in.Env, "--query",
-		"Images[].{id:ImageId,snapshot_id:BlockDeviceMappings[0].Ebs.SnapshotId,"+
-			"name:Tags[?Key=='Name']|[0].Value}"); err != nil {
+	tagged, err := r.aws.ownImages(ctx, ec2Filter("tag:"+planTagKey, r.in.Env))
+	if err != nil {
 		return fmt.Errorf("look for the images of %s: %w", r.in.Env, err)
 	}
 	images := map[string]Image{}

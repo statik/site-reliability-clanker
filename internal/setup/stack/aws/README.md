@@ -264,10 +264,10 @@ KMS, Systems Manager, ECS, ECR, CloudWatch Logs, Auto Scaling) and these IAM act
 `iam:DeleteInstanceProfile` and `iam:PassRole` for the three roles. The data source
 `aws_iam_session_context` calls `iam:GetRole` for the role of the session.
 
-The wizard and the installer make their own calls (the survey, the preflight, the checks
-and the watch above) with the AWS SDK for Go, or with the AWS command line for the calls
-that #220 has not moved yet. Each SDK call is the API operation of the command that it
-replaced, so the session needs the same rights either way.
+The wizard and the installer make their own calls (the survey, the preflight, the checks,
+the watch above and the image of the core below) with the AWS SDK for Go, and need no AWS
+command line (#220). Each SDK call is the API operation of the AWS command line call that
+it replaced, so the session needs the same rights as before.
 
 The installer makes the image of the core outside the stack, with the same session. From
 the disk image of a release it calls `ebs:StartSnapshot`, `ebs:PutSnapshotBlock`,

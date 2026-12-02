@@ -12,7 +12,7 @@ import (
 const fixtureARN = "arn:aws:ecs:" + fixtureRegion + ":" + DefaultID + ":"
 
 // held sets what the home stack holds in the fixture account while it holds resources
-// (home-applied), with the names that the bash stand-in gave them: the parts that the
+// (home-applied), with the names that the tofu stand-in gives them: the parts that the
 // removal finds by name, the cluster and its runner task, and a tagged database. The task
 // stops when the removal stops it (tasks-stopped).
 func (a *Account) held(state, env string) {
@@ -40,8 +40,9 @@ func (a *Account) held(state, env string) {
 // stored sets what the stand-ins keep in files of the state directory: the task
 // definitions that the destroy of the tofu stand-in deregistered (taskdefs, "ARN STATUS"),
 // the images and snapshots that ops made (images, "image snapshot name tagged|untagged";
-// snapshots, "snapshot name tagged|untagged"), and the state files that the tofu stand-in
-// keeps in the state bucket (s3/, with "/" as "_").
+// snapshots, "snapshot name tagged|untagged"), where tagged means that the resource has
+// the tag of the environment, and the state files that the tofu stand-in keeps in the
+// state bucket (s3/, with "/" as "_").
 func (a *Account) stored(state, env string) {
 	for _, line := range fields(filepath.Join(state, "taskdefs")) {
 		if len(line) == 2 {
@@ -75,7 +76,7 @@ func (a *Account) stored(state, env string) {
 }
 
 // madeTags are the tags of an image or a snapshot that ops made: Name and CreatedBy, and
-// the tag of the environment once the installer tagged it.
+// the tag of the environment when ops or the installer gave it.
 func madeTags(name, tagged, env string) map[string]string {
 	tags := map[string]string{"Name": name, "CreatedBy": "ops"}
 	if tagged == "tagged" {
@@ -99,9 +100,10 @@ func fields(path string) [][]string {
 	return lines
 }
 
-// removed marks what a call of the removal changed, as the bash stand-in did: the stop of
-// the core (core-stopped), the stop of the runner task (tasks-stopped) and the deletion of
-// task definitions (taskdefs).
+// removed marks in the files of the state what a call of the installer or of the removal
+// changed: the stop of the core (core-stopped), the stop of the runner task
+// (tasks-stopped), the deletion of task definitions (taskdefs), the tag of an image or a
+// snapshot that ops made, and the removal of one (images, snapshots).
 func removed(call Call, state string) {
 	switch call.Operation {
 	case "autoscaling UpdateAutoScalingGroup":
@@ -109,17 +111,54 @@ func removed(call Call, state string) {
 	case "ecs StopTask":
 		mark(state, "tasks-stopped")
 	case "ecs DeleteTaskDefinitions":
-		deleted := call.Params["taskDefinitions"]
-		kept := []string{}
-		for _, line := range fields(filepath.Join(state, "taskdefs")) {
-			if len(line) > 0 && !slices.Contains(deleted, line[0]) {
-				kept = append(kept, strings.Join(line, " "))
-			}
-		}
-		text := strings.Join(kept, "\n")
-		if text != "" {
-			text += "\n"
-		}
-		_ = os.WriteFile(filepath.Join(state, "taskdefs"), []byte(text), 0o600)
+		drop(filepath.Join(state, "taskdefs"), call.Params["taskDefinitions"])
+	case "ec2 CreateTags":
+		markTagged(state, list(call.Params, "ResourceId"))
+	case "ec2 DeregisterImage":
+		drop(filepath.Join(state, "images"), call.Params["ImageId"])
+	case "ec2 DeleteSnapshot":
+		drop(filepath.Join(state, "snapshots"), call.Params["SnapshotId"])
 	}
+}
+
+// markTagged marks the images and the snapshots of the state with the IDs as tagged with
+// the environment.
+func markTagged(state string, ids []string) {
+	for _, name := range []string{"images", "snapshots"} {
+		rewrite(filepath.Join(state, name), func(line []string) []string {
+			if slices.Contains(ids, line[0]) {
+				line[len(line)-1] = "tagged"
+			}
+			return line
+		})
+	}
+}
+
+// drop removes the lines of a file of the state whose first field is one of ids.
+func drop(path string, ids []string) {
+	rewrite(path, func(line []string) []string {
+		if slices.Contains(ids, line[0]) {
+			return nil
+		}
+		return line
+	})
+}
+
+// rewrite changes each line of a file of the state that has fields: change returns its new
+// fields, or none to remove it. Without the file it does nothing.
+func rewrite(path string, change func(line []string) []string) {
+	lines := fields(path)
+	if lines == nil {
+		return
+	}
+	kept := []string{}
+	for _, line := range lines {
+		if len(line) == 0 {
+			continue
+		}
+		if line = change(line); len(line) > 0 {
+			kept = append(kept, strings.Join(line, " ")+"\n")
+		}
+	}
+	_ = os.WriteFile(path, []byte(strings.Join(kept, "")), 0o600)
 }

@@ -229,7 +229,7 @@ func (s *Server) getProfiles(*http.Request) (any, error) {
 		"environment": environment}, nil
 }
 
-// postSignIn signs in with a profile of the AWS command line, or with the keys of the
+// postSignIn signs in with a profile of the AWS configuration, or with the keys of the
 // environment of the wizard when the way is SignInEnvironment.
 func (s *Server) postSignIn(r *http.Request) (any, error) {
 	var body struct{ Profile, Region, Way string }
@@ -284,7 +284,7 @@ func (s *Server) postLogin(r *http.Request) (any, error) {
 		return nil, err
 	}
 	s.mu.Lock()
-	candidate := s.aws()
+	candidate, waiting, current := s.aws(), s.resume != nil, s.job
 	s.mu.Unlock()
 	candidate.Profile, candidate.Region = body.Profile, body.Region
 	if body.Region == "" {
@@ -293,9 +293,11 @@ func (s *Server) postLogin(r *http.Request) (any, error) {
 	if err := candidate.Validate(); err != nil {
 		return nil, invalid("%v", err)
 	}
+	if waiting {
+		return s.loginWhileWaiting(current, candidate.Profile)
+	}
 	err := s.start("login", func(ctx context.Context, log func(string)) error {
-		log("A browser window opens for the AWS sign-in. Finish it there.")
-		return candidate.Login(ctx)
+		return s.loginProfile(ctx, candidate.Profile, log)
 	})
 	return map[string]bool{"started": err == nil}, err
 }

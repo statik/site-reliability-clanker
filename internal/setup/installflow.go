@@ -96,11 +96,7 @@ func (i *Installer) begin(in InstallInput, report *Report) (*installRun, error) 
 		r.output.add(line)
 		report.Line(line)
 	}}
-	run := i.CLI
-	if run == nil {
-		run = realCLI
-	}
-	r.aws = AWS{Profile: in.Profile, Region: vars.Region, Env: in.Env, Run: run, SDK: i.SDK}
+	r.aws = AWS{Profile: in.Profile, Region: vars.Region, Env: in.Env, SDK: i.SDK}
 	if in.Keys != nil {
 		r.aws.Keys = watchedKeys{Keys: in.Keys, live: r.redact.live}
 	}
@@ -200,8 +196,8 @@ func (r *installRun) signInAdvice() string {
 	if r.aws.usesKeys() {
 		return "Sign in again, then run the installation again: it goes on from this step"
 	}
-	return fmt.Sprintf("Sign in with `aws sso login --profile %s`, or with the tool that "+
-		"gives the profile its credentials, and run it again", r.aws.Profile)
+	return fmt.Sprintf("Sign in to the profile %s again, with Sign in of the wizard or with "+
+		"the tool that gives the profile its credentials, and run it again", r.aws.Profile)
 }
 
 // expiredSignIn matches the errors of AWS and of the programs that call it when the

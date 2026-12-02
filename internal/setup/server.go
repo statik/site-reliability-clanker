@@ -44,8 +44,6 @@ type Config struct {
 	// The operator is the person who ran the wizard, and t3Approvers the number of people
 	// who must approve a change of tier T3. Zero keeps the number of the source files.
 	StartLocal func(ctx context.Context, env, operator string, t3Approvers int) error
-	// CLI runs the aws program. Nil means the real program.
-	CLI CLI
 	// Clients makes the clients of the AWS SDK. Nil means the real ones.
 	Clients Clients
 	// Portal makes the clients of IAM Identity Center of a region. Nil means the real ones.
@@ -180,9 +178,6 @@ type Server struct {
 
 // New loads the saved state and makes the token of this start.
 func New(ctx context.Context, cfg Config) (*Server, error) {
-	if cfg.CLI == nil {
-		cfg.CLI = realCLI
-	}
 	if cfg.OllamaURL == "" {
 		cfg.OllamaURL = ollama.DefaultURL
 	}
@@ -196,7 +191,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	sdk := NewSDK(cfg.Clients)
 	s := &Server{cfg: cfg, token: hex.EncodeToString(raw), baseCtx: ctx, sdk: sdk,
-		installer: &Installer{CLI: cfg.CLI, Layers: cfg.Layers, Version: cfg.Version,
+		installer: &Installer{Layers: cfg.Layers, Version: cfg.Version,
 			Release: cfg.Release, Root: cfg.AWSRoot, Dial: cfg.Dial, SDK: sdk, Tofu: cfg.Tofu},
 		release: &release.Checker{Client: release.Client{API: cfg.ReleaseAPI,
 			Version: cfg.Version}}}
@@ -245,7 +240,7 @@ func (s *Server) save() error {
 // aws returns the session of the sign-in. The caller holds the lock.
 func (s *Server) aws() AWS {
 	session := AWS{Profile: s.state.Profile, Region: s.state.Region, Env: s.state.Env,
-		Run: s.cfg.CLI, SDK: s.sdk}
+		SDK: s.sdk}
 	if s.state.SignIn == SignInPortal || s.state.SignIn == SignInEnvironment {
 		session.Profile, session.Keys = "", s.keys
 	}

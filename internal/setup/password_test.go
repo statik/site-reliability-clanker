@@ -147,9 +147,9 @@ func restartedServer(t *testing.T, saved, root string) (*Server, http.Handler) {
 	if err := os.WriteFile(filepath.Join(data, "setup.json"), []byte(saved), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cli := &fakeCLI{}
+	caller := &fakeCaller{}
 	server, err := New(context.Background(), Config{DataDir: data, Version: "v9.9.9",
-		DashboardURL: "http://127.0.0.1:1", CLI: cli.run, Clients: &fakeClients{cli: cli},
+		DashboardURL: "http://127.0.0.1:1", Clients: &fakeClients{caller: caller},
 		AWSRoot: root})
 	if err != nil {
 		t.Fatal(err)

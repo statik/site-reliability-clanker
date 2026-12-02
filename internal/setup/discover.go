@@ -3,7 +3,6 @@ package setup
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -120,23 +119,6 @@ const (
 	// The managed database needs subnets in two availability zones.
 	zonesNeeded = 2
 )
-
-// query runs a read call of the AWS CLI in a region and decodes its JSON answer.
-func (a AWS) query(ctx context.Context, region string, out any, args ...string) error {
-	env, err := a.cliEnvironment(ctx)
-	if err != nil {
-		return err
-	}
-	full := append(append(args, a.profileArgs()...), "--region", region, "--output", "json")
-	raw, err := a.Run(ctx, env, full...)
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("decode the answer of aws %s %s: %w", args[0], args[1], err)
-	}
-	return nil
-}
 
 // regionUse counts the running instances and the VPCs of one region.
 func (a AWS) regionUse(ctx context.Context, region string) (RegionUse, error) {
@@ -558,7 +540,7 @@ const startRegion = "us-east-1"
 // DiscoverAccount runs the discovery with a profile of this machine. With an empty region
 // it surveys the region that is used most.
 func DiscoverAccount(ctx context.Context, profile, region string) (Discovery, error) {
-	return AWS{Profile: profile, Run: realCLI, SDK: NewSDK(nil)}.Discover(ctx, startRegion,
+	return AWS{Profile: profile, SDK: NewSDK(nil)}.Discover(ctx, startRegion,
 		region)
 }
 

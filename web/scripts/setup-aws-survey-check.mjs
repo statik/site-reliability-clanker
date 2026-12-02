@@ -6,7 +6,7 @@
 // then Check again), a Create that fails at the image of the core, Create again, a reload, the review of a second run
 // of the same checkout, and Remove with the summaries of the plans of the home stack. During Create again the sign-in
 // ends: the step waits, the person signs in again on the portal, and the step goes on. The walk runs against the
-// stand-ins of scripts/fixtures/aws-account for aws, tofu, docker, ops, make and pnpm, and against the fixture account of
+// stand-ins of scripts/fixtures/aws-account for tofu, docker, ops, make and pnpm, and against the fixture account of
 // scripts/verify/fakeaccount for the calls of the AWS SDK, never against an account. The
 // failed Create ends with the reason of an access denial, which the wizard reads with the IAM toolbox. It serves
 // /healthz for the stand-in of the load balancer, and a stand-in of IAM Identity Center, of STS and of the IAM toolbox
@@ -259,9 +259,13 @@ async function stopWizard() {
 let address = await startWizard();
 let token = new URL(address).searchParams.get("token");
 const api = async (path) => (await fetch(new URL(path, address), { headers: { "X-Setup-Token": token } })).json();
-// The wizard must use the stand-ins. With a real program, the walk stops here.
+// The wizard must use the stand-ins and need no AWS command line. With a real program, the walk stops here.
 const checks = await api("/api/checks?target=aws");
-for (const name of ["aws", "tofu", "docker", "ops", "make", "pnpm"]) {
+if (checks.checks.some((check) => check.name === "aws")) {
+  console.error("FAILED: the wizard checks for the AWS command line.");
+  process.exit(1);
+}
+for (const name of ["tofu", "docker", "ops", "make", "pnpm"]) {
   const program = checks.checks.find((check) => check.name === name)?.detail ?? "";
   if (!program.endsWith(`fixtures/aws-account/${name}`)) {
     console.error(`FAILED: the wizard would run "${program}" for ${name}, not the stand-in.`);
@@ -298,9 +302,8 @@ const shoot = async (name) => {
 };
 const heading = (text, timeout = 15000) => page.getByRole("heading", { level: 1, name: text }).waitFor({ timeout });
 const press = (name) => page.getByRole("button", { name, exact: true }).click();
-// fixtureCalls returns the calls of the aws program and of the AWS SDK so far, one line each: "ec2 describe-subnets ..."
-// for the aws program, "ec2 DescribeVpcs region=us-west-2 key=AKIA ..." for the SDK, with the kind of the key that signed
-// it. The sign-in makes none, so the log may not exist yet.
+// fixtureCalls returns the calls of the AWS SDK so far, one line each, such as "ec2 DescribeVpcs region=us-west-2
+// key=AKIA ...", with the kind of the key that signed it. The sign-in makes none, so the log may not exist yet.
 const fixtureCalls = async () => {
   const text = await readFile(fixtureLog, "utf8").catch((error) => (error.code === "ENOENT" ? "" : Promise.reject(error)));
   return text.trim() === "" ? [] : text.trim().split("\n");
@@ -752,8 +755,7 @@ if (sso.signIns !== 3) problems.push(`the person signed in ${sso.signIns} times 
 
 // No launch: every call of RunInstances is a dry run.
 const calls = await fixtureCalls();
-if (calls.slice(callsBeforePortal, callsBeforeProfile).some((call) => call.includes("--profile") ||
-  call.includes(" key=AKIA"))) {
+if (calls.slice(callsBeforePortal, callsBeforeProfile).some((call) => call.includes(" key=AKIA"))) {
   problems.push("a call after the sign-in on the portal names a profile or is signed with its long-term keys");
 }
 for (const call of calls) {
@@ -763,7 +765,7 @@ for (const call of calls) {
   if (launch && call.includes("SubnetId=") && !call.includes("SecurityGroupId.1=")) {
     problems.push(`a dry run in a subnet of the shared network without a group of this account: ${call}`);
   }
-  checkPrivate("a call of the aws program or the SDK", launch ? "" : call);
+  checkPrivate("a call of the AWS SDK", launch ? "" : call);
 }
 
 if (problems.length > 0) {

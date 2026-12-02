@@ -200,8 +200,8 @@ function drawTarget() {
       choice("local", "This machine", "A Kubernetes cluster in Docker, with the example application. " +
         "Free. Good for a first look."),
       choice("aws", "Your AWS account", "A unikernel on one small virtual machine, in a private " +
-        "network of your account, with a small PostgreSQL database. The wizard signs in with your " +
-        "AWS command line, reads your account, shows what S.R.C. creates there and its price, and " +
+        "network of your account, with a small PostgreSQL database. The wizard signs in to AWS " +
+        "as you, reads your account, shows what S.R.C. creates there and its price, and " +
         "creates it when you press Create."),
       choice("gcp", "Google Cloud", "The stacks exist and are validated. The wizard does not set " +
         "up this cloud yet.", "not yet"),
@@ -249,7 +249,7 @@ function drawChecks() {
   return [
     el("h1", {}, ready ? "This machine is ready." : "This machine needs a few things first."),
     el("p", { class: "lead" }, targetOf() === "aws"
-      ? "For AWS, the wizard uses the AWS command line with your own sign-in. It stores no credential."
+      ? "For AWS, the wizard calls AWS itself with your own sign-in. It needs no AWS command line and stores no credential."
       : "The local target runs everything in Docker on this machine."),
     el("table", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Needed"), el("th", {}, "For"), el("th", {}, "Status"))),
@@ -778,9 +778,9 @@ function signInAgainBlock() {
   if (job.sign_in === WAYS.profile) {
     return el("div", { class: "notice notice-warning", role: "alert" },
       el("strong", {}, "The AWS sign-in ended. The step waits. "),
-      `Sign in again with aws sso login --profile ${view.state.profile}, or with the tool that gives the profile its ` +
-        "credentials, such as Granted. Then press Continue.",
-      buttons(button("Continue", "primary", resumeProfile)));
+      `Sign in again to the profile ${view.state.profile}: with Sign in for a profile of IAM Identity Center, or ` +
+        "with the tool that gives the profile its credentials, such as Granted. Then press Continue.",
+      buttons(button("Sign in", "secondary", loginProfileAgain), button("Continue", "primary", resumeProfile)));
   }
   const portal = view.portal;
   const waiting = portal?.status === "waiting";
@@ -793,6 +793,16 @@ function signInAgainBlock() {
     waiting ? null : buttons(button("Sign in again", "primary", async () => {
       await startPortal(view.state.portal.start_url, view.state.portal.region);
     })));
+}
+
+// loginProfileAgain signs the profile in on its access portal while the step waits. The code to approve shows in
+// the log of the step.
+async function loginProfileAgain() {
+  try {
+    await call("POST", "/api/aws/login", { profile: view.state.profile, region: view.state.region ?? "" });
+    await refresh();
+    draw();
+  } catch (error) { fail(error); }
 }
 
 async function resumeProfile() {

@@ -196,7 +196,6 @@ func (identitySTS) GetCallerIdentity(context.Context, *sts.GetCallerIdentityInpu
 		Arn: aws.String("arn:aws:iam::000000000000:user/t")}, nil
 }
 
-// aws stands in for the aws program.
 // awsCalls returns the calls of the AWS SDK, each as its operation and its parameters.
 func (f *operatorFake) awsCalls() []string {
 	calls := []string{}

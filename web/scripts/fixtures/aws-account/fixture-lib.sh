@@ -26,19 +26,6 @@ fail_once() {
   fi
 }
 
-# expire_once fails the call once, as AWS answers when the credentials of a sign-in have
-# ended, when it starts with the text of SRC_FIXTURE_EXPIRE. The installer must renew the
-# sign-in and run the step again.
-expire_once() {
-  local expire="${SRC_FIXTURE_EXPIRE:-}"
-  if [ -n "${expire}" ] && [ "${1#"${expire}"}" != "$1" ] && [ ! -f "${state}/expired-once" ]; then
-    touch "${state}/expired-once"
-    echo "An error occurred (ExpiredToken) when calling the operation: The security token" \
-      "included in the request is expired" >&2
-    exit 254
-  fi
-}
-
 # signed_in reports whether the environment has one sign-in: a profile and no keys, or keys
 # and no profile. The keys of the wizard replace a profile, never join it.
 signed_in() {

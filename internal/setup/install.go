@@ -79,8 +79,6 @@ type Layers interface {
 // Installer creates and removes the home of the control plane on AWS. The wizard and
 // `clanker install --cloud aws` run the same steps.
 type Installer struct {
-	// CLI runs the aws program. Nil means the real program.
-	CLI CLI
 	// SDK makes the clients of the AWS SDK. Without it, the installer cannot check the
 	// sign-in.
 	SDK *SDK

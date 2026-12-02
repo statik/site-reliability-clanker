@@ -134,15 +134,15 @@ func TestProbeTestsEndpointsAndLoadBalancersOfTheChosenSubnetsFirst(t *testing.T
 
 func TestTheWizardTestsANetworkAndTheReviewShowsTheResult(t *testing.T) {
 	withRoute(t)
-	cli := accountCLI()
+	caller := accountCaller()
 	account := sharedAccount()
 	account.Interfaces = []awstest.Interface{{VPC: "vpc-1", IP: "10.2.0.10",
 		Type: "vpc_endpoint", Subnet: "subnet-a", Status: "in-use"}}
 	awstest.Start(t, account)
 	dial, dialed := fakeDial(map[string]error{"10.2.0.10:443": timedOut()})
 	server, err := New(context.Background(), Config{DataDir: t.TempDir(), Version: "v9.9.9",
-		DashboardURL: "http://127.0.0.1:1", CLI: cli.run, Dial: dial,
-		Clients: &fakeClients{cli: cli}})
+		DashboardURL: "http://127.0.0.1:1", Dial: dial,
+		Clients: &fakeClients{caller: caller}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestTheRegionOfTheCommandIsTheDefaultOfTheSignIn(t *testing.T) {
 		t.Fatalf("err = %v, want the region refused", err)
 	}
 	server, err := New(context.Background(), Config{DataDir: t.TempDir(), Region: "us-west-2",
-		DashboardURL: "http://127.0.0.1:1", CLI: accountCLI().run})
+		DashboardURL: "http://127.0.0.1:1"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -57,9 +57,9 @@ func TestAReleaseBuildChecksNoDockerAndDeploysItsRelease(t *testing.T) {
 	for _, check := range checks["checks"].([]any) {
 		names = append(names, check.(map[string]any)["name"].(string))
 	}
-	if !slices.Equal(names, []string{"aws", "tofu"}) {
-		t.Errorf("a release build checks %v, want aws and tofu: it makes the image of the "+
-			"core without ops", names)
+	if !slices.Equal(names, []string{"tofu"}) {
+		t.Errorf("a release build checks %v, want tofu: it calls AWS with the AWS SDK and "+
+			"makes the image of the core without ops", names)
 	}
 	_, read := request(t, handler, server.Token(), http.MethodGet, "/api/aws/details", "")
 	if read["release"] != "v0.5.0" || read["from_checkout"] != false {
