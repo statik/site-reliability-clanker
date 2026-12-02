@@ -83,7 +83,8 @@ Keycloak keeps a `${NAME}` whose variable is not set as literal text. Two checks
 The users are `admin@src-<env>-idp.<zone>` and `approver@src-<env>-idp.<zone>`, an approver
 of the core. With `t3_approvers = 2` a T3 change needs both; with 1 the admin alone can
 approve it. Their passwords are the outputs `admin_password` and
-`approver_password`. Keycloak keeps its data in a file of the task: a new task imports the
+`approver_password`. Done in the wizard shows them, and
+`clanker password --env <env> --user admin` prints one. Keycloak keeps its data in a file of the task: a new task imports the
 realm again, and sessions end.
 
 ## Inputs

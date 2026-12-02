@@ -224,7 +224,8 @@ const fixtureCalls = async () => {
   return text.trim() === "" ? [] : text.trim().split("\n");
 };
 const checkPrivate = (where, text) => {
-  for (const value of [tagValue, modelKey, "fixture-admin-password", "fixture-registry-token", ...portalSecrets]) {
+  for (const value of [tagValue, modelKey, "fixture-admin-password", "fixture-approver-password", "fixture-registry-token",
+    ...portalSecrets]) {
     if (text.includes(value)) problems.push(`${where} shows a private value`);
   }
 };
@@ -464,16 +465,40 @@ await shoot("done");
 await page.reload();
 await heading("S.R.C. runs in your AWS account.");
 const done = await page.locator("main").textContent();
-for (const want of ["http://127.0.0.1:7182", "admin@src-clanker-idp.example.com", "tofu output -raw admin_password",
+for (const want of ["http://127.0.0.1:7182", "admin@src-clanker-idp.example.com", "approver@src-clanker-idp.example.com",
   `${weekly} USD`]) {
   if (!done.includes(want)) problems.push(`the page after Create lacks "${want}"`);
 }
 checkPrivate("the page after Create", done);
+// Done fills a protected field with the password of each user of Keycloak, and Copy puts it on the clipboard. Copy
+// waits until the page loaded the passwords.
+await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+for (const [user, password] of [["admin", "fixture-admin-password"], ["approver", "fixture-approver-password"]]) {
+  await page.getByRole("button", { name: `Copy password of the ${user}` }).click();
+  await page.locator(`.password-row[data-user="${user}"]`).getByText("Copied.").waitFor();
+  if ((await page.evaluate(() => navigator.clipboard.readText())) !== password) {
+    problems.push(`Copy did not copy the password of the ${user}`);
+  }
+  const field = page.getByLabel(`Password of ${user}@src-clanker-idp.example.com`);
+  if ((await field.getAttribute("type")) !== "password" || (await field.inputValue()) !== password) {
+    problems.push(`Done does not hold the password of the ${user} in a protected field`);
+  }
+}
+await page.getByRole("button", { name: "Show the password of the admin" }).click();
+if ((await page.getByLabel("Password of admin@src-clanker-idp.example.com").getAttribute("type")) !== "text") {
+  problems.push("Show does not show the password of the admin");
+}
+await shoot("done-passwords");
+checkPrivate("the page with the passwords", await page.locator("main").textContent());
 const installed = await api("/api/state");
 if (installed.state.t3_approvers !== 2) problems.push(`the state has ${installed.state.t3_approvers} approvers, want 2`);
 // The stand-in of tofu prints home.tfvars as a plan prints it.
 if (!installed.job.lines.some((line) => line.trim() === "~ t3_approvers = 2")) {
   problems.push("Create did not give the home stack t3_approvers = 2");
+}
+if (!installed.job.lines.some((line) => line.includes("To copy the password of the admin: clanker password --env " +
+  "clanker --user admin"))) {
+  problems.push("the log of Create does not give the command of the password");
 }
 if (!installed.job.lines.some((line) => line.startsWith("Amazon Bedrock in us-west-2 answered with"))) {
   problems.push("Create did not check the Bedrock models");
@@ -586,5 +611,5 @@ console.log("RESULT: the wizard signed in with the region of --region and showed
   "allowed it after Check again, stopped " +
   "Create at the image of the core with the reason of the access denial, went on from there, reached Keycloak through the stand-in of the load balancer, " +
   "created the control plane with the stand-ins in 10 steps, " +
-  "kept Done after a reload, showed that a second run of the same checkout changes nothing under Apply changes, " +
+  "kept Done after a reload, filled and copied the passwords of the two users there, showed that a second run of the same checkout changes nothing under Apply changes, " +
   "removed it in 7 steps, and showed no private value");

@@ -76,6 +76,7 @@ const jobRunning = () => view?.job?.status === "running";
 function go(next) {
   step = next;
   message = null;
+  if (next === "done") forgetPasswords();
   draw();
 }
 
@@ -1434,6 +1435,7 @@ function drawDone() {
     return [el("h1", {}, "S.R.C. is not installed in your AWS account."),
       buttons(button("Back to the review", "secondary", () => go("review")))];
   }
+  if (keycloak.passwords === null) loadPasswords();
   return [
     el("h1", {}, "S.R.C. runs in your AWS account."),
     el("p", { class: "lead" }, "The control plane plans the first deployment and waits for your approval. You reach it " +
@@ -1441,16 +1443,14 @@ function drawDone() {
     el("dl", { class: "facts" },
       el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, el("a", { href: result.dashboard_url, target: "_blank",
         rel: "noopener" }, result.dashboard_url))),
-      el("div", {}, el("dt", {}, "Sign in as"), el("dd", {}, result.admin_email)),
-      el("div", {}, el("dt", {}, "Another approver"), el("dd", {}, result.approver_email)),
       approversFact(),
       view.core_version ? el("div", {}, el("dt", {}, "Release of the control plane"), el("dd", {}, view.core_version))
         : null,
       el("div", {}, el("dt", {}, "Price of one week, about"), el("dd", {}, `${money(result.weekly_usd)} USD`))),
-    el("h2", {}, "Passwords of Keycloak"),
-    el("p", { class: "help" }, "The state of the home stack holds them. This wizard does not show them. Run this in a " +
-      "terminal:"),
-    el("pre", { class: "log" }, result.passwords),
+    el("h2", {}, "Sign in to the dashboard"),
+    el("p", { class: "help" }, "Open the dashboard and sign in as one of these users of Keycloak. The wizard reads " +
+      "the passwords from the state of the home stack on this machine."),
+    passwordRows(result),
     notice(),
     el("h2", {}, "Change or upgrade"),
     el("p", { class: "help" }, "To deploy the release of a newer app, another Nanos kernel or a build from a " +
@@ -1459,6 +1459,77 @@ function drawDone() {
     buttons(button("Change or upgrade", "secondary", () => go("details"), jobRunning())),
     removeBlock("Remove"),
   ];
+}
+
+// keycloak holds the passwords of the two users of Keycloak while Done shows them. The page
+// loads them when Done opens; they never go into the state of the wizard.
+const keycloak = { passwords: null, shown: {}, copied: null };
+
+function forgetPasswords() {
+  keycloak.passwords = null;
+  keycloak.shown = {};
+  keycloak.copied = null;
+}
+
+async function loadPasswords() {
+  keycloak.passwords = {};
+  try {
+    const [admin, approver] = await Promise.all(["admin", "approver"].map((user) =>
+      call("POST", "/api/aws/password", { user })));
+    keycloak.passwords = { admin: admin.password, approver: approver.password };
+  } catch (error) {
+    keycloak.passwords = { error: error.message };
+  }
+  if (step === "done") draw();
+}
+
+function passwordRows(result) {
+  const failed = keycloak.passwords?.error;
+  if (failed) {
+    return el("div", { class: "notice notice-error", role: "alert" }, `The passwords did not load: ${failed}`,
+      buttons(button("Try again", "secondary", () => { forgetPasswords(); draw(); })));
+  }
+  return [passwordRow("admin", "Admin", result.admin_email),
+    passwordRow("approver", "Approver", result.approver_email)];
+}
+
+// passwordRow shows a user of Keycloak with the password in a protected field, Show and Copy.
+function passwordRow(user, title, email) {
+  const password = keycloak.passwords?.[user] ?? "";
+  const shown = keycloak.shown[user] === true;
+  const field = el("input", { type: shown ? "text" : "password", readonly: true, autocomplete: "off",
+    spellcheck: "false", "aria-label": `Password of ${email}`, placeholder: password ? null : "Loading…" });
+  field.value = password;
+  const copied = keycloak.copied?.user === user ? keycloak.copied : null;
+  return el("div", { class: "password-row", "data-user": user },
+    el("div", { class: "password-user" }, el("span", { class: "password-title" }, title),
+      el("span", { class: "password-email" }, email)),
+    field,
+    el("button", { type: "button", class: "btn-secondary", disabled: !password,
+      "aria-label": `${shown ? "Hide" : "Show"} the password of the ${user}`,
+      onclick: () => { keycloak.shown[user] = !shown; draw(); } }, shown ? "Hide" : "Show"),
+    el("button", { type: "button", class: "btn-secondary", disabled: !password,
+      "aria-label": `Copy password of the ${user}`, onclick: () => copyPassword(user) }, "Copy password"),
+    el("span", { class: `password-status${copied?.failed ? " is-failed" : ""}`, role: "status" }, copied?.text));
+}
+
+// copyPassword writes the password to the clipboard in the click itself, with no wait before
+// it: WebKit allows a write to the clipboard only during a click. The field is a password
+// field, which a browser does not copy from, so the value goes to the clipboard directly.
+// When the clipboard refuses, the page shows the password selected for ⌘C.
+function copyPassword(user) {
+  const copied = navigator.clipboard?.writeText(keycloak.passwords[user]) ??
+    Promise.reject(new Error("this page has no clipboard"));
+  copied.then(() => {
+    keycloak.copied = { user, text: "Copied." };
+    draw();
+  }, () => {
+    keycloak.shown[user] = true;
+    keycloak.copied = { user, failed: true,
+      text: "Copy did not work here. The password is selected: press ⌘C or Ctrl+C." };
+    draw();
+    main.querySelector(`.password-row[data-user="${user}"] input`)?.select();
+  });
 }
 
 // removeBlock asks for the name of the environment before Remove. Typing changes only the

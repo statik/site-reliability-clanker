@@ -41,6 +41,16 @@ The command line has the same AWS flow:
 ./bin/clanker uninstall --cloud aws --env NAME --profile PROFILE
 ```
 
+After the installation, Done in the wizard shows the address of the dashboard and the two
+users of Keycloak, admin and approver, each with the password in a protected field, Show and
+Copy. In a terminal, this prints one password and nothing else:
+
+```
+./bin/clanker password --env NAME --user admin | pbcopy
+```
+
+The command reads the state of the home stack on this machine. It needs no AWS sign-in.
+
 Without `--profile`, the command uses the AWS keys of its environment, or signs in with IAM
 Identity Center in the terminal: it prints the page of the access portal and a code, opens the
 page, and waits for the approval. `--sso-start-url URL --sso-region REGION` name the portal
