@@ -100,7 +100,7 @@ func openAWSTarget(ctx context.Context, o options, run setup.CLI, out io.Writer)
 	if err != nil {
 		return awsTarget{}, err
 	}
-	// OpenTofu and the programs that it starts, such as `aws eks get-token`, use the sign-in
+	// OpenTofu and the programs that it starts, such as `clanker eks token`, use the sign-in
 	// of the installer. Keys in the environment of the shell would win over a profile, so
 	// the jobs of a profile get empty ones. Keys of the installer last for the step.
 	if r.ExtraEnv, err = jobEnvironment(ctx, session); err != nil {

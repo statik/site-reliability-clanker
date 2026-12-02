@@ -4,7 +4,7 @@ locals {
   platform = data.terraform_remote_state.platform.outputs
 
   eks_token_args = [
-    "eks", "get-token", "--cluster-name", local.cluster.cluster_name, "--region", var.region,
+    "eks", "token", "--cluster", local.cluster.cluster_name, "--region", var.region,
   ]
 }
 
@@ -45,7 +45,7 @@ provider "helm" {
 
     exec = {
       api_version = "client.authentication.k8s.io/v1beta1"
-      command     = "aws"
+      command     = var.eks_token_command
       args        = local.eks_token_args
     }
   }

@@ -1,7 +1,7 @@
 # The address of the load balancer of a Service of type LoadBalancer. The AWS service
 # controller writes it into the status of the Service some time after the Service exists,
 # and neither Kubernetes nor Helm waits for it. So the first apply waits for it: the script
-# uses the tools of the runner image (aws and kubectl) and the keys of the job. A later plan
+# uses kubectl of the runner image, `clanker eks token` and the keys of the job. A later plan
 # reads the Service at plan time.
 
 locals {
@@ -21,6 +21,7 @@ resource "terraform_data" "wait" {
       CLUSTER_ENDPOINT = var.cluster_endpoint
       CLUSTER_CA_DATA  = var.cluster_ca_data
       REGION           = var.region
+      TOKEN_COMMAND    = var.token_command
       NAMESPACE        = local.namespace
       SERVICE          = local.name
     }

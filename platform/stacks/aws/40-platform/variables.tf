@@ -13,6 +13,15 @@ variable "region" {
   type        = string
 }
 
+variable "eks_token_command" {
+  description = <<-EOT
+    The clanker program that the kubernetes and helm providers run for the token of the EKS
+    cluster: `clanker eks token`. The runner and the installer give their own path.
+  EOT
+  type        = string
+  default     = "clanker"
+}
+
 variable "app_name" {
   description = "Name of the application pack. The namespace, the database role, the database, the Secret <name>-db and the claim <name>-shared have this name."
   type        = string

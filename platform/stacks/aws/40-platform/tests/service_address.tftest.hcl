@@ -8,6 +8,7 @@ variables {
   cluster_endpoint = "https://cluster.example.com"
   cluster_ca_data  = "dGVzdC1jYQ=="
   region           = "us-east-1"
+  token_command    = "/usr/local/bin/clanker"
   service          = "envoy-gateway-system/clanker-envoy"
 }
 

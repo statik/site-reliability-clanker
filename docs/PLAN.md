@@ -334,10 +334,11 @@ Constraints:
 
 ### 5.5 Pinned toolchain
 
-- **Runner image.** The image that executes `tofu`, Helm, `kubectl` and the AWS CLI against
-  real environments is `build/runner/Dockerfile` (`make runner-image`), decided in #133. It
-  replaces the Nix runner image, which was never built. Each tool is pinned to a version and
-  to the SHA-256 of its download, each base image to a digest, and the providers of the AWS
+- **Runner image.** The image that executes `tofu`, Helm and `kubectl` against real
+  environments is `build/runner/Dockerfile` (`make runner-image`), decided in #133. It has
+  no AWS CLI: `clanker eks token` gives the token of an EKS cluster (#285). It replaces the
+  Nix runner image, which was never built. Each tool is pinned to a version and to the
+  SHA-256 of its download, each base image to a digest, and the providers of the AWS
   stacks are in the image. The `clanker` binary in it comes from the same commit as the core.
   Each release pushes it to `ghcr.io`, and the installer copies it by its digest (section 12,
   "Release artifacts").

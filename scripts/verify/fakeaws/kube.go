@@ -22,8 +22,8 @@ import (
 
 // The stand-in for the API server of an EKS cluster. It serves TLS with a certificate that
 // is its own CA, so a kubeconfig must carry that certificate. It refuses every request,
-// and records the token of each one: the presigned STS request that `aws eks get-token`
-// makes. The record holds the key ID, the region and the signed headers of the token, and
+// and records the token of each one: the presigned STS request that `clanker eks token`
+// makes, as `aws eks get-token` does. The record holds the key ID, the region and the signed headers of the token, and
 // no signature and no session token.
 
 // kubeNames are the names of the certificate: a runner container reaches this machine as
@@ -62,12 +62,12 @@ func writeKubeCertificate(dir string) error {
 	return os.WriteFile(filepath.Join(dir, "key.pem"), keyPEM, 0o600)
 }
 
-// tokenFacts reads the bearer token of a request as `aws eks get-token` makes it:
+// tokenFacts reads the bearer token of a request as `clanker eks token` makes it:
 // k8s-aws-v1. and the presigned URL of sts:GetCallerIdentity in base64url.
 func tokenFacts(header string) map[string]any {
 	token, found := strings.CutPrefix(header, "Bearer k8s-aws-v1.")
 	if !found {
-		return map[string]any{"error": "no token of aws eks get-token"}
+		return map[string]any{"error": "no token of an EKS cluster"}
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {

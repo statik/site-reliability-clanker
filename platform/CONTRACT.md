@@ -92,6 +92,16 @@ own state starts local and `clanker bootstrap` migrates it.
   string, a list of strings or a map of strings. The jobs of layers `10-network` to `50-app`
   get each one as `TF_VAR_<name>`. The control plane refuses a name that no layer declares,
   that a `terraform.tfvars` file sets, or that it sets itself.
+- On AWS the `kubernetes` and `helm` providers of `30-data`, `40-platform` and `50-app`
+  get the token of the EKS cluster from the exec plugin
+  `clanker eks token --cluster <name> --region <region>`. It signs an STS
+  `GetCallerIdentity` request with the AWS credentials of the job, as `aws eks get-token`
+  does, so no layer needs the AWS command line. The input `eks_token_command` names the
+  program. The runner sets `TF_VAR_eks_token_command` to the path of its own program for
+  each job on AWS, after the variables of the job: `/usr/local/bin/clanker` in the runner
+  image, and the clanker of the installer when it destroys a layer. It is an environment
+  variable and not `-var`, because the layers without a Kubernetes provider do not declare
+  the input.
 
 ### The home of the control plane is not a layer
 
@@ -159,6 +169,7 @@ Types use OpenTofu syntax. "Local" shows how the local target satisfies the row.
 | `postgres_storage_gb` | `number` | Database storage |
 | `shared_fs_capacity_gb` | `number` | Shared file system capacity |
 | `backup_retention_days` | `number` | Retention for automatic backups |
+| `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`). Default `clanker`. The runner gives its own path (section 2) |
 
 | Output | Type | Meaning | Local |
 |---|---|---|---|
@@ -183,6 +194,7 @@ application. `40-platform` makes that database.
 | `public_port` | `number` | Port of the public listener. Default `80` |
 | `collector_endpoint` | `string` | Address of the control plane for the data of the collector, for example `http://host:7070/otlp`. Default empty: no collector |
 | `collector_token` | `string`, sensitive | Token that the collector sends to the control plane. Default empty |
+| `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`). Default `clanker`. The runner gives its own path (section 2) |
 
 | Output | Type | Meaning | Local |
 |---|---|---|---|
@@ -271,6 +283,7 @@ control plane writes.
 | `<version_variable>` | `string` | Release to run, for example `1.1.0`. It must match `^[0-9]+.[0-9]+.[0-9]+(-[a-z][a-z0-9]*)?$`. Paperboat: `paperboat_version` |
 | A variable for each entry of `deploy.settings` | `number` or `bool` | A number has a validation for its bounds. Paperboat: `api_replicas`, `worker_replicas`, `web_replicas` (1 to 5) and `loadgen_enabled` |
 | `admin_token` | `string`, sensitive | Local only. The token for fault injection in demo mode. Default empty |
+| `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`). Default `clanker`. The runner gives its own path (section 2) |
 
 | Output | Type | Meaning |
 |---|---|---|
