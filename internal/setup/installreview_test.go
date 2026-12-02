@@ -104,15 +104,16 @@ func TestTheReviewSaysWhatTheRunDoes(t *testing.T) {
 			want: []string{"Keep: Everything. The images of v1.0.0 with Nanos 0.1.56 run, and " +
 				"the inputs are those of the last run: the run changes nothing."}},
 		{name: "an older release", record: finishedRecord(), release: "v1.1.0", upgrade: true,
-			want: append([]string{
+			want: append([]string{"Upgrade: Upgrade from v1.0.0 to v1.1.0",
 				"Build: The runner image of v1.1.0 (now v1.0.0). New runner tasks use it.",
 				"Build: The images of the application of v1.1.0 (now v1.0.0)",
 				"Build: The machine image of the core of v1.1.0 with Nanos 0.1.56 (now v1.0.0 " +
 					"with Nanos 0.1.56)", replace},
 				keptParts(plan, partCore, partMachineImage, partRunners, partImages)...)},
 		{name: "an upgrade that stopped before phase 2", record: upgraded, release: "v1.1.0",
-			upgrade: true, want: append([]string{"Change: The runners: new tasks use the runner " +
-				"image of v1.1.0, which the last run pushed.", replace},
+			upgrade: true, want: append([]string{"Upgrade: Upgrade from v1.0.0 to v1.1.0",
+				"Change: The runners: new tasks use the runner image of v1.1.0, which the last " +
+					"run pushed.", replace},
 				keptParts(plan, partCore, partRunners)...)},
 		{name: "another kernel", record: finishedRecord(), release: "v1.0.0", nanos: "0.1.55",
 			upgrade: true, want: append([]string{"Build: The machine image of the core of " +
@@ -242,6 +243,11 @@ func TestTheReviewOfAnInstallationThatExistsOffersApplyChanges(t *testing.T) {
 		}
 	}
 	for _, line := range lines {
+		// The line of the release of the core depends on the name of the checkout, which is
+		// a bare commit hash in a clone without tags.
+		if strings.HasPrefix(line, "Change: The release of the control plane") {
+			continue
+		}
 		if strings.HasPrefix(line, "Change:") || strings.HasPrefix(line, "Add:") {
 			t.Errorf("the inputs of home.tfvars are those of the run, but the review has %q", line)
 		}

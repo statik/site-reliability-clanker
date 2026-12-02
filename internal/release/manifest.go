@@ -14,6 +14,10 @@ import (
 	"slices"
 )
 
+// VersionHeader is the header of the answer of the core to GET /healthz that names the
+// release of its program.
+const VersionHeader = "X-Clanker-Version"
+
 // CoreAsset is the release asset that the core runs on AWS: the machine image of the core
 // is made from it. It carries no manifest, because the manifest holds its checksum.
 const CoreAsset = "clanker-linux-arm64"

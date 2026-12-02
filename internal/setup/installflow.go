@@ -281,10 +281,36 @@ func (r *installRun) preflight(ctx context.Context) error {
 	if err := r.session(ctx); err != nil {
 		return err
 	}
+	var err error
 	if r.in.Source == "" {
-		return r.preflightRelease()
+		err = r.preflightRelease()
+	} else {
+		err = r.preflightCheckout(ctx)
 	}
-	return r.preflightCheckout(ctx)
+	if err != nil {
+		return err
+	}
+	return r.checkDowngrade()
+}
+
+// checkDowngrade refuses to replace the core that runs with the core of an older release,
+// unless the person confirmed it. Two releases without a known order, such as dev builds,
+// pass.
+func (r *installRun) checkDowngrade() error {
+	running := r.record.runningRelease()
+	order, known := release.Compare(r.release, running)
+	if !known || order >= 0 {
+		return nil
+	}
+	if !r.in.Downgrade {
+		return fmt.Errorf("this run deploys %s, which is older than %s, the control plane "+
+			"that runs. %s To go back to %s anyway, confirm the downgrade: --allow-downgrade, "+
+			"or the box on the review of the wizard. Otherwise use the app or the program "+
+			"of %s or newer", r.release, running, downgradeRisk, r.release, running)
+	}
+	r.log("The run goes back from %s to %s, as you confirmed. %s", running, r.release,
+		downgradeRisk)
+	return nil
 }
 
 // preflightCheckout checks the tools of a build from a checkout and reads its release and

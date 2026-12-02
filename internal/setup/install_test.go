@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,6 +78,8 @@ type installStage struct {
 	repo    string
 	awsLog  string
 	healthz *httptest.Server
+	// coreVersion is the release that the stand-in of the core names on /healthz, or none.
+	coreVersion atomic.Value
 	// clients stand in for the AWS SDK, and denials for its IAM toolbox and the decode of
 	// STS.
 	clients *fakeClients
@@ -117,6 +120,9 @@ func newInstallStage(t *testing.T) *installStage {
 	s.healthz = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/healthz":
+			if version, _ := s.coreVersion.Load().(string); version != "" {
+				w.Header().Set("X-Clanker-Version", version)
+			}
 		case "/realms/clanker/.well-known/openid-configuration":
 			fmt.Fprintf(w, `{"issuer":"http://%s/realms/clanker"}`, r.Host)
 		default:

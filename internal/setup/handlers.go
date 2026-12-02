@@ -36,6 +36,8 @@ func (s *Server) getState(r *http.Request) (any, error) {
 	s.mu.Unlock()
 	return map[string]any{
 		"version":        s.cfg.Version,
+		"release_build":  s.cfg.Release != nil,
+		"core_version":   s.runningCore(state),
 		"state":          state,
 		"review":         review,
 		"upgrade":        upgrades(review),
@@ -51,6 +53,24 @@ func (s *Server) getState(r *http.Request) (any, error) {
 		"signed_in":      signedIn,
 		"portal":         portal,
 	}, nil
+}
+
+// runningCore returns the release of the core on AWS that the record of the environment
+// shows, or "". A record that cannot be read gives "" here: the review reads it again and
+// reports the error.
+func (s *Server) runningCore(state State) string {
+	if state.Target != TargetAWS || state.Env == "" {
+		return ""
+	}
+	home, err := s.installer.home(state.Env)
+	if err != nil {
+		return ""
+	}
+	record, err := readRecord(home.record())
+	if err != nil {
+		return ""
+	}
+	return record.runningRelease()
 }
 
 func (s *Server) getChecks(r *http.Request) (any, error) {
@@ -290,11 +310,19 @@ func (s *Server) postReview(r *http.Request) (any, error) {
 // postDeploy starts the control plane on this machine, or the installer on AWS. The person
 // pressed the button of the review.
 func (s *Server) postDeploy(r *http.Request) (any, error) {
+	var body struct {
+		Downgrade bool `json:"downgrade"`
+	}
+	if r.ContentLength != 0 {
+		if err := decode(r, &body); err != nil {
+			return nil, err
+		}
+	}
 	s.mu.Lock()
 	state, reviewed := s.state, len(s.review) > 0
 	s.mu.Unlock()
 	if state.Target == TargetAWS {
-		err := s.deployAWS(state, reviewed)
+		err := s.deployAWS(state, reviewed, body.Downgrade)
 		return map[string]bool{"started": err == nil}, err
 	}
 	// A control plane that was set up before is only started again: nothing new is

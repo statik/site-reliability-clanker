@@ -178,8 +178,10 @@ tfoot td { font-weight: 600; }
 .action { display: inline-block; min-width: 4.5rem; padding: 0 0.5rem; border-left: 3px solid
   var(--border-strong); font-weight: 600; }
 .action-add { border-left-color: var(--support-success); color: var(--support-success); }
-.action-build, .action-copy { border-left-color: var(--interactive); color: var(--interactive); }
-.action-replace { border-left-color: var(--support-warning); color: var(--support-warning); }
+.action-build, .action-copy, .action-upgrade { border-left-color: var(--interactive);
+  color: var(--interactive); }
+.action-replace, .action-downgrade { border-left-color: var(--support-warning);
+  color: var(--support-warning); }
 .action-change { border-left-color: var(--honey-deep); color: var(--text-primary); }
 .action-keep { color: var(--text-helper); font-weight: 400; }
 

@@ -165,6 +165,26 @@ func TestTheGateLetsAUserThroughAndChecksTheRole(t *testing.T) {
 	}
 }
 
+func TestTheHealthPathNamesTheVersion(t *testing.T) {
+	signedOut := func() (orchestrator.User, error) { return orchestrator.User{}, ErrNotSignedIn }
+	handler := gated(t, signedOut)
+	if got := ask(handler, "GET", "/healthz").Header().Get("X-Clanker-Version"); got != "" {
+		t.Errorf("a program without a version names %q", got)
+	}
+	server := &Server{Forge: forge.New(storetest.Open(t)), Version: "v0.5.0",
+		Identify: func(*http.Request) (orchestrator.User, error) { return signedOut() },
+		SignIn:   http.NotFoundHandler()}
+	versioned, err := server.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := ask(versioned, "GET", "/healthz")
+	if answer.Code != http.StatusOK || answer.Body.String() != "ok\n" ||
+		answer.Header().Get("X-Clanker-Version") != "v0.5.0" {
+		t.Errorf("the health path: %d %q %v", answer.Code, answer.Body, answer.Header())
+	}
+}
+
 func TestTheDemoHasNoGate(t *testing.T) {
 	server := &Server{Forge: forge.New(storetest.Open(t))}
 	handler, err := server.Handler()

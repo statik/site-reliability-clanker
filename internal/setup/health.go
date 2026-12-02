@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/statik/site-reliability-clanker/internal/release"
 )
 
 // checkHealth asks the load balancer for the health of the core, then calls /healthz
@@ -38,8 +40,9 @@ func (r *installRun) checkHealth(ctx context.Context) error {
 		"launch template, the version of the group.", health.current(), health.version)
 	url := r.record.Outputs.CoreURL + "/healthz"
 	var last error
+	var reported string
 	reached, err := r.poll(ctx, 12, func() (bool, error) {
-		last = r.get(ctx, url)
+		reported, last = r.get(ctx, url)
 		return last == nil, nil
 	})
 	if err != nil {
@@ -51,7 +54,22 @@ func (r *installRun) checkHealth(ctx context.Context) error {
 			"this check", url, last, pathAdvice)
 	}
 	r.log("%s answers from this machine.", url)
-	return nil
+	return r.checkCoreVersion(url, reported)
+}
+
+// checkCoreVersion compares the release that the core names on /healthz with the release
+// of the run. A core of a release before the header names none.
+func (r *installRun) checkCoreVersion(url, reported string) error {
+	switch reported {
+	case "":
+		r.log("The core does not name its release: a core of an earlier release names none.")
+		return nil
+	case r.release:
+		r.log("The core runs %s.", reported)
+		return nil
+	}
+	return fmt.Errorf("%s answers as the core of %s, not of %s, the release of this run. "+
+		"Run the installation again: it goes on from this check", url, reported, r.release)
 }
 
 // coreHealth is what the check of the core read: the launch template version that the
@@ -151,22 +169,23 @@ func (h coreHealth) describe() string {
 	return strings.Join(parts, "; ")
 }
 
-func (r *installRun) get(ctx context.Context, url string) error {
+// get asks the health path of the core and returns the release that the core names.
+func (r *installRun) get(ctx context.Context, url string) (string, error) {
 	client := r.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return err
+		return "", err
 	}
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", response.StatusCode)
+		return "", fmt.Errorf("HTTP %d", response.StatusCode)
 	}
-	return nil
+	return response.Header.Get(release.VersionHeader), nil
 }

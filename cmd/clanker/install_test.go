@@ -30,9 +30,18 @@ func TestAReleaseBuildInstallsItsReleaseUnlessSourceIsGiven(t *testing.T) {
 	for _, tc := range cases {
 		tc.o.cloud, tc.o.env, tc.o.profile = setup.TargetAWS, "prod-1", "team/operator"
 		in, err := installInput(tc.o)
-		if err != nil || in.Source != tc.want {
-			t.Errorf("%s: source %q, %v; want %q", tc.name, in.Source, err, tc.want)
+		if err != nil || in.Source != tc.want || in.Downgrade {
+			t.Errorf("%s: source %q, downgrade %v, %v; want %q", tc.name, in.Source,
+				in.Downgrade, err, tc.want)
 		}
+	}
+	o, err := parse("install", []string{"--cloud", "aws", "--env", "prod-1", "--profile",
+		"team/operator", "--allow-downgrade", "--source", filepath.Join("..", "..")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, err := installInput(o); err != nil || !in.Downgrade {
+		t.Errorf("--allow-downgrade gives downgrade %v, %v", in.Downgrade, err)
 	}
 }
 

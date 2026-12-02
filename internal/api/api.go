@@ -240,8 +240,12 @@ func (s *Server) Handler() (http.Handler, error) {
 	if s.Web != nil {
 		mux.Handle("/", spaHandler(s.Web))
 	}
-	// A load balancer asks this path whether the control plane is up.
+	// A load balancer asks this path whether the control plane is up. The header names the
+	// release of the program, so that the installer sees which core answers.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		if s.Version != "" {
+			w.Header().Set(release.VersionHeader, s.Version)
+		}
 		fmt.Fprintln(w, "ok")
 	})
 	if s.Identify == nil {

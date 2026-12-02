@@ -58,6 +58,13 @@ environment. The answer is `{}` with the status 200. The errors: 401 with no val
 the targets of the environment are not known, which is before the first apply of the layer
 `40-platform`.
 
+A load balancer asks `GET /healthz` whether the core is up. This path is not below `/api/v1`
+and needs no signed-in user. The answer is `ok` with the status 200. The header
+`X-Clanker-Version` names the release of the program of the core, such as `v0.5.0`. A core
+whose program has no version sends no header, and so does a core of a release before this
+header. After a run, the installer on AWS checks that the core that answers names the
+release of the run.
+
 ## Work item states
 
 `Detected`, `Drafting`, `Planned`, `AwaitingApproval`, `ChangesRequested`, `Approved`,

@@ -138,6 +138,9 @@ type InstallInput struct {
 	// Zero keeps the number of home.tfvars, or gives DefaultT3Approvers.
 	T3Approvers int
 	Nanos       string
+	// Downgrade confirms that the run may replace the core that runs with the core of an
+	// older release. Without it the installer refuses such a run.
+	Downgrade bool
 	// Source is a checkout of this repository, for development: the runner image, the
 	// binary of the core and the images of the application are then built from it. Empty
 	// deploys the release of this binary, which a development build does not have.

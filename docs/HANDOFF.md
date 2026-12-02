@@ -165,7 +165,8 @@ Limits:
   refresh that replaces the core, and fails with its reason when it fails. Health passes
   when a healthy target of the load balancer is an instance of the launch template version
   of the group, and `/healthz` answers from this machine (#255; tested with the stand-ins,
-  not yet on AWS).
+  not yet on AWS). The core names its release in the header `X-Clanker-Version` of
+  `/healthz`, and the check fails when it names another release than the run (#261).
   `clanker uninstall --cloud aws` runs seven steps and reports success only when nothing with
   the tag of the environment is left (#173, #203). A run after a failure goes on from the
   failed step. Inputs and state are in `~/.clanker/aws/<env>/`.
@@ -188,6 +189,12 @@ Limits:
   the instance of the core, the inputs that differ from home.tfvars, and the parts that stay.
   The button and the step after the review say Apply changes, and `/api/state` has
   `upgrade: true`. Done leads back to the steps with Change or upgrade (#254).
+  The app and a released `clanker` deploy their own release (#261). The wizard shows the
+  release of the app and the release of the core that runs (from `install.json`), and the
+  review of a run that changes it starts with "Upgrade from vY to vX". A run of an older
+  release than the core that runs stops at step 1 unless the person confirms the downgrade:
+  `--allow-downgrade`, or the box on the review. The schema of the database only adds
+  tables and columns, so an older core can open it; no test ran one.
 - **AWS sign-in.** The wizard and `clanker install` sign in with IAM Identity Center through
   the device code flow of the AWS SDK, with a profile, or with the AWS keys of the
   environment. The token and the role credentials stay in memory; the cache of the AWS

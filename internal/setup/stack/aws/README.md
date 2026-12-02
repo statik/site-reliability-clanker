@@ -141,6 +141,14 @@ What a run deploys:
   checkout with Docker buildx, as in the steps by hand below. A release build accepts only a
   checkout at its own version.
 
+Step 1 compares the release of the run with the release of the core that runs, which the
+record shows. A run of an older release stops there unless the person confirms the
+downgrade (`--allow-downgrade`, or the box on the review of the wizard): the database keeps
+what the newer core wrote. Its schema only adds tables and columns with defaults, so an older
+core can open it, but no test ran one on a newer database. The last step reads the header
+`X-Clanker-Version` of `/healthz` and fails when the core that answers names another
+release than the run.
+
 The person's own session applies this stack, and no permission boundary of S.R.C. limits
 it. The installer therefore keeps itself to what this environment created:
 
