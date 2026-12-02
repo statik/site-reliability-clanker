@@ -196,8 +196,8 @@ func (r *installRun) signInAdvice() string {
 	if r.aws.usesKeys() {
 		return "Sign in again, then run the installation again: it goes on from this step"
 	}
-	return fmt.Sprintf("Sign in with `aws sso login --profile %s`, or with the tool that "+
-		"gives the profile its credentials, and run it again", r.aws.Profile)
+	return fmt.Sprintf("Sign in to the profile %s again, with Sign in of the wizard or with "+
+		"the tool that gives the profile its credentials, and run it again", r.aws.Profile)
 }
 
 // expiredSignIn matches the errors of AWS and of the programs that call it when the

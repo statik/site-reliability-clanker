@@ -55,3 +55,24 @@ func (s *Server) loginProfile(ctx context.Context, profile string, log func(stri
 	s.sdk.forget(profile)
 	return nil
 }
+
+// loginWhileWaiting signs the profile of the session in again while a step of Create or
+// Remove waits for a new sign-in. It is no job of its own: the code to approve goes into
+// the log of the waiting step, and the step goes on when the person presses Continue.
+func (s *Server) loginWhileWaiting(current *job, profile string) (any, error) {
+	s.mu.Lock()
+	session := s.state.Profile
+	s.mu.Unlock()
+	if profile != session {
+		return nil, invalid("the step waits for a new sign-in of the profile %q, not of %q",
+			session, profile)
+	}
+	go func() {
+		if err := s.loginProfile(s.baseCtx, profile, current.log); err != nil {
+			current.log(fmt.Sprintf("The sign-in of the profile %s failed: %v", profile, err))
+			return
+		}
+		current.log(fmt.Sprintf("The profile %s is signed in. Press Continue.", profile))
+	}()
+	return map[string]bool{"started": true}, nil
+}

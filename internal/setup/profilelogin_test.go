@@ -121,3 +121,55 @@ func TestTheSignInOfAProfileOfAnotherToolSaysWhatToDo(t *testing.T) {
 		t.Errorf("the sign-in of another tool wrote %d tokens", len(entries))
 	}
 }
+
+// While a step waits for a new sign-in of its profile, Sign in signs the profile in without a
+// job of its own: the code goes into the log of the step, which waits for Continue.
+func TestASignInOfTheProfileWhileAStepWaitsWritesIntoItsLog(t *testing.T) {
+	home := fixtureHome(t, loginConfig)
+	server, handler := loginServer(t)
+	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod"}`)
+	server.mu.Lock()
+	server.state.SignIn, server.state.Profile = SignInProfile, "team"
+	server.mu.Unlock()
+	waited := make(chan error, 1)
+	if err := server.startJob("install", func(ctx context.Context, current *job) error {
+		err := server.waitForSignIn(current)(ctx)
+		waited <- err
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the step waits for a sign-in", func() bool {
+		return server.currentJob().SignIn == SignInProfile
+	})
+	if code, _ := post(t, server, handler, "/api/aws/login",
+		`{"profile":"legacy","region":""}`); code != http.StatusBadRequest {
+		t.Errorf("a sign-in of another profile while the step waits: status %d", code)
+	}
+	code, body := post(t, server, handler, "/api/aws/login", `{"profile":"team","region":""}`)
+	if code != http.StatusOK || body["started"] != true {
+		t.Fatalf("status = %d, body = %v", code, body)
+	}
+	eventually(t, "the profile is signed in", func() bool {
+		lines := strings.Join(server.currentJob().Lines, "\n")
+		return strings.Contains(lines, "The profile team is signed in")
+	})
+	lines := strings.Join(server.currentJob().Lines, "\n")
+	if !strings.Contains(lines, "with the code "+ssotest.UserCode) {
+		t.Errorf("the log of the step lacks the code:\n%s", lines)
+	}
+	portal := awssso.Portal{StartURL: "https://example.awsapps.com/start", Session: "team"}
+	if _, err := os.Stat(awssso.CachePath(home, portal)); err != nil {
+		t.Errorf("the token is not in the cache of the profile: %v", err)
+	}
+	if view := server.currentJob(); view.Name != "install" || view.Status != "running" {
+		t.Errorf("the sign-in replaced the waiting step: %+v", view)
+	}
+	server.mu.Lock()
+	close(server.resume)
+	server.resume = nil
+	server.mu.Unlock()
+	if err := <-waited; err != nil {
+		t.Fatalf("the step did not go on: %v", err)
+	}
+}

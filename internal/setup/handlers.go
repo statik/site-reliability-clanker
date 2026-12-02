@@ -284,7 +284,7 @@ func (s *Server) postLogin(r *http.Request) (any, error) {
 		return nil, err
 	}
 	s.mu.Lock()
-	candidate := s.aws()
+	candidate, waiting, current := s.aws(), s.resume != nil, s.job
 	s.mu.Unlock()
 	candidate.Profile, candidate.Region = body.Profile, body.Region
 	if body.Region == "" {
@@ -292,6 +292,9 @@ func (s *Server) postLogin(r *http.Request) (any, error) {
 	}
 	if err := candidate.Validate(); err != nil {
 		return nil, invalid("%v", err)
+	}
+	if waiting {
+		return s.loginWhileWaiting(current, candidate.Profile)
 	}
 	err := s.start("login", func(ctx context.Context, log func(string)) error {
 		return s.loginProfile(ctx, candidate.Profile, log)
