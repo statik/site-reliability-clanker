@@ -11,14 +11,12 @@ spec:
       envoyService:
         name: {{ .Values.envoyService.name }}
         type: {{ .Values.envoyService.type }}
+        externalTrafficPolicy: {{ .Values.envoyService.externalTrafficPolicy }}
         {{- with .Values.envoyService.annotations }}
         annotations:
           {{- toYaml . | nindent 10 }}
         {{- end }}
         {{- if $nodePort }}
-        # The host port of the local target maps to this node port on one node only, so
-        # every node must forward to Envoy.
-        externalTrafficPolicy: Cluster
         patch:
           type: StrategicMerge
           value:
@@ -27,6 +25,14 @@ spec:
                 - port: {{ .Values.gateway.port }}
                   nodePort: {{ .Values.envoyService.nodePort }}
         {{- end }}
+      {{- with .Values.envoyDeployment }}
+      envoyDeployment:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.envoyPDB }}
+      envoyPDB:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: GatewayClass

@@ -1,12 +1,11 @@
 // Walk through the setup wizard for AWS in a real browser: the sign-in with a profile and the region of the command,
 // the sign-in with IAM Identity Center on the access portal with the code of the page, the survey of a
 // network that another account shares and that no router of this account serves, the test of the path from this
-// machine, an access range, Amazon Bedrock as the
-// language model, the names and tags with a database for production, the review with the preflight of the account
-// (Create blocked by a small subnet,
-// then Check again), a Create that fails at the image of the core, Create again, a reload, the review of a second run
-// of the same checkout, and Remove with the summaries of the plans of the home stack. During Create again the sign-in
-// ends: the step waits, the person signs in again on the portal, and the step goes on. The walk runs against the
+// machine, an access range, Amazon Bedrock as the language model, the names and tags with a database for production in
+// two zones, the review with the preflight of the account (Create blocked by a small subnet, then Check again), a
+// Create that fails at the image of the core, Create again, a reload, the review of a second run of the same checkout,
+// and Remove with the summaries of the plans of the home stack. During Create again the sign-in ends: the step waits,
+// the person signs in again on the portal, and the step goes on. The walk runs against the
 // stand-ins of scripts/fixtures/aws-account for tofu, docker, ops, make and pnpm, and against the fixture account of
 // scripts/verify/fakeaccount for the calls of the AWS SDK, never against an account. The
 // failed Create ends with the reason of an access denial, which the wizard reads with the IAM toolbox. It serves
@@ -464,7 +463,13 @@ for (const want of ["db.t4g.micro. The smaller class, for a test environment. 0.
   "most 11.50 USD a month."]) {
   if (!details.includes(want)) problems.push(`the step Names and tags lacks "${want}"`);
 }
+const standby = page.getByRole("checkbox", { name: "A standby database in a second zone (Multi-AZ)" });
+if (await standby.isChecked()) problems.push("a test environment gets a standby database by default");
 await purposes.getByRole("radio", { name: /^Production/ }).check();
+if (!(await standby.isChecked())) problems.push("production gets no standby database by default");
+if (!(await page.locator("main").textContent()).includes("It adds about 6.07 USD each week to db.t4g.small")) {
+  problems.push("the step Names and tags does not say what the standby adds to the price");
+}
 if ((await page.getByLabel("Days of automatic backups").inputValue()) !== "7") {
   problems.push("a new environment does not keep its backups for 7 days by default");
 }
@@ -494,12 +499,14 @@ if (preflight?.need_each !== 16 || preflight.need_total !== 76 || preflight.free
 }
 const weekly = state.aws_plan.weekly_usd.toFixed(2);
 const review = await page.locator("main").textContent();
-if (state.state.database_class !== "db.t4g.small" || state.state.backup_days !== 14) {
+if (state.state.database_class !== "db.t4g.small" || state.state.backup_days !== 14 || state.state.multi_az !== true) {
   problems.push(`the wizard keeps ${state.state.database_class} for ${state.state.backup_days} days, want db.t4g.small for 14`);
 }
 for (const want of ["t4g.small", "auto scaling group of one", "db.t4g.small, the class for production",
   "which RDS grows by itself up to 100 GiB", "Storage of the database, 20 GiB gp3",
-  "RDS keeps automatic backups for 14 days, with point-in-time restore", "machine image and its snapshot",
+  "RDS keeps automatic backups for 14 days, with point-in-time restore",
+  "with a standby in a second zone that takes over when the first fails (Multi-AZ)",
+  "Storage of the database, 20 GiB gp3, Multi-AZ", "machine image and its snapshot",
   "Two names in example.com", "src-clanker.example.com", "Layer 00-bootstrap", "Images", "Log groups",
   "example:owner (values not shown)", "admits only the address ranges of the network and the access ranges " +
   "192.168.40.0/24", "The test from this machine: not reachable from this machine", "clanker_env=clanker",

@@ -60,6 +60,26 @@ const (
 	databaseStorageLimitGiB = 100
 )
 
+// databaseShape is what the person chose of the database: its class, the days of its
+// backups and a standby in a second zone. Empty values are the defaults.
+type databaseShape struct {
+	class   string
+	days    int
+	multiAZ bool
+}
+
+// shapeOf returns the database of the inputs of home.tfvars.
+func shapeOf(vars HomeVars) databaseShape {
+	return databaseShape{class: vars.DatabaseClass, days: vars.BackupDays, multiAZ: vars.MultiAZ}
+}
+
+// databaseShape returns the database that the wizard chose. No choice of a standby is one
+// zone.
+func (state State) databaseShape() databaseShape {
+	return databaseShape{class: state.DatabaseClass, days: state.BackupDays,
+		multiAZ: state.MultiAZ != nil && *state.MultiAZ}
+}
+
 // DatabaseClass is a class of the database that the wizard offers, with the purpose of the
 // environment that it fits and its price.
 type DatabaseClass struct {
@@ -67,6 +87,9 @@ type DatabaseClass struct {
 	Purpose string  `json:"purpose"`
 	Hourly  float64 `json:"hourly_usd"`
 	Weekly  float64 `json:"weekly_usd"`
+	// MultiAZExtraWeekly is what a standby in a second zone adds each week: the second
+	// instance and the second copy of the storage.
+	MultiAZExtraWeekly float64 `json:"multi_az_extra_weekly_usd"`
 }
 
 // databasePurposes are the classes of the database that the home stack accepts, by the
@@ -80,15 +103,26 @@ var databasePurposes = []DatabaseClass{
 // price is an error in this program, and it stops the program.
 func DatabaseClasses() []DatabaseClass {
 	classes := []DatabaseClass{}
+	storage := (listed(price.RDSStorageMultiAZGiB) - listed(price.RDSStorageGiB)) *
+		databaseStorageGiB
 	for _, class := range databasePurposes {
-		hourly, ok := price.AWS.Hourly(class.Class)
-		if !ok {
-			panic("the price list of " + price.AWS.Region + " has no price for " + class.Class)
-		}
+		hourly := listed(class.Class)
 		class.Hourly, class.Weekly = hourly, hourly*price.HoursEachWeek
+		class.MultiAZExtraWeekly = (listed(class.Class+price.MultiAZ) - hourly + storage) *
+			price.HoursEachWeek
 		classes = append(classes, class)
 	}
 	return classes
+}
+
+// listed returns the price of a size for each hour. A size without a price is an error in
+// this program, and it stops the program.
+func listed(size string) float64 {
+	hourly, ok := price.AWS.Hourly(size)
+	if !ok {
+		panic("the price list of " + price.AWS.Region + " has no price for " + size)
+	}
+	return hourly
 }
 
 // CheckDatabaseClass refuses a class that the home stack does not accept.

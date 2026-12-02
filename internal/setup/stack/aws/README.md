@@ -21,7 +21,7 @@ The stack uses an existing VPC and changes nothing in it.
 |---|---|
 | Load balancer | Internal Application Load Balancer in the private subnets. ACM certificate for `src-<env>.<zone>` and `src-<env>-idp.<zone>`, validated with DNS records in the zone. Alias records for the two names. HTTPS listener (TLS 1.3 and 1.2) with one host rule for each name, and an HTTP listener that redirects to HTTPS |
 | Core (phase 2) | Launch template (the Nanos image, `t4g.small`, IMDSv2 required, no key pair, the instance profile, the required tags on the instance and its volume) and an auto scaling group of one. Its health check is the health check of the load balancer on `/livez`, port 7070: the liveness of the core, 200 also while it waits for the writer lock or its database |
-| Database | RDS for PostgreSQL 18 (the current minor version of RDS), `database_instance_class` (`db.t4g.micro` for a test environment, `db.t4g.small` for production), 20 GiB gp3 that RDS grows by itself up to 100 GiB, encrypted, private, one zone, automatic backups for `database_backup_days` (7 by default) with point-in-time restore, deletion protection. The destroy takes no final snapshot: the removal takes it before (see "Backups, snapshots and restore"). Its own parameter group (see "The parameters of the database") and four CloudWatch alarms. The URL has `sslmode=require` and a statement timeout of 5 minutes |
+| Database | RDS for PostgreSQL 18 (the current minor version of RDS), `database_instance_class` (`db.t4g.micro` for a test environment, `db.t4g.small` for production), 20 GiB gp3 that RDS grows by itself up to 100 GiB, encrypted, private, in one zone or with a standby in a second zone (`database_multi_az`), automatic backups for `database_backup_days` (7 by default) with point-in-time restore, deletion protection. The destroy takes no final snapshot: the removal takes it before (see "Backups, snapshots and restore"). Its own parameter group (see "The parameters of the database") and four CloudWatch alarms. The URL has `sslmode=require` and a statement timeout of 5 minutes |
 | Settings | A customer KMS key (deletion window of 7 days) and SecureString parameters below `/src/<env>`. Keycloak's own parameters are below `/src/<env>/idp` |
 | Roles | The role of the core (the broker principal of `00-bootstrap`) with its instance profile. It may read why AWS denied a call of a failed job (`iam:GetRequestAuthorizationDetails`, `sts:DecodeAuthorizationMessage`), not the documents of the policies. With `bedrock_models` it may invoke the chosen inference profiles of Amazon Bedrock and the foundation models that they route to. The execution roles of the runner and of Keycloak. No task role |
 | Registry | ECR repositories `clanker-<env>/runner` for the runner image and `clanker-<env>/<application_name>` for the images of the application (`image_registry` is `<registry>/clanker-<env>`) |
@@ -195,6 +195,7 @@ ignores.
 | `required_tags` | The tags that the organization requires. `{}` for none |
 | `keycloak_realm` | The realm, as JSON text |
 | `core_instance_type` | Default `t4g.small`. It must match the architecture of the image |
+| `database_multi_az` | Default `false`. `true` adds a standby database in a second zone (Multi-AZ), which takes over when the database or its zone fails, after a minute or two. It about doubles the price of the database (`db.t4g.small` 0.065 instead of 0.032 USD an hour, gp3 0.23 instead of 0.115 USD per GiB-month). RDS adds or removes it online, without a restart; phase 1 then takes 10 to 30 minutes more. The wizard checks it by default for production and not for a test environment; `clanker install --multi-az true` sets it. The control plane rides out the failover since #296, but the load balancer marks the core unhealthy after about 45 seconds of 503, and the group then replaces it |
 | `database_backup_days` | 7 to 35, default 7: the days of the automatic backups of the database. The wizard and `clanker install --backup-days` set it |
 | `database_instance_class` | `db.t4g.micro` (default, a test environment) or `db.t4g.small` (production). The wizard asks what the environment is for; `clanker install --database-class` sets it. RDS changes the class in place, and the database is away for a few minutes |
 | `model_api_key` | Optional. The OpenRouter API key of the core |
@@ -423,6 +424,7 @@ US West (Oregon) prices, so those two rows are not confirmed for Oregon.
 | Core | `t4g.small` | 0.0168 | 2.82 | `internal/setup/plan.go`, Oregon, read 2026-11-18 |
 | Database, test | `db.t4g.micro`, one zone | 0.016 | 2.69 | Same |
 | Database, production | `db.t4g.small`, one zone, instead of the row above | 0.032 | 5.38 | AWS price list of Oregon, read 2026-12-02 |
+| Database, production with Multi-AZ | `db.t4g.small`, two zones, instead of the rows above | 0.065 | 10.92 | Same, and the storage costs twice as much |
 | Database storage | 20 GiB gp3, growing up to 100 GiB | | 0.53, at most 2.65 | 0.115 USD per GiB-month, AWS price list of Oregon, read 2026-12-02 |
 | Load balancer | ALB hours | 0.0225 | 3.78 | ELB price page, N. Virginia |
 | Load balancer capacity | Low traffic, about 0.1 LCU | 0.0008 | about 0.13 | 0.008 USD per LCU-hour, N. Virginia |
@@ -491,7 +493,8 @@ Validated:
   key of a known Ed25519 key, the database, its parameter group, its storage growth, its
   class and the plan failure for a class that is not offered, the statement timeout in the
   URL, the four alarms without an action, 7 days of backups with deletion protection, the
-  input for longer backups and the plan failure for fewer than 7 days, the settings that let
+  input for longer backups and the plan failure for fewer than 7 days, the standby in a
+  second zone of `database_multi_az`, the settings that let
   a destroy remove
   everything, and the plan failure for a realm variable that the container does not get.
 - `tofu test` with the real AWS provider (`tests/upgrade.tftest.hcl`), which reaches no AWS
@@ -499,10 +502,11 @@ Validated:
   values for the data sources and for every resource except the database and its
   parameter group, and plans without a refresh. A first run gives the database the values
   of an instance that runs, with the default parameter group of RDS; the next runs plan the
-  move to its own group and to the class of production, and fail when the provider would
-  replace the database. A mock provider cannot show a replacement. On 2026-12-02 the same
-  harness also planned the old block of the database (fixed storage, one day of backups, no
-  deletion protection, one zone) to the new one as an update in place.
+  move to its own group, to the class of production, to longer backups and to a standby in
+  a second zone, and fail when the provider would replace the database. A mock provider
+  cannot show a replacement. On 2026-12-02 the same harness also planned the old block of
+  the database (fixed storage, one day of backups, no deletion protection, one zone) to the
+  new one as an update in place.
 - The conversion of the signing key with 300 keys of the real `tls` provider, each checked
   with Go `crypto/ed25519`.
 - `keycloak-start.sh` in the pinned Keycloak image with Docker: it stops on a missing or

@@ -44,6 +44,9 @@ t3_approvers = 1
 # The days of the automatic backups of the database, 7 to 35 (default 7).
 # database_backup_days = 14
 
+# A standby database in a second zone (Multi-AZ), which about doubles its price.
+# database_multi_az = true
+
 # Optional: the OpenRouter API key of the core. Without it, and without bedrock_models, the
 # core uses recorded answers.
 # model_api_key = "sk-or-..."

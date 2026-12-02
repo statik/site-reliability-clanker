@@ -43,6 +43,19 @@ the load balancer. `40-platform` sets these `Service` annotations:
   so the provider default tags do not reach the load balancer. A key or a value of
   `required_tags` with a comma or an `=` sign would break this list, so `40-platform`
   refuses it.
+- `service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: "true"`:
+  each node of the NLB sends to the Envoy nodes of all zones. The `Service` keeps
+  `externalTrafficPolicy: Local`, so only a node with a ready Envoy pod passes the health
+  check of the NLB, and Envoy sees the address of the client. Without cross-zone load
+  balancing, a zone without a ready Envoy pod drops its part of the requests (#304). AWS
+  charges inter-zone data for the requests that cross zones. `externalTrafficPolicy:
+  Cluster` would also fix this, but it adds a hop through kube-proxy, which can cross
+  zones too, and Envoy no longer sees the client.
+
+`modules/shared/platform` runs two Envoy pods. A topology spread constraint on
+`topology.kubernetes.io/zone` puts them in different zones when it can (`ScheduleAnyway`),
+and a `PodDisruptionBudget` keeps one during a node drain. When one zone has no room, both
+pods run in the other zone, and cross-zone load balancing still reaches them.
 
 The AWS Load Balancer Controller is not installed. Its `aws-load-balancer-scheme` annotation
 has no effect on this controller.

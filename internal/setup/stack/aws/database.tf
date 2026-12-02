@@ -111,7 +111,9 @@ resource "aws_db_instance" "core" {
   db_subnet_group_name   = aws_db_subnet_group.core.name
   vpc_security_group_ids = [aws_security_group.database.id]
   publicly_accessible    = false
-  multi_az               = false
+  # A standby in a second zone takes over when the instance or its zone fails. RDS adds or
+  # removes it online.
+  multi_az = var.database_multi_az
 
   # RDS keeps an automatic backup of each day and the log of each change for these days, so
   # the database can go back to any second of them (point-in-time restore).

@@ -21,5 +21,14 @@ envoyService:
   type: LoadBalancer
   # Node port of the listener. Read only when type is NodePort.
   nodePort: 30080
+  # Local for LoadBalancer. Cluster for NodePort.
+  externalTrafficPolicy: Local
   # Annotations for the cloud load balancer.
   annotations: {}
+
+# spec.provider.kubernetes.envoyDeployment of the EnvoyProxy, as it is. Empty: one pod.
+envoyDeployment: {}
+
+# spec.provider.kubernetes.envoyPDB of the EnvoyProxy, as it is. Empty: no
+# PodDisruptionBudget.
+envoyPDB: {}

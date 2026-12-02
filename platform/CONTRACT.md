@@ -228,6 +228,10 @@ The entry point is the same on every target, the local target too:
   module reads the address of the load balancer from this Service once, after the release
   of the Gateway. Nothing waits for the address: the aws root fails the apply when the
   Service has none yet.
+- The EnvoyProxy runs two Envoy pods, spread over the zones when it can
+  (`topology.kubernetes.io/zone`, `ScheduleAnyway`), with a `PodDisruptionBudget` of
+  `minAvailable: 1`. The `LoadBalancer` Service has `externalTrafficPolicy: Local`; the
+  `NodePort` Service of the local target has `Cluster`.
 - The ClusterRole `clanker-httproute-admin` adds the rights on `httproutes` to the
   ClusterRole `admin`, so the applier of `50-app` can manage the route in its namespace.
 - The namespace `<name>-workloads` has no label `clanker.dev/application`, so the Gateway
