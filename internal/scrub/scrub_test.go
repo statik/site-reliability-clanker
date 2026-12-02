@@ -132,7 +132,8 @@ func TestTextRemovesKnownValues(t *testing.T) {
 		{"two times", "cnry-bare-7719-qk cnry-bare-7719-qk", "[REDACTED] [REDACTED]"},
 		{"two values that overlap", "see abcdefgh12345678 here", "see [REDACTED] here"},
 		{"a value inside a value", "see outer-inner-value-end here", "see [REDACTED] here"},
-		{"a value below the floor", "a short word", "a short word"},
+		{"a short value as a word", "a short word", "a [REDACTED] word"},
+		{"a short value inside a word", "shortest shorts", "shortest shorts"},
 		{"raw form", `it is qu"ote<and>&back\slash.`, "it is [REDACTED]."},
 		{"no value", "nothing here", "nothing here"},
 	}
@@ -156,16 +157,33 @@ func TestTextRemovesTheJSONFormOfAKnownValue(t *testing.T) {
 	}
 }
 
-func TestAddIgnoresValuesBelowTheFloor(t *testing.T) {
+func TestAddHidesAShortValueOnlyAsAWholeToken(t *testing.T) {
 	t.Cleanup(scrub.Forget)
 	scrub.Add("", "1234567", strings.Repeat("a", scrub.MinKnownLength-1))
-	in := "port 1234567 and aaaaaaa"
-	if out := scrub.Text(in); out != in {
-		t.Errorf("a short value was replaced: %q", out)
+	in := "port 1234567 and aaaaaaa, not 12345678 or aaaaaaaa"
+	want := "port [REDACTED] and [REDACTED], not 12345678 or aaaaaaaa"
+	if out := scrub.Text(in); out != want {
+		t.Errorf("got %q, want %q", out, want)
 	}
 	scrub.Add(strings.Repeat("a", scrub.MinKnownLength))
-	if out := scrub.Text("x aaaaaaaa y"); out != "x [REDACTED] y" {
-		t.Errorf("a value at the floor was not replaced: %q", out)
+	if out := scrub.Text("x aaaaaaaa yaaaaaaaay"); out != "x [REDACTED] y[REDACTED]y" {
+		t.Errorf("a value at the floor was not replaced everywhere: %q", out)
+	}
+}
+
+// The provider puts the required tags into tags_all of each resource, and a plan does not
+// mark them sensitive there. The plan is in the JSON of `tofu show -json`.
+func TestTextHidesAShortTagValueInTheTagsOfAPlan(t *testing.T) {
+	t.Cleanup(scrub.Forget)
+	scrub.Add("dev", "a<b")
+	plan := `{"resource_changes":[{"address":"module.dev_tools.aws_vpc.devbox",` +
+		`"change":{"after":{"tags_all":{"clanker_env":"dev-env","note":"a\u003cb",` +
+		`"team":"dev"}},"after_sensitive":{"tags_all":{}}}}]}`
+	want := `{"resource_changes":[{"address":"module.dev_tools.aws_vpc.devbox",` +
+		`"change":{"after":{"tags_all":{"clanker_env":"dev-env","note":"[REDACTED]",` +
+		`"team":"[REDACTED]"}},"after_sensitive":{"tags_all":{}}}}]}`
+	if got := scrub.Text(plan); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
 

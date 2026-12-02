@@ -57,19 +57,8 @@ func layerVariables(source fs.FS, cloud string, getenv func(string) string) (
 	if err := checkLayerVariables(source, cloud, variables); err != nil {
 		return nil, fmt.Errorf("%s: %w", layerVariablesEnv, err)
 	}
-	short := []string{}
-	for name, list := range values {
-		for _, value := range list {
-			scrub.Add(value)
-			if len(value) < scrub.MinKnownLength {
-				short = append(short, name)
-			}
-		}
-	}
-	if len(short) > 0 {
-		slog.Warn("values of these layer variables are shorter than the scrubber needs: a "+
-			"model or a notification can see them", "variables", slices.Compact(slices.Sorted(
-			slices.Values(short))), "min_length", scrub.MinKnownLength)
+	for _, list := range values {
+		scrub.Add(list...)
 	}
 	jobVariables := map[string]string{}
 	for name, value := range variables {
