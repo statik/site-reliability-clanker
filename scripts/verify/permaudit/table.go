@@ -22,19 +22,44 @@ type Table struct {
 
 // Entry is a group of actions on one resource with one request context.
 type Entry struct {
-	Layer        string              `yaml:"layer"`
-	Roles        []string            `yaml:"roles"`
-	Resource     string              `yaml:"resource"`
-	Phases       []string            `yaml:"phases"`
-	Actions      []string            `yaml:"actions"`
-	ARN          string              `yaml:"arn"`
-	Context      map[string][]string `yaml:"context"`
-	Absent       []string            `yaml:"absent"`
-	InstanceTags bool                `yaml:"instance_tags"`
-	Expect       string              `yaml:"expect"`
-	Gap          string              `yaml:"gap"`
-	Source       []string            `yaml:"source"`
-	Note         string              `yaml:"note"`
+	Layer    string              `yaml:"layer"`
+	Roles    []string            `yaml:"roles"`
+	Resource string              `yaml:"resource"`
+	Phases   []string            `yaml:"phases"`
+	Actions  []string            `yaml:"actions"`
+	ARN      string              `yaml:"arn"`
+	Simulate *Simulation         `yaml:"simulate"`
+	Context  map[string][]string `yaml:"context"`
+	Absent   []string            `yaml:"absent"`
+	Expect   string              `yaml:"expect"`
+	Gap      string              `yaml:"gap"`
+	Source   []string            `yaml:"source"`
+	Note     string              `yaml:"note"`
+}
+
+// Simulation is the form of a call that the IAM simulator gets when AWS authorizes the
+// call on another resource than the Service Authorization Reference gives. The simulator
+// takes only the resource of the reference (ARN). Without names the policies that the
+// simulation leaves out: they decide the call on the resource that AWS tests, and the
+// offline check evaluates them there.
+type Simulation struct {
+	ARN     string   `yaml:"arn"`
+	Without []string `yaml:"without"`
+}
+
+// defaultTagPrefix starts the request tag of each tag that the provider default_tags of a
+// layer adds. The required tags of the organization are default tags too.
+const defaultTagPrefix = "aws:requesttag/clanker_"
+
+// CarriesDefaultTags tells whether the call carries the default tags of the provider: the
+// create or tag call of a tagged resource. Such a call carries the required tags as well.
+func (e Entry) CarriesDefaultTags() bool {
+	for key := range e.Context {
+		if strings.HasPrefix(strings.ToLower(key), defaultTagPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // Layers are the layers that the agent roles plan and apply.
@@ -123,6 +148,12 @@ func (e Entry) validateLists(c *checks) {
 		c.require(len(values) > 0, "context key %s needs values", key)
 		c.require(!slices.Contains(e.Absent, key), "context key %s cannot be absent too", key)
 	}
+	c.require(!e.CarriesDefaultTags() || len(e.Context["aws:TagKeys"]) > 0,
+		"a call with the default tags needs aws:TagKeys, which the required tags join")
+	if e.Simulate != nil {
+		c.require(e.Simulate.ARN != "", "simulate needs arn")
+		c.require(e.Simulate.ARN != e.ARN, "simulate.arn must differ from arn")
+	}
 }
 
 // Vars are the values of the placeholders of the table.
@@ -153,20 +184,35 @@ type Request struct {
 	Resource string
 	Context  map[string][]string
 	Absent   []string
+	// Simulated is the form of the call that the IAM simulator gets, from simulate of the
+	// entry. Nil: the call itself.
+	Simulated *SimulatedCall
 }
 
-// Requests resolves the entries for the given values. instanceTags are the tags that the
-// organization requires on each instance launch: they join the context of each entry with
-// instance_tags. Each request without aws:ViaAWSService gets the value false, as each direct
-// call has.
-func (t Table) Requests(vars Vars, instanceTags map[string]string) ([]Request, error) {
+// SimulatedCall is a Simulation with its placeholders resolved: the resource and the ARNs
+// of the policies that the simulation leaves out.
+type SimulatedCall struct {
+	Resource string
+	Without  []string
+}
+
+// Requests resolves the entries for the given values. requiredTags are the tags that the
+// organization requires, which the provider of each layer adds to its default tags: they
+// join the context of each entry that carries the default tags, and a clanker_* tag wins
+// over a required tag with the same key. Each request without aws:ViaAWSService gets the
+// value false, as each direct call has.
+func (t Table) Requests(vars Vars, requiredTags map[string]string) ([]Request, error) {
 	var requests []Request
 	for i, entry := range t.Entries {
 		resource, err := vars.expand(entry.ARN)
 		if err != nil {
 			return nil, fmt.Errorf("entry %d (%s): %w", i+1, entry.Title(), err)
 		}
-		context, err := entry.resolveContext(vars, instanceTags)
+		context, err := entry.resolveContext(vars, requiredTags)
+		if err != nil {
+			return nil, fmt.Errorf("entry %d (%s): %w", i+1, entry.Title(), err)
+		}
+		simulated, err := entry.resolveSimulation(vars)
 		if err != nil {
 			return nil, fmt.Errorf("entry %d (%s): %w", i+1, entry.Title(), err)
 		}
@@ -176,14 +222,34 @@ func (t Table) Requests(vars Vars, instanceTags map[string]string) ([]Request, e
 			}
 			for _, action := range entry.Actions {
 				requests = append(requests, Request{Entry: i, Role: role, Action: action,
-					Resource: resource, Context: context, Absent: entry.Absent})
+					Resource: resource, Context: context, Absent: entry.Absent,
+					Simulated: simulated})
 			}
 		}
 	}
 	return requests, nil
 }
 
-func (e Entry) resolveContext(vars Vars, instanceTags map[string]string) (
+func (e Entry) resolveSimulation(vars Vars) (*SimulatedCall, error) {
+	if e.Simulate == nil {
+		return nil, nil
+	}
+	resource, err := vars.expand(e.Simulate.ARN)
+	if err != nil {
+		return nil, err
+	}
+	simulated := &SimulatedCall{Resource: resource}
+	for _, policy := range e.Simulate.Without {
+		expanded, err := vars.expand(policy)
+		if err != nil {
+			return nil, err
+		}
+		simulated.Without = append(simulated.Without, expanded)
+	}
+	return simulated, nil
+}
+
+func (e Entry) resolveContext(vars Vars, requiredTags map[string]string) (
 	map[string][]string, error) {
 	context := map[string][]string{}
 	for key, values := range e.Context {
@@ -195,17 +261,28 @@ func (e Entry) resolveContext(vars Vars, instanceTags map[string]string) (
 			context[key] = append(context[key], expanded)
 		}
 	}
-	if e.InstanceTags {
-		for _, key := range sortedKeys(instanceTags) {
-			context["aws:RequestTag/"+key] = []string{instanceTags[key]}
-			context["aws:TagKeys"] = append(context["aws:TagKeys"], key)
-		}
+	if e.CarriesDefaultTags() {
+		addRequiredTags(context, requiredTags)
 	}
 	if _, set := context["aws:ViaAWSService"]; !set && !slices.Contains(e.Absent,
 		"aws:ViaAWSService") {
 		context["aws:ViaAWSService"] = []string{"false"}
 	}
 	return context, nil
+}
+
+// addRequiredTags adds each required tag to the request tags and to aws:TagKeys, unless the
+// context already has a request tag with its key.
+func addRequiredTags(context map[string][]string, requiredTags map[string]string) {
+	for _, key := range sortedKeys(requiredTags) {
+		if _, set := context["aws:RequestTag/"+key]; set {
+			continue
+		}
+		context["aws:RequestTag/"+key] = []string{requiredTags[key]}
+		if !slices.Contains(context["aws:TagKeys"], key) {
+			context["aws:TagKeys"] = append(context["aws:TagKeys"], key)
+		}
+	}
 }
 
 // ViaService tells whether an AWS service makes the call for the role.

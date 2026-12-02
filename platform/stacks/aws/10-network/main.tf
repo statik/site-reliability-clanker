@@ -1,6 +1,14 @@
 locals {
   layer    = "10-network"
   existing = var.existing_network_id != ""
+
+  # The provider puts these tags on each resource of this layer. A clanker_* tag wins over a
+  # required tag with the same key.
+  default_tags = merge(var.required_tags, {
+    clanker_env   = var.env_name
+    clanker_layer = local.layer
+    clanker_ttl   = data.terraform_remote_state.bootstrap.outputs.clanker_ttl
+  })
 }
 
 data "terraform_remote_state" "bootstrap" {
@@ -17,11 +25,7 @@ provider "aws" {
   region = var.region
 
   default_tags {
-    tags = {
-      clanker_env   = var.env_name
-      clanker_layer = local.layer
-      clanker_ttl   = data.terraform_remote_state.bootstrap.outputs.clanker_ttl
-    }
+    tags = local.default_tags
   }
 }
 

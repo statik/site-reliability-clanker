@@ -102,3 +102,92 @@ run "an_envoy_service_without_an_address_fails_the_plan" {
 
   expect_failures = [output.public_address]
 }
+
+# The provider block names local.default_tags. A mocked provider does not read the provider
+# block, so these runs check the local, and a Go test of cmd/clanker checks that the
+# provider block of each layer names it. The tag keys and values are fakes.
+run "default_tags_carry_the_required_tags" {
+  command = plan
+
+  variables {
+    required_tags = { team = "test-team-value", cost-center = "test-cost-value" }
+  }
+
+  assert {
+    condition = local.default_tags == {
+      team          = "test-team-value"
+      cost-center   = "test-cost-value"
+      clanker_env   = "test-env"
+      clanker_layer = "40-platform"
+      clanker_ttl   = "168"
+    }
+    error_message = "The default tags must be the required tags and the clanker_* tags."
+  }
+}
+
+run "a_clanker_tag_wins_over_a_required_tag" {
+  command = plan
+
+  variables {
+    required_tags = { clanker_env = "must-not-win", clanker_ttl = "0", team = "test-team-value" }
+  }
+
+  assert {
+    condition = local.default_tags == {
+      team          = "test-team-value"
+      clanker_env   = "test-env"
+      clanker_layer = "40-platform"
+      clanker_ttl   = "168"
+    }
+    error_message = "A clanker_* tag must win over a required tag with the same key."
+  }
+}
+
+run "without_required_tags_the_default_tags_are_the_clanker_tags" {
+  command = plan
+
+  assert {
+    condition = local.default_tags == {
+      clanker_env = "test-env", clanker_layer = "40-platform", clanker_ttl = "168"
+    }
+    error_message = "Without required tags the default tags must be the three clanker_* tags."
+  }
+}
+
+# The service controller of EKS makes the load balancer with the role of the cluster, so
+# the provider default tags do not reach it: the tags annotation carries them.
+run "load_balancer_carries_the_default_tags" {
+  command = plan
+
+  variables {
+    required_tags = { team = "test-team-value", clanker_env = "must-not-win" }
+  }
+
+  assert {
+    condition = one([
+      for key, value in local.service_annotations : value
+      if endswith(key, "/aws-load-balancer-additional-resource-tags")
+    ]) == "clanker_env=test-env,clanker_layer=40-platform,clanker_ttl=168,team=test-team-value"
+    error_message = "The tags annotation must carry the default tags, with the clanker_* tags."
+  }
+}
+
+run "a_tag_with_a_comma_is_refused" {
+  command = plan
+
+  variables {
+    required_tags = { team = "one,two" }
+  }
+
+  expect_failures = [var.required_tags]
+}
+
+run "a_tag_key_with_an_equals_sign_is_refused" {
+  command = plan
+
+  variables {
+    required_tags = { "team=x" = "test-team-value" }
+  }
+
+  expect_failures = [var.required_tags]
+}

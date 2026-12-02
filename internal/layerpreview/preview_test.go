@@ -138,7 +138,7 @@ var coreInputs = map[string]string{"TF_VAR_env_name": "aws-sandbox",
 	"TF_VAR_state_location": "clanker-example-state", "TF_VAR_region": "eu-west-1",
 	"TF_VAR_existing_network_id":         "vpc-0a1b2c3d4e5f60718",
 	"TF_VAR_existing_private_subnet_ids": `["subnet-0a1b2c3d4e5f60718"]`,
-	"TF_VAR_instance_tags":               `{"team": "example-tag-value-4711"}`,
+	"TF_VAR_required_tags":               `{"team": "example-tag-value-4711"}`,
 	"TF_VAR_operator_principal_arn":      "arn:aws:iam::111122223333:role/example-operator",
 	"TF_VAR_image_registry":              "111122223333.dkr.ecr.eu-west-1.amazonaws.com"}
 

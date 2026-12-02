@@ -430,7 +430,7 @@ func layerVariables(vars HomeVars, outputs HomeOutputs, operator string) (map[st
 	}
 	return map[string]string{"existing_network_id": vars.Network,
 		"existing_private_subnet_ids": string(subnets), "image_registry": outputs.ImageRegistry,
-		"instance_tags": string(tags), "operator_principal_arn": operator}, nil
+		"required_tags": string(tags), "operator_principal_arn": operator}, nil
 }
 
 // weeklyPrice is the price of one week of what runs all the time.

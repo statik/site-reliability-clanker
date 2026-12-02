@@ -1,20 +1,24 @@
 // Command permaudit checks the AWS permissions that the layers 10 to 50 need against the
 // policies of the agent roles. The needs are in platform/stacks/aws/permissions.yaml.
 //
-//	permaudit check -plan FILE
+//	permaudit check -plan FILE [-required-tag K=V]...
 //
 // evaluates each entry of the table offline against the policies that 00-bootstrap renders.
 // FILE is the output of `tofu test -json -verbose` of
 // platform/stacks/aws/00-bootstrap/tests/permissions.tftest.hcl;
 // scripts/verify/aws-permissions-check.sh makes it and runs the check, in CI too.
 //
-//	permaudit simulate -env NAME -account ID -region REGION -out FILE [-instance-tag K=V]...
+//	permaudit simulate -env NAME -account ID -region REGION -out FILE [-required-tag K=V]...
 //	    [-context K=V]...
 //
 // asks IAM (iam:SimulatePrincipalPolicy) for the decision of each entry for the planner and
 // the applier roles of one environment, and writes a report to FILE, which must be outside
 // any git checkout. It reads the credentials from the standard chain of the AWS SDK and
 // changes nothing. It is a development tool: CI never runs it.
+//
+// Each -required-tag is a tag that the organization requires, which every layer adds to the
+// default tags of its provider (the variable required_tags). It joins the request tags and
+// aws:TagKeys of each entry that carries the default tags.
 package main
 
 import (
@@ -65,13 +69,15 @@ func runCheck(args []string, stdout io.Writer) error {
 	flags.StringVar(&vars.Account, "account", "000000000000", "account of the test")
 	flags.StringVar(&vars.Region, "region", "us-east-1", "region of the test")
 	flags.StringVar(&vars.Partition, "partition", "aws", "partition of the test")
+	tags := tagFlags{}
+	flags.Var(tags, "required-tag", requiredTagUsage)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if *plan == "" {
 		return errors.New("check needs -plan")
 	}
-	table, requests, err := loadRequests(*tablePath, vars, nil)
+	table, requests, err := loadRequests(*tablePath, vars, tags)
 	if err != nil {
 		return err
 	}
@@ -107,7 +113,10 @@ func loadRequests(path string, vars Vars, tags map[string]string) (Table, []Requ
 	return table, requests, err
 }
 
-// tagFlags collects -instance-tag KEY=VALUE flags.
+const requiredTagUsage = "KEY=VALUE of a tag that the organization requires on what the " +
+	"layers create (the variable required_tags of the layers); repeat for each tag"
+
+// tagFlags collects KEY=VALUE flags, such as -required-tag and -context.
 type tagFlags map[string]string
 
 func (t tagFlags) String() string { return fmt.Sprint(map[string]string(t)) }
@@ -138,8 +147,7 @@ func parseSimulate(args []string) (simulateOptions, error) {
 	flags.StringVar(&opts.vars.Partition, "partition", "aws", "AWS partition")
 	flags.StringVar(&opts.tablePath, "table", defaultTable, "the table of needed actions")
 	flags.StringVar(&opts.out, "out", "", "report file, outside any git checkout")
-	flags.Var(opts.tags, "instance-tag", "KEY=VALUE of a tag that the organization requires "+
-		"on each instance launch (20-cluster instance_tags); repeat for each tag")
+	flags.Var(opts.tags, "required-tag", requiredTagUsage)
 	flags.Var(opts.context, "context", "KEY=VALUE of a context key that every request has, "+
 		"for example aws:RequestedRegion=REGION; repeat for each key")
 	if err := flags.Parse(args); err != nil {

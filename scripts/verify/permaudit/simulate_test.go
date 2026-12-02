@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -235,5 +237,28 @@ func TestSimulateRefusesAReportPathInTheRepository(t *testing.T) {
 	}
 	if _, err := parseSimulate([]string{"-out", "/tmp/report.txt"}); err == nil {
 		t.Fatal("-env, -account and -region are required")
+	}
+}
+
+func TestRequiredTagsAreFlagsOfBothCommands(t *testing.T) {
+	opts, err := parseSimulate([]string{"-env", "test-env", "-account", "000000000000",
+		"-region", "us-east-1", "-out", filepath.Join(t.TempDir(), "report.txt"),
+		"-required-tag", "team=test-team-value", "-required-tag", "cost-center=test-cost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := tagFlags{"team": "test-team-value", "cost-center": "test-cost"}
+	if !reflect.DeepEqual(opts.tags, want) {
+		t.Fatalf("tags %v, want %v", opts.tags, want)
+	}
+	if _, err := parseSimulate([]string{"-instance-tag", "team=x"}); err == nil {
+		t.Fatal("-instance-tag is gone: -required-tag replaces it")
+	}
+	err = runCheck([]string{"-required-tag", "team=test-team-value"}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "check needs -plan") {
+		t.Fatalf("check must take -required-tag and then ask for -plan: %v", err)
+	}
+	if err := runCheck([]string{"-required-tag", "team"}, io.Discard); err == nil {
+		t.Fatal("a required tag without = must be refused")
 	}
 }

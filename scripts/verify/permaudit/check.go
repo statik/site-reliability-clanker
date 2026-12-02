@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -31,6 +32,10 @@ type Verdict struct {
 	// (aws:ViaAWSService true) when it is made as a direct call. It is empty for direct calls
 	// and when both decisions agree.
 	DirectCall string
+	// Simulation says why the form of the call that the simulation gets (simulate of the
+	// entry) does not stand for the call. It is empty when the form stands for the call,
+	// and for an entry without simulate.
+	Simulation string
 }
 
 // passes tells whether a result meets the expectation of the entry.
@@ -63,6 +68,9 @@ func CheckOffline(table Table, requests []Request, roles RenderedRoles) ([]Verdi
 			if err != nil {
 				return nil, err
 			}
+		}
+		if err := checkSimulated(policies, &verdict); err != nil {
+			return nil, err
 		}
 		verdicts = append(verdicts, verdict)
 	}
@@ -101,6 +109,86 @@ func directCall(policies RolePolicies, request Request, viaService Result) (stri
 		return "", nil
 	}
 	return describe(result), nil
+}
+
+// checkSimulated fails a verdict whose entry gives the simulation a form of the call that
+// does not stand for the call.
+func checkSimulated(policies RolePolicies, verdict *Verdict) error {
+	if verdict.Request.Simulated == nil {
+		return nil
+	}
+	problem, err := simulationProblem(policies, verdict.Request, verdict.Result)
+	if err != nil {
+		return err
+	}
+	verdict.Simulation = problem
+	if problem != "" && verdict.Outcome == Pass {
+		verdict.Outcome = Fail
+	}
+	return nil
+}
+
+// simulationProblem checks the form of the call that the simulation gets: on the resource
+// of the simulation, the left-out policies must refuse the call (or the simulation would
+// need no change), and the other policies must decide as they decide the call itself.
+func simulationProblem(policies RolePolicies, request Request, real Result) (string, error) {
+	call := NewCall(request.Action, request.Simulated.Resource, request.Context,
+		request.Absent)
+	withAll, err := Evaluate(policies, call)
+	if err != nil {
+		return "", err
+	}
+	kept, left := withoutPolicies(policies, request.Simulated.Without)
+	reduced, err := Evaluate(kept, call)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case len(left) != len(request.Simulated.Without):
+		return fmt.Sprintf("the role has no policy of %s",
+			strings.Join(request.Simulated.Without, ", ")), nil
+	case len(left) > 0 && !deniedOnlyBy(withAll, left):
+		return fmt.Sprintf("on %s the left-out policies %s are not what alone refuses the "+
+			"call (%s)", request.Simulated.Resource, strings.Join(left, ", "),
+			describe(withAll)), nil
+	case reduced.Decision != real.Decision:
+		return fmt.Sprintf("the simulated form gives %s, the call gives %s",
+			describe(reduced), describe(real)), nil
+	}
+	return "", nil
+}
+
+// withoutPolicies returns the policies of a role without the identity policies that the
+// ARNs name, and the names of the policies that it left out.
+func withoutPolicies(policies RolePolicies, arns []string) (RolePolicies, []string) {
+	names := make([]string, 0, len(arns))
+	for _, arn := range arns {
+		names = append(names, arn[strings.LastIndex(arn, "/")+1:])
+	}
+	kept := RolePolicies{Boundary: policies.Boundary}
+	var left []string
+	for _, policy := range policies.Identity {
+		if slices.Contains(names, policy.Name) {
+			left = append(left, policy.Name)
+			continue
+		}
+		kept.Identity = append(kept.Identity, policy)
+	}
+	return kept, left
+}
+
+// deniedOnlyBy tells whether an explicit deny of the named policies, and of no other,
+// refuses the call.
+func deniedOnlyBy(result Result, names []string) bool {
+	if result.Decision != ExplicitDeny {
+		return false
+	}
+	for _, ref := range result.DeniedBy {
+		if !slices.Contains(names, ref.Policy) {
+			return false
+		}
+	}
+	return true
 }
 
 // describe says why a call has its decision.
@@ -163,6 +251,9 @@ func writeVerdict(w io.Writer, entry Entry, verdict Verdict) int {
 }
 
 func reason(entry Entry, verdict Verdict) string {
+	if verdict.Simulation != "" {
+		return "simulate of the entry does not stand for the call: " + verdict.Simulation
+	}
 	switch verdict.Outcome {
 	case Unmodeled:
 		return "the decision depends on a key that the entry neither sets nor lists in " +

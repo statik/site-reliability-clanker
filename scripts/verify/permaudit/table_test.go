@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -30,7 +31,6 @@ entries:
     phases: [create]
     actions: [ec2:RunInstances, ec2:CreateTags]
     arn: "arn:{partition}:ec2:{region}:{account}:instance/*"
-    instance_tags: true
     context:
       aws:RequestTag/clanker_env: ["{env}"]
       aws:TagKeys: *tags
@@ -97,11 +97,88 @@ func TestTheTableIsChecked(t *testing.T) {
 		"absent and set": beforeSource("    absent: [aws:TagKeys]"),
 		"no source":      strings.Replace(oneEntry, "    source: [test]\n", "", 1),
 		"no entries":     "entries: []\n",
+		"default tags without tag keys": strings.Replace(oneEntry,
+			"      aws:TagKeys: *tags\n", "", 1),
+		"simulate without arn": beforeSource("    simulate:\n      without: [x]"),
+		"simulate on the same arn": beforeSource("    simulate:\n      arn: " +
+			"\"arn:{partition}:ec2:{region}:{account}:instance/*\""),
+		"old instance_tags field": beforeSource("    instance_tags: true"),
 	}
 	for name, text := range cases {
 		if _, err := LoadTable(writeTable(t, text)); err == nil {
 			t.Errorf("%s: the table must be refused", name)
 		}
+	}
+}
+
+// A required tag joins only the calls that carry the default tags of the provider, and a
+// clanker_* tag wins over a required tag with the same key.
+func TestRequiredTagsJoinOnlyTheCallsWithTheDefaultTags(t *testing.T) {
+	table, err := LoadTable(writeTable(t, `
+entries:
+  - layer: 30-data
+    roles: [applier]
+    resource: aws_db_instance
+    phases: [update]
+    actions: [rds:AddTagsToResource]
+    arn: "arn:{partition}:rds:{region}:{account}:db:clanker-{env}"
+    context:
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:RequestTag/clanker_ttl: ["0"]
+      aws:TagKeys: [clanker_ttl]
+    source: [test]
+  - layer: 30-data
+    roles: [applier]
+    resource: aws_db_instance
+    phases: [create]
+    actions: [secretsmanager:CreateSecret]
+    arn: "arn:{partition}:secretsmanager:{region}:{account}:secret:rds!db-*"
+    context:
+      aws:ViaAWSService: ["true"]
+      aws:RequestTag/aws:rds:primaryDBInstanceArn: ["x"]
+      aws:TagKeys: [aws:rds:primaryDBInstanceArn]
+    source: [test]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests, err := table.Requests(testVars, map[string]string{"team": "test-team-value",
+		"clanker_ttl": "must-not-win"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	retag := requests[0].Context
+	if !reflect.DeepEqual(retag["aws:RequestTag/team"], []string{"test-team-value"}) ||
+		!reflect.DeepEqual(retag["aws:RequestTag/clanker_ttl"], []string{"0"}) ||
+		!reflect.DeepEqual(retag["aws:TagKeys"], []string{"clanker_ttl", "team"}) {
+		t.Errorf("the tag update got %v, want the required tag and clanker_ttl 0", retag)
+	}
+	if secret := requests[1].Context; secret["aws:RequestTag/team"] != nil ||
+		len(secret["aws:TagKeys"]) != 1 {
+		t.Errorf("the secret that RDS makes with its own tags got the required tags: %v",
+			secret)
+	}
+}
+
+// The simulator gets the resource and the left-out policies of simulate, resolved.
+func TestSimulateResolvesItsPlaceholders(t *testing.T) {
+	text := strings.Replace(oneEntry, "    source:", "    simulate:\n      arn: \"*\"\n"+
+		"      without: [\"arn:{partition}:iam::{account}:policy/clanker-{env}-scope\"]\n"+
+		"    source:", 1)
+	table, err := LoadTable(writeTable(t, text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests, err := table.Requests(testVars, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &SimulatedCall{Resource: "*",
+		Without: []string{"arn:aws:iam::000000000000:policy/clanker-test-env-scope"}}
+	if !reflect.DeepEqual(requests[0].Simulated, want) ||
+		requests[0].Resource != "arn:aws:ec2:us-east-1:000000000000:instance/*" {
+		t.Errorf("request %+v, simulated %+v; want the call itself and %+v", requests[0],
+			requests[0].Simulated, want)
 	}
 }
 
@@ -126,6 +203,52 @@ func TestTheTableOfTheRepositoryLoads(t *testing.T) {
 	for _, layer := range Layers {
 		if !layers[layer] {
 			t.Errorf("the table has no entry of %s", layer)
+		}
+	}
+}
+
+// taggedCalls maps each action and phases of the table, as "ec2:CreateVpc create", to
+// whether its requests carry the required tag cost-center. It fails the test when a request
+// has the tag and not its key in aws:TagKeys.
+func taggedCalls(t *testing.T, table Table, requests []Request) map[string]bool {
+	t.Helper()
+	tagged := map[string]bool{}
+	for _, request := range requests {
+		key := request.Action + " " + strings.Join(table.Entries[request.Entry].Phases, "/")
+		_, has := request.Context["aws:RequestTag/cost-center"]
+		if has && !slices.Contains(request.Context["aws:TagKeys"], "cost-center") {
+			t.Errorf("%s has the request tag and not the key in aws:TagKeys", key)
+		}
+		tagged[key] = tagged[key] || has
+	}
+	return tagged
+}
+
+// The required tags must reach the creates that a service control policy refused without
+// them, the launch of the nodes and the tag updates of existing resources, and not the
+// calls in which a service sends its own tags.
+func TestTheRequiredTagsReachTheTaggedCallsOfTheRepositoryTable(t *testing.T) {
+	table, err := LoadTable(filepath.Join("..", "..", "..", defaultTable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests, err := table.Requests(testVars, map[string]string{"cost-center": "test-value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagged := taggedCalls(t, table, requests)
+	for _, key := range []string{"ec2:CreateVpc create", "rds:CreateDBInstance create",
+		"eks:CreateCluster create", "ec2:RunInstances create", "ec2:CreateTags update",
+		"eks:TagResource update", "iam:CreateRole create"} {
+		if !tagged[key] {
+			t.Errorf("%s does not get the required tags", key)
+		}
+	}
+	for _, key := range []string{"secretsmanager:CreateSecret create",
+		"eks:DescribeCluster read", "ec2:DeleteTags update"} {
+		if value, found := tagged[key]; !found || value {
+			t.Errorf("%s: in the table %v, gets the required tags %v; want an entry without",
+				key, found, value)
 		}
 	}
 }

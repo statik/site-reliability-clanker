@@ -51,3 +51,24 @@ variable "collector_token" {
   sensitive   = true
   default     = ""
 }
+
+variable "required_tags" {
+  description = <<-EOT
+    Tags that the organization requires on what an account creates, for example through a
+    service control policy that refuses a create without them. The provider puts them on
+    each resource of this layer, with the clanker_* tags, which win on a clash. The installer
+    finds them, and the core gives them to each layer from its setting
+    CLANKER_AWS_LAYER_VARIABLES. Never write them into a file in the public repository.
+  EOT
+  type        = map(string)
+  default     = {}
+
+  # The tags annotation of the load balancer is a list of key=value pairs that commas
+  # separate, so a comma or an = sign in a tag would break it.
+  validation {
+    condition = alltrue([
+      for key, value in var.required_tags : length(regexall("[,=]", "${key}${value}")) == 0
+    ])
+    error_message = "Keys and values of required_tags cannot hold a comma or an = sign."
+  }
+}

@@ -168,9 +168,12 @@ Limits:
   and the kubernetes provider 3.5.0 against a stand-in API server, and
   `aws-core-check.sh` with the new runner image checked the token; no live EKS cluster has
   taken one yet.
-- **EKS layers.** `10-network` uses the existing VPC and changes nothing in it.
-  `20-cluster` has Graviton nodes (`t4g.medium`) with a launch template that carries the
-  required tags, and an access entry for the operator. The launch template names the
+- **EKS layers.** `10-network` uses the existing VPC and changes nothing in it. Each layer
+  with an AWS provider (10 to 40) puts the required tags of the organization
+  (`required_tags`) on what it creates: in the `default_tags` of its provider, in the launch
+  template of the nodes and in the tags annotation of the NLB (#284).
+  `20-cluster` has Graviton nodes (`t4g.medium`) and an access entry for the operator. The
+  launch template names the
   cluster security group, because a participant of a shared VPC cannot use its default
   security group (#248). `40-platform` puts Envoy Gateway
   behind an internal NLB in the private subnets (#150, #161, #176). The broker gives debug
@@ -402,23 +405,29 @@ Two tools read it:
   Allow, Deny, `NotResource`, wildcards and the condition operators of the policies. An entry
   with `gap` must stay refused, so that the fix of the gap must remove the mark. An entry
   fails when its decision depends on a context key that it neither gives nor lists as
-  absent. The check does not see: resource policies (an entry with
-  `expect: resource-policy` trusts the key policy of an AWS managed key), service control
-  policies, and calls that the table does not list. It takes the resource type of each
-  action from the Service Authorization Reference; where AWS authorizes otherwise, the check
-  is wrong in the same way as the table. `eks:CreateCluster` has no resource type there, but
-  a live apply showed that EKS tests the cluster ARN. A Go test also fails when a layer, or a
-  module that it calls, uses an AWS resource or data source type that the table lacks.
+  absent. The script gives two made-up tags with `-required-tag`; they join each create and
+  tag call, so a policy that refuses a tag key other than `clanker_*` fails the check. The
+  check does not see: resource policies (an entry with `expect: resource-policy` trusts the
+  key policy of an AWS managed key), service control policies, and calls that the table does
+  not list. It takes the resource type of each action from the Service Authorization
+  Reference; where AWS authorizes otherwise, the check is wrong in the same way as the
+  table. `eks:CreateCluster` has no resource type there, but EKS tests the cluster ARN (a
+  live apply under the scope statement `ClusterOfThisEnvironmentOnly`, and the policy of the
+  EKS user guide to create a cluster). Its entry has `simulate`: the simulator gets `*`
+  without the scope policy, and the check proves that this form decides as the call. A Go
+  test also fails when a layer, or a module that it calls, uses an AWS resource or data
+  source type that the table lacks.
 - **The live audit** (read only, never in CI). Run it with the credentials of the account:
 
   ```
   go run ./scripts/verify/permaudit simulate -env <env> -account <account-id> \
     -region <region> -out "${TMPDIR}/permaudit-<env>.txt" \
-    -instance-tag <key>=<value> -context aws:RequestedRegion=<region>
+    -required-tag <key>=<value> -context aws:RequestedRegion=<region>
   ```
 
-  Give one `-instance-tag` for each tag of `instance_tags` of `20-cluster`, so that a service
-  control policy that requires the tags on a launch sees them. Give each global key that the
+  Give one `-required-tag` for each tag of `required_tags`, so that a service control policy
+  that requires the tags on a create sees them on each create and tag call. Give each
+  global key that the
   first report lists as missing with `-context KEY=VALUE`. The tool takes the
   credentials from the standard chain of the AWS SDK (`AWS_PROFILE` or the keys of the
   shell) and refuses them when `sts:GetCallerIdentity` names another account. It calls
@@ -434,15 +443,30 @@ Two tools read it:
 
 First result (2026-12-02), offline: each entry is allowed. The only refusals were
 `iam:GetRole` on the service-linked roles of EKS, the EKS node group, Auto Scaling, RDS and
-EFS (#271); only the one of the node group was seen live, and #274 allows all five. The live
-audit has not run yet, so the service control policies of the organization are not checked.
+EFS (#271); only the one of the node group was seen live, and #274 allows all five.
+
+First live run (2026-12-02, with the tags only on the launch of the nodes): a service
+control policy refused `ec2:CreateVpc` and `rds:CreateDBInstance` without the required
+tags, and allowed them with the tags. The simulator refused `eks:CreateCluster` on the
+cluster ARN with no matched statement. #284 puts the required tags on every layer, gives
+them to each create and tag call of the audit, and adds `simulate` to the entry of
+`eks:CreateCluster`. The live audit has not run again since #284, and the exclusion of a
+policy (`PolicyExclusionList`) of that entry has not run live.
 
 ### Before the first live apply
 
 - #182 is open: the first fetch of a job needs only the job token, which `RunTask` carries.
   The parameter part of #134 is done (#146, #153, #163); #182 is what is left of it.
 - A required tag value of fewer than 8 bytes is not scrubbed (#169). The start log names the
-  variables that have such a value.
+  variables that have such a value. Since #284 every resource of layers 10 to 40 shows the
+  required tags in `tags_all` of a plan, where OpenTofu cannot mark them sensitive, so such
+  a short value reaches a model.
+- #284 renamed the input `instance_tags` to `required_tags`. The home stack writes the new
+  name into `CLANKER_AWS_LAYER_VARIABLES` in the same apply that replaces the core, and a core
+  of this release refuses the old name at its start. Until the pull request "Update the
+  platform code" of the release merges, `main` of the forge has the old stacks: approve it
+  before another plan of `20-cluster`, which would plan the launch template without the
+  tags.
 - #162 is open: the core stops when Keycloak does not answer at its start. The auto scaling
   group then replaces it after about 5 minutes, again and again.
 - The owner runs the installation and the launches. The first live steps from #133: Nanos

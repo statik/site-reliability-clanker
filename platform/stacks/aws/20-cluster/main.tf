@@ -6,6 +6,14 @@ locals {
 
   cluster_admin = "AmazonEKSClusterAdminPolicy"
 
+  # The provider puts these tags on each resource of this layer. A clanker_* tag wins over a
+  # required tag with the same key.
+  default_tags = merge(var.required_tags, {
+    clanker_env   = var.env_name
+    clanker_layer = local.layer
+    clanker_ttl   = local.bootstrap.clanker_ttl
+  })
+
   # The Kubernetes groups of the debugger and runbook roles. They have no access policy:
   # 40-platform binds each group to the rights of the identity in the application namespace,
   # which this layer does not know.
@@ -83,11 +91,7 @@ provider "aws" {
   region = var.region
 
   default_tags {
-    tags = {
-      clanker_env   = var.env_name
-      clanker_layer = local.layer
-      clanker_ttl   = local.bootstrap.clanker_ttl
-    }
+    tags = local.default_tags
   }
 }
 
@@ -100,7 +104,6 @@ module "cluster" {
   node_count               = var.node_count
   node_size                = var.node_size
   ami_type                 = var.node_ami_type
-  instance_tags            = var.instance_tags
   subnet_ids               = local.network.private_subnet_ids
   role_path                = local.bootstrap.workload_role_path
   permissions_boundary_arn = local.bootstrap.permission_guard
