@@ -52,7 +52,7 @@ MANIFEST_TOOL = go run ./scripts/release/manifest -images $(RELEASE_IMAGES) -ver
 	-commit "$$(git rev-parse HEAD)"
 
 # Self-contained binaries for each platform, with checksums, in dist/.
-release: bundle
+release: $(if $(RELEASE_IMAGES),release-check) bundle
 	mkdir -p dist
 	GOOS=linux GOARCH=arm64 $(GO_RELEASE_BUILD) -tags bundle -o dist/clanker-linux-arm64 ./cmd/clanker
 	tags=bundle; \

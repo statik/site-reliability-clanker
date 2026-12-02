@@ -35,6 +35,11 @@ done
 # dist/release.json that no longer matches them.
 version="$(jq -r '.version' dist/release.json)"
 [ "$version" = "$tag" ] || fail "dist/release.json is the manifest of '$version', not of $tag."
+# The images and the binaries come from one commit: the runner and the core have no
+# protocol version.
+commit="$(jq -r '.commit' dist/release.json)"
+[ "$commit" = "$(git rev-parse HEAD)" ] || fail "dist/release.json is of the commit $commit," \
+  "and the checkout is at $(git rev-parse HEAD)."
 for name in "${binaries[@]}"; do
   want="$(jq -r --arg name "$name" '.binaries[$name] // ""' dist/release.json)"
   got="$(shasum -a 256 "dist/$name" | cut -d ' ' -f 1)"
