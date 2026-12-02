@@ -79,8 +79,9 @@ says. A pack that does not meet them loads, but it does not work.
 
 | Rule | Value | Place |
 |---|---|---|
-| The check after an apply waits for ready and the wanted version | 90 s | `internal/monitor/monitor.go:178` |
-| The canary fails | 10 % errors or more, of 40 requests | `internal/monitor/monitor.go:208` |
+| On a first deployment, the check after the apply first waits for any answer of the address, as a new load balancer answers only after its first health checks | 10 minutes | `internal/monitor/monitor.go:45` |
+| The check after an apply waits for ready and the wanted version | 90 s | `internal/monitor/monitor.go:326` |
+| The canary fails | 10 % errors or more, of 40 requests | `internal/monitor/monitor.go:365` |
 | An incident opens | More than 20 % errors in each of the last 3 samples, when no change applies and no incident is open | `internal/detect/detect.go:303` |
 | An incident is recovered | 20 of 20 requests succeed, inside 90 s | `internal/agent/incident.go:104` |
 | The topology view shows a node as unhealthy | Under 90 % success, and only on the node with the name `api` | `internal/api/views.go:408`, `:416` |

@@ -14,31 +14,15 @@ func (o *Orchestrator) verify(ctx context.Context, wi WorkItem, approvers []stri
 	if err := o.setState(&wi, StateVerifying, "orchestrator", "apply finished"); err != nil {
 		return WorkItem{}, err
 	}
-	result := VerifyResult{OK: true, Checks: []string{"no verification hook is configured"}}
-	if o.Hooks.Verify != nil {
-		var err error
-		result, err = o.Hooks.Verify(ctx, wi)
-		if err != nil {
-			result = VerifyResult{OK: false, Reason: err.Error()}
-		}
-	}
-	eventType, summary := "verify.passed", "Verification passed: "+wi.Title
-	if !result.OK {
-		eventType, summary = "verify.failed", "Verification failed: "+result.Reason
-	}
-	o.emit(audit.Event{Type: eventType, Actor: "verifier", Env: wi.Env, WorkItem: wi.ID,
-		Summary: summary, Data: map[string]any{"checks": result.Checks, "reason": result.Reason}})
+	result := o.runVerification(ctx, wi)
 	if result.OK {
-		if err := o.setState(&wi, StateDone, "orchestrator", "verified"); err != nil {
+		if err := o.verified(ctx, &wi); err != nil {
 			return WorkItem{}, err
-		}
-		if o.Hooks.Applied != nil {
-			o.Hooks.Applied(ctx, wi)
 		}
 		return wi, nil
 	}
 	if wi.PRID == 0 || wi.RollbackOf != "" {
-		return wi, o.setState(&wi, StateFailed, "verifier", result.Reason)
+		return wi, o.setState(&wi, StateFailed, verifierActor, result.Reason)
 	}
 	if refusal := o.rollbackRefusal(wi); refusal != "" {
 		o.emit(audit.Event{Type: "rollback.refused", Actor: "orchestrator", Env: wi.Env,
@@ -59,6 +43,38 @@ func (o *Orchestrator) verify(ctx context.Context, wi WorkItem, approvers []stri
 		o.Hooks.Applied(ctx, wi)
 	}
 	return wi, nil
+}
+
+// runVerification runs the verification hook on the work item and records the result as
+// verify.passed or verify.failed. An error of the hook is a failure with the error as the
+// reason.
+func (o *Orchestrator) runVerification(ctx context.Context, wi WorkItem) VerifyResult {
+	result := VerifyResult{OK: true, Checks: []string{"no verification hook is configured"}}
+	if o.Hooks.Verify != nil {
+		var err error
+		result, err = o.Hooks.Verify(ctx, wi)
+		if err != nil {
+			result = VerifyResult{OK: false, Reason: err.Error()}
+		}
+	}
+	eventType, summary := "verify.passed", "Verification passed: "+wi.Title
+	if !result.OK {
+		eventType, summary = "verify.failed", "Verification failed: "+result.Reason
+	}
+	o.emit(audit.Event{Type: eventType, Actor: verifierActor, Env: wi.Env, WorkItem: wi.ID,
+		Summary: summary, Data: map[string]any{"checks": result.Checks, "reason": result.Reason}})
+	return result
+}
+
+// verified moves a work item whose verification passed to Done and runs the hook Applied.
+func (o *Orchestrator) verified(ctx context.Context, wi *WorkItem) error {
+	if err := o.setState(wi, StateDone, "orchestrator", "verified"); err != nil {
+		return err
+	}
+	if o.Hooks.Applied != nil {
+		o.Hooks.Applied(ctx, *wi)
+	}
+	return nil
 }
 
 // revertFiles returns the file content that restores the tree of base for every path that
@@ -170,14 +186,14 @@ func (o *Orchestrator) finishRollback(ctx context.Context, wi WorkItem) error {
 			if err != nil {
 				reason = err.Error()
 			}
-			o.emit(audit.Event{Type: "verify.failed", Actor: "verifier", Env: wi.Env,
+			o.emit(audit.Event{Type: "verify.failed", Actor: verifierActor, Env: wi.Env,
 				WorkItem: wi.ID, Summary: "Verification after rollback failed: " + reason})
-			if stateErr := o.setState(&wi, StateFailed, "verifier", reason); stateErr != nil {
+			if stateErr := o.setState(&wi, StateFailed, verifierActor, reason); stateErr != nil {
 				return stateErr
 			}
 			return fmt.Errorf("verification after rollback failed: %s", reason)
 		}
-		o.emit(audit.Event{Type: "verify.passed", Actor: "verifier", Env: wi.Env,
+		o.emit(audit.Event{Type: "verify.passed", Actor: verifierActor, Env: wi.Env,
 			WorkItem: wi.ID, Summary: "Verification passed after rollback",
 			Data: map[string]any{"checks": result.Checks}})
 	}

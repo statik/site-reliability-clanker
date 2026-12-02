@@ -536,6 +536,24 @@ Limits:
   two workers in two zones, the upgrade from one pod and three restarts each ended with one
   pod in each zone; on one node with no zone label both pods ran. It reaches the live
   environment as a platform update.
+- A live blank slate on 2026-12-02 (#305) applied every layer, and then its verification
+  failed after 90 s: "check ready got no answer, version unknown". The new NLB of
+  `40-platform` was still in its first health checks (`Elb.InitialHealthChecking`). The
+  application answered from the machine of the operator about 4 minutes after the apply.
+  The work item ended `Failed`, and Run again refused it. The fix for #305 is not yet run on
+  AWS. It ran in the Go tests and the dashboard tests only:
+  - The verifier of a first deployment (kind `blank-slate`) first waits up to 10 minutes for
+    the address of the application to answer at all, with any status, and then starts the
+    90 s window. With no answer it fails with "the address of the application gave no
+    answer for 10 minutes; a new load balancer can take several minutes". Other work does
+    not wait, so a broken change still rolls back after 90 s. The wait is an HTTP request
+    through the network of the core, not a read of the target health, so the role of the
+    core needs no new permission.
+  - Verify again (`POST /work-items/{id}/verify-again`, approver or admin) runs the
+    verification of a work item that failed in it again, without a plan or an apply:
+    `Failed`, then `Verifying`, then `Done`, or `Failed` with the new reason. It never starts
+    a rollback. The dashboard shows it where it showed only "find the cause with a debug
+    session", with Open a debug session next to it.
 - Ran in a real account since 2026-11-30: the installer, the home stack, `00-bootstrap`,
   `10-network` and part of `20-cluster`. Not tested in AWS itself: IAM and the key policy (only in
   the emulator), trust policies and session tags, Fargate start times, the network between a task and the core, the tag rule
@@ -652,6 +670,10 @@ policy (`PolicyExclusionList`) of that entry has not run live.
 
 ### Limits to know
 
+- The verifier waits for the first answer of a new load balancer only on a first deployment
+  (#305). A later change that replaces the load balancer of the application still gets
+  90 s before it fails, and before its rollback starts. When a first deployment fails in its
+  verification, use Verify again on its work item.
 - Phase 1 of a run on an installation that exists keeps the group of the core on the version
   of the launch template that it runs (`core_launch_template_version`, #293) when the load
   balancer reports that core healthy, so a change of the template in a new release (user

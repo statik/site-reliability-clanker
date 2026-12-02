@@ -222,7 +222,7 @@ describe("run again", () => {
   it("opens the new work item that the server made", async () => {
     client.post.mockResolvedValue({ ...testDetail().work_item, id: "WI-0002",
       retry_of: "WI-0001" });
-    show(<NextStep detail={testDetail({ state: "Failed" }, FAILED)} />);
+    show(<NextStep onChanged={vi.fn()} detail={testDetail({ state: "Failed" }, FAILED)} />);
     expect(host.textContent).toContain("Failed by runner");
     await act(async () => {
       button("Run again").click();
@@ -233,14 +233,14 @@ describe("run again", () => {
 
   it("is off for a role that may not run the work item again, and says why", () => {
     session.user = person("approver");
-    show(<NextStep detail={testDetail({ state: "Failed" }, FAILED)} />);
+    show(<NextStep onChanged={vi.fn()} detail={testDetail({ state: "Failed" }, FAILED)} />);
     expect(button("Run again").disabled).toBe(true);
     expect(host.textContent).toContain("You have the role approver. This needs the role admin.");
   });
 
   it("shows the refusal of the server", async () => {
     client.post.mockRejectedValue(new Error("WI-0004 is open (state Detected)"));
-    show(<NextStep detail={testDetail({ state: "Failed" }, FAILED)} />);
+    show(<NextStep onChanged={vi.fn()} detail={testDetail({ state: "Failed" }, FAILED)} />);
     await act(async () => {
       button("Run again").click();
     });
@@ -248,11 +248,58 @@ describe("run again", () => {
   });
 });
 
+const VERIFY_FAILED: Partial<WorkItemDetail> = {
+  outcome: { state: "Failed", from: "Verifying", by: "verifier",
+    reason: "the address of the application gave no answer for 10 minutes",
+    at: "2026-11-21T02:10:00.000Z" },
+  run_again: { possible: false, reason: "every layer of WI-0001 was applied", roles: ["admin"] },
+  verify_again: { possible: true, roles: ["approver", "admin"] },
+};
+
+describe("verify again", () => {
+  it("verifies the work item again and loads its page again", async () => {
+    client.post.mockResolvedValue({ ...testDetail().work_item, state: "Verifying" });
+    const onChanged = vi.fn();
+    session.user = person("approver");
+    show(<NextStep onChanged={onChanged} detail={testDetail({ state: "Failed" },
+      VERIFY_FAILED)} />);
+    expect(host.textContent).toContain("Verify again checks the application again");
+    expect(button("Open a debug session").disabled).toBe(false);
+    await act(async () => {
+      button("Verify again").click();
+    });
+    expect(client.post).toHaveBeenCalledWith("/work-items/WI-0001/verify-again", {});
+    expect(onChanged).toHaveBeenCalledOnce();
+    expect(host.textContent).not.toContain("Page of WI-0002");
+  });
+
+  it("is off for a viewer, and says why", () => {
+    session.user = person("viewer");
+    show(<NextStep onChanged={vi.fn()} detail={testDetail({ state: "Failed" },
+      VERIFY_FAILED)} />);
+    expect(button("Verify again").disabled).toBe(true);
+    expect(host.textContent).toContain("You have the role viewer. This needs the role " +
+      "approver or admin.");
+  });
+
+  it("shows the refusal of the server", async () => {
+    client.post.mockRejectedValue(new Error("WI-0004 came after WI-0001"));
+    show(<NextStep onChanged={vi.fn()} detail={testDetail({ state: "Failed" },
+      VERIFY_FAILED)} />);
+    await act(async () => {
+      button("Verify again").click();
+    });
+    expect(host.textContent).toContain("Verify again: the server refused.");
+    expect(host.textContent).toContain("WI-0004 came after WI-0001");
+  });
+});
+
 describe("a debug session from a rolled-back work item", () => {
   it("opens a session for the environment and then its work item", async () => {
     client.post.mockResolvedValue({ ...testDetail().work_item, id: "WI-0002",
       kind: "debug-session" });
-    show(<NextStep detail={testDetail({ state: "RolledBack", kind: "app-upgrade" }, {
+    show(<NextStep onChanged={vi.fn()} detail={testDetail({ state: "RolledBack",
+      kind: "app-upgrade" }, {
       outcome: { state: "RolledBack", from: "Verifying", by: "orchestrator",
         reason: "the canary check failed", at: "2026-11-21T02:10:00.000Z" } })} />);
     await act(async () => {
@@ -265,7 +312,8 @@ describe("a debug session from a rolled-back work item", () => {
 
   it("is off for a viewer, and says why", () => {
     session.user = person("viewer");
-    show(<NextStep detail={testDetail({ state: "RolledBack", kind: "app-upgrade" })} />);
+    show(<NextStep onChanged={vi.fn()}
+      detail={testDetail({ state: "RolledBack", kind: "app-upgrade" })} />);
     expect(button("Open a debug session").disabled).toBe(true);
     expect(host.textContent).toContain("This needs the role approver or admin.");
   });

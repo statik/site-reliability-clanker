@@ -65,12 +65,15 @@ export interface WorkItemLinks {
   rolled_back_by: string;
 }
 
-/** Whether a work item can run again now, and the roles that may run it again. */
-export interface RunAgain {
+/**
+ * Whether a person can take an action on a work item now, such as Run again or Verify again,
+ * and the roles that may take it.
+ */
+export interface ActionCheck {
   possible: boolean;
-  /** Why it cannot run again now. */
+  /** Why the action is not possible now. */
   reason?: string;
-  /** The open work item that blocks it, or the one that already runs it again. */
+  /** The work item that blocks it: open work, the one that runs it again, or later work. */
   blocker?: string;
   roles: Role[];
 }
@@ -235,7 +238,9 @@ export interface WorkItemDetail {
   valid_approvers: string[] | null;
   outcome: Outcome;
   links: WorkItemLinks;
-  run_again: RunAgain;
+  run_again: ActionCheck;
+  /** Whether the work item can be verified again, after it failed in its verification. */
+  verify_again: ActionCheck;
   deferred_layers: string[] | null;
   /** What the configuration of each layer in deferred_layers declares. */
   layer_previews: LayerPreview[] | null;

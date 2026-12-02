@@ -224,7 +224,7 @@ function Detail({ detail, reload }: { detail: WorkItemDetail; reload: () => void
     <div className="app-narrow">
       <Heading item={item} />
       <StateProgress workItem={item} events={detail.events ?? []} />
-      <NextStep detail={detail} />
+      <NextStep detail={detail} onChanged={reload} />
       <Section title={incident ? "1. Diagnosis" : "1. In one sentence"}>
         <Tile className="app-stack-tight" decorator={mark}>
           <p className="app-big">

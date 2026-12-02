@@ -19,6 +19,7 @@ log and the snapshots as of that time.
 | `POST /work-items/{id}/run-again` | Run a work item that failed or has changes requested again, as a new work item with the same kind, environment, title and layers, and the same pull request when it has one, brought up to date with main. The new work item is planned in the background and needs a new approval. No body. The answer is the new work item. A work item that changes no layer, that did not stop, that already runs again, whose pull request is not open, or that failed during its verification answers 400 or 409 with the reason; so does one while an open work item of its environment changes one of its layers. A blank slate needs an admin, another kind an approver or an admin |
 | `POST /work-items/{id}/decision` | Body `{"decision": "approve" \| "reject" \| "request_changes", "comment": "", "scheduled_for": ""}`. A work item in the state `Scheduled` accepts only `reject`, which cancels the apply. The field `maintenance_window` of a work item is the start of the maintenance window that it waits for, or `""` |
 | `GET /work-items/{id}/plans/{layer}` | Plan JSON for one layer, without state values |
+| `POST /work-items/{id}/verify-again` | Run the verification of a work item again, without a plan or an apply, after it failed in its verification: it failed while it was in `Verifying`, or the verifier failed it. No body. The answer is the work item in `Verifying`; the verification runs in the background. When it passes, the work item moves to `Done`. When it fails, the work item is `Failed` again with the new reason. It never starts a rollback. A work item in another state, or one that failed before its verification, answers 409 with the reason; so does one after a later work item applied one of its layers, and one while an open work item of its environment changes one of its layers. An approver or an admin. The detail of a work item has `verify_again` with the fields of `run_again`. Run again refuses a work item that failed during its verification |
 | `GET /jobs/{id}/log` | Log of a plan, apply, runbook or debug job |
 | `GET /events` | Audit events. Filters: `from`, `to`, `env`, `work_item`, `types`, `type_prefix`, `q`, `after`, `limit`, `order` |
 | `GET /events/stream` | Server-sent events, event name `audit` |
@@ -91,6 +92,8 @@ database ended; …`, or with a connection that closes without an answer.
 `Detected`, `Drafting`, `Planned`, `AwaitingApproval`, `ChangesRequested`, `Approved`,
 `Scheduled`, `Applying`, `Verifying`, `Done`, `Failed`, `RolledBack`, `Rejected`.
 
+A work item leaves `Failed` only with Verify again, which moves it to `Verifying`.
+
 ## Audit event
 
 ```json
@@ -116,7 +119,7 @@ database ended; …`, or with a connection that closes without an answer.
 | Approvals | `approval.requested`, `approval.recorded`, `standing_approval.signed`, `standing_approval.revoked` |
 | Access | `grant.issued`, `grant.debug_issued`, `grant.revoked`, `grant.expired`, `grant.revoke_failed` |
 | Applies | `apply.started`, `apply.succeeded`, `apply.failed`, `apply.refused`, `apply.error` |
-| Verification | `verify.passed`, `verify.failed`, `rollback.authorized`, `rollback.failed`, `rollback.refused` |
+| Verification | `verify.requested` (Verify again, by the person who asked), `verify.passed`, `verify.failed`, `verify.error` (Verify again could not record its end), `rollback.authorized`, `rollback.failed`, `rollback.refused` |
 | Runbooks | `runbook.succeeded`, `runbook.failed` |
 | Detectors | `finding.opened`, `detector.failed` |
 | Incidents | `incident.opened`, `incident.diagnosed`, `incident.escalated`, `incident.resolved` |
