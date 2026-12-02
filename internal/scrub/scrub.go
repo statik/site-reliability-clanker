@@ -4,17 +4,11 @@
 package scrub
 
 import (
-	"encoding/json"
+	"maps"
 	"regexp"
-	"sort"
-	"strings"
+	"slices"
 	"sync"
 )
-
-// MinKnownLength is the length in bytes below which Add ignores a value. A short value
-// such as "admin" or "5432" is also an ordinary word or number, so its replacement would
-// damage text that holds no secret. A secret of fewer than 8 characters is also weak.
-const MinKnownLength = 8
 
 // knownReplacement stands for a known value. It has no quote and no backslash, so it
 // leaves a JSON string valid.
@@ -22,60 +16,31 @@ const knownReplacement = "[REDACTED]"
 
 var (
 	knownLock sync.RWMutex
-	// known holds the registered values and their JSON forms.
+	// known holds the registered values.
 	known = map[string]struct{}{}
 )
 
-// Add registers secret values that the control plane knows. Text replaces every
-// occurrence of a registered value, whatever surrounds it. Add ignores a value that is
-// shorter than MinKnownLength. It is safe for concurrent use.
+// Add registers secret values that the control plane knows. Text replaces them by the rule
+// of ReplaceValues: a value of MinKnownLength bytes or more wherever it is, a shorter value
+// only where it stands as a whole token. Add ignores an empty value. It is safe for
+// concurrent use.
 func Add(values ...string) {
 	knownLock.Lock()
 	defer knownLock.Unlock()
 	for _, value := range values {
-		if len(value) < MinKnownLength {
-			continue
-		}
-		known[value] = struct{}{}
-		// The input of a model is JSON, where a quote, a backslash, <, > and & have an
-		// escape. The value is in that text only in its JSON form.
-		if encoded, err := json.Marshal(value); err == nil {
-			known[string(encoded[1:len(encoded)-1])] = struct{}{}
+		if value != "" {
+			known[value] = struct{}{}
 		}
 	}
 }
 
-// replaceKnown replaces every occurrence of a registered value. Two occurrences that
-// overlap become one replacement, so no part of either value stays in the text.
+// replaceKnown replaces the registered values. The input of a model is JSON, so
+// ReplaceValues also finds the JSON form of each value.
 func replaceKnown(s string) string {
 	knownLock.RLock()
-	spans := [][2]int{}
-	for value := range known {
-		for from := 0; ; {
-			at := strings.Index(s[from:], value)
-			if at < 0 {
-				break
-			}
-			spans = append(spans, [2]int{from + at, from + at + len(value)})
-			from += at + 1
-		}
-	}
+	values := slices.Collect(maps.Keys(known))
 	knownLock.RUnlock()
-	if len(spans) == 0 {
-		return s
-	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
-	var out strings.Builder
-	end := 0
-	for _, span := range spans {
-		if span[0] >= end {
-			out.WriteString(s[end:span[0]])
-			out.WriteString(knownReplacement)
-		}
-		end = max(end, span[1])
-	}
-	out.WriteString(s[end:])
-	return out.String()
+	return ReplaceValues(s, values, knownReplacement)
 }
 
 type rule struct {

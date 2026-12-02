@@ -68,8 +68,9 @@ Some resources do not get the default tags from the provider:
 The values reach a plan in clear: OpenTofu does not carry a sensitive mark from the provider
 configuration to `tags_all`, so a plan never marks them. The core gives each value of its
 setting `CLANKER_AWS_LAYER_VARIABLES` to its scrubber when it starts, and the scrubber
-removes them from what a model or a notification gets. The scrubber ignores a value shorter
-than 8 characters, and the core logs the names of such variables when it starts.
+removes them from what a model or a notification gets. It removes a value shorter than 8
+bytes only where the value stands as a whole token, such as `"dev"` in the JSON of a plan,
+and not inside a word.
 
 ## Identities
 
@@ -126,8 +127,8 @@ The setting `CLANKER_AWS_LAYER_VARIABLES` holds the inputs of layers `10-network
 `50-app` that belong to the account, as JSON, for example
 `{"existing_network_id": "vpc-...", "existing_private_subnet_ids": ["subnet-...", "subnet-..."], "image_registry": "...", "required_tags": {"<key>": "<value>"}, "operator_principal_arn": "arn:aws:iam::...:role/..."}`.
 Each job of those layers gets each one as `TF_VAR_<name>`. The scrubber of the control plane
-learns each string value at the start, before any plan reaches a model. It ignores a value
-under 8 bytes, and the start log names the variables with such a value.
+learns each string value at the start, before any plan reaches a model. It removes a value
+under 8 bytes only where the value stands as a whole token, not inside a word.
 
 The control plane plans the first deployment when it has `CLANKER_AWS_BOOTSTRAP` (the state
 backend and the roles of the broker) and `CLANKER_AWS_RUNNER` (the runner tasks). Without one

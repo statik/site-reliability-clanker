@@ -152,7 +152,9 @@ Limits:
   state bucket) and `CLANKER_AWS_RUNNER` it plans and applies the first deployment (layers
   10 to 50).
   Without one of them it stands by and logs the missing setting (#169). Account inputs reach
-  the layers through `CLANKER_AWS_LAYER_VARIABLES`.
+  the layers through `CLANKER_AWS_LAYER_VARIABLES`. The scrubber of the core and the log of
+  the installer hide such a value by one rule: a value of 8 bytes or more everywhere, a
+  shorter one only where it stands as a whole token, not inside a word (#292).
 - **Runners.** `build/runner/Dockerfile` (#143). A runner is one Fargate task (#141). The
   state is in S3 (#149). A remote runner has a start grace of 5 minutes, and every runner
   route is bound to the runner key of the first fetch (#139, #185). A stopped job interrupts
@@ -464,10 +466,6 @@ policy (`PolicyExclusionList`) of that entry has not run live.
 
 - #182 is open: the first fetch of a job needs only the job token, which `RunTask` carries.
   The parameter part of #134 is done (#146, #153, #163); #182 is what is left of it.
-- A required tag value of fewer than 8 bytes is not scrubbed (#169). The start log names the
-  variables that have such a value. Since #284 every resource of layers 10 to 40 shows the
-  required tags in `tags_all` of a plan, where OpenTofu cannot mark them sensitive, so such
-  a short value reaches a model.
 - #284 renamed the input `instance_tags` to `required_tags`. The home stack writes the new
   name into `CLANKER_AWS_LAYER_VARIABLES` in the same apply that replaces the core, and a core
   of this release refuses the old name at its start. Until the pull request "Update the

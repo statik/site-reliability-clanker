@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/statik/site-reliability-clanker/internal/scrub"
 )
 
 // hidden replaces a private value in the output of the installer.
@@ -26,20 +27,11 @@ type redactor struct {
 }
 
 func newRedactor(values ...string) redactor {
-	return redactor{values: sortedValues(values), live: &liveSecrets{}}
-}
-
-// sortedValues returns the values that are not empty, a longer value first, so that a value
-// inside another one leaves no part of it.
-func sortedValues(values []string) []string {
 	kept := []string{}
 	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			kept = append(kept, value)
-		}
+		kept = append(kept, strings.TrimSpace(value))
 	}
-	slices.SortFunc(kept, func(a, b string) int { return len(b) - len(a) })
-	return slices.Compact(kept)
+	return redactor{values: kept, live: &liveSecrets{}}
 }
 
 // accessKeyPattern matches the ID of an AWS access key. secretPattern matches a secret of a
@@ -51,14 +43,14 @@ var (
 		`(\s*[:=]\s*"?)[^\s",]+`)
 )
 
+// text hides the values by the rule of the scrubber of the control plane: a short value
+// only where it stands as a whole token, so that the letters of a word in the log stay.
 func (r redactor) text(text string) string {
 	values := r.values
 	if r.live != nil {
-		values = sortedValues(append(slices.Clone(values), r.live.list()...))
+		values = append(slices.Clone(values), r.live.list()...)
 	}
-	for _, value := range values {
-		text = strings.ReplaceAll(text, value, hidden)
-	}
+	text = scrub.ReplaceValues(text, values, hidden)
 	text = accessKeyPattern.ReplaceAllString(text, hidden)
 	return secretPattern.ReplaceAllString(text, "${1}${5}"+hidden)
 }

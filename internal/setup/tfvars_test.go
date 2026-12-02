@@ -222,3 +222,16 @@ func TestLineWriterHidesPrivateValuesInEachLine(t *testing.T) {
 		t.Errorf("lines = %q, want %q", lines, want)
 	}
 }
+
+func TestLineWriterKeepsTheWordsThatHoldAShortPrivateValue(t *testing.T) {
+	lines := []string{}
+	w := &lineWriter{send: func(line string) { lines = append(lines, line) },
+		redact: newRedactor("ent", "xy")}
+	w.line(`module.agent-identities.aws_iam_role.this: tags_all = {"team" = "ent", ` +
+		`"owner" = "xy"} (TestEntityTags in xyz/ent.go)`)
+	want := []string{`module.agent-identities.aws_iam_role.this: tags_all = ` +
+		`{"team" = "(hidden)", "owner" = "(hidden)"} (TestEntityTags in xyz/ent.go)`}
+	if !reflect.DeepEqual(lines, want) {
+		t.Errorf("lines = %q, want %q", lines, want)
+	}
+}
