@@ -197,8 +197,12 @@ const (
 )
 
 // databaseTries is how many times the installer reads the database while it waits for it:
-// 15 minutes at the usual pause of 10 seconds.
-const databaseTries = 90
+// 15 minutes at the usual pause of 10 seconds. A restore from a snapshot can take longer:
+// restoreTries is 60 minutes.
+const (
+	databaseTries = 90
+	restoreTries  = 360
+)
 
 // dbInstance reads a DB instance of RDS.
 func (a AWS) dbInstance(ctx context.Context, id string) (rdstypes.DBInstance, error) {
@@ -244,8 +248,8 @@ func parameterGroup(instance rdstypes.DBInstance) (string, string) {
 // so the first run after the stack gave the database its own group restarts it here,
 // before phase 2 replaces the core anyway. The core that runs loses its database for that
 // time, and the auto scaling group can replace it when its health check fails; phase 2
-// starts the new one. Each later run finds the group in sync and does nothing. Then the record keeps the SHA-256 of the settings of the database that phase 1
-// applied.
+// starts the new one. Each later run finds the group in sync and does nothing. Then the
+// record keeps the SHA-256 of the settings of the database that phase 1 applied.
 func (r *installRun) applyDatabaseParameters(ctx context.Context) error {
 	code, err := databaseCode()
 	if err != nil {
@@ -278,7 +282,7 @@ func (r *installRun) restartForParameters(ctx context.Context, id string) error 
 		return fmt.Errorf("restart the database %s: %w", id, err)
 	}
 	// RDS can report the database available with the old state for a while after the call.
-	if _, err := r.waitForDatabase(ctx, id, inSync); err != nil {
+	if _, err := r.waitForDatabase(ctx, id, databaseTries, inSync); err != nil {
 		return err
 	}
 	r.log("The database %s is available again, with its parameter group %s in sync.", id,
@@ -290,10 +294,14 @@ func (r *installRun) restartForParameters(ctx context.Context, id string) error 
 // parameter group, and returns it.
 func (r *installRun) settledDatabase(ctx context.Context, id string) (rdstypes.DBInstance,
 	error) {
-	return r.waitForDatabase(ctx, id, func(instance rdstypes.DBInstance) bool {
-		_, status := parameterGroup(instance)
-		return aws.ToString(instance.DBInstanceStatus) == dbAvailable && status != groupApplying
-	})
+	return r.waitForDatabase(ctx, id, databaseTries, settled)
+}
+
+// settled reports whether the database is available and RDS no longer applies its
+// parameter group.
+func settled(instance rdstypes.DBInstance) bool {
+	_, status := parameterGroup(instance)
+	return aws.ToString(instance.DBInstanceStatus) == dbAvailable && status != groupApplying
 }
 
 // inSync reports whether the database is available with its parameter group in sync.
@@ -302,12 +310,12 @@ func inSync(instance rdstypes.DBInstance) bool {
 	return aws.ToString(instance.DBInstanceStatus) == dbAvailable && status == groupInSync
 }
 
-// waitForDatabase reads the database until done reports true, for 15 minutes at the usual
-// pause, and returns the last read.
-func (r *installRun) waitForDatabase(ctx context.Context, id string,
+// waitForDatabase reads the database until done reports true, at most tries times at the
+// usual pause of 10 seconds, and returns the last read.
+func (r *installRun) waitForDatabase(ctx context.Context, id string, tries int,
 	done func(rdstypes.DBInstance) bool) (rdstypes.DBInstance, error) {
 	var instance rdstypes.DBInstance
-	finished, err := r.poll(ctx, databaseTries, func() (bool, error) {
+	finished, err := r.poll(ctx, tries, func() (bool, error) {
 		var err error
 		instance, err = r.aws.dbInstance(ctx, id)
 		if err != nil {
@@ -320,6 +328,6 @@ func (r *installRun) waitForDatabase(ctx context.Context, id string,
 	}
 	group, status := parameterGroup(instance)
 	return instance, fmt.Errorf("the database %s is still %s, with its parameter group %s %s, "+
-		"after 15 minutes. Look at it in RDS, and run again when RDS reports it available",
-		id, aws.ToString(instance.DBInstanceStatus), group, status)
+		"after %d minutes. Look at it in RDS, and run again when RDS reports it available",
+		id, aws.ToString(instance.DBInstanceStatus), group, status, tries/6)
 }

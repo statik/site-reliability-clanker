@@ -180,6 +180,36 @@ func TestTheRestoreDrillRestoresTheNewestSnapshotAndChecksItsAuditChain(t *testi
 	}
 }
 
+// A restore can take longer than the 15 minutes that the installer waits for a change of
+// the database: the drill waits up to 60 minutes for it.
+func TestTheRestoreDrillWaitsForASlowRestore(t *testing.T) {
+	s := newDrillStage(t)
+	reads := 0
+	s.account.OnCall = func(call awstest.Call) error {
+		if call.Operation != "rds DescribeDBInstances" {
+			return nil
+		}
+		for index, instance := range s.account.DBInstances {
+			if instance.Status != "creating" && instance.Status != "restoring" {
+				continue
+			}
+			reads++
+			s.account.DBInstances[index].Status = "restoring"
+			if reads > databaseTries+10 {
+				s.account.DBInstances[index].Status = "available"
+			}
+		}
+		return nil
+	}
+	if _, err := s.drill(""); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	if reads < databaseTries {
+		t.Errorf("the restore took %d reads, want more than %d", reads, databaseTries)
+	}
+	s.removed()
+}
+
 func TestTheRestoreDrillFindsABrokenAuditChainAndStillRemovesItsDatabase(t *testing.T) {
 	s := newDrillStage(t)
 	if _, err := s.db.Exec(`UPDATE events SET summary = 'changed' WHERE seq = 2`); err != nil {
