@@ -57,8 +57,12 @@ func finishedRecord() installRecord {
 	record.Runner.Release, record.Runner.Digest = "v1.0.0", oldRunner
 	record.BootstrapCode = recordedCode
 	record.Settings = digestsOf(savedInputs(), record.Outputs)
+	record.DatabaseCode = recordedDatabase
 	return record
 }
+
+// recordedDatabase is the SHA-256 of the settings of the database in finishedRecord.
+var recordedDatabase = strings.Repeat("d0", 32)
 
 // digestsOf returns the digests of the settings that phase 2 writes from the inputs.
 func digestsOf(vars HomeVars, outputs HomeOutputs) map[string]string {
@@ -69,10 +73,10 @@ func digestsOf(vars HomeVars, outputs HomeOutputs) map[string]string {
 	return digests
 }
 
-// withApplied gives the facts of a run the code of 00-bootstrap of the record and the
-// digests of the settings of its chosen inputs.
+// withApplied gives the facts of a run the code of 00-bootstrap and the settings of the
+// database of the record, and the digests of the settings of its chosen inputs.
 func withApplied(facts runFacts) runFacts {
-	facts.bootstrapCode = recordedCode
+	facts.bootstrapCode, facts.databaseCode = recordedCode, recordedDatabase
 	facts.settings = digestsOf(facts.chosen, facts.record.Outputs)
 	return facts
 }
@@ -253,6 +257,9 @@ func TestTheReviewOfAnInstallationThatExistsOffersApplyChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	record.Settings = digestsOf(saved, record.Outputs)
+	if record.DatabaseCode, err = databaseCode(); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeRecord(home.record(), record); err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +355,7 @@ func TestTheReviewComparesTheCodeOf00BootstrapAndTheSettings(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			facts := runFacts{record: c.record, release: "v1.0.0", nanos: DefaultNanos,
 				appBuild: true, saved: savedInputs(), chosen: c.chosen, bootstrapCode: c.code,
-				settings: digestsOf(c.chosen, c.record.Outputs)}
+				settings: digestsOf(c.chosen, c.record.Outputs), databaseCode: recordedDatabase}
 			got := reviewLines(awsReview(plan, facts))
 			if !slices.Equal(got, c.want) {
 				t.Errorf("review =\n%s\nwant\n%s", strings.Join(got, "\n"),
@@ -383,7 +390,7 @@ func TestTheReviewOfAnUpgradeBetweenTwoBuildsAfterATag(t *testing.T) {
 		running
 	facts := runFacts{record: record, release: next, nanos: DefaultNanos, appBuild: true,
 		saved: savedInputs(), chosen: savedInputs(), bootstrapCode: changedCode,
-		settings: digestsOf(savedInputs(), record.Outputs)}
+		settings: digestsOf(savedInputs(), record.Outputs), databaseCode: recordedDatabase}
 	got := reviewLines(awsReview(plan, facts))
 	want := append([]string{"Upgrade: Upgrade from " + running + " to " + next,
 		"Build: The runner image of " + next + " (now " + running + "). New runner tasks " +

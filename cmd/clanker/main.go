@@ -156,6 +156,9 @@ Flags of install on AWS (each one replaces the value of home.tfvars):
                           1 or 2 (default 1). The core writes it into its runbooks
                           repository at its first start; after that start the repository
                           rules, and a new value changes nothing
+  --database-class CLASS  the class of the database: db.t4g.micro for a test environment
+                          (default), or db.t4g.small for production. RDS changes the class
+                          in place, and the database is away for a few minutes
   --allow-downgrade       replace the core that runs with the core of an older release.
                           Without it the installer refuses such a run: the database keeps
                           what the newer core wrote
@@ -276,6 +279,8 @@ func parse(command string, args []string) (options, error) {
 		"core that runs with the core of this older release")
 	flags.StringVar(&o.install.t3Approvers, "t3-approvers", "", "install: 1 or 2 people "+
 		"approve a high-risk (T3) change")
+	flags.StringVar(&o.install.databaseClass, "database-class", "", "install: the class of "+
+		"the database, db.t4g.micro (test) or db.t4g.small (production)")
 	flags.StringVar(&o.install.portal.startURL, "sso-start-url", "", "install without "+
 		"--profile: start URL of the AWS access portal of IAM Identity Center")
 	flags.StringVar(&o.install.portal.region, "sso-region", "", "install without --profile: "+

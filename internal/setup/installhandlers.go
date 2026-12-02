@@ -28,6 +28,12 @@ type AWSDetails struct {
 	Checkout     string `json:"checkout"`
 	Nanos        string `json:"nanos"`
 	Directory    string `json:"directory"`
+	// DatabaseClasses are the classes of the database with their prices, and
+	// SavedDatabaseClass the class of home.tfvars, or "". DatabaseStorage is the storage of
+	// the database and the limit of its growth, with their prices.
+	DatabaseClasses    []DatabaseClass `json:"database_classes"`
+	SavedDatabaseClass string          `json:"saved_database_class"`
+	DatabaseStorage    DatabaseStorage `json:"database_storage"`
 }
 
 // checkoutOf returns the checkout that a run of the state builds from, or "" when the run
@@ -62,8 +68,16 @@ func (s *Server) knowsRun(state State) bool {
 	return s.checkoutOf(state) != "" || s.deploysRelease(state) != ""
 }
 
-// awsPlan returns the plan for the choices of the state and what the run deploys.
+// awsPlan returns the plan for the choices of the state and what the run deploys. Without
+// a chosen class of the database it shows the class of home.tfvars, which the run keeps. A
+// home.tfvars that cannot be read shows the default here; the review reads it again and
+// reports the error.
 func (s *Server) awsPlan(state State) *AWSPlan {
+	if state.DatabaseClass == "" && state.Env != "" {
+		if saved, _, err := s.installer.Defaults(state.Env); err == nil {
+			state.DatabaseClass = saved.DatabaseClass
+		}
+	}
 	return awsPlan(state, s.deploysRelease(state))
 }
 
@@ -92,7 +106,8 @@ func (s *Server) getDetails(r *http.Request) (any, error) {
 		return nil, err
 	}
 	details := AWSDetails{Zones: []Zone{}, Checkout: state.Source, Nanos: state.Nanos,
-		SavedTagKeys: []string{}, Release: s.programRelease(), FromCheckout: state.FromCheckout}
+		SavedTagKeys: []string{}, Release: s.programRelease(), FromCheckout: state.FromCheckout,
+		DatabaseClasses: DatabaseClasses(), DatabaseStorage: databaseStorage()}
 	if details.Checkout == "" {
 		details.Checkout = s.cfg.Checkout
 	}
@@ -114,25 +129,33 @@ func (s *Server) getDetails(r *http.Request) (any, error) {
 		return nil, err
 	}
 	details.SavedZone, details.SavedModelKey = saved.ZoneID, saved.ModelKey != ""
+	details.SavedDatabaseClass = saved.DatabaseClass
 	details.SavedTagKeys = append(details.SavedTagKeys, slices.Sorted(maps.Keys(saved.Tags))...)
 	details.Directory, err = s.installer.Directory(state.Env)
 	return details, err
 }
 
-// postDetails records the zone, the required tags, the checkout and the kernel. The values
-// of the tags stay in memory until the installer writes them to home.tfvars. A release
-// build deploys its release unless the person chooses the build from a checkout, for
-// development; a development build always needs the checkout.
+// postDetails records the zone, the required tags, the checkout, the kernel and the class
+// of the database. The values of the tags stay in memory until the installer writes them to
+// home.tfvars. A release build deploys its release unless the person chooses the build from
+// a checkout, for development; a development build always needs the checkout. No class
+// keeps the class of home.tfvars.
 func (s *Server) postDetails(r *http.Request) (any, error) {
 	var body struct {
-		ZoneID       string            `json:"zone_id"`
-		Tags         map[string]string `json:"tags"`
-		FromCheckout bool              `json:"from_checkout"`
-		Checkout     string            `json:"checkout"`
-		Nanos        string            `json:"nanos"`
+		ZoneID        string            `json:"zone_id"`
+		Tags          map[string]string `json:"tags"`
+		FromCheckout  bool              `json:"from_checkout"`
+		Checkout      string            `json:"checkout"`
+		Nanos         string            `json:"nanos"`
+		DatabaseClass string            `json:"database_class"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
+	}
+	if body.DatabaseClass != "" {
+		if err := CheckDatabaseClass(body.DatabaseClass); err != nil {
+			return nil, invalid("%v", err)
+		}
 	}
 	account, state, err := s.placedAccount()
 	if err != nil {
@@ -163,6 +186,7 @@ func (s *Server) postDetails(r *http.Request) (any, error) {
 	s.state.ZoneID, s.state.ZoneName = zone.ID, zone.Name
 	s.state.TagKeys = slices.Sorted(maps.Keys(tags))
 	s.state.Source, s.state.FromCheckout, s.state.Nanos = source, fromCheckout, nanos
+	s.state.DatabaseClass = body.DatabaseClass
 	s.tags = tags
 	s.review = nil
 	return s.state, s.save()
@@ -244,7 +268,8 @@ func (s *Server) installInput() InstallInput {
 		Region: state.Region, Network: state.Network, Subnets: state.Subnets,
 		RouterGroup: state.RouterGroup, AccessCIDRs: append([]string{}, state.AccessCIDRs...),
 		ZoneID: state.ZoneID, Tags: maps.Clone(s.tags), ModelKey: s.key, Nanos: state.Nanos,
-		Source: s.checkoutOf(state), T3Approvers: state.T3Approvers, Downgrade: s.downgrade}
+		Source: s.checkoutOf(state), T3Approvers: state.T3Approvers, Downgrade: s.downgrade,
+		DatabaseClass: state.DatabaseClass}
 	switch state.KeyChoice {
 	case ModelBedrock:
 		in.ModelProvider, in.BedrockModels = ProviderBedrock, maps.Clone(state.BedrockModels)

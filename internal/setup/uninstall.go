@@ -265,6 +265,7 @@ func (r *installRun) destroyHome(ctx context.Context) error {
 		return err
 	}
 	r.record.Applied, r.record.Application, r.record.Settings = phaseVars{}, "", nil
+	r.record.DatabaseCode = ""
 	r.record.Runner.Release, r.record.Runner.Digest = "", ""
 	r.log("The home stack is destroyed: its state holds no resource.")
 	return r.save()

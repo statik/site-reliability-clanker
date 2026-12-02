@@ -1,8 +1,11 @@
 package setup
 
 import (
+	"cmp"
+	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/price"
@@ -24,27 +27,44 @@ type PriceList struct {
 	Lines   []PriceLine `json:"lines"`
 }
 
-// homeStackLines names each thing of the home stack that runs all the time, with the size
-// that AWS bills for it.
-var homeStackLines = []PriceLine{
-	{Item: "Virtual machine of the control plane", Size: "t4g.small"},
-	{Item: "PostgreSQL database", Size: "db.t4g.micro"},
-	{Item: "Internal load balancer", Size: price.ApplicationLoadBalancer},
-	{Item: "Keycloak, the identity provider", Size: price.FargateKeycloak},
-	{Item: "Key of the settings", Size: price.KMSKey},
+// pricedPart is one thing of the home stack that runs all the time: the size that the
+// table shows, and the size of the price list with the number of its units.
+type pricedPart struct {
+	item, size, key string
+	units           float64
 }
 
-// homeStackPrices returns the lines of the home stack with their prices. A size without a
-// price is an error in this program, and it stops the program.
-func homeStackPrices() []PriceLine {
+// homeStackParts names each thing of the home stack that runs all the time, with the size
+// that AWS bills for it. class is the class of the database, or "" for the default.
+func homeStackParts(class string) []pricedPart {
+	class = cmp.Or(class, DefaultDatabaseClass)
+	return []pricedPart{
+		{item: "Virtual machine of the control plane", size: "t4g.small", key: "t4g.small",
+			units: 1},
+		{item: "PostgreSQL database", size: class, key: class, units: 1},
+		{item: "Storage of the database", size: fmt.Sprintf("%d GiB gp3", databaseStorageGiB),
+			key: price.RDSStorageGiB, units: databaseStorageGiB},
+		{item: "Internal load balancer", size: price.ApplicationLoadBalancer,
+			key: price.ApplicationLoadBalancer, units: 1},
+		{item: "Keycloak, the identity provider", size: price.FargateKeycloak,
+			key: price.FargateKeycloak, units: 1},
+		{item: "Key of the settings", size: price.KMSKey, key: price.KMSKey, units: 1},
+	}
+}
+
+// homeStackPrices returns the lines of the home stack with their prices, for a class of
+// the database. A size without a price is an error in this program, and it stops the
+// program.
+func homeStackPrices(class string) []PriceLine {
 	lines := []PriceLine{}
-	for _, line := range homeStackLines {
-		hourly, ok := price.AWS.Hourly(line.Size)
+	for _, part := range homeStackParts(class) {
+		hourly, ok := price.AWS.Hourly(part.key)
 		if !ok {
-			panic("the price list of " + price.AWS.Region + " has no price for " + line.Size)
+			panic("the price list of " + price.AWS.Region + " has no price for " + part.key)
 		}
-		line.Hourly, line.Weekly = hourly, hourly*price.HoursEachWeek
-		lines = append(lines, line)
+		hourly *= part.units
+		lines = append(lines, PriceLine{Item: part.item, Size: part.size, Hourly: hourly,
+			Weekly: hourly * price.HoursEachWeek})
 	}
 	return lines
 }
@@ -63,6 +83,7 @@ const (
 	partBedrock      = "Access to Amazon Bedrock"
 	partBootstrap    = "Layer 00-bootstrap"
 	partParameters   = "Parameters"
+	partDatabase     = "One PostgreSQL database"
 )
 
 // PlanItem is one thing that S.R.C. creates on AWS.
@@ -99,7 +120,9 @@ func awsPlan(state State, version string) *AWSPlan {
 	plan := AWSPlan{Network: "The network " + state.Network + ", which exists. S.R.C. " +
 		"changes nothing in it.", TagKey: planTagKey, TagValue: state.Env,
 		Prices: PriceList{Region: price.AWS.Region, Checked: price.AWS.Checked},
-		NotPriced: []string{"the storage of the database, of the machine image and of its snapshot",
+		NotPriced: []string{"the storage of the database above " +
+			strconv.Itoa(databaseStorageGiB) + " GiB, as it grows",
+			"the storage of the machine image and of its snapshot",
 			"the capacity units of the load balancer", "the runner tasks on Fargate",
 			"the transfer of the container images into the network",
 			"the storage of the container images and of the two buckets"},
@@ -121,7 +144,7 @@ func awsPlan(state State, version string) *AWSPlan {
 			"a TLS certificate that DNS records in the zone validate"},
 		PlanItem{partCore, "t4g.small, in an auto scaling group of one, which " +
 			"replaces a machine that fails. It runs the control plane as a Nanos unikernel."},
-		PlanItem{"One PostgreSQL database", "db.t4g.micro. It holds all state of the control plane."},
+		PlanItem{partDatabase, databaseText(state.DatabaseClass)},
 		PlanItem{partMachineImage, machineImageText(version, state.Nanos)},
 		PlanItem{"One internal load balancer", "with TLS: a certificate and two names in " +
 			"your DNS zone, one for the control plane and one for its identity provider"},
@@ -142,11 +165,24 @@ func awsPlan(state State, version string) *AWSPlan {
 		PlanItem{"Security groups", "the load balancer admits only " + admitted(state) +
 			"; each other part admits only its callers"})
 	plan.addModel(state)
-	plan.Prices.Lines = homeStackPrices()
+	plan.Prices.Lines = homeStackPrices(state.DatabaseClass)
 	for _, line := range plan.Prices.Lines {
 		plan.Weekly += line.Weekly
 	}
 	return &plan
+}
+
+// databaseText says what the database is, with its class or the default.
+func databaseText(class string) string {
+	class = cmp.Or(class, DefaultDatabaseClass)
+	purpose := "a test environment"
+	if class != DefaultDatabaseClass {
+		purpose = "production"
+	}
+	return class + ", the class for " + purpose + ". It holds all state of the control " +
+		"plane. " + storageText() + ". Its own parameter group ends a dead session within " +
+		"a minute, and four alarms in CloudWatch watch its free storage, CPU credits, " +
+		"connections and free memory."
 }
 
 // admitted names what the load balancer admits on 443 and 80.

@@ -35,8 +35,8 @@ const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, key: ""
   way: "", portals: [], environment: false, startURL: "", portalRegion: "", accounts: undefined, account: "",
   roles: null, role: "", cache: false,
   checks: null, found: null, surveying: false, place: "", reach: {}, access: null, newAccess: "",
-  details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", confirm: "",
-  downgrade: false };
+  details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", databaseClass: "",
+  confirm: "", downgrade: false };
 
 async function call(method, path, body) {
   const response = await fetch(path, {
@@ -1053,6 +1053,7 @@ async function loadDetails() {
     form.fromCheckout = details.from_checkout;
     form.checkout = details.checkout;
     form.nanos = details.nanos;
+    form.databaseClass = state.database_class || details.saved_database_class || details.database_classes[0].class;
     form.details = details;
   } catch (error) { form.details = { failed: true }; fail(error); return; }
   draw();
@@ -1067,6 +1068,34 @@ function zoneChoice(zone) {
     el("span", { class: "choice-text" }, `${zone.id}. `, zone.delegated
       ? `The control plane gets src-${view.state.env}.${zone.name} and Keycloak src-${view.state.env}-idp.${zone.name}.`
       : `It cannot hold the names: ${zone.reason}.`));
+}
+
+const PURPOSES = { test: "Test", production: "Production" };
+const PURPOSE_TEXT = { test: "The smaller class, for a test environment.", production: "Twice the memory, for production." };
+
+function databaseChoice(option) {
+  const selected = form.databaseClass === option.class;
+  return el("label", { class: `choice${selected ? " is-selected" : ""}` },
+    el("input", { type: "radio", name: "database-class", value: option.class, checked: selected,
+      onchange: () => { form.databaseClass = option.class; draw(); } }),
+    el("span", { class: "choice-title" }, PURPOSES[option.purpose] ?? option.purpose),
+    el("span", { class: "choice-text" }, el("code", {}, option.class), `. ${PURPOSE_TEXT[option.purpose] ?? ""} ` +
+      `${option.hourly_usd} USD each hour, about ${money(option.weekly_usd)} USD each week.`));
+}
+
+// databaseBlock chooses the class of the database by the purpose of the environment, with the price of each, and
+// says how its storage grows.
+function databaseBlock(details) {
+  const storage = details.database_storage;
+  return [
+    el("h2", {}, "Environment for"),
+    el("div", { class: "choices", role: "radiogroup", "aria-label": "Environment for" },
+      details.database_classes.map(databaseChoice)),
+    el("p", { class: "help" }, `The database starts with ${storage.gib} GiB of storage, and RDS grows it by itself up ` +
+      `to ${storage.limit_gib} GiB: ${money(storage.monthly_usd)} USD a month now, at most ` +
+      `${money(storage.limit_monthly_usd)} USD a month. A later run can change the class in place; the database is ` +
+      "then away for a few minutes."),
+  ];
 }
 
 function launchText(details) {
@@ -1124,6 +1153,7 @@ function drawDetails() {
         form.newTag = "";
         draw();
       })),
+    databaseBlock(details),
     el("h2", {}, "What the installer deploys"),
     deployChoice(details),
     el("label", { class: "field" }, "Release of the Nanos kernel",
@@ -1170,7 +1200,7 @@ async function saveDetails() {
   const tags = Object.fromEntries(form.tags.map((tag) => [tag.key, tag.value]));
   try {
     await call("POST", "/api/aws/details", { zone_id: form.zone, tags, from_checkout: form.fromCheckout,
-      checkout: form.checkout, nanos: form.nanos });
+      checkout: form.checkout, nanos: form.nanos, database_class: form.databaseClass });
     form.tags = form.tags.map((tag) => ({ key: tag.key, value: "" }));
     await refresh();
     go("review");

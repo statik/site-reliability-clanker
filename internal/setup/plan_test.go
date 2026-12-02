@@ -92,8 +92,8 @@ func TestPlanForANetworkWithARouter(t *testing.T) {
 	if plan.TagKey != "clanker_env" || plan.TagValue != "prod-1" {
 		t.Errorf("tag = %s=%s", plan.TagKey, plan.TagValue)
 	}
-	if math.Abs(plan.Weekly-16.16) > 0.005 {
-		t.Errorf("one week = %.4f USD, want about 16.16", plan.Weekly)
+	if math.Abs(plan.Weekly-16.69) > 0.005 {
+		t.Errorf("one week = %.4f USD, want about 16.69", plan.Weekly)
 	}
 	if strings.Contains(text, "NAT gateway") {
 		t.Errorf("the plan for a network that exists names a NAT gateway: %s", text)

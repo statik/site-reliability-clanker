@@ -27,7 +27,8 @@ func (p PlanSummary) String() string {
 var (
 	// taggedTypes carry the tag in tags_all, which holds the default tags of the provider.
 	taggedTypes = []string{"aws_acm_certificate", "aws_cloudwatch_log_group",
-		"aws_db_instance", "aws_db_subnet_group", "aws_ecr_repository", "aws_ecs_cluster",
+		"aws_cloudwatch_metric_alarm", "aws_db_instance", "aws_db_parameter_group",
+		"aws_db_subnet_group", "aws_ecr_repository", "aws_ecs_cluster",
 		"aws_ecs_service", "aws_ecs_task_definition", "aws_iam_instance_profile",
 		"aws_iam_role", "aws_kms_key", "aws_launch_template", "aws_lb", "aws_lb_listener",
 		"aws_lb_listener_rule", "aws_lb_target_group", "aws_security_group",
@@ -64,11 +65,15 @@ type priorResource struct {
 	} `json:"tag"`
 }
 
+// removalTitle names the plan of the removal, the only plan that may delete the database.
+const removalTitle = "removal"
+
 // guardPlan reads a plan of the home stack in the JSON of `tofu show -json`, counts what
 // it does, and refuses it when it imports a resource, or when it updates, replaces or
-// deletes a resource that does not carry the tag clanker_env=<env>. The person's session
-// applies the home stack, and no permission boundary of S.R.C. limits it, so the plan is
-// the last place that keeps the installer to what it created.
+// deletes a resource that does not carry the tag clanker_env=<env>. A plan other than the
+// removal may not replace or delete the database: a new one would be empty. The person's
+// session applies the home stack, and no permission boundary of S.R.C. limits it, so the
+// plan is the last place that keeps the installer to what it created.
 func guardPlan(data []byte, env, title string) (PlanSummary, error) {
 	summary := PlanSummary{Title: title}
 	var plan struct {
@@ -89,6 +94,9 @@ func guardPlan(data []byte, env, title string) (PlanSummary, error) {
 		if reason != "" {
 			refused = append(refused, reason)
 		}
+		if reason := databaseLoss(change, title); reason != "" {
+			refused = append(refused, reason)
+		}
 	}
 	if len(refused) > 0 {
 		return summary, fmt.Errorf("the installer refused the plan of the home stack (%s), "+
@@ -97,6 +105,20 @@ func guardPlan(data []byte, env, title string) (PlanSummary, error) {
 			strings.Join(refused, "; "), planTagKey, env)
 	}
 	return summary, nil
+}
+
+// databaseLoss returns why the guard refuses a change of the database outside the removal,
+// or "": a replacement or a deletion would lose all state of the control plane.
+func databaseLoss(change plannedChange, title string) string {
+	if title == removalTitle || change.Type != "aws_db_instance" {
+		return ""
+	}
+	verb := actionEffects[strings.Join(change.Change.Actions, ",")].verb
+	if verb != "replace" && verb != "delete" {
+		return ""
+	}
+	return fmt.Sprintf("it would %s the database %s, which holds all state of the control "+
+		"plane. Only the removal deletes it", verb, change.Address)
 }
 
 // actionEffect is what one list of actions of a plan adds to the summary, and the verb of

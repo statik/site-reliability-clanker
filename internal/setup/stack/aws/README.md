@@ -21,7 +21,7 @@ The stack uses an existing VPC and changes nothing in it.
 |---|---|
 | Load balancer | Internal Application Load Balancer in the private subnets. ACM certificate for `src-<env>.<zone>` and `src-<env>-idp.<zone>`, validated with DNS records in the zone. Alias records for the two names. HTTPS listener (TLS 1.3 and 1.2) with one host rule for each name, and an HTTP listener that redirects to HTTPS |
 | Core (phase 2) | Launch template (the Nanos image, `t4g.small`, IMDSv2 required, no key pair, the instance profile, the required tags on the instance and its volume) and an auto scaling group of one. Its health check is the health check of the load balancer on `/healthz`, port 7070 |
-| Database | RDS for PostgreSQL 18 (the current minor version of RDS), `db.t4g.micro`, 20 GiB gp3, encrypted, private, one zone, one day of automatic backups, no deletion protection, no final snapshot. The URL has `sslmode=require` |
+| Database | RDS for PostgreSQL 18 (the current minor version of RDS), `database_instance_class` (`db.t4g.micro` for a test environment, `db.t4g.small` for production), 20 GiB gp3 that RDS grows by itself up to 100 GiB, encrypted, private, one zone, one day of automatic backups, no deletion protection, no final snapshot. Its own parameter group (see "The parameters of the database") and four CloudWatch alarms. The URL has `sslmode=require` and a statement timeout of 5 minutes |
 | Settings | A customer KMS key (deletion window of 7 days) and SecureString parameters below `/src/<env>`. Keycloak's own parameters are below `/src/<env>/idp` |
 | Roles | The role of the core (the broker principal of `00-bootstrap`) with its instance profile. It may read why AWS denied a call of a failed job (`iam:GetRequestAuthorizationDetails`, `sts:DecodeAuthorizationMessage`), not the documents of the policies. With `bedrock_models` it may invoke the chosen inference profiles of Amazon Bedrock and the foundation models that they route to. The execution roles of the runner and of Keycloak. No task role |
 | Registry | ECR repositories `clanker-<env>/runner` for the runner image and `clanker-<env>/<application_name>` for the images of the application (`image_registry` is `<registry>/clanker-<env>`) |
@@ -44,7 +44,7 @@ parameters.
 
 | Parameter | Value |
 |---|---|
-| `CLANKER_DATABASE_URL` | `postgres://clanker:<password>@<RDS host>:5432/clanker?sslmode=require` |
+| `CLANKER_DATABASE_URL` | `postgres://clanker:<password>@<RDS host>:5432/clanker?sslmode=require&options=-c%20statement_timeout%3D5min`. pgx and libpq send the option when they connect, so each connection of the core stops a statement after 5 minutes |
 | `CLANKER_SIGNING_KEY` | An Ed25519 private key of the broker in base64: the seed, then the public key, as Go keeps it. 64 random bytes are not a key: the core could not check its own grants |
 | `CLANKER_PUBLIC_URL` | `https://src-<env>.<zone>` |
 | `CLANKER_OIDC_ISSUER` | `https://src-<env>-idp.<zone>/realms/<realm>` |
@@ -63,6 +63,42 @@ parameters.
 No value holds the address of an instance: people, Keycloak (the redirect URI) and the
 collector (output `collector_endpoint`) reach the core by its name. The runners get the
 private address of the core from the core, for each task.
+
+### The parameters of the database
+
+The database has its own parameter group, `clanker-<env>-core-pg18-<suffix>`, of the family
+`postgres18`. Each parameter is dynamic. `database.tf` gives the reason for each value.
+
+| Parameter | Value | Why |
+|---|---|---|
+| `tcp_keepalives_idle`, `tcp_keepalives_interval`, `tcp_keepalives_count` | 30, 10, 3 | A core that stops without closing its connection leaves its session and its writer lock (#293). PostgreSQL ends such a session within about one minute, not after the two hours of the operating system |
+| `idle_in_transaction_session_timeout` | 60000 (1 minute) | The transactions of the core last milliseconds. A session that waits in an open transaction holds its locks |
+| `log_lock_waits` | 1 | A wait for a lock longer than one second writes a line with the process that holds it, in the PostgreSQL log of the instance |
+
+The statement timeout is not in the group: it applies to the connections of the core only,
+through the option in `CLANKER_DATABASE_URL`. 5 minutes leaves room for the longest statements
+of the core: the check of the whole audit chain reads every event in one statement, and the
+change of the schema at the start has 30 seconds.
+
+RDS reads a parameter group that is new to an instance only at a restart. A database that
+existed before this group therefore shows the group as `pending-reboot` after phase 1. The
+installer then restarts it once, in the step "Apply the parameters of the database" right
+before phase 2 (`rds:DescribeDBInstances`, `rds:RebootDBInstance`), and waits until it is
+available with the group `in-sync`. The core that runs loses its database for that time,
+and when its health check fails the auto scaling group can replace it once from the launch
+template that it ran; phase 2 then replaces it. Each later run finds the group `in-sync` and restarts nothing. A new major
+version of PostgreSQL needs a group of its family: the group has a name prefix and
+`create_before_destroy`, so the new group exists before the instance moves to it.
+
+### Alarms
+
+Four CloudWatch alarms watch the database, each over 3 periods of 5 minutes:
+`clanker-<env>-database-free-storage` (less than 1 GiB free), `-cpu-credits` (fewer than 20
+CPU credits; RDS runs a t4g class in the unlimited mode and bills the extra CPU time),
+`-connections` (more than 20; the core holds two) and `-freeable-memory` (less than 100 MiB).
+The stack has no notification channel, so they have no action. CloudWatch shows their state.
+The core can read them later with `cloudwatch:DescribeAlarms` on the names
+`clanker-<env>-database-*` and record an alarm in the state `ALARM` as a finding.
 
 ### Who can read the settings
 
@@ -109,6 +145,7 @@ ignores.
 | `required_tags` | The tags that the organization requires. `{}` for none |
 | `keycloak_realm` | The realm, as JSON text |
 | `core_instance_type` | Default `t4g.small`. It must match the architecture of the image |
+| `database_instance_class` | `db.t4g.micro` (default, a test environment) or `db.t4g.small` (production). The wizard asks what the environment is for; `clanker install --database-class` sets it. RDS changes the class in place, and the database is away for a few minutes |
 | `model_api_key` | Optional. The OpenRouter API key of the core |
 | `bedrock_models` | Optional, instead of `model_api_key`. The inference profile of Amazon Bedrock for each role: `triage`, `explainer`, `author`, `investigator` and `reviewer`. The stack reads the routing of each profile with GetInferenceProfile, so the person who applies it needs `bedrock:GetInferenceProfile` |
 | `application_name` | Default `paperboat`. The name of the application pack, and of the repository of its images |
@@ -189,8 +226,9 @@ it. The installer therefore keeps itself to what this environment created:
   read the plan with `tofu show -json`, print its summary (to add, to change, to destroy),
   and apply that plan file only. The installer refuses a plan that imports a resource, or
   that updates, replaces or deletes a resource whose state does not carry
-  `clanker_env = <env>`. The plan file holds the values in clear; it is readable only by its
-  owner and removed after the apply.
+  `clanker_env = <env>`. Only the plan of the removal may replace or delete the database: a
+  new database would be empty. The plan file holds the values in clear; it is readable only
+  by its owner and removed after the apply.
 
 OpenTofu: step 1 chooses the program and names it and its version in the log. The home stack
 and the layers then run only that program. A release of S.R.C. runs the release of OpenTofu
@@ -220,7 +258,9 @@ By hand:
 5. Apply `00-bootstrap` and write its outputs to `bootstrap_parameter` (see the table
    above): `clanker bootstrap --cloud aws --env <env_name> --profile <profile> --region
    <region> --broker-principal <core_role_arn> --parameter-path <parameter_path> --kms-key
-   <parameter_key_arn>`.
+   <parameter_key_arn>`. When RDS shows the parameter group of the database as
+   `pending-reboot`, restart the database and wait until the group is `in-sync` (see "The
+   parameters of the database").
 6. **Phase 2.** Apply with `runner_image_digest` and `core_image_id`. The apply waits until
    the core answers `/healthz` behind the load balancer (up to 15 minutes). While it waits,
    the installer looks at each instance that the group launches: its state in the group and
@@ -282,8 +322,9 @@ start. A new image of the core replaces the instance.
 
 ## Rights of the role that applies the stack
 
-The role needs the services of the stack (EC2, Elastic Load Balancing, ACM, Route 53, RDS,
-KMS, Systems Manager, ECS, ECR, CloudWatch Logs, Auto Scaling) and these IAM actions:
+The role needs the services of the stack (EC2, Elastic Load Balancing, ACM, Route 53, RDS
+with its parameter groups, KMS, Systems Manager, ECS, ECR, CloudWatch Logs, the alarms of
+CloudWatch, Auto Scaling) and these IAM actions:
 `iam:CreateRole`, `iam:GetRole`, `iam:TagRole`, `iam:DeleteRole`, `iam:PutRolePolicy`,
 `iam:GetRolePolicy`, `iam:DeleteRolePolicy`, `iam:ListRolePolicies`,
 `iam:ListAttachedRolePolicies`, `iam:ListInstanceProfilesForRole`,
@@ -295,7 +336,9 @@ KMS, Systems Manager, ECS, ECR, CloudWatch Logs, Auto Scaling) and these IAM act
 The wizard and the installer make their own calls (the survey, the preflight, the checks,
 the watch above and the image of the core below) with the AWS SDK for Go, and need no AWS
 command line (#220). Each SDK call is the API operation of the AWS command line call that
-it replaced, so the session needs the same rights as before.
+it replaced, so the session needs the same rights as before. Before phase 2 the installer
+reads the database with `rds:DescribeDBInstances`, and restarts it once with
+`rds:RebootDBInstance` when its parameter group waits for a restart.
 
 The installer makes the image of the core outside the stack, with the same session. From
 the disk image of a release it calls `ebs:StartSnapshot`, `ebs:PutSnapshotBlock`,
@@ -314,8 +357,9 @@ US West (Oregon) prices, so those two rows are not confirmed for Oregon.
 | Item | Size | USD each hour | USD for one week | Source |
 |---|---|---|---|---|
 | Core | `t4g.small` | 0.0168 | 2.82 | `internal/setup/plan.go`, Oregon, read 2026-11-18 |
-| Database | `db.t4g.micro`, one zone | 0.016 | 2.69 | Same |
-| Database storage | 20 GiB gp3 | | about 0.53 | 0.115 USD per GiB-month, not confirmed |
+| Database, test | `db.t4g.micro`, one zone | 0.016 | 2.69 | Same |
+| Database, production | `db.t4g.small`, one zone, instead of the row above | 0.032 | 5.38 | AWS price list of Oregon, read 2026-12-02 |
+| Database storage | 20 GiB gp3, growing up to 100 GiB | | 0.53, at most 2.65 | 0.115 USD per GiB-month, AWS price list of Oregon, read 2026-12-02 |
 | Load balancer | ALB hours | 0.0225 | 3.78 | ELB price page, N. Virginia |
 | Load balancer capacity | Low traffic, about 0.1 LCU | 0.0008 | about 0.13 | 0.008 USD per LCU-hour, N. Virginia |
 | Keycloak | Fargate ARM64, 1 vCPU, 2 GiB | 0.0395 | 6.64 | 0.03238 per vCPU-hour, 0.00356 per GB-hour, N. Virginia |
@@ -323,7 +367,7 @@ US West (Oregon) prices, so those two rows are not confirmed for Oregon.
 | KMS key | 1 key | | 0.23 | 1 USD a month, hourly; no charge while it waits for deletion |
 | NAT gateway processing | About 10 GB of image downloads | | about 0.45 | 0.045 USD per GB, not confirmed |
 | Logs, ECR storage, standard parameters, ACM certificate, alias queries | Small | | under 0.20 | Not confirmed |
-| **Total** | | | **about 17.60** | |
+| **Total**, test | | | **about 17.60** | |
 
 Keycloak is the largest item. The load balancer, Keycloak and the database cost the same
 with no traffic.
@@ -375,8 +419,18 @@ Validated:
   failure for a value that is not 1 or 2, the tags of the launch template, the group that
   keeps a version of the launch template given in `core_launch_template_version` while the
   template changes, and takes the latest version without it, the signing
-  key of a known Ed25519 key, the database, the settings that let a destroy remove
+  key of a known Ed25519 key, the database, its parameter group, its storage growth, its
+  class and the plan failure for a class that is not offered, the statement timeout in the
+  URL, the four alarms without an action, the settings that let a destroy remove
   everything, and the plan failure for a realm variable that the container does not get.
+- `tofu test` with the real AWS provider (`tests/upgrade.tftest.hcl`), which reaches no AWS
+  API: fake keys, no check of them, every endpoint a closed port of this machine, fixed
+  values for the data sources and for every resource except the database and its
+  parameter group, and plans without a refresh. A first run gives the database the values
+  of an instance that runs; the next runs plan the same inputs and a new class, and fail
+  when the provider would replace the database. A mock provider cannot show a
+  replacement. A change of the old block of the database (the default group, fixed storage)
+  to this one planned as an update in place too.
 - The conversion of the signing key with 300 keys of the real `tls` provider, each checked
   with Go `crypto/ed25519`.
 - `keycloak-start.sh` in the pinned Keycloak image with Docker: it stops on a missing or
@@ -389,6 +443,7 @@ Validated:
 
 Not done: no `tofu plan` and no `tofu apply` against AWS. Key policy, IAM conditions, the
 availability of PostgreSQL 18 on `db.t4g.micro` in the region, service quotas and the tag
-rules of the organization are not tested. The copy of the release images ran only between
+rules of the organization are not tested. The parameter group, its restart and the alarms
+ran only against the stand-ins. The copy of the release images ran only between
 registries in memory in the tests of `internal/setup`, never from `ghcr.io` or into ECR, and
 no release with images exists yet.

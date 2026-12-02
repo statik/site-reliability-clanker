@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -177,11 +178,13 @@ func tail(lines []string, count int) []string {
 	return slices.Clone(lines[max(0, len(lines)-count):])
 }
 
-// groupMember is an instance of the group of the core, as the group reports it.
+// groupMember is an instance of the group of the core, as the group reports it, with the
+// version of the launch template that it started from.
 type groupMember struct {
 	ID        string
 	Lifecycle string
 	Health    string
+	Version   string
 }
 
 // targetHealth is the health of one target of the target group of the core.
@@ -338,6 +341,10 @@ type coreWatch struct {
 	// last look that read the group.
 	targetsRead bool
 	read        time.Time
+	// version is the version of the launch template of the group at the last look. left
+	// holds the instances of an older version that the watch left out.
+	version string
+	left    map[string]bool
 }
 
 func (w *coreWatch) log(format string, args ...any) {
@@ -475,13 +482,38 @@ func (w *coreWatch) members(ctx context.Context) ([]groupMember, error) {
 	}
 	members := []groupMember{}
 	for _, group := range groups {
+		w.version = templateVersion(group.LaunchTemplate)
 		for _, instance := range group.Instances {
 			members = append(members, groupMember{ID: aws.ToString(instance.InstanceId),
 				Lifecycle: string(instance.LifecycleState),
-				Health:    aws.ToString(instance.HealthStatus)})
+				Health:    aws.ToString(instance.HealthStatus),
+				Version:   templateVersion(instance.LaunchTemplate)})
 		}
 	}
 	return members, nil
+}
+
+// older reports whether an instance started from an older version of the launch template
+// than the group has now. Before phase 2 changes the template, the group can start an
+// instance from the version that it ran, for example after a restart of the database
+// stopped the core. The refresh of phase 2 then replaces that instance, which is no fault
+// of the core of this apply. A version that is not a number, such as $Latest, decides
+// nothing.
+func (w *coreWatch) older(core *watchedCore) bool {
+	_, err := strconv.Atoi(w.version)
+	if err != nil || core.member.Version == "" || core.member.Version == w.version {
+		return false
+	}
+	if w.left == nil {
+		w.left = map[string]bool{}
+	}
+	if !w.left[core.id] {
+		w.left[core.id] = true
+		w.log("The instance %s started from version %s of the launch template, and the "+
+			"group now has version %s: the watch leaves it out.", core.id,
+			core.member.Version, w.version)
+	}
+	return true
 }
 
 // scalingGroups reads Auto Scaling groups by their names.
@@ -717,13 +749,19 @@ func (w *coreWatch) publish() {
 // judge ends the watch when an instance that the apply launched is healthy, and returns
 // the failure of the first instance that fails.
 func (w *coreWatch) judge() (*coreFault, bool) {
+	judged := []*watchedCore{}
 	for _, core := range w.cores {
+		if !w.older(core) {
+			judged = append(judged, core)
+		}
+	}
+	for _, core := range judged {
 		if core.target.State == "healthy" {
 			w.log("The load balancer reports the instance %s of the core healthy.", core.id)
 			return nil, true
 		}
 	}
-	for _, core := range w.cores {
+	for _, core := range judged {
 		if fault := w.failure(core); fault != nil {
 			return fault, true
 		}

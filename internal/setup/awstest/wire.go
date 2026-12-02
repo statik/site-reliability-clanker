@@ -24,6 +24,7 @@ var protocols = map[string]protocol{
 	"iam":                  {read: readQuery, write: writeXML, writeError: writeQueryError},
 	"elasticloadbalancing": {read: readQuery, write: writeXML, writeError: writeQueryError},
 	"autoscaling":          {read: readQuery, write: writeXML, writeError: writeQueryError},
+	"rds":                  {read: readQuery, write: writeXML, writeError: writeQueryError},
 	"ecr":                  {read: readJSON, write: writeJSON, writeError: writeJSONError},
 	"logs":                 {read: readJSON, write: writeJSON, writeError: writeJSONError},
 	"kms":                  {read: readJSON, write: writeJSON, writeError: writeJSONError},
