@@ -110,8 +110,10 @@ Sign-in of install and uninstall on AWS:
                           the account and the role (default: the only one, or a question)
 
 Flags of install on AWS (each one replaces the value of home.tfvars):
-  --source DIR            checkout of this repository: the runner, the core and the
-                          application images are built from it. A released binary needs it
+  --source DIR            checkout of this repository, for development: the runner, the
+                          core and the application images are built from it with Docker.
+                          Without it, a released binary deploys its own release; a
+                          development build needs it, or runs in a checkout
   --region NAME           region of the environment
   --vpc ID, --subnets ID,ID
                           the VPC, which can be one that another account shares, and two
