@@ -26,6 +26,9 @@ const (
 	actionReplace  = "Replace"
 	actionChange   = "Change"
 	actionKeep     = "Keep"
+	// The first line of a run that changes the release of the core.
+	actionUpgrade   = "Upgrade"
+	actionDowngrade = "Downgrade"
 )
 
 // runFacts is what the review knows of a run on AWS from this machine alone: the record of
@@ -70,6 +73,56 @@ func (facts runFacts) origin() string {
 // and that a removal did not start to destroy.
 func (record installRecord) finished() bool {
 	return record.Installed && record.Applied.CoreImage != ""
+}
+
+// runningRelease returns the release of the core that the last phase 2 of a finished
+// installation started, or "" when the record does not show one.
+func (record installRecord) runningRelease() string {
+	if !record.finished() {
+		return ""
+	}
+	image, _ := recordedImageWithID(record.Images, record.Applied.CoreImage)
+	return image.Release
+}
+
+// downgradeRisk says what can break when the core of an older release replaces a newer one.
+// The schema of the database only adds tables and columns with defaults (internal/store),
+// so an older core can open the database of a newer one.
+const downgradeRisk = "The database keeps what the newer control plane wrote. Its schema " +
+	"only adds tables and columns, so the older control plane can open it, but no test ran " +
+	"an older control plane on a newer database. The state of the layers can hold what newer " +
+	"providers wrote, which the older runner can refuse to read."
+
+// versionChange says how the release of the core changes: an upgrade, a downgrade, or a
+// change between two releases that have no known order, such as dev. It says nothing when
+// the release stays or the record does not show the release that runs.
+func versionChange(facts runFacts) []Change {
+	running := facts.record.runningRelease()
+	if running == "" || running == facts.release {
+		return nil
+	}
+	order, known := release.Compare(facts.release, running)
+	switch {
+	case known && order > 0:
+		return []Change{{actionUpgrade, "Upgrade from " + running + " to " + facts.release,
+			TargetAWS}}
+	case known && order < 0:
+		return []Change{{actionDowngrade, "Downgrade from " + running + " to " + facts.release +
+			": this release is older than the control plane that runs. " + downgradeRisk +
+			" The run starts only when you confirm the downgrade.", TargetAWS}}
+	}
+	return []Change{{actionChange, "The release of the control plane: " + facts.release +
+		" (now " + running + "). The order of the two is not known.", TargetAWS}}
+}
+
+// downgrades reports whether a review replaces the core with one of an older release.
+func downgrades(review []Change) bool {
+	for _, change := range review {
+		if change.Action == actionDowngrade {
+			return true
+		}
+	}
+	return false
 }
 
 // awsReview makes the lines of the review. When the record shows a finished installation
@@ -137,7 +190,8 @@ func finishedWork(record installRecord) []string {
 // Bedrock when the last run used another model: the run adds it. When nothing differs, one
 // line says that the run changes nothing.
 func upgradeReview(plan *AWSPlan, facts runFacts) []Change {
-	changes, touched := imageChanges(facts)
+	images, touched := imageChanges(facts)
+	changes := append(versionChange(facts), images...)
 	changes = append(changes, inputChanges(facts.saved, facts.chosen)...)
 	if len(changes) == 0 {
 		return []Change{{actionKeep, fmt.Sprintf("Everything. The images of %s with Nanos "+

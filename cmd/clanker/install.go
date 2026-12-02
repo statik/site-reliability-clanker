@@ -31,6 +31,9 @@ type installFlags struct {
 	t3Approvers string
 	// portal chooses the sign-in with IAM Identity Center when no --profile is given.
 	portal portalFlags
+	// allowDowngrade confirms that the run may replace the core that runs with the core of
+	// an older release.
+	allowDowngrade bool
 }
 
 // roleModels collects --bedrock-model ROLE=ID.
@@ -139,7 +142,8 @@ func installInput(o options) (setup.InstallInput, error) {
 	}
 	in := setup.InstallInput{Env: o.env, Profile: o.profile, Region: o.region,
 		Network: o.install.network, RouterGroup: o.install.routerGroup,
-		ZoneID: o.install.zoneID, Nanos: o.install.nanos, Source: checkoutSource(o)}
+		ZoneID: o.install.zoneID, Nanos: o.install.nanos, Source: checkoutSource(o),
+		Downgrade: o.install.allowDowngrade}
 	if o.install.subnets != "" {
 		in.Subnets = strings.Split(o.install.subnets, ",")
 	}

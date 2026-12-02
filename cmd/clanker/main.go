@@ -142,6 +142,9 @@ Flags of install on AWS (each one replaces the value of home.tfvars):
                           1 or 2 (default 1). The core writes it into its runbooks
                           repository at its first start; after that start the repository
                           rules, and a new value changes nothing
+  --allow-downgrade       replace the core that runs with the core of an older release.
+                          Without it the installer refuses such a run: the database keeps
+                          what the newer core wrote
 `
 
 // options are the settings shared by the commands.
@@ -246,6 +249,8 @@ func parse(command string, args []string) (options, error) {
 		"openrouter")
 	flags.Var(&o.install.bedrockModels, "bedrock-model", "install: the inference profile "+
 		"of a role, ROLE=ID; repeat it")
+	flags.BoolVar(&o.install.allowDowngrade, "allow-downgrade", false, "install: replace the "+
+		"core that runs with the core of this older release")
 	flags.StringVar(&o.install.t3Approvers, "t3-approvers", "", "install: 1 or 2 people "+
 		"approve a high-risk (T3) change")
 	flags.StringVar(&o.install.portal.startURL, "sso-start-url", "", "install without "+

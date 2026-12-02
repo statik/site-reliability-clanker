@@ -226,7 +226,7 @@ func (s *Server) installInput() InstallInput {
 		Region: state.Region, Network: state.Network, Subnets: state.Subnets,
 		RouterGroup: state.RouterGroup, AccessCIDRs: append([]string{}, state.AccessCIDRs...),
 		ZoneID: state.ZoneID, Tags: maps.Clone(s.tags), ModelKey: s.key, Nanos: state.Nanos,
-		Source: s.checkoutOf(state), T3Approvers: state.T3Approvers}
+		Source: s.checkoutOf(state), T3Approvers: state.T3Approvers, Downgrade: s.downgrade}
 	switch state.KeyChoice {
 	case ModelBedrock:
 		in.ModelProvider, in.BedrockModels = ProviderBedrock, maps.Clone(state.BedrockModels)
@@ -285,15 +285,15 @@ func (s *Server) reviewAWS(ctx context.Context, state State) (any, error) {
 	review := awsReview(plan, facts)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.review, s.preflight = review, preflight
+	s.review, s.preflight, s.downgrade = review, preflight, false
 	return map[string]bool{"started": false}, nil
 }
 
 // deployAWS starts the installer. The person pressed Create, or Apply changes for an
 // installation that exists, on the review.
-func (s *Server) deployAWS(state State, reviewed bool) error {
-	if !reviewed {
-		return invalid("review what will be created before you create it")
+func (s *Server) deployAWS(state State, reviewed, downgrade bool) error {
+	if err := s.confirmReview(reviewed, downgrade); err != nil {
+		return err
 	}
 	plan := s.awsPlan(state)
 	if plan == nil {
@@ -331,6 +331,23 @@ func (s *Server) deployAWS(state State, reviewed bool) error {
 		s.key, s.modelChosen = "", false
 		return s.save()
 	})
+}
+
+// confirmReview refuses a run without a review, or whose review shows a downgrade of the
+// core that the person did not confirm. It keeps the confirmation for the input of the
+// installer, which checks it again.
+func (s *Server) confirmReview(reviewed, confirmed bool) error {
+	if !reviewed {
+		return invalid("review what will be created before you create it")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if downgrades(s.review) && !confirmed {
+		return invalid("the review shows a downgrade of the control plane: confirm it on " +
+			"the review, or use the app of the release that runs or a newer one")
+	}
+	s.downgrade = confirmed
+	return nil
 }
 
 // checkAWSModel refuses a choice of the step Language model that the installer cannot use.

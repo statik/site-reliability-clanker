@@ -139,7 +139,7 @@ func TestTheReviewOfAReleaseCopiesWhatTheRecordLacks(t *testing.T) {
 		coreSum: releaseCore, nanos: DefaultNanos, appBuild: true, saved: savedInputs(),
 		chosen: savedInputs()}
 	got := reviewLines(awsReview(plan, facts))
-	want := append([]string{
+	want := append([]string{"Upgrade: Upgrade from v0.4.0-73-g5035aa1 to v0.5.0",
 		"Copy: The runner image of v0.5.0, from the release by its digest (now " +
 			"v0.4.0-73-g5035aa1). New runner tasks use it.",
 		"Copy: The images of the application of v0.5.0, from the release by its digest (now " +

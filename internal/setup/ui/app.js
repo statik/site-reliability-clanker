@@ -35,7 +35,8 @@ const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, key: ""
   way: "", portals: [], environment: false, startURL: "", portalRegion: "", accounts: undefined, account: "",
   roles: null, role: "", cache: false,
   checks: null, found: null, surveying: false, place: "", reach: {}, access: null, newAccess: "",
-  details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", confirm: "" };
+  details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", confirm: "",
+  downgrade: false };
 
 async function call(method, path, body) {
   const response = await fetch(path, {
@@ -1098,14 +1099,17 @@ function deployChoice(details) {
       oninput: (event) => { form.checkout = event.target.value; } }),
     el("span", { class: "help" }, "The installer builds the runner image, the control plane and the images of the " +
       "application from this directory, for linux/arm64, with Docker, make, git and pnpm on this machine."));
+  const running = view.core_version ? el("p", { class: "help" }, "The control plane that runs in the account is " +
+    `${view.core_version}.`) : null;
   if (!details.release) {
     return [el("p", { class: "help" }, "This program is a development build: it brings no release, so the " +
-      "installer builds from a checkout."), field];
+      "installer builds from a checkout."), running, field];
   }
   return [
     el("p", { class: "help" }, `This app is the release ${details.release}. The installer copies the runner image ` +
       "and the images of the application of this release by their digests, and makes the machine image of the " +
       "control plane from the core of the same release. It needs no Docker and no checkout."),
+    running,
     el("label", { class: "check" },
       el("input", { type: "checkbox", checked: form.fromCheckout,
         onchange: (event) => { form.fromCheckout = event.target.checked; draw(); } }),
@@ -1133,6 +1137,7 @@ let reviewing = false;
 async function startReview() {
   if (reviewing) return;
   reviewing = true;
+  form.downgrade = false;
   try {
     await call("POST", "/api/review");
     await refresh();
@@ -1278,12 +1283,28 @@ function drawAwsReview() {
     plan.blocked.length > 0 ? el("div", { class: "notice notice-warning" },
       el("strong", {}, `${label} cannot start yet.`), plan.blocked.join("; "), ".") : null,
     plan.blocked.length > 0 ? null : preflightBlock(view.preflight, reviewed),
+    downgradeBlock(view.review),
     notice(),
     buttons(
       button("Back", "secondary", () => go("details")),
       button(label, "primary", startDeploy, !reviewed || plan.blocked.length > 0 || !view.preflight ||
-        view.preflight.blocked.length > 0 || jobRunning())),
+        view.preflight.blocked.length > 0 || (downgradeLine(view.review) && !form.downgrade) || jobRunning())),
   ];
+}
+
+// downgradeLine is the line of the review that replaces the control plane with an older release, or nothing.
+const downgradeLine = (review) => (review ?? []).find((change) => change.action === "Downgrade");
+
+// downgradeBlock asks the person to confirm a downgrade of the control plane before the run can start.
+function downgradeBlock(review) {
+  const line = downgradeLine(review);
+  if (!line) return null;
+  return el("div", { class: "notice notice-warning" },
+    el("strong", {}, "This app is older than the control plane that runs. "), line.id,
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.downgrade,
+        onchange: (event) => { form.downgrade = event.target.checked; draw(); } }),
+      " Replace the control plane with this older release"));
 }
 
 // reviewTable shows what a run on an installation that exists does to each part: the
@@ -1314,7 +1335,7 @@ function reviewAgain() {
 
 async function startDeploy() {
   try {
-    await call("POST", "/api/deploy");
+    await call("POST", "/api/deploy", targetOf() === "aws" ? { downgrade: form.downgrade } : undefined);
     await refresh();
     go("create");
     watchJob(async () => go(targetOf() === "aws" ? "done" : "handover"));
@@ -1423,6 +1444,8 @@ function drawDone() {
       el("div", {}, el("dt", {}, "Sign in as"), el("dd", {}, result.admin_email)),
       el("div", {}, el("dt", {}, "Another approver"), el("dd", {}, result.approver_email)),
       approversFact(),
+      view.core_version ? el("div", {}, el("dt", {}, "Release of the control plane"), el("dd", {}, view.core_version))
+        : null,
       el("div", {}, el("dt", {}, "Price of one week, about"), el("dd", {}, `${money(result.weekly_usd)} USD`))),
     el("h2", {}, "Passwords of Keycloak"),
     el("p", { class: "help" }, "The state of the home stack holds them. This wizard does not show them. Run this in a " +
