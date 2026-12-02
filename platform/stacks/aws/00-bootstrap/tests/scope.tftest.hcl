@@ -113,14 +113,24 @@ run "names_and_paths_keep_the_roles_in_their_environment" {
     error_message = "20-cluster must create its roles below a path of this environment."
   }
 
+  # The path ARNs are those that EKS has used for add-on calls (#300).
   assert {
     condition = anytrue([
       for s in data.aws_iam_policy_document.scope.statement :
       s.sid == "ClusterOfThisEnvironmentOnly" && s.effect == "Deny" &&
+      contains(s.actions, "eks:Create*") && contains(s.actions, "eks:Tag*") &&
       contains(s.actions, "eks:Delete*") && contains(s.actions, "eks:Update*") &&
-      contains(s.not_resources, "arn:aws:eks:*:000000000000:cluster/clanker-test-env") &&
-      contains(s.not_resources, "arn:aws:eks:*:000000000000:nodegroup/clanker-test-env/*") &&
-      contains(s.not_resources, "arn:aws:eks:*:000000000000:access-entry/clanker-test-env/*")
+      toset(s.not_resources) == toset([
+        "arn:aws:eks:*:000000000000:cluster/clanker-test-env",
+        "arn:aws:eks:*:000000000000:access-entry/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:addon/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:fargateprofile/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:identityproviderconfig/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:nodegroup/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:podidentityassociation/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:/createaddon",
+        "arn:aws:eks:*:000000000000:/clusters/clanker-test-env/addons/*",
+      ])
     ])
     error_message = "EKS changes must be denied outside the cluster clanker-<env>."
   }

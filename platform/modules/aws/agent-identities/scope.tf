@@ -31,6 +31,12 @@ locals {
   rds_arn  = "arn:${local.partition}:rds:*:${local.account_id}"
   logs_arn = "arn:${local.partition}:logs:*:${local.account_id}:log-group"
 
+  # The path ARNs of the add-on calls (ClusterOfThisEnvironmentOnly).
+  env_addon_paths = [
+    "${local.eks_arn}:/createaddon",
+    "${local.eks_arn}:/clusters/${local.name_prefix}/addons/*",
+  ]
+
   # A call that an AWS service makes for the role, for example EFS when it makes the network
   # interface of a mount target, or RDS when it makes the secret of its admin. The service
   # acts only on what the scoped call named.
@@ -136,6 +142,10 @@ data "aws_iam_policy_document" "scope" {
     }
   }
 
+  # EKS has checked add-on calls against path ARNs (#300): CreateAddon and the tags of the new
+  # add-on against :/createaddon, DeleteAddon against :/clusters/<cluster>/addons/<name>.
+  # :/createaddon names no cluster. CreateAddon also names the cluster ARN (Service
+  # Authorization Reference, IAM simulator), and this statement still checks that ARN.
   statement {
     sid    = "ClusterOfThisEnvironmentOnly"
     effect = "Deny"
@@ -143,7 +153,7 @@ data "aws_iam_policy_document" "scope" {
       "eks:Associate*", "eks:Create*", "eks:Delete*", "eks:Deregister*", "eks:Disassociate*",
       "eks:Put*", "eks:Register*", "eks:Start*", "eks:Tag*", "eks:Untag*", "eks:Update*",
     ]
-    not_resources = concat([local.env_cluster_arn], [
+    not_resources = concat(local.env_addon_paths, [local.env_cluster_arn], [
       for kind in [
         "access-entry", "addon", "fargateprofile", "identityproviderconfig", "nodegroup",
         "podidentityassociation",
