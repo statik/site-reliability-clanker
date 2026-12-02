@@ -52,6 +52,7 @@ func init() {
 	register("autoscaling", map[string]handler{
 		"DescribeAutoScalingGroups": (*Account).describeAutoScalingGroups,
 		"DescribeInstanceRefreshes": (*Account).describeInstanceRefreshes,
+		"UpdateAutoScalingGroup":    (*Account).updateAutoScalingGroup,
 	})
 	register("elasticloadbalancing", map[string]handler{
 		"DescribeTargetHealth": (*Account).describeTargetHealth,
@@ -174,4 +175,28 @@ func (a *Account) getConsoleOutput(req *request) (any, error) {
 		answer.Output = base64.StdEncoding.EncodeToString([]byte(text))
 	}
 	return answer, nil
+}
+
+// updateAutoScalingGroup sets the sizes of a group. A group without a desired instance has
+// no instance at once.
+func (a *Account) updateAutoScalingGroup(req *request) (any, error) {
+	name := req.Params.Get("AutoScalingGroupName")
+	index := slices.IndexFunc(a.Groups, func(group Group) bool { return group.Name == name })
+	if index < 0 {
+		return nil, &Error{Code: "ValidationError",
+			Message: "AutoScalingGroup name not found - " + name}
+	}
+	group := &a.Groups[index]
+	if value := req.Params.Get("MinSize"); value != "" {
+		group.Min, _ = strconv.Atoi(value)
+	}
+	if value := req.Params.Get("DesiredCapacity"); value != "" {
+		group.Desired, _ = strconv.Atoi(value)
+	}
+	if group.Desired == 0 {
+		group.Instances = nil
+	}
+	return struct {
+		XMLName xml.Name `xml:"UpdateAutoScalingGroupResponse"`
+	}{}, nil
 }

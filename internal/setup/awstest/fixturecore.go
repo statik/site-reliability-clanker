@@ -84,10 +84,13 @@ func increment(state, name string) {
 
 // repositories sets the images that the docker stand-in pushed: state/ecr holds a
 // directory for each repository, with "/" as "_", and a file with the digest for each tag.
-// Each repository exists, as the home stack makes them.
+// Each repository exists while the home stack holds resources, as it makes them.
 func (a *Account) repositories(state string) {
 	a.RegistryToken, a.AllRepositories = "fixture-registry-token", true
 	a.Repositories = map[string][]RepositoryImage{}
+	if !exists(filepath.Join(state, "home-applied")) {
+		return
+	}
 	dirs, _ := os.ReadDir(filepath.Join(state, "ecr"))
 	for _, dir := range dirs {
 		name := strings.ReplaceAll(dir.Name(), "_", "/")

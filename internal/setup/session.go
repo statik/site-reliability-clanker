@@ -130,12 +130,6 @@ func (a AWS) checkSignIn() error {
 	return nil
 }
 
-// Call runs the aws program with the sign-in and the region of the session, and returns
-// its JSON answer.
-func (a AWS) Call(ctx context.Context, args ...string) ([]byte, error) {
-	return a.cli(ctx, args...)
-}
-
 // SignInName names the sign-in of the session for a message: the profile, or the sign-in
 // with keys.
 func (a AWS) SignInName() string {

@@ -78,6 +78,20 @@ type Account struct {
 	// repository that it does not name exists without images.
 	Repositories    map[string][]RepositoryImage
 	AllRepositories bool
+	// ClusterStatus is the status of an ECS cluster by its ARN, ACTIVE when it has none.
+	ClusterStatus map[string]string
+	Tasks         []Task
+	Policies      []Policy
+	// InstanceProfiles, LogGroups and Aliases are names of IAM, CloudWatch Logs and KMS.
+	InstanceProfiles []string
+	LogGroups        []string
+	Aliases          []string
+	// Keys are the states of the KMS keys by their ARNs.
+	Keys map[string]string
+	// Tagged are the tags of the resources that the tagging API finds, by their ARNs.
+	Tagged    map[string]map[string]string
+	Images    []Image
+	Snapshots []Snapshot
 	// PageSize is the number of items of a page of a list, 2 when it is 0.
 	PageSize int
 	// Log gets one line for each call, when it is set.

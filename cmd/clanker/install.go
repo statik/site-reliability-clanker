@@ -90,8 +90,7 @@ func (t *tagFlags) Set(text string) error {
 // awsLayers runs `clanker bootstrap --cloud aws` and `clanker destroy --cloud aws` in this
 // process for the installer.
 type awsLayers struct {
-	o   options
-	run setup.CLI
+	o options
 }
 
 func (l awsLayers) options(request setup.LayerRequest) options {
@@ -106,15 +105,15 @@ func (l awsLayers) options(request setup.LayerRequest) options {
 }
 
 func (l awsLayers) Bootstrap(ctx context.Context, request setup.LayerRequest) error {
-	return bootstrapAWS(ctx, l.options(request), l.run, request.Log)
+	return bootstrapAWS(ctx, l.options(request), request.Log)
 }
 
 func (l awsLayers) Destroy(ctx context.Context, request setup.LayerRequest) error {
-	return destroyAWS(ctx, l.options(request), l.run, request.Log)
+	return destroyAWS(ctx, l.options(request), request.Log)
 }
 
 func installer(o options) *setup.Installer {
-	return &setup.Installer{Layers: awsLayers{o: o, run: runAWS}, Version: version,
+	return &setup.Installer{Layers: awsLayers{o: o}, Version: version,
 		Release: o.release, SDK: setup.NewSDK(o.awsClients), Tofu: opentofu(o)}
 }
 
