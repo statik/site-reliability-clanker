@@ -35,8 +35,10 @@ type AWSDetails struct {
 	DatabaseClasses    []DatabaseClass `json:"database_classes"`
 	SavedDatabaseClass string          `json:"saved_database_class"`
 	DatabaseStorage    DatabaseStorage `json:"database_storage"`
-	// SavedBackupDays is the number of days of backups of home.tfvars, or 0.
-	SavedBackupDays int `json:"saved_backup_days"`
+	// SavedBackupDays is the number of days of backups of home.tfvars, or 0, and
+	// SavedMultiAZ its choice of a standby in a second zone, or nil without home.tfvars.
+	SavedBackupDays int   `json:"saved_backup_days"`
+	SavedMultiAZ    *bool `json:"saved_multi_az"`
 }
 
 // checkoutOf returns the checkout that a run of the state builds from, or "" when the run
@@ -72,15 +74,17 @@ func (s *Server) knowsRun(state State) bool {
 }
 
 // awsPlan returns the plan for the choices of the state and what the run deploys. Without
-// a chosen class or days of backups of the database it shows those of home.tfvars, which
-// the run keeps. A
+// a chosen class, days of backups or standby of the database it shows those of home.tfvars,
+// which the run keeps. A
 // home.tfvars that cannot be read shows the default here; the review reads it again and
 // reports the error.
 func (s *Server) awsPlan(state State) *AWSPlan {
-	if (state.DatabaseClass == "" || state.BackupDays == 0) && state.Env != "" {
+	if (state.DatabaseClass == "" || state.BackupDays == 0 || state.MultiAZ == nil) &&
+		state.Env != "" {
 		if saved, _, err := s.installer.Defaults(state.Env); err == nil {
 			state.DatabaseClass = cmp.Or(state.DatabaseClass, saved.DatabaseClass)
 			state.BackupDays = cmp.Or(state.BackupDays, saved.BackupDays)
+			state.MultiAZ = cmp.Or(state.MultiAZ, &saved.MultiAZ)
 		}
 	}
 	return awsPlan(state, s.deploysRelease(state))
@@ -129,12 +133,15 @@ func (s *Server) getDetails(r *http.Request) (any, error) {
 	if details.Launch.RequiredTags == nil {
 		details.Launch.RequiredTags = []string{}
 	}
-	saved, _, err := s.installer.Defaults(state.Env)
+	saved, exists, err := s.installer.Defaults(state.Env)
 	if err != nil {
 		return nil, err
 	}
 	details.SavedZone, details.SavedModelKey = saved.ZoneID, saved.ModelKey != ""
 	details.SavedDatabaseClass, details.SavedBackupDays = saved.DatabaseClass, saved.BackupDays
+	if exists {
+		details.SavedMultiAZ = &saved.MultiAZ
+	}
 	details.SavedTagKeys = append(details.SavedTagKeys, slices.Sorted(maps.Keys(saved.Tags))...)
 	details.Directory, err = s.installer.Directory(state.Env)
 	return details, err
@@ -154,6 +161,7 @@ func (s *Server) postDetails(r *http.Request) (any, error) {
 		Nanos         string            `json:"nanos"`
 		DatabaseClass string            `json:"database_class"`
 		BackupDays    int               `json:"backup_days"`
+		MultiAZ       *bool             `json:"multi_az"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -191,6 +199,7 @@ func (s *Server) postDetails(r *http.Request) (any, error) {
 	s.state.TagKeys = slices.Sorted(maps.Keys(tags))
 	s.state.Source, s.state.FromCheckout, s.state.Nanos = source, fromCheckout, nanos
 	s.state.DatabaseClass, s.state.BackupDays = body.DatabaseClass, body.BackupDays
+	s.state.MultiAZ = body.MultiAZ
 	s.tags = tags
 	s.review = nil
 	return s.state, s.save()
@@ -273,7 +282,7 @@ func (s *Server) installInput() InstallInput {
 		RouterGroup: state.RouterGroup, AccessCIDRs: append([]string{}, state.AccessCIDRs...),
 		ZoneID: state.ZoneID, Tags: maps.Clone(s.tags), ModelKey: s.key, Nanos: state.Nanos,
 		Source: s.checkoutOf(state), T3Approvers: state.T3Approvers, Downgrade: s.downgrade,
-		DatabaseClass: state.DatabaseClass, BackupDays: state.BackupDays}
+		DatabaseClass: state.DatabaseClass, BackupDays: state.BackupDays, MultiAZ: state.MultiAZ}
 	switch state.KeyChoice {
 	case ModelBedrock:
 		in.ModelProvider, in.BedrockModels = ProviderBedrock, maps.Clone(state.BedrockModels)

@@ -41,10 +41,14 @@ type HomeVars struct {
 	// BackupDays is the number of days of the automatic backups of the database, 7 to 35.
 	// Zero writes no input, and the stack keeps 7.
 	BackupDays int
+	// MultiAZ adds a standby database in a second zone. False writes no input, and the
+	// stack keeps one zone.
+	MultiAZ bool
 }
 
 // tfvarsValue is one value of a tfvars file: a string, a list of strings or a map of
-// strings. A whole number is text too. The home stack has no other kind of input.
+// strings. A whole number and a bool are text too. The home stack has no other kind of
+// input.
 type tfvarsValue struct {
 	text  *string
 	list  []string
@@ -59,7 +63,7 @@ var homeVarNames = map[string]byte{
 	"router_security_group_id": 's', "zone_id": 's', "required_tags": 'm',
 	"model_api_key": 's', "core_instance_type": 's', "application_name": 's',
 	"bedrock_models": 'm', "t3_approvers": 's', "access_cidrs": 'l',
-	"database_instance_class": 's', "database_backup_days": 's',
+	"database_instance_class": 's', "database_backup_days": 's', "database_multi_az": 's',
 }
 
 // ReadHomeVars reads home.tfvars. A file that does not exist gives no values.
@@ -125,6 +129,8 @@ func (v *HomeVars) set(name string, kind byte, value tfvarsValue) error {
 		v.DatabaseClass = *value.text
 	case "database_backup_days":
 		return v.setBackupDays(*value.text)
+	case "database_multi_az":
+		return v.setMultiAZ(*value.text)
 	}
 	return nil
 }
@@ -151,6 +157,16 @@ func (v *HomeVars) setBackupDays(text string) error {
 	return nil
 }
 
+// setMultiAZ reads the input database_multi_az, which must be true or false.
+func (v *HomeVars) setMultiAZ(text string) error {
+	on, err := strconv.ParseBool(text)
+	if err != nil || (text != "true" && text != "false") {
+		return errors.New("the input database_multi_az must be true or false")
+	}
+	v.MultiAZ = on
+	return nil
+}
+
 // WriteHomeVars writes home.tfvars, readable only by its owner.
 func WriteHomeVars(path string, v HomeVars) error {
 	var b strings.Builder
@@ -174,6 +190,7 @@ func WriteHomeVars(path string, v HomeVars) error {
 	writeIf(&b, v.T3Approvers != 0, "t3_approvers", strconv.Itoa(v.T3Approvers))
 	writeIf(&b, v.DatabaseClass != "", "database_instance_class", hclString(v.DatabaseClass))
 	writeIf(&b, v.BackupDays != 0, "database_backup_days", strconv.Itoa(v.BackupDays))
+	writeIf(&b, v.MultiAZ, "database_multi_az", "true")
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
@@ -217,8 +234,8 @@ func hclString(value string) string {
 }
 
 // tfvarsParser reads the part of the HCL syntax that a tfvars file of the home stack uses:
-// attributes whose value is a quoted string, a list of strings or an object of strings,
-// with comments. Its errors name the line and never a value.
+// attributes whose value is a quoted string, a whole number, a bool, a list of strings or an
+// object of strings, with comments. Its errors name the line and never a value.
 type tfvarsParser struct {
 	text string
 	at   int
@@ -318,12 +335,24 @@ func (p *tfvarsParser) value(name string) (tfvarsValue, error) {
 	case p.take('{'):
 		table, err := p.object(name)
 		return tfvarsValue{table: table}, err
+	case strings.HasPrefix(p.text[p.at:], "true") || strings.HasPrefix(p.text[p.at:], "false"):
+		word := p.word()
+		return tfvarsValue{text: &word}, nil
 	case p.at < len(p.text) && isDigit(p.text[p.at]):
 		number := p.number()
 		return tfvarsValue{text: &number}, nil
 	}
-	return tfvarsValue{}, p.fail("the value of %s is not a string, a whole number, a list "+
-		"or a map", name)
+	return tfvarsValue{}, p.fail("the value of %s is not a string, a whole number, a bool, a "+
+		"list or a map", name)
+}
+
+// word reads the letters of a bool, true or false.
+func (p *tfvarsParser) word() string {
+	start := p.at
+	for p.at < len(p.text) && unicode.IsLetter(rune(p.text[p.at])) {
+		p.at++
+	}
+	return p.text[start:p.at]
 }
 
 // number reads a whole number without a sign.

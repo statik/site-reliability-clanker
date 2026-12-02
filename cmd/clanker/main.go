@@ -174,6 +174,9 @@ Flags of install on AWS (each one replaces the value of home.tfvars):
                           in place, and the database is away for a few minutes
   --backup-days N         the days of the automatic backups of the database, 7 to 35 (default
                           7). The database can go back to any second of them
+  --multi-az true|false   a standby database in a second zone, which takes over when the
+                          database or its zone fails (default false). It about doubles the
+                          price of the database; RDS adds or removes it without a restart
   --allow-downgrade       replace the core that runs with the core of an older release.
                           Without it the installer refuses such a run: the database keeps
                           what the newer core wrote
@@ -298,6 +301,8 @@ func parse(command string, args []string) (options, error) {
 		"the database, db.t4g.micro (test) or db.t4g.small (production)")
 	flags.StringVar(&o.install.backupDays, "backup-days", "", "install: the days of the "+
 		"automatic backups of the database, 7 to 35")
+	flags.StringVar(&o.install.multiAZ, "multi-az", "", "install: true for a standby "+
+		"database in a second zone, false for one zone")
 	flags.BoolVar(&o.install.finalSnapshot, "final-snapshot", true, "uninstall: keep a "+
 		"final snapshot of the database")
 	flags.StringVar(&o.install.snapshot, "snapshot", "", "restore-drill: the snapshot of "+

@@ -160,7 +160,10 @@ type InstallInput struct {
 	// BackupDays is the number of days of the automatic backups of the database, 7 to 35.
 	// Zero keeps the number of home.tfvars, or gives DefaultBackupDays.
 	BackupDays int
-	Nanos      string
+	// MultiAZ chooses a standby database in a second zone. Nil keeps the choice of
+	// home.tfvars, or one zone.
+	MultiAZ *bool
+	Nanos   string
 	// Downgrade confirms that the run may replace the core that runs with the core of an
 	// older release. Without it the installer refuses such a run.
 	Downgrade bool
@@ -364,6 +367,9 @@ func merge(in InstallInput, saved HomeVars) HomeVars {
 	vars.T3Approvers = cmp.Or(in.T3Approvers, saved.T3Approvers, DefaultT3Approvers)
 	vars.DatabaseClass = cmp.Or(in.DatabaseClass, saved.DatabaseClass, DefaultDatabaseClass)
 	vars.BackupDays = cmp.Or(in.BackupDays, saved.BackupDays, DefaultBackupDays)
+	if in.MultiAZ != nil {
+		vars.MultiAZ = *in.MultiAZ
+	}
 	mergeModel(in, saved, &vars)
 	if len(in.Subnets) > 0 {
 		vars.Subnets = in.Subnets
@@ -464,7 +470,7 @@ func layerVariables(vars HomeVars, outputs HomeOutputs, operator string) (map[st
 // weeklyPrice is the price of one week of what runs all the time with the inputs.
 func weeklyPrice(vars HomeVars) float64 {
 	total := 0.0
-	for _, line := range homeStackPrices(vars.DatabaseClass) {
+	for _, line := range homeStackPrices(shapeOf(vars)) {
 		total += line.Weekly
 	}
 	return total

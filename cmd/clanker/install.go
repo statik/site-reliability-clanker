@@ -34,6 +34,8 @@ type installFlags struct {
 	// its automatic backups, as text.
 	databaseClass string
 	backupDays    string
+	// multiAZ is --multi-az as text: true, false, or empty to keep home.tfvars.
+	multiAZ string
 	// finalSnapshot says that uninstall takes a final snapshot of the database. snapshot is
 	// the snapshot that restore-drill restores, or "" for the newest.
 	finalSnapshot bool
@@ -181,6 +183,14 @@ func installInput(o options) (setup.InstallInput, error) {
 		return setup.InstallInput{}, err
 	}
 	in.NoFinalSnapshot = !o.install.finalSnapshot
+	if o.install.multiAZ != "" {
+		on, err := strconv.ParseBool(o.install.multiAZ)
+		if err != nil || (o.install.multiAZ != "true" && o.install.multiAZ != "false") {
+			return setup.InstallInput{}, fmt.Errorf("--multi-az %q is not valid: give true or "+
+				"false", o.install.multiAZ)
+		}
+		in.MultiAZ = &on
+	}
 	if o.install.modelKeyFile != "" {
 		key, err := os.ReadFile(o.install.modelKeyFile)
 		if err != nil {
