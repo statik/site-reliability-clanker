@@ -641,13 +641,15 @@ dashboard.release = "v0.0.0-walk";
 await press("Check again");
 await heading("Your control plane runs.");
 const up = await page.locator("main").textContent();
-if (!up.includes("Release of the control planev0.0.0-walk")) problems.push("the page does not show the release that the dashboard names");
+if (!up.includes("Release of the control planev0.0.0-walk")) {
+  problems.push("the page does not show the release that the dashboard names");
+}
 if (up.includes(signInBanner)) problems.push("the page of the control plane asks for an AWS sign-in");
 const restarted = await api("/api/state");
 if (restarted.signed_in || restarted.dashboard_url !== dashboard.url || !restarted.dashboard_up ||
   restarted.dashboard_version !== "v0.0.0-walk") {
-  problems.push(`after a new start the state has signed_in ${restarted.signed_in}, dashboard ${restarted.dashboard_url} ` +
-    `up ${restarted.dashboard_up} release ${restarted.dashboard_version}`);
+  problems.push(`after a new start the state has signed_in ${restarted.signed_in}, dashboard ` +
+    `${restarted.dashboard_url} up ${restarted.dashboard_up} release ${restarted.dashboard_version}`);
 }
 // Open the dashboard opens it in a new window, and the wizard stays.
 const [opened] = await Promise.all([page.waitForEvent("popup"),
