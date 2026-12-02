@@ -182,10 +182,9 @@ Limits:
   records `core.database_reconnected` with `lost_at` and `outage_seconds`; the Audit page of
   the dashboard lists it (the Activity page lists work items only). The dashboard shows
   "Reconnecting" and opens a new event stream 5 seconds after the browser gives up on one
-  that answered 503. A write that must not fail,
-  such as an append to the audit log, still stops the process while the database answers;
-  when the database does not answer, it ends only the goroutine of the work
-  (`store.Unwritable`). The pool of the core has the keepalives of the lock on both ends, so
+  that answered 503. A write that must not fail, such as an append to the audit log, still
+  stops the process while the database answers; when the database does not answer, it ends
+  only the goroutine of the work (`store.Unwritable`). The pool of the core has the keepalives of the lock on both ends, so
   a core that dies in a transaction leaves no row lock for longer than about a minute.
   `store.Open` (no lock, no keepalives) is now used only by the tests. A transaction must not
   begin on the context of a request: a failed rollback on an ended context makes pgx close
@@ -472,8 +471,8 @@ Limits:
     probes) the kernel sends SIGTERM to the program and powers off 30 seconds later
     (`UNIX_SHUTDOWN_TIMEOUT_SECS`). Which event EC2 raises on a Graviton instance at a stop,
     and whether the core gets the SIGTERM there, is not checked.
-- The core across a database outage (#296) ran only in tests, on this machine, with
-  PostgreSQL 18.7; not on AWS, not with RDS and not with a failover:
+- The core across a database outage (#296) ran only on this machine, in tests and with two
+  real cores, with PostgreSQL 18.7; not on AWS, not with RDS and not with a failover:
   - `internal/store`: after `pg_terminate_backend` of the session of the lock, the writer
     finds the end within 2 seconds, a new writer gets the lock, and a write of the old
     writer fails with `ErrWriterLost` while the new one holds it. When the pool may open a
