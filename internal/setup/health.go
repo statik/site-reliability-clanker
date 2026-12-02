@@ -95,9 +95,15 @@ func (r *installRun) readCoreHealth(ctx context.Context, group string) (coreHeal
 		return coreHealth{}, fmt.Errorf("the group %s of the core does not exist: run the "+
 			"installation again", group)
 	}
-	health := coreHealth{group: group, version: templateVersion(groups[0].LaunchTemplate),
-		instances: map[string]string{}}
-	for _, instance := range groups[0].Instances {
+	return r.healthOf(ctx, groups[0])
+}
+
+// healthOf reads the health of the targets of the core for a group that it read.
+func (r *installRun) healthOf(ctx context.Context, group scalingtypes.AutoScalingGroup) (
+	coreHealth, error) {
+	health := coreHealth{group: aws.ToString(group.AutoScalingGroupName),
+		version: templateVersion(group.LaunchTemplate), instances: map[string]string{}}
+	for _, instance := range group.Instances {
 		health.instances[aws.ToString(instance.InstanceId)] =
 			templateVersion(instance.LaunchTemplate)
 	}

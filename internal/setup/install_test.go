@@ -567,6 +567,32 @@ func TestAnUpgradeReplacesTheCoreOnce(t *testing.T) {
 		"it runs: the group clanker-fixture-core stays on version 1 of the launch template.")
 }
 
+// A core that the load balancer does not report healthy, such as after a phase 2 that
+// failed, is not kept: phase 1 returns the group to the image of the last phase 2 that
+// passed, as it did before.
+func TestPhaseOneDoesNotKeepACoreThatIsNotHealthy(t *testing.T) {
+	s := newInstallStage(t)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.state, "core-unhealthy"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.lines = nil
+	in := s.input()
+	in.Nanos = "0.1.56"
+	if _, err := s.install(in); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	if applies := s.plans(); len(applies) != 4 ||
+		strings.Contains(applies[2], "core_launch_template_version") {
+		t.Errorf("phase 1 kept the version of a core that is not healthy: %q", applies)
+	}
+	checkText(t, "the step output", strings.Join(s.lines, "\n"), "The load balancer reports "+
+		"no healthy core of version 1 of the launch template of the group "+
+		"clanker-fixture-core, so phase 1 does not keep that version.")
+}
+
 // checkKeptTemplate checks the applies of an installation and an upgrade: phase 1 of the
 // upgrade keeps version 1 of the group with the image that runs, and phase 2 gives the new
 // image to the latest version.

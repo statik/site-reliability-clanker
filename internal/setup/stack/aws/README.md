@@ -233,10 +233,8 @@ By hand:
    the core says that it waits before it stops, step 4; the step quotes the error before
    it), the instance shuts itself down (the core exited, as a core of an image without the
    wait does), the group replaces the instance, or the target is not healthy after the
-   grace period of 300 seconds. After a first installation, the next run returns to the
-   last apply that passed, which removes that core. On an installation that exists, phase 1
-   of the next run keeps the group as it runs (see Upgrade), and its phase 2 replaces the
-   core. The watch needs `ec2:DescribeInstances`, `ec2:GetConsoleOutput`,
+   grace period of 300 seconds. The next run returns to the last apply that passed, which
+   removes that core. The watch needs `ec2:DescribeInstances`, `ec2:GetConsoleOutput`,
    `autoscaling:DescribeAutoScalingGroups` and `elasticloadbalancing:DescribeTargetHealth`;
    when its reads fail, the apply goes on without it.
 7. **Upgrade.** When the group already runs a core, a new image only changes the launch
@@ -251,16 +249,19 @@ By hand:
 
    Phase 1 of the upgrade applies the stack of the new release with the image that runs.
    The new release can change the launch template, such as its user data or its tags. So
-   the installer reads the version of the launch template that the group runs
-   (`autoscaling:DescribeAutoScalingGroups`) and gives it as
-   `core_launch_template_version`: a change of the template gets a new version that no
-   instance uses, and the group keeps its version, so phase 1 starts no instance refresh.
-   Phase 2 leaves the variable out, and the group replaces the core once, with the new
-   image and the new template together (#293). Phase 1 also writes the settings of the new
-   release to Parameter Store while the old core runs. The old core read its settings when
-   it started and does not start again in phase 1. If the group replaces it between the
-   two phases, for a failed health check, the new instance starts from the old version,
-   with the old image and the new settings.
+   the installer reads the version of the launch template that the group runs and the
+   health of its target (`autoscaling:DescribeAutoScalingGroups`,
+   `elasticloadbalancing:DescribeTargetHealth`). When the load balancer reports the core of
+   that version healthy, the installer gives the version as `core_launch_template_version`:
+   a change of the template gets a new version that no instance uses, and the group keeps
+   its version, so phase 1 starts no instance refresh. Phase 2 leaves the variable out, and
+   the group replaces the core once, with the new image and the new template together
+   (#293). A core that is not healthy, such as after a phase 2 that failed, is not kept:
+   phase 1 returns the group to the image of the last phase 2 that passed. Phase 1 also
+   writes the settings of the new release to Parameter Store while the old core runs. The
+   old core read its settings when it started and does not start again in phase 1. If the
+   group replaces it between the two phases, for a failed health check, the new instance
+   starts from the old version, with the old image and the new settings.
 
 The core holds the writer lock of its database (a session advisory lock of PostgreSQL)
 while it runs, so that a second core waits instead of writing. The database uses the

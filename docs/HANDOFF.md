@@ -393,18 +393,18 @@ Limits:
   the console, and the image with 0.1.55 booted. Core images with 0.1.55 then booted on the
   first installation and on two upgrades (2026-12-01 and 2026-12-02), and each time the core
   answered `/healthz` behind the load balancer.
-- A live upgrade on 2026-12-02 (#293): after the installer reported the instance refresh as
-  done, the dashboard stayed down. Each new core logged "another control plane writes to
-  this database; waiting until it stops", and the group replaced it about six minutes later
-  for a failed health check of the load balancer; the next one waited the same way. A core
-  that stopped without closing its session had left the writer lock in RDS, which uses the
+- A live upgrade (#293): after the installer reported the instance refresh as done, the
+  dashboard stayed down. Each new core logged "another control plane writes to this
+  database; waiting until it stops", and the group replaced it about six minutes later for
+  a failed health check of the load balancer; the next one waited the same way. A core that
+  stopped without closing its session had left the writer lock in RDS, which uses the
   default parameter group and so the keepalives of the operating system (about two hours).
-  A reboot of the database ended that session. That upgrade was the first after #269: its
-  phase 1 changed the user data, so the group replaced the core with the old image, and
-  phase 2 replaced it again. The code shows one way to leave a dead session: a core whose
-  start failed after it took the lock, for example on settings of the new release, kept the
-  lock during `--exit-delay` and then powered off without closing the session. The fix of
-  #293 is not yet run on AWS. It ran in tests only:
+  A reboot of the database ended that session. The issue names the first upgrade after
+  #269 as the likely trigger: its phase 1 changes the user data, which replaces the core
+  with the old image, and phase 2 replaces it again. The code shows one way to leave a dead
+  session: a core whose start failed after it took the lock, for example on settings of the
+  new release, kept the lock during `--exit-delay` and then exited without closing the
+  session. The fix of #293 is not yet run on AWS. It ran in tests only:
   - PostgreSQL 18.7 (tests and CI) and a throwaway 17.12: the four settings have the
     context `user`, and a session over TCP reads them back as set.
   - `internal/store`: a holder in a Docker container takes the lock with the settings of the
@@ -418,12 +418,14 @@ Limits:
     took the lock lets the next core in at once.
   - `internal/setup` with the stand-ins: phase 1 of an upgrade passes the version that the
     group runs, phase 2 does not, and a stack that changes the launch template gets one
-    instance refresh, not two. `tofu test` of the home stack: the group keeps the given
-    version while the template changes.
-  - Nanos 0.1.55, from its source only: on the ACPI power button (the GED device on arm64,
-    which EC2 uses to stop or terminate an instance) the kernel sends SIGTERM to the program
-    and powers off 30 seconds later (`UNIX_SHUTDOWN_TIMEOUT_SECS`). No test sent a stop to
-    a core on EC2.
+    instance refresh, not two; a core that is not healthy is not kept. `tofu test` of the
+    home stack with mock providers: the variable reaches the group while the template
+    changes. No plan with the real provider showed that the group does not change.
+  - Nanos 0.1.55, from its source only: on an ACPI power button event (the fixed event, a
+    `PNP0C0C` device or the `ACPI0013` generic event device, which the arm64 build also
+    probes) the kernel sends SIGTERM to the program and powers off 30 seconds later
+    (`UNIX_SHUTDOWN_TIMEOUT_SECS`). Which event EC2 raises on a Graviton instance at a stop,
+    and whether the core gets the SIGTERM there, is not checked.
 - Ran in a real account since 2026-11-30: the installer, the home stack, `00-bootstrap`,
   `10-network` and part of `20-cluster`. Not tested in AWS itself: IAM and the key policy (only in
   the emulator), trust policies and session tags, Fargate start times, the network between a task and the core, the tag rule
@@ -541,12 +543,13 @@ policy (`PolicyExclusionList`) of that entry has not run live.
 ### Limits to know
 
 - Phase 1 of a run on an installation that exists keeps the group of the core on the version
-  of the launch template that it runs (`core_launch_template_version`, #293), so a change of
-  the template in a new release (user data, tags) does not replace the core with the old
-  image; phase 2 replaces it once. After an upgrade whose phase 2 failed, phase 1 of the next
-  run keeps that failed core too, instead of a return to the old image. The review of a run
-  shows a line Replace only for a new image: a release that changes only the launch template
-  replaces the core in phase 2 without that line.
+  of the launch template that it runs (`core_launch_template_version`, #293) when the load
+  balancer reports that core healthy, so a change of the template in a new release (user
+  data, tags) does not replace the core with the old image; phase 2 replaces it once. A core
+  that is not healthy is not kept, and phase 1 returns to the image of the last phase 2 that
+  passed, as before. In phase 1 the template can still get a new version that no instance
+  uses. The review of a run shows a line Replace only for a new image: a release that
+  changes only the launch template replaces the core in phase 2 without that line.
 - The network must exist and have a Tailscale subnet router. The installer creates no
   network.
 - The proof of the removal matches names by prefix: a sibling environment `<env>-x` shows up

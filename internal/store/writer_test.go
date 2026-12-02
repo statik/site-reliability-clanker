@@ -117,7 +117,8 @@ func TestAWaitingWriterReportsTheHolderAgainAndAgain(t *testing.T) {
 		}
 		held <- err
 	}()
-	time.Sleep(4500 * time.Millisecond)
+	// The reports come at 0, 2, 4 and 6 seconds; the watch of the first writer pings it at 5.
+	time.Sleep(6500 * time.Millisecond)
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -127,20 +128,21 @@ func TestAWaitingWriterReportsTheHolderAgainAndAgain(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(holders) < 2 {
-		t.Fatalf("the waiting writer reported the holder %d times in 4.5 s with an interval "+
+		t.Fatalf("the waiting writer reported the holder %d times in 6.5 s with an interval "+
 			"of 100 ms and a try every 2 s, want at least 2", len(holders))
 	}
 	checkHolder(t, holders[len(holders)-1])
 }
 
-// checkHolder checks that a report names a holder that is alive: its process, its client
-// address, the start of its session and a last activity of a few seconds ago.
+// checkHolder checks that a report of 6 seconds after the start of the holder names a
+// holder that is alive: its process, its client address, the start of its session, and a
+// last activity that its ping after 5 seconds moved on.
 func checkHolder(t *testing.T, holder store.Holder) {
 	t.Helper()
 	if holder.PID == 0 || holder.Client == "" || time.Since(holder.Since) > time.Minute ||
-		time.Since(holder.LastActive) > 15*time.Second {
+		holder.LastActive.Sub(holder.Since) < 4*time.Second {
 		t.Errorf("holder = %+v, want the process, a client address, the start of the session "+
-			"and a last activity of a few seconds ago", holder)
+			"and a last activity that the ping of the holder moved on", holder)
 	}
 }
 

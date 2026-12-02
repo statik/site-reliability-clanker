@@ -193,7 +193,7 @@ refresh_core() {
   if [ -f "${state}/phase2" ] &&
     { [ "${last}" != "${image}" ] || [ "${SRC_FIXTURE_TEMPLATE_CHANGE:-}" = 1 ]; }; then
     count refresh >/dev/null
-    rm -f "${state}/count-refresh-reads"
+    rm -f "${state}/count-refresh-reads" "${state}/core-unhealthy"
   fi
   echo "${image}" >"${state}/core-image"
 }
