@@ -11,6 +11,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/bedrock v1.75.3
 	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.63.13
 	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.77.1
+	github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs v1.92.5
 	github.com/aws/aws-sdk-go-v2/service/ebs v1.43.9
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.352.0
 	github.com/aws/aws-sdk-go-v2/service/ecr v1.70.1
@@ -19,6 +20,8 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2 v1.65.3
 	github.com/aws/aws-sdk-go-v2/service/iam v1.69.0
 	github.com/aws/aws-sdk-go-v2/service/iamtoolbox v1.5.2
+	github.com/aws/aws-sdk-go-v2/service/kms v1.63.3
+	github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.42.3
 	github.com/aws/aws-sdk-go-v2/service/route53 v1.73.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/aws/aws-sdk-go-v2/service/servicequotas v1.43.15

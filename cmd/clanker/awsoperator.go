@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,8 +8,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -40,25 +37,6 @@ var (
 	accountPattern       = regexp.MustCompile(`^[0-9]{12}$`)
 )
 
-// runAWS runs the aws program with the environment env, or with the environment of this
-// program when env is nil, and returns what it printed. The error has the end of what it
-// printed on standard error.
-func runAWS(ctx context.Context, env []string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "aws", args...)
-	cmd.Env = env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		text := strings.TrimSpace(stderr.String())
-		if len(text) > 600 {
-			text = text[len(text)-600:]
-		}
-		return nil, fmt.Errorf("aws %s: %w: %s", strings.Join(args[:min(2, len(args))], " "),
-			err, text)
-	}
-	return stdout.Bytes(), nil
-}
-
 // awsTarget is an environment on AWS as the commands of the operator see it: the sign-in,
 // which is a profile of the AWS CLI or the keys of the installer, and the bucket that holds
 // the state of the layers.
@@ -72,14 +50,13 @@ type awsTarget struct {
 }
 
 // openAWSTarget checks the sign-in and finds the bucket of the environment.
-func openAWSTarget(ctx context.Context, o options, run setup.CLI, out io.Writer) (awsTarget,
-	error) {
+func openAWSTarget(ctx context.Context, o options, out io.Writer) (awsTarget, error) {
 	if (o.profile == "" && o.keys == nil) || o.region == "" {
 		return awsTarget{}, errors.New("name the AWS CLI profile and the region of the " +
 			"environment: --profile NAME --region NAME")
 	}
 	session := setup.AWS{Profile: o.profile, Keys: o.keys, Region: o.region, Env: o.env,
-		Run: run, SDK: setup.NewSDK(o.awsClients)}
+		SDK: setup.NewSDK(o.awsClients)}
 	if err := session.Validate(); err != nil {
 		return awsTarget{}, err
 	}
@@ -133,11 +110,6 @@ func jobEnvironment(ctx context.Context, session setup.AWS) ([]string, error) {
 // layers. Its name follows the evidence bucket of the layer, clanker-<env>-evidence-<account>.
 func stateBucket(env, account string) string {
 	return "clanker-" + env + "-state-" + account
-}
-
-// cli runs the aws program with the sign-in and the region of the environment.
-func (t awsTarget) cli(ctx context.Context, args ...string) ([]byte, error) {
-	return t.session.Call(ctx, args...)
 }
 
 // vars are the inputs that a job gives to each layer on AWS (platform/CONTRACT.md).
@@ -198,15 +170,12 @@ func (t awsTarget) removeLocalState() error {
 // bucket that does not exist holds none.
 func (t awsTarget) stateInBucket(ctx context.Context) (bool, error) {
 	key := t.o.env + "/" + bootstrapLayer + ".tfstate"
-	_, err := t.cli(ctx, "s3api", "head-object", "--bucket", t.bucket, "--key", key)
-	if err == nil {
-		return true, nil
+	held, err := t.session.ObjectExists(ctx, t.bucket, key)
+	if err != nil {
+		return false, fmt.Errorf("check whether the bucket %s holds the state of %s: %w",
+			t.bucket, bootstrapLayer, err)
 	}
-	if strings.Contains(err.Error(), "(404)") {
-		return false, nil
-	}
-	return false, fmt.Errorf("check whether the bucket %s holds the state of %s: %w",
-		t.bucket, bootstrapLayer, err)
+	return held, nil
 }
 
 // quiet returns the job with no log, for a check whose result the command prints itself.
@@ -246,11 +215,11 @@ func checkBootstrapFlags(o options) error {
 // bootstrapAWS applies layer 00-bootstrap with the session of the profile, moves its state
 // into the bucket that it creates, and prints the setting CLANKER_AWS_BOOTSTRAP. With a
 // KMS key it also writes the setting to Parameter Store.
-func bootstrapAWS(ctx context.Context, o options, run setup.CLI, out io.Writer) error {
+func bootstrapAWS(ctx context.Context, o options, out io.Writer) error {
 	if err := checkBootstrapFlags(o); err != nil {
 		return err
 	}
-	t, err := openAWSTarget(ctx, o, run, out)
+	t, err := openAWSTarget(ctx, o, out)
 	if err != nil {
 		return err
 	}
@@ -272,7 +241,7 @@ func bootstrapAWS(ctx context.Context, o options, run setup.CLI, out io.Writer) 
 			return err
 		}
 	}
-	return t.writeSetting(ctx, w, setting)
+	return t.writeSetting(ctx, setting)
 }
 
 // settingFromBucket reads the state of layer 00-bootstrap from the bucket, which must hold
@@ -341,7 +310,7 @@ func (t awsTarget) applyBootstrap(ctx context.Context, w workCopy, inBucket,
 
 // writeSetting prints the setting CLANKER_AWS_BOOTSTRAP and, with a KMS key, writes it
 // below the parameter path of the control plane as a SecureString.
-func (t awsTarget) writeSetting(ctx context.Context, w workCopy, setting []byte) error {
+func (t awsTarget) writeSetting(ctx context.Context, setting []byte) error {
 	name := t.o.parameterPath + "/" + bootstrapEnv
 	fmt.Fprintf(t.out, "\nThe setting %s of the control plane. It holds no secret:\n%s\n",
 		bootstrapEnv, setting)
@@ -355,13 +324,7 @@ func (t awsTarget) writeSetting(ctx context.Context, w workCopy, setting []byte)
 			"the standard tier: it was not written", bootstrapEnv, len(setting),
 			standardParameterLimit)
 	}
-	file := filepath.Join(filepath.Dir(w.dataDir), "setting.json")
-	if err := os.WriteFile(file, setting, 0o600); err != nil {
-		return fmt.Errorf("write the setting %s to %s: %w", bootstrapEnv, file, err)
-	}
-	defer os.Remove(file)
-	if _, err := t.cli(ctx, "ssm", "put-parameter", "--name", name, "--type", "SecureString",
-		"--key-id", t.o.kmsKey, "--value", "file://"+file, "--overwrite"); err != nil {
+	if err := t.session.PutSecureParameter(ctx, name, t.o.kmsKey, setting); err != nil {
 		return fmt.Errorf("write the setting %s to Parameter Store as %s: %w", bootstrapEnv,
 			name, err)
 	}
@@ -391,11 +354,11 @@ type survey struct {
 // destroyAWS destroys each layer of an AWS environment that has resources, from 50-app down
 // to 10-network, then moves the state of 00-bootstrap out of its bucket and destroys it.
 // It reads the state of every layer first, and destroys nothing when one cannot be read.
-func destroyAWS(ctx context.Context, o options, run setup.CLI, out io.Writer) error {
+func destroyAWS(ctx context.Context, o options, out io.Writer) error {
 	if err := checkBrokerPrincipal(o.brokerPrincipal); err != nil {
 		return err
 	}
-	t, err := openAWSTarget(ctx, o, run, out)
+	t, err := openAWSTarget(ctx, o, out)
 	if err != nil {
 		return err
 	}

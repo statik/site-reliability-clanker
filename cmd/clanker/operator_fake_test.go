@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/statik/site-reliability-clanker/internal/awsdenial"
 	"github.com/statik/site-reliability-clanker/internal/setup"
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 )
 
 // fakeTofu stands in for tofu in the tests of bootstrap and destroy. It keeps state: init
@@ -109,25 +109,31 @@ const printedOutputs = `{
   "workload_role_path": {"sensitive": false, "type": "string", "value": "/clanker/"}
 }`
 
-// operatorFake is a stand-in for tofu and for the aws program, with a checkout and a data
+// operatorFake is a stand-in for tofu and for the AWS account, with a checkout and a data
 // directory.
 type operatorFake struct {
 	t       *testing.T
 	dir     string
 	source  string
 	dataDir string
-	// stateInBucket is what head-object reports for the state of 00-bootstrap.
+	// stateInBucket says that the state bucket holds the state of 00-bootstrap.
 	stateInBucket bool
-	awsCalls      []string
-	// put has the arguments of put-parameter, and value the content of the value file.
-	put   []string
-	value string
+	account       *awstest.Account
 }
 
 func newOperatorFake(t *testing.T) *operatorFake {
 	t.Helper()
 	bin := t.TempDir()
 	f := &operatorFake{t: t, dir: t.TempDir(), source: t.TempDir(), dataDir: t.TempDir()}
+	f.account = &awstest.Account{ID: "000000000000", OnCall: func(awstest.Call) error {
+		bucket := awstest.Bucket{Name: "clanker-test-env-state-000000000000"}
+		if f.stateInBucket {
+			bucket.Objects = []string{"test-env/00-bootstrap.tfstate"}
+		}
+		f.account.Buckets = []awstest.Bucket{bucket}
+		return nil
+	}}
+	awstest.Start(t, f.account)
 	if err := os.WriteFile(filepath.Join(bin, "tofu"), []byte(fakeTofu), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -191,26 +197,22 @@ func (identitySTS) GetCallerIdentity(context.Context, *sts.GetCallerIdentityInpu
 }
 
 // aws stands in for the aws program.
-func (f *operatorFake) aws(_ context.Context, _ []string, args ...string) ([]byte, error) {
-	f.awsCalls = append(f.awsCalls, strings.Join(args, " "))
-	switch args[0] + " " + args[1] {
-	case "s3api head-object":
-		if f.stateInBucket {
-			return []byte(`{}`), nil
-		}
-		return nil, errors.New("aws s3api head-object: exit status 254: An error occurred " +
-			"(404) when calling the HeadObject operation: Not Found")
-	case "ssm put-parameter":
-		f.put = args
-		index := slices.Index(args, "--value")
-		value, err := os.ReadFile(strings.TrimPrefix(args[index+1], "file://"))
-		if err != nil {
-			return nil, err
-		}
-		f.value = string(value)
-		return []byte(`{"Version":1}`), nil
+// awsCalls returns the calls of the AWS SDK, each as its operation and its parameters.
+func (f *operatorFake) awsCalls() []string {
+	calls := []string{}
+	for _, call := range f.account.Calls() {
+		calls = append(calls, call.Operation+" "+call.Params.Encode())
 	}
-	return nil, errors.New("the fake aws program has no " + args[0] + " " + args[1])
+	return calls
+}
+
+// put returns the call that wrote the setting to Parameter Store, or nil.
+func (f *operatorFake) put() *awstest.Call {
+	calls := f.account.Calls("ssm PutParameter")
+	if len(calls) == 0 {
+		return nil
+	}
+	return &calls[len(calls)-1]
 }
 
 // calls returns the lines that fakeTofu wrote.

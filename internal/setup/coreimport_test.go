@@ -227,8 +227,11 @@ func (f *fakeVolumes) ec2(w http.ResponseWriter, r *http.Request) {
 		ec2Error(w, "InvalidParameterValue")
 		return
 	}
-	switch form.Get("Action") {
-	case "DescribeSnapshots", "DeleteSnapshot", "RegisterImage":
+	// The stand-in of the account answers a list of snapshots by a filter, such as the
+	// lists of the proof of the removal.
+	switch action := form.Get("Action"); {
+	case action == "DeleteSnapshot" || action == "RegisterImage":
+	case action == "DescribeSnapshots" && form.Get("SnapshotId.1") != "":
 	default:
 		f.otherEC2(w, r, body)
 		return

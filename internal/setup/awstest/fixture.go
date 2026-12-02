@@ -61,7 +61,11 @@ func Fixture() *Account {
 		if err := appendLog(os.Getenv("SRC_FIXTURE_LOG"), call); err != nil {
 			return err
 		}
-		return failOnce(state, "aws "+call.Operation)
+		if err := failOnce(state, "aws "+call.Operation); err != nil || state == "" {
+			return err
+		}
+		removed(call, state)
+		return nil
 	}
 	a.network(false)
 	a.services()
@@ -199,6 +203,8 @@ func (a *Account) made(state string) {
 	}
 	a.core(state, env)
 	a.repositories(state)
+	a.held(state, env)
+	a.stored(state, env)
 }
 
 // countSmall gives the small subnet of SRC_FIXTURE_SMALL_SUBNET 10 free addresses until the

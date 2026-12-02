@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrock"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
+	logs "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/ebs"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
@@ -18,6 +19,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	elb "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
+	tagging "github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi"
 	"github.com/aws/aws-sdk-go-v2/service/route53"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
@@ -168,6 +171,34 @@ func newAutoScaling(cfg aws.Config) *autoscaling.Client {
 func newECR(cfg aws.Config) *ecr.Client {
 	return ecr.NewFromConfig(cfg, func(o *ecr.Options) {
 		if endpoint := serviceEndpoint(ecr.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newLogs returns a client of CloudWatch Logs with a configuration of the session.
+func newLogs(cfg aws.Config) *logs.Client {
+	return logs.NewFromConfig(cfg, func(o *logs.Options) {
+		if endpoint := serviceEndpoint(logs.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newKMS returns a client of KMS with a configuration of the session.
+func newKMS(cfg aws.Config) *kms.Client {
+	return kms.NewFromConfig(cfg, func(o *kms.Options) {
+		if endpoint := serviceEndpoint(kms.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newTagging returns a client of the Resource Groups Tagging API with a configuration of the
+// session.
+func newTagging(cfg aws.Config) *tagging.Client {
+	return tagging.NewFromConfig(cfg, func(o *tagging.Options) {
+		if endpoint := serviceEndpoint(tagging.ServiceID); endpoint != nil {
 			o.BaseEndpoint = endpoint
 		}
 	})
