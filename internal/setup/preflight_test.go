@@ -2,36 +2,40 @@ package setup
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 )
 
-// roomyCLI answers the calls of the preflight for an account with room for the run.
-func roomyCLI() *fakeCLI {
-	return &fakeCLI{answers: map[string]string{
-		"ec2 describe-subnets": `[{"id":"subnet-a","zone":"zone-a","free":120},
-			{"id":"subnet-b","zone":"zone-b","free":90}]`,
-		"service-quotas get-service-quota":  `50`,
-		"elbv2 describe-load-balancers":     `["application","application","network"]`,
-		"eks list-clusters":                 `3`,
-		"ec2 describe-security-groups":      `40`,
-		"cloudwatch get-metric-statistics":  `null`,
-		"route53 list-resource-record-sets": `[]`,
-		"iam list-roles":                    `[]`,
-	}, errors: map[string]error{
-		"s3api head-bucket": &CLIError{Command: "aws s3api", Err: errors.New("exit status 254"),
-			Stderr: "An error occurred (404) when calling the HeadBucket operation: Not Found"},
-	}}
+// roomy gives an account room for the run: free addresses, quotas, and none of the names.
+func roomy(account *awstest.Account) *awstest.Account {
+	account.Subnets = []awstest.Subnet{
+		{ID: "subnet-a", VPC: "vpc-1", Zone: "zone-a", Free: 120},
+		{ID: "subnet-b", VPC: "vpc-1", Zone: "zone-b", Free: 90}}
+	account.Quotas = map[string]float64{"L-53DA6B97": 50, "L-69A177A2": 50, "L-1194D53C": 50,
+		"L-3032A538": 50, "L-E79EC296": 50}
+	account.LoadBalancers = []awstest.LoadBalancer{{Name: "a", Type: "application"},
+		{Name: "b", Type: "application"}, {Name: "n", Type: "network"}}
+	account.EKSClusters = []string{"one", "two", "three"}
+	account.SecurityGroups = nil
+	for index := range 40 {
+		account.SecurityGroups = append(account.SecurityGroups, awstest.SecurityGroup{
+			ID: fmt.Sprintf("sg-%04d", index), VPC: "vpc-1"})
+	}
+	account.Zones = []awstest.Zone{{ID: "ZLIVE", Name: "example.org.",
+		NameServers: []string{"ns-1.example.net"}}}
+	return account
 }
 
-func preflightFor(t *testing.T, cli *fakeCLI, state string) Preflight {
+func preflightFor(t *testing.T, state string) Preflight {
 	t.Helper()
-	account := AWS{Profile: "p", Region: "eu-west-1", Env: "prod-1", Run: cli.run}
+	account := AWS{Profile: "p", Region: "eu-west-1", Env: "prod-1", SDK: NewSDK(&fakeClients{})}
 	found, err := account.preflight(context.Background(), preflightInput{env: "prod-1",
 		account: "111122223333", subnets: []string{"subnet-a", "subnet-b"}, zoneID: "ZLIVE",
 		zoneName: "example.org", state: state})
@@ -42,8 +46,8 @@ func preflightFor(t *testing.T, cli *fakeCLI, state string) Preflight {
 }
 
 func TestPreflightCountsTheAddressesTheQuotasAndTheNames(t *testing.T) {
-	cli := roomyCLI()
-	found := preflightFor(t, cli, filepath.Join(t.TempDir(), "home.tfstate"))
+	account := awstest.Start(t, roomy(&awstest.Account{}))
+	found := preflightFor(t, filepath.Join(t.TempDir(), "home.tfstate"))
 	if len(found.Blocked) != 0 {
 		t.Fatalf("blocked: %q", found.Blocked)
 	}
@@ -76,33 +80,32 @@ func TestPreflightCountsTheAddressesTheQuotasAndTheNames(t *testing.T) {
 			t.Errorf("the names lack %s: %q", name, names)
 		}
 	}
-	for _, call := range cli.calls {
-		verb, _, _ := strings.Cut(call[1], "-")
-		if !slices.Contains([]string{"describe", "list", "get", "head"}, verb) {
-			t.Errorf("the preflight made a call that is not a read: %q", call)
+	for _, call := range account.Calls() {
+		_, operation, _ := strings.Cut(call.Operation, " ")
+		reads := []string{"Describe", "List", "Get", "Head"}
+		if !slices.ContainsFunc(reads, func(verb string) bool {
+			return strings.HasPrefix(operation, verb)
+		}) {
+			t.Errorf("the preflight made a call that is not a read: %s", call.Operation)
 		}
 	}
 }
 
 func TestPreflightBlocksASmallSubnetAFullQuotaAndATakenName(t *testing.T) {
-	cli := roomyCLI()
-	cli.answers["ec2 describe-subnets"] = `[{"id":"subnet-a","zone":"zone-a","free":20},
-		{"id":"subnet-b","zone":"zone-b","free":12}]`
-	cli.answers["eks list-clusters"] = `50`
-	cli.answers["iam list-roles"] = `["clanker-prod-1-core","clanker-prod-1-planner"]`
-	cli.answers["route53 list-resource-record-sets"] = `["src-prod-1.example.org."]`
-	cli.onCall = func(args []string) {
-		if args[1] == "list-role-tags" {
-			cli.answers["iam list-role-tags"] = `null`
-			if args[3] == "clanker-prod-1-planner" {
-				cli.answers["iam list-role-tags"] = `"prod-1"`
-			}
-		}
+	account := roomy(&awstest.Account{})
+	account.Subnets[0].Free, account.Subnets[1].Free = 20, 12
+	account.EKSClusters = nil
+	for index := range 50 {
+		account.EKSClusters = append(account.EKSClusters, fmt.Sprintf("cluster-%d", index))
 	}
-	cli.errors["s3api head-bucket"] = &CLIError{Command: "aws s3api",
-		Err: errors.New("exit status 254"), Stderr: "An error occurred (403) when calling " +
-			"the HeadBucket operation: Forbidden"}
-	found := preflightFor(t, cli, filepath.Join(t.TempDir(), "home.tfstate"))
+	account.Roles = []awstest.Role{{Name: "clanker-prod-1-core"},
+		{Name: "clanker-prod-1-planner", Tags: map[string]string{"clanker_env": "prod-1"}},
+		{Name: "other"}}
+	account.Zones[0].Records = []string{"example.org.", "src-prod-1.example.org."}
+	account.Buckets = []awstest.Bucket{{Name: "clanker-prod-1-state-111122223333",
+		Foreign: true}}
+	awstest.Start(t, account)
+	found := preflightFor(t, filepath.Join(t.TempDir(), "home.tfstate"))
 	for _, want := range []string{
 		"the subnet subnet-b has 12 free addresses, and each chosen subnet needs 16",
 		"the chosen subnets have 32 free addresses together, and the run needs 76",
@@ -127,10 +130,14 @@ func TestPreflightBlocksASmallSubnetAFullQuotaAndATakenName(t *testing.T) {
 }
 
 func TestPreflightAfterTheFirstApplyChecksOnlyTheNames(t *testing.T) {
-	cli := roomyCLI()
-	cli.answers["route53 list-resource-record-sets"] = `["src-prod-1.example.org."]`
-	cli.answers["s3api get-bucket-tagging"] = `"prod-1"`
-	delete(cli.errors, "s3api head-bucket")
+	account := roomy(&awstest.Account{})
+	account.Zones[0].Records = []string{"src-prod-1.example.org."}
+	tags := map[string]string{"clanker_env": "prod-1"}
+	// The state bucket is in another region of the account, the evidence bucket has no tags.
+	account.Buckets = []awstest.Bucket{
+		{Name: "clanker-prod-1-state-111122223333", Region: "us-east-2", Tags: tags},
+		{Name: "clanker-prod-1-evidence-111122223333", Region: "eu-west-1"}}
+	stand := awstest.Start(t, account)
 	state := filepath.Join(t.TempDir(), "home.tfstate")
 	content := `{"version":4,"resources":[{"mode":"data","type":"aws_vpc","instances":[]},
 		{"mode":"managed","type":"aws_route53_record","name":"alias",
@@ -138,64 +145,81 @@ func TestPreflightAfterTheFirstApplyChecksOnlyTheNames(t *testing.T) {
 	if err := os.WriteFile(state, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	found := preflightFor(t, cli, state)
-	if len(found.Blocked) != 0 || !strings.Contains(found.Skipped, "exists") ||
-		len(found.Quotas) != 0 || len(found.Subnets) != 0 {
+	found := preflightFor(t, state)
+	if !strings.Contains(found.Skipped, "exists") || len(found.Quotas) != 0 ||
+		len(found.Subnets) != 0 {
 		t.Fatalf("preflight = %+v", found)
 	}
-	if cli.called("ec2 describe-subnets") || cli.called("service-quotas get-service-quota") {
+	if stand.Called("ec2 DescribeSubnets") || stand.Called("servicequotas GetServiceQuota") {
 		t.Error("the preflight counted the addresses or the quotas again")
 	}
-	if found.Names[0].State != nameOurs || found.Names[3].State != nameOurs {
-		t.Errorf("names = %+v, want the record and the bucket as this environment's",
-			found.Names)
+	if found.Names[0].State != nameOurs || found.Names[3].State != nameOurs ||
+		found.Names[4].State != nameTaken {
+		t.Errorf("names = %+v, want the record and the bucket of another region as this "+
+			"environment's, and the bucket without tags as taken", found.Names)
+	}
+	tagged := stand.Calls("s3 GetBucketTagging")
+	if len(tagged) != 2 || tagged[0].Region != "us-east-2" || tagged[1].Region != "eu-west-1" {
+		t.Errorf("the tags of the buckets were read in %+v, want the region of each bucket",
+			tagged)
 	}
 	if err := os.WriteFile(state, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	account := AWS{Profile: "p", Region: "eu-west-1", Run: cli.run}
-	if _, err := account.preflight(context.Background(), preflightInput{state: state}); err == nil {
+	session := AWS{Profile: "p", Region: "eu-west-1", SDK: NewSDK(&fakeClients{})}
+	if _, err := session.preflight(context.Background(), preflightInput{state: state}); err == nil {
 		t.Error("a state that is not JSON passed")
 	}
 }
 
 func TestPreflightTakesTheDefaultOfAQuotaWithoutAValueOfTheAccount(t *testing.T) {
-	cli := roomyCLI()
-	cli.errors["service-quotas get-service-quota"] = &CLIError{Command: "aws service-quotas",
-		Err: errors.New("exit status 254"), Stderr: "An error occurred " +
-			"(NoSuchResourceException) when calling the GetServiceQuota operation"}
-	cli.answers["service-quotas get-aws-default-service-quota"] = `6`
-	found := preflightFor(t, cli, filepath.Join(t.TempDir(), "home.tfstate"))
+	account := roomy(&awstest.Account{})
+	delete(account.Quotas, "L-3032A538")
+	account.DefaultQuotas = map[string]float64{"L-3032A538": 6}
+	stand := awstest.Start(t, account)
+	found := preflightFor(t, filepath.Join(t.TempDir(), "home.tfstate"))
 	if found.Quotas[3].Code != "L-3032A538" || found.Quotas[3].Limit != 6 {
 		t.Errorf("quotas = %+v", found.Quotas)
 	}
-	cli.errors["service-quotas get-aws-default-service-quota"] = errors.New("denied")
-	account := AWS{Profile: "p", Region: "eu-west-1", Run: cli.run}
-	_, err := account.preflight(context.Background(), preflightInput{env: "prod-1",
+	stand.Fail("servicequotas GetAWSDefaultServiceQuota", awstest.Error{Status: 403,
+		Code: "AccessDeniedException", Message: "denied"})
+	stand.Update(func(a *awstest.Account) { a.Quotas = nil })
+	session := AWS{Profile: "p", Region: "eu-west-1", SDK: NewSDK(&fakeClients{})}
+	_, err := session.preflight(context.Background(), preflightInput{env: "prod-1",
 		subnets: []string{"subnet-a"}, state: filepath.Join(t.TempDir(), "x")})
 	if err == nil || !strings.Contains(err.Error(), "read the quota L-53DA6B97") {
 		t.Errorf("err = %v, want the quota that could not be read", err)
 	}
 }
 
+func TestAReviewWhoseSignInEndedAsksForANewOne(t *testing.T) {
+	server, handler, _ := placedServer(t)
+	body := `{"zone_id":"ZLIVE","tags":{},"checkout":"` + repoRoot(t) + `"}`
+	if code, answer := post(t, server, handler, "/api/aws/details", body); code != http.StatusOK {
+		t.Fatalf("details: status = %d, body = %v", code, answer)
+	}
+	account := awstest.Start(t, roomy(surveyAccount()))
+	account.Fail("ec2 DescribeSubnets", awstest.Error{Code: "ExpiredToken",
+		Message: "The security token included in the request is expired"})
+	code, answer := post(t, server, handler, "/api/review", "")
+	message, _ := answer["error"].(string)
+	if code != http.StatusConflict || !strings.Contains(message, ErrNeedsLogin.Error()) {
+		t.Fatalf("review: status = %d, error = %q, want 409 and a new sign-in", code, message)
+	}
+}
+
 // reviewedServer is a wizard with the names and tags chosen, after a review.
-func reviewedServer(t *testing.T, change func(cli *fakeCLI)) (*Server, http.Handler) {
+func reviewedServer(t *testing.T, change func(*awstest.Account)) (*Server, http.Handler) {
 	t.Helper()
-	server, handler, cli := placedServer(t)
+	server, handler, _ := placedServer(t)
 	body := `{"zone_id":"ZLIVE","tags":{},"checkout":"` + repoRoot(t) + `"}`
 	if code, answer := post(t, server, handler, "/api/aws/details", body); code != http.StatusOK {
 		t.Fatalf("details: status = %d, body = %v", code, answer)
 	}
 	// The survey is done: the calls of the preflight get the answers of an account with room.
-	room := roomyCLI()
-	for key, answer := range room.answers {
-		cli.answers[key] = answer
-	}
-	if cli.errors == nil {
-		cli.errors = map[string]error{}
-	}
-	cli.errors["s3api head-bucket"] = room.errors["s3api head-bucket"]
-	change(cli)
+	account := roomy(surveyAccount())
+	change(account)
+	awstest.Start(t, account)
 	if code, answer := post(t, server, handler, "/api/review", ""); code != http.StatusOK {
 		t.Fatalf("review: status = %d, body = %v", code, answer)
 	}
@@ -203,9 +227,8 @@ func reviewedServer(t *testing.T, change func(cli *fakeCLI)) (*Server, http.Hand
 }
 
 func TestTheReviewShowsThePreflightAndCreateRefusesWhatDoesNotFit(t *testing.T) {
-	server, handler := reviewedServer(t, func(cli *fakeCLI) {
-		cli.answers["ec2 describe-subnets"] = `[{"id":"subnet-a","zone":"zone-a","free":200},
-			{"id":"subnet-b","zone":"zone-b","free":9}]`
+	server, handler := reviewedServer(t, func(account *awstest.Account) {
+		account.Subnets[0].Free, account.Subnets[1].Free = 200, 9
 	})
 	_, state := request(t, handler, server.Token(), http.MethodGet, "/api/state", "")
 	preflight, _ := state["preflight"].(map[string]any)
@@ -224,7 +247,7 @@ func TestTheReviewShowsThePreflightAndCreateRefusesWhatDoesNotFit(t *testing.T) 
 }
 
 func TestCreateNeedsAReviewThatCheckedTheAccount(t *testing.T) {
-	server, handler := reviewedServer(t, func(*fakeCLI) {})
+	server, handler := reviewedServer(t, func(*awstest.Account) {})
 	server.preflight = nil
 	code, answer := post(t, server, handler, "/api/deploy", "")
 	message, _ := answer["error"].(string)

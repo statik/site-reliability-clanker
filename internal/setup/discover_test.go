@@ -307,6 +307,8 @@ func surveyAccount() *awstest.Account {
 				Environment: map[string]string{"TS_ROUTES": "10.2.0.0/16, fd00::/56"}}}}},
 		Roles:     []awstest.Role{{Name: "Operator"}},
 		Decisions: map[string]string{"iam:PassRole": "implicitDeny"},
+		Zones: []awstest.Zone{{ID: "ZLIVE", Name: "example.org.",
+			NameServers: []string{"ns-1.example.net"}}},
 	}
 }
 

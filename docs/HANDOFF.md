@@ -225,12 +225,16 @@ Limits:
   the sign-in calls STS through the SDK, and the profiles come from `~/.aws/config` and
   `~/.aws/credentials`, so the step Sign in needs no AWS command line. The survey of the
   wizard (the regions, the networks, the Tailscale routers in ECS, the IAM policy
-  simulator) and the test of the path to a network call AWS through the SDK too, with the
-  same API operations, so the rights do not change. An SDK call whose credentials ended
-  gives the same new sign-in as the check of the sign-in. The other AWS calls of the
-  installer still use the AWS command line; #220 lists them by area. The Go tests answer
-  the SDK with `internal/setup/awstest`, a stand-in of the account in the wire formats of
-  the SDK; `TestMain` of `internal/setup` sends any other SDK call to a closed port.
+  simulator), the test of the path to a network, the zones, the dry run of a launch, the
+  check of the Bedrock models, the preflight of the review and step 2 of the installer
+  call AWS through the SDK too, with the same API operations, so the rights do not change.
+  An SDK call whose credentials ended gives the same new sign-in as the check of the
+  sign-in: the review answers 409, and a step of the installer waits for the sign-in. The
+  check of a bucket name follows the region that S3 names for a bucket of another region,
+  as the AWS command line did. The other AWS calls of the installer still use the AWS
+  command line; #220 lists them by area. The Go tests answer the SDK with
+  `internal/setup/awstest`, a stand-in of the account in the wire formats of the SDK;
+  `TestMain` of `internal/setup` sends any other SDK call to a closed port.
 - **Amazon Bedrock.** The core calls the Converse API with the role of its instance (#195).
   The home stack gives that role `bedrock:InvokeModel` on the chosen inference profiles, and
   the installer and the wizard check each model with one call before anything is created
