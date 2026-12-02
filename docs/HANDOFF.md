@@ -134,10 +134,18 @@ Limits:
   `internal/setup/stack/keycloak-realm.json`. ECR, an ECS cluster and the Fargate task
   definition of the runner (ARM64, no task role). The role of the core is the broker
   principal. Two phases: phase 2 adds the core and the runner task definition.
-- **Core image.** `ops image create -t aws` with a Nanos release (0.1.56; `--nanos 0.1.55` is
-  the fallback), arm64. The image holds only `CLANKER_PARAMETER_PATH` and `AWS_REGION` (#155).
-  Its arguments include `--exit-delay=2m`: a core whose start fails prints the error and
-  waits 2 minutes before it stops, because a stopped instance has an empty console (#231).
+- **Core image.** A Nanos disk image, arm64 with UEFI boot, with the kernel of the release
+  (`release.Nanos`, 0.1.55: it boots on Graviton, and 0.1.56 faults in early boot). A
+  release brings it as the asset `clanker-core-arm64.img.gz`, and the installer streams it
+  into an EBS snapshot with the EBS direct APIs and registers the image with the AWS SDK,
+  with no `ops` on the machine of the person (#269). A build from a checkout, or another kernel with
+  `--nanos`, makes the image with `ops image create -t aws`, which the person must install.
+  The image holds no setting of an installation: the core starts with `--instance-settings`
+  and reads its environment, its region and `CLANKER_PARAMETER_PATH` from the user data that
+  the launch template of the home stack writes (#269; until then the image held
+  `CLANKER_PARAMETER_PATH` and `AWS_REGION`, #155). Its arguments include
+  `--exit-delay=2m`: a core whose start fails prints the error and waits 2 minutes before it
+  stops, because a stopped instance has an empty console (#231).
 - **Core in AWS mode.** It reads its settings from Parameter Store with the role of its
   instance. With `CLANKER_AWS_BOOTSTRAP` (the outputs of `00-bootstrap`: the roles and the
   state bucket) and `CLANKER_AWS_RUNNER` it plans and applies the first deployment (layers
@@ -177,10 +185,12 @@ Limits:
   `clanker-linux-arm64` (the binary of the core) carry a manifest with the digests and the
   SHA-256 of that binary (`internal/release`), and `make publish` uploads the release with
   `gh`. A release build copies the images by digest into ECR (go-containerregistry, reading
-  `ghcr.io` without a sign-in), downloads `clanker-linux-arm64` of its release, checks its
-  SHA-256 and makes the image of the core with `ops`: no Docker, no checkout. A development
-  build, `--source DIR`, or the option "Build from a checkout of S.R.C. (development)" of the
-  wizard build the images from a checkout as before. No release with images exists yet.
+  `ghcr.io` without a sign-in) and makes the image of the core from the disk image of the
+  release (#269): no Docker, no `ops`, no checkout. `make release` builds that disk image
+  with `ops` on the release Mac (`scripts/release/coreimage`), and the manifest pins its
+  SHA-256, its sizes and its kernel. A development build, `--source DIR`, or the option
+  "Build from a checkout of S.R.C. (development)" of the wizard build the images from a
+  checkout as before. No release with images exists yet.
 - **OpenTofu in the release (#268).** A release runs one pinned release of OpenTofu,
   1.13.11 (`internal/tofu/opentofu.sums`, from the GPG-signed checksum file of the release;
   CI and the runner image use the same version, and a test checks that). The macOS app
@@ -198,7 +208,7 @@ Limits:
   with the run, from this machine alone: the images that the run builds, the replacement of
   the instance of the core, the inputs that differ from home.tfvars, and the parts that stay.
   The button and the step after the review say Apply changes, and `/api/state` has
-  `upgrade: true`. Done leads back to the steps with Change or upgrade (#254).
+  `upgrade: true` (#254).
   The app and a released `clanker` deploy their own release (#261). The wizard shows the
   release of the app and the release of the core that runs (from `install.json`), and the
   review of a run that changes it starts with "Upgrade from vY to vX". A run of an older
@@ -211,6 +221,20 @@ Limits:
   WKWebView in the default configuration clicked Copy on Done at `http://127.0.0.1` with
   real mouse events, and the pasteboard held each password. The app itself did not run
   this check (#265).
+- **Page of the control plane (#270).** For an environment that is installed on AWS, the
+  wizard and the app open on Done, the page of the control plane, with no AWS sign-in.
+  `/api/state` then describes the control plane on AWS: `dashboard_url` is the address
+  from the result of the installer, `dashboard_up` says whether its `/healthz` answers from
+  this machine (2 s timeout; the answer is kept 3 s, and `?fresh=1` checks again),
+  `dashboard_version` is the release in `X-Clanker-Version`, and `dashboard_error` says
+  why it does not answer. Before the installation ends the address is empty. For the local
+  target the fields describe the control plane on this machine, as before. The page has
+  Open the dashboard: a new tab in a terminal; in the app, the default browser, because the
+  app sends every address that is not on this machine there, so the redirects to Keycloak
+  work and the wizard stays in its window. When the dashboard does not answer, the page says
+  why and what to check, with Check again. Change or upgrade… and Remove… ask for the AWS
+  sign-in when the wizard has none, then go on to a new review or to the removal; Back on
+  the sign-in returns to the page. Tested with the stand-ins only; the app did not run it.
 - **Passwords of Keycloak.** `clanker password --env NAME --user admin|approver` prints one
   password and nothing else (`| pbcopy` on macOS). The wizard and the command read the
   output `<user>_password` from `home.tfstate` on this machine, so they need no AWS
@@ -266,7 +290,11 @@ Limits:
     failure, Done and Remove (#177, #198, #201), a sign-in with a stand-in of IAM
     Identity Center that ends during Create again and goes on after a new sign-in (#220),
     and the review of a second run of the same checkout under Apply changes (#254), and
-    the passwords on Done with Copy (#265).
+    the passwords on Done with Copy (#265). The walk starts the fixture account and the
+    wizard itself, and starts the wizard again twice after Create: the page of the control
+    plane with no sign-in, a dashboard that does not answer and then answers after Check
+    again, and the sign-in of Change or upgrade… and of Remove…, which go on to the review
+    and to the removal (#270).
   - The installation of a release build, in the Go tests of `internal/setup` only (#259):
     the images copied between two registries in memory (an image and an index, a manifest
     with another digest refused, the digest checked after the copy), the binary of the core
@@ -288,14 +316,30 @@ Limits:
     did not run.
   - `scripts/verify/aws-emulator-check.sh` on 2026-11-30 (#208), 0 failed checks. See the
     next section.
+  - The image of the core from the disk image of a release (#269), in the Go tests of
+    `internal/setup` against a stand-in of EBS and EC2 on HTTP that checks the SHA-256 of
+    each block and of the snapshot: the blocks, `CompleteSnapshot`, `RegisterImage` with the
+    tags, a download with another SHA-256 (no image, the snapshot deleted), a failed block,
+    and a run after a stopped upload. `make release` with a test file of images ran
+    `scripts/release/coreimage` with `ops` 0.1.47 and Nanos 0.1.55, and `publish.sh` uploaded
+    the asset to a stand-in for `gh`. QEMU booted a disk of a test build of the core with
+    the UEFI firmware of EDK2 (`virt`, GICv3, no acceleration): the core read its user data
+    from a
+    stand-in of IMDSv2 and stopped at Parameter Store. No snapshot and no image were made in
+    AWS.
 - Ran against the real account, read calls only: the survey of the step Network
   (2026-11-17), the list of Bedrock inference profiles and one Converse call to each default
   model (#195, #198), and a data-only `tofu plan` for the routing of the profiles (#198).
 - Created in the account, once: on 2026-11-18 a Nanos probe with the nightly kernel booted on
   one `t4g.small` in a private subnet. The instance, the image, the snapshot and the security
   group were removed. The real core never ran there.
-- Not run: the installer, the home stack, `00-bootstrap` and the layers in a real account. No
-  release kernel has booted on EC2. Not tested in AWS itself: IAM and the key policy (only in
+- The kernel on EC2 (Graviton, `t4g.small`): 0.1.55 boots; 0.1.56 faults in early boot.
+  On 2026-11-30 the core image with 0.1.56 showed UEFI and then "Synchronous Exception" on
+  the console, and the image with 0.1.55 booted. Core images with 0.1.55 then booted on the
+  first installation and on two upgrades (2026-12-01 and 2026-12-02), and each time the core
+  answered `/healthz` behind the load balancer.
+- Not run: the installer, the home stack, `00-bootstrap` and the layers in a real account.
+  Not tested in AWS itself: IAM and the key policy (only in
   the emulator), trust policies and session tags, Fargate start times, the network between a task and the core, the tag rule
   of the organization for launches by Auto Scaling and EKS, PostgreSQL 18 on `db.t4g.micro`
   in the region.
@@ -321,6 +365,64 @@ what each AWS service does in the emulator, and the workarounds.
   evaluated for ECS, and S3 Control cannot be reached. Layers `40-platform` and `50-app` and
   Paperboat do not run there.
 
+### The AWS permission audit
+
+`platform/stacks/aws/permissions.yaml` (#272) lists the AWS calls that the planner and the
+appliers make for the layers 10 to 50, so that one pass finds each missing permission before
+an apply. Each entry names the actions, the resource ARN that IAM tests, the context keys
+that decide the call, and its source. It has:
+
+- the calls of the provider to create, read, update, delete and tag each resource;
+- the calls that a service makes with the rights of the role: the service-linked roles,
+  `iam:PassRole`, KMS for the default keys, the admin secret of RDS in Secrets Manager, the
+  tag action of each tagged create, and `ec2:RunInstances` and `ec2:CreateTags` for the
+  launch template of the node group;
+- the reads of a plan, and the state in S3.
+
+Two tools read it:
+
+- **The CI check** (job `platform`, `aws`): `scripts/verify/aws-permissions-check.sh`. OpenTofu
+  renders the policies of `00-bootstrap` with the real AWS provider and fake keys
+  (`tests/permissions.tftest.hcl`); no call goes to AWS. Then `permaudit check` evaluates
+  each entry against the inline policy, the two scope policies and the boundary of its role:
+  Allow, Deny, `NotResource`, wildcards and the condition operators of the policies. An entry
+  with `gap` must stay refused, so that the fix of the gap must remove the mark. An entry
+  fails when its decision depends on a context key that it neither gives nor lists as
+  absent. The check does not see: resource policies (an entry with
+  `expect: resource-policy` trusts the key policy of an AWS managed key), service control
+  policies, and calls that the table does not list. It takes the resource type of each
+  action from the Service Authorization Reference; where AWS authorizes otherwise, the check
+  is wrong in the same way as the table. `eks:CreateCluster` has no resource type there, but
+  a live apply showed that EKS tests the cluster ARN. A Go test also fails when a layer, or a
+  module that it calls, uses an AWS resource or data source type that the table lacks.
+- **The live audit** (read only, never in CI). Run it with the credentials of the account:
+
+  ```
+  go run ./scripts/verify/permaudit simulate -env <env> -account <account-id> \
+    -region <region> -out "${TMPDIR}/permaudit-<env>.txt" \
+    -instance-tag <key>=<value> -context aws:RequestedRegion=<region>
+  ```
+
+  Give one `-instance-tag` for each tag of `instance_tags` of `20-cluster`, so that a service
+  control policy that requires the tags on a launch sees them. Give each global key that the
+  first report lists as missing with `-context KEY=VALUE`. The tool takes the
+  credentials from the standard chain of the AWS SDK (`AWS_PROFILE` or the keys of the
+  shell) and refuses them when `sts:GetCallerIdentity` names another account. It calls
+  `iam:SimulatePrincipalPolicy` for `planner` and each `applier-<layer>`
+  (`arn:aws:iam::<account>:role/clanker/clanker-<env>-<role>`); the caller needs that action
+  on those roles, and nothing else. It refuses an `-out` path inside a git checkout, because
+  the report has account details. The report lists each refusal with its decision, the
+  matched statements (policy and position), whether the boundary and the organization allow
+  the call, and the context values that the simulator missed. A batch that IAM refuses is an
+  ERROR row, and the audit goes on. The header says what the simulator does not evaluate:
+  resource policies (IAM cannot simulate them for a role), resource control policies and
+  rights in Kubernetes.
+
+First result (2026-12-02), offline: each entry is allowed. The only refusals were
+`iam:GetRole` on the service-linked roles of EKS, the EKS node group, Auto Scaling, RDS and
+EFS (#271); only the one of the node group was seen live, and #274 allows all five. The live
+audit has not run yet, so the service control policies of the organization are not checked.
+
 ### Before the first live apply
 
 - #182 is open: the first fetch of a job needs only the job token, which `RunTask` carries.
@@ -329,12 +431,16 @@ what each AWS service does in the emulator, and the workarounds.
   variables that have such a value.
 - #162 is open: the core stops when Keycloak does not answer at its start. The auto scaling
   group then replaces it after about 5 minutes, again and again.
-- The owner runs the installation and the launches. The first live steps from #133: build
-  the image with Nanos 0.1.56 and boot it alone first (fallback 0.1.55, a pinned nightly as
-  the last resort); load the Keycloak login page through the tailnet.
+- The owner runs the installation and the launches. The first live steps from #133: Nanos
+  0.1.56 was tried first and faults in early boot on Graviton, so a release pins 0.1.55,
+  which boots; load the Keycloak login page through the tailnet.
 
 ### Limits to know
 
+- The first upgrade of an installation from before #269: phase 1 applies the home stack with
+  the image that runs and now adds the user data to the launch template, so the group starts
+  an instance refresh with the old image, which ignores the user data. Phase 2 then replaces
+  the core with the new image. The core can be replaced twice in that run; no test ran it.
 - The network must exist and have a Tailscale subnet router. The installer creates no
   network.
 - The proof of the removal matches names by prefix: a sibling environment `<env>-x` shows up

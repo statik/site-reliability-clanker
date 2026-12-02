@@ -164,6 +164,11 @@ button { min-height: 3rem; padding: 0.75rem 3rem 0.75rem 1rem; border: 1px solid
 .btn-secondary:hover { background: var(--interactive); color: var(--text-on-color); }
 button:disabled, button:disabled:hover { background: var(--layer-01); color: var(--text-helper);
   border-color: var(--border-subtle); cursor: not-allowed; }
+/* A link that looks like a button, such as Open the dashboard. */
+a.btn-primary, a.btn-secondary { display: inline-flex; align-items: center; min-height: 3rem;
+  padding: 0.75rem 3rem 0.75rem 1rem; border: 1px solid transparent; font-size: 0.875rem;
+  text-decoration: none; }
+a.btn-secondary { border-color: var(--interactive); }
 
 table { width: 100%; max-width: 52rem; margin-top: 1rem; border-collapse: collapse;
   font-size: 0.875rem; }

@@ -85,8 +85,10 @@ function fail(error) {
   draw();
 }
 
-async function refresh() {
-  view = await call("GET", "/api/state");
+// refresh reads the state. fresh checks the control plane on AWS again: without it, the server answers with its
+// check of the last seconds.
+async function refresh(fresh = false) {
+  view = await call("GET", fresh ? "/api/state?fresh=1" : "/api/state");
   document.getElementById("version").textContent = view.version;
 }
 
@@ -502,7 +504,8 @@ async function signIn() {
     form.found = null;
     form.reach = {};
     signedInMessage(again);
-    draw();
+    if (afterSignIn) openChosen(afterSignIn);
+    else draw();
   } catch (error) {
     if (error.status !== 409 || way !== WAYS.profile) { fail(error); return; }
     try {
@@ -584,6 +587,7 @@ async function chooseRole(account, role, cache) {
       form.reach = {};
       form.accounts = null;
       signedInMessage(false);
+      if (afterSignIn) { openChosen(afterSignIn); return; }
     }
     draw();
   } catch (error) { fail(error); }
@@ -725,12 +729,45 @@ function drawSignIn() {
       el("div", {}, el("dt", {}, "Signed in as"), el("dd", {}, roleOf(state.principal))),
       el("div", {}, el("dt", {}, "Region"), el("dd", {}, state.region || "the region that is used most"))) : null,
     view.job?.name === "login" ? jobBlock() : null,
+    afterSignIn ? el("p", { class: "help" }, AFTER_SIGN_IN[afterSignIn]) : null,
     notice(),
     buttons(
-      button("Back", "secondary", () => go("checks")),
+      button("Back", "secondary", signInBack),
       signInButton(),
-      button("Continue", "primary", () => go("where"), !signedIn || jobRunning())),
+      button("Continue", "primary", () => (afterSignIn ? openChosen(afterSignIn) : go("where")),
+        !signedIn || jobRunning())),
   ];
+}
+
+// afterSignIn is the page that the person chose on the page of the control plane, Change or upgrade… or Remove…,
+// while the sign-in step asks for the sign-in that the page needs. "" is the steps of a first installation.
+let afterSignIn = "";
+const AFTER_SIGN_IN = { review: "After the sign-in, the wizard goes on to the review of the change.",
+  remove: "After the sign-in, the wizard goes on to the removal." };
+
+// openWithSignIn opens the review of a new run, or the removal, from the page of the control plane. Both call
+// AWS: without a sign-in, the person signs in first, and the wizard then goes on to the chosen page.
+function openWithSignIn(next) {
+  if (view.signed_in) {
+    openChosen(next);
+    return;
+  }
+  afterSignIn = next;
+  go("signin");
+}
+
+// openChosen opens the page that the person chose on the page of the control plane. The review is a new one: the
+// last review can be of another run, such as the first installation.
+function openChosen(next) {
+  afterSignIn = "";
+  if (next === "review") reviewAgain();
+  else go(next);
+}
+
+function signInBack() {
+  const back = afterSignIn ? "done" : "checks";
+  afterSignIn = "";
+  go(back);
 }
 
 // signInAgainBlock asks for a new sign-in while a step of Create or Remove waits for it. The
@@ -1082,8 +1119,8 @@ function drawDetails() {
     el("label", { class: "field" }, "Release of the Nanos kernel",
       el("input", { type: "text", value: form.nanos, autocomplete: "off", spellcheck: "false",
         oninput: (event) => { form.nanos = event.target.value; } }),
-      el("span", { class: "help" }, "The machine image of the control plane boots this kernel. 0.1.55 is the fallback " +
-        "when an image does not boot.")),
+      el("span", { class: "help" }, "The machine image of the control plane boots this kernel. A release brings " +
+        "its image with its own kernel; another release of Nanos is for development and needs ops on this machine.")),
     el("p", { class: "help" }, `The inputs go to ${details.directory}/home.tfvars, readable only by you.`),
     notice(),
     buttons(
@@ -1265,7 +1302,7 @@ function drawAwsReview() {
       el("div", {}, el("dt", {}, "Required tags"), el("dd", {}, tags)),
       el("div", {}, el("dt", {}, "Language model"), el("dd", {}, MODELS[state.key_choice] ?? "Not chosen")),
       approversFact(),
-      el("div", {}, el("dt", {}, "Nanos kernel"), el("dd", {}, state.nanos || "Not chosen"))),
+      el("div", {}, el("dt", {}, "Nanos kernel"), el("dd", {}, state.nanos || "The kernel of the release"))),
     el("p", { class: "block" }, el("strong", {}, "Language model. "), plan.model),
     view.upgrade ? reviewTable(view.review) : [continueNotice(view.review),
       el("table", {},
@@ -1339,7 +1376,7 @@ async function startDeploy() {
     await call("POST", "/api/deploy", targetOf() === "aws" ? { downgrade: form.downgrade } : undefined);
     await refresh();
     go("create");
-    watchJob(async () => go(targetOf() === "aws" ? "done" : "handover"));
+    watchJob(async () => (targetOf() === "aws" ? showControlPlane() : go("handover")));
   } catch (error) { fail(error); }
 }
 
@@ -1429,6 +1466,10 @@ function drawCreate() {
 
 // ---------------------------------------------------------------- 9. done and remove
 
+// drawDone is the page of the control plane on AWS: the first page of the wizard for an environment that is
+// installed, and the page after Create. It needs no AWS sign-in: the wizard checks the dashboard from this machine
+// and reads the passwords from the state of the home stack on this machine. Change or upgrade… and Remove… ask for
+// the sign-in when the person chooses them.
 function drawDone() {
   const result = view.state.result;
   if (!view.state.installed || !result) {
@@ -1436,29 +1477,88 @@ function drawDone() {
       buttons(button("Back to the review", "secondary", () => go("review")))];
   }
   if (keycloak.passwords === null) loadPasswords();
+  const up = view.dashboard_up;
+  const release = view.dashboard_version || view.core_version;
   return [
-    el("h1", {}, "S.R.C. runs in your AWS account."),
-    el("p", { class: "lead" }, "The control plane plans the first deployment and waits for your approval. You reach it " +
-      "through the private path from this machine into the network, which the installer tested."),
+    el("h1", {}, up ? "Your control plane runs." : "Your control plane does not answer."),
+    up ? el("p", { class: "lead" }, "S.R.C. runs in your AWS account. On its first start, the control plane plans " +
+      "the first deployment and waits for your approval. You reach it through the private path from this machine " +
+      "into the network, which the installer tested.") : notAnswering(),
     el("dl", { class: "facts" },
-      el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, el("a", { href: result.dashboard_url, target: "_blank",
-        rel: "noopener" }, result.dashboard_url))),
+      el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, view.dashboard_url)),
+      release ? el("div", {}, el("dt", {}, "Release of the control plane"), el("dd", {}, release)) : null,
       approversFact(),
-      view.core_version ? el("div", {}, el("dt", {}, "Release of the control plane"), el("dd", {}, view.core_version))
-        : null,
       el("div", {}, el("dt", {}, "Price of one week, about"), el("dd", {}, `${money(result.weekly_usd)} USD`))),
+    buttons(
+      up ? null : button(checking ? "Checking…" : "Check again", "primary", checkAgain, checking),
+      openDashboard(up ? "primary" : "secondary")),
     el("h2", {}, "Sign in to the dashboard"),
-    el("p", { class: "help" }, "Open the dashboard and sign in as one of these users of Keycloak. The wizard reads " +
-      "the passwords from the state of the home stack on this machine."),
+    el("p", { class: "help" }, `The dashboard opens in ${view.in_app ? "your browser" : "a new tab"}. Sign in ` +
+      "there as one of these users of Keycloak. The wizard reads the passwords from the state of the home stack on " +
+      "this machine."),
     passwordRows(result),
     notice(),
-    el("h2", {}, "Change or upgrade"),
-    el("p", { class: "help" }, "To deploy the release of a newer app, another Nanos kernel or a build from a " +
-      "checkout, or to change an input, go through the steps again. The review then says what the run copies, " +
-      "builds, replaces, changes and keeps. Nothing starts before you press Apply changes."),
-    buttons(button("Change or upgrade", "secondary", () => go("details"), jobRunning())),
-    removeBlock("Remove"),
+    el("h2", {}, "Change or remove"),
+    el("p", { class: "help" }, "Change or upgrade… opens the review of a new run with the release of this app and " +
+      "the inputs of the last run. It says what the run copies, builds, replaces, changes and keeps. To change an " +
+      "input, such as the Nanos kernel or a build from a checkout, go back from the review. Nothing starts before " +
+      "you press Apply changes. Remove… deletes everything that Create made. Both need your AWS sign-in: the " +
+      "wizard asks for it when it has none."),
+    buttons(button("Change or upgrade…", "secondary", () => openWithSignIn("review"), jobRunning()),
+      button("Remove…", "secondary", () => openWithSignIn("remove"), jobRunning())),
   ];
+}
+
+// openDashboard links to the dashboard in a new window. In a terminal it is a tab of the browser. In the app it is
+// the default browser: the app shows only the pages of this machine, and the dashboard signs in with Keycloak, on
+// another host. The wizard stays where it is.
+function openDashboard(kind) {
+  return el("a", { class: `btn-${kind}`, href: view.dashboard_url, target: "_blank", rel: "noopener" },
+    "Open the dashboard");
+}
+
+// notAnswering says that the dashboard does not answer from this machine, why, and what to check.
+function notAnswering() {
+  const url = view.dashboard_url;
+  return el("div", { class: "notice notice-warning", role: "alert" },
+    el("strong", {}, `This machine got no answer from ${url}/healthz: ${view.dashboard_error || "no reason"}.`),
+    "Check these, then press Check again:",
+    el("ul", {},
+      el("li", {}, "The private path from this machine into the network, which the installer tested: for example, " +
+        "that the VPN is on."),
+      el("li", {}, `The address of the dashboard, ${url}: its name must lead to the load balancer in the network.`),
+      el("li", {}, "When the load balancer answers but the control plane does not, the console of EC2 shows the log " +
+        "of the instance of the core (Get system log).")),
+    checkedAt ? `Checked at ${checkedAt}.` : null);
+}
+
+// checking says that Check again waits for the answer, and checkedAt is the time of its last answer.
+let checking = false;
+let checkedAt = "";
+
+async function checkAgain() {
+  checking = true;
+  draw();
+  try {
+    await refresh(true);
+    checkedAt = clock();
+  } catch (error) {
+    message = { kind: "error", text: error.message };
+  }
+  checking = false;
+  draw();
+}
+
+// showControlPlane opens the page of the control plane after a run on AWS, with a new check of the dashboard: the
+// last check can be from the time when the run replaced the core.
+async function showControlPlane() {
+  try {
+    await refresh(true);
+  } catch (error) {
+    fail(error);
+    return;
+  }
+  go("done");
 }
 
 // keycloak holds the passwords of the two users of Keycloak while Done shows them. The page
@@ -1533,12 +1633,12 @@ function copyPassword(user) {
 }
 
 // removeBlock asks for the name of the environment before Remove. Typing changes only the
-// button, so that the field keeps the focus.
-function removeBlock(title) {
+// button, so that the field keeps the focus. back is a button before Remove, or null.
+function removeBlock(title, back = null) {
   const env = view.state.env;
   const remove = button(`Remove ${env}`, "danger", startRemove, form.confirm !== env || jobRunning());
   return [
-    el("h2", {}, title),
+    title ? el("h2", {}, title) : null,
     el("p", { class: "help" }, "Remove deletes everything that Create made, in the order of the teardown, and checks at " +
       `the end that nothing is left. Type ${env} to confirm.`),
     el("label", { class: "field" }, "Name of the environment",
@@ -1547,7 +1647,7 @@ function removeBlock(title) {
           form.confirm = event.target.value;
           remove.disabled = form.confirm !== env || jobRunning();
         } })),
-    buttons(remove),
+    buttons(back, remove),
   ];
 }
 
@@ -1561,8 +1661,10 @@ async function startRemove() {
   } catch (error) { fail(error); }
 }
 
+// drawRemove asks for the name of the environment before a removal, then shows the removal.
 function drawRemove() {
-  const status = view.job?.status;
+  if (view.job?.name !== "remove") return drawRemoveConfirm();
+  const status = view.job.status;
   const title = { running: "Removing S.R.C. from your AWS account", failed: "The removal stopped.",
     done: "S.R.C. is removed from your AWS account." }[status] ?? "Removal";
   return [
@@ -1580,6 +1682,17 @@ function drawRemove() {
       await startRemove();
     }, jobRunning())) : null,
     status === "done" ? buttons(button("Back to the start", "secondary", () => go("target"))) : null,
+  ];
+}
+
+function drawRemoveConfirm() {
+  const state = view.state;
+  return [
+    el("h1", {}, "Remove S.R.C. from your AWS account."),
+    el("p", { class: "lead" }, `The control plane ${state.env} in the account ${state.account} goes away, with its ` +
+      "dashboard and its history. You cannot undo it."),
+    notice(),
+    removeBlock(null, button("Back", "secondary", () => go("done"))),
   ];
 }
 
@@ -1632,9 +1745,11 @@ const DRAW = { target: drawTarget, checks: drawChecks, key: drawKey, signin: dra
   remove: drawRemove };
 
 // signInLostBlock asks for a new sign-in after a new start of the wizard: it keeps a
-// sign-in with IAM Identity Center or with keys in memory only.
+// sign-in with IAM Identity Center or with keys in memory only. The page of the control plane
+// needs no sign-in, so it does not ask there: Change or upgrade… and Remove… ask.
 function signInLostBlock() {
-  if (targetOf() !== "aws" || !view?.state.account || view.signed_in || ["target", "checks", "signin"].includes(step)) {
+  if (targetOf() !== "aws" || !view?.state.account || view.signed_in ||
+    ["target", "checks", "signin", "done"].includes(step)) {
     return null;
   }
   return el("div", { class: "notice notice-warning", role: "alert" },
@@ -1708,7 +1823,7 @@ async function start() {
   if (view.job?.name === "remove") step = "remove";
   if (jobRunning()) {
     step = { deploy: "create", model: "key", install: "create", remove: "remove" }[view.job.name] ?? step;
-    watchJob(view.job.name === "install" ? async () => go("done") : undefined);
+    watchJob(view.job.name === "install" ? showControlPlane : undefined);
   }
   // A sign-in on the portal that waits for its approval goes on after a reload.
   if (view.portal?.status === "waiting") watchPortal();

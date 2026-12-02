@@ -4,6 +4,27 @@ locals {
   workload_role_arn  = "${local.iam_arn_prefix}:role${local.workload_role_path}*"
   service_linked_arn = "${local.iam_arn_prefix}:role/aws-service-role/*"
 
+  # The service-linked roles that a layer may create: service name => role name. Before EKS
+  # creates a node group, it checks with the rights of the caller that its service-linked
+  # role exists (iam:GetRole), so a layer may also read these roles, and no other.
+  service_linked_roles = {
+    "20-cluster" = {
+      "autoscaling.amazonaws.com"   = "AWSServiceRoleForAutoScaling"
+      "eks.amazonaws.com"           = "AWSServiceRoleForAmazonEKS"
+      "eks-nodegroup.amazonaws.com" = "AWSServiceRoleForAmazonEKSNodegroup"
+    }
+    "30-data" = {
+      "elasticfilesystem.amazonaws.com" = "AWSServiceRoleForAmazonElasticFileSystem"
+      "rds.amazonaws.com"               = "AWSServiceRoleForRDS"
+    }
+  }
+  service_linked_role_arns = {
+    for layer, roles in local.service_linked_roles : layer => [
+      for service, role in roles :
+      "${local.iam_arn_prefix}:role/aws-service-role/${service}/${role}"
+    ]
+  }
+
   # RDS tags the admin secret that it manages with the ARN of its database. The database of
   # 30-data is clanker-<env>, so this tag names the one secret of this environment.
   rds_secret_owner_tag = "aws:ResourceTag/aws:rds:primaryDBInstanceArn"
@@ -220,12 +241,15 @@ data "aws_iam_policy_document" "layer_20_cluster" {
     condition {
       test     = "StringEquals"
       variable = "iam:AWSServiceName"
-      values = [
-        "autoscaling.amazonaws.com",
-        "eks.amazonaws.com",
-        "eks-nodegroup.amazonaws.com",
-      ]
+      values   = keys(local.service_linked_roles["20-cluster"])
     }
+  }
+
+  statement {
+    sid       = "ReadTheServiceLinkedRoles"
+    effect    = "Allow"
+    actions   = ["iam:GetRole"]
+    resources = local.service_linked_role_arns["20-cluster"]
   }
 }
 
@@ -258,8 +282,15 @@ data "aws_iam_policy_document" "layer_30_data" {
     condition {
       test     = "StringEquals"
       variable = "iam:AWSServiceName"
-      values   = ["elasticfilesystem.amazonaws.com", "rds.amazonaws.com"]
+      values   = keys(local.service_linked_roles["30-data"])
     }
+  }
+
+  statement {
+    sid       = "ReadTheServiceLinkedRoles"
+    effect    = "Allow"
+    actions   = ["iam:GetRole"]
+    resources = local.service_linked_role_arns["30-data"]
   }
 }
 

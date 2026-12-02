@@ -36,7 +36,11 @@ launch without them.
 ### The settings of the core
 
 The core reads the parameters directly below `/src/<env>` (`CLANKER_PARAMETER_PATH`) when it
-starts. The image of the core holds only the path and the region (output `core_image_env`).
+starts. The image of the core holds no setting of an installation, so one image of a release
+fits every account. The launch template gives the instance the user data
+`{"env": "<env_name>", "region": "<region>", "parameter_path": "/src/<env_name>"}`, and the
+core, which starts with `--instance-settings`, reads it with IMDSv2 before it reads the
+parameters.
 
 | Parameter | Value |
 |---|---|
@@ -130,13 +134,27 @@ What a run deploys:
   binary of the core. Step 5 and step 6 copy each image by its digest into the repositories
   of this stack, with the version as the tag of the runner image and the version of the
   application as the tag of each application image, and check the digest that the repository
-  then holds. A tag that holds the digest already is kept. Step 7 downloads
-  `clanker-linux-arm64` of the same release into `~/.clanker/aws/<env>/build`, checks its
-  SHA-256 against the manifest, removes a file that does not match, and makes the machine
-  image from it with `ops`. The run needs `aws` and `ops`, and no Docker and no OpenTofu of
-  this machine (see "OpenTofu" below). The copy
-  reads `ghcr.io` without a sign-in and never with the Docker configuration of this machine,
-  and writes with a token of `ecr get-login-password`.
+  then holds. A tag that holds the digest already is kept. The manifest also pins the disk
+  image of the core, the asset `clanker-core-arm64.img.gz`: its SHA-256, its size, the size
+  of the disk in it and the Nanos kernel of the release. Step 7 streams that asset into an
+  EBS snapshot with the EBS direct APIs (`StartSnapshot`, `PutSnapshotBlock` with the
+  SHA-256 of each block, `CompleteSnapshot` with the SHA-256 of the snapshot), and
+  completes the snapshot only when the asset has the size and the SHA-256 of the manifest.
+  It then registers the image as `ops` does (arm64, root device `/dev/sda1` of gp2 deleted
+  with the instance, ENA, UEFI boot). The snapshot and the image carry `required_tags`,
+  `clanker_env = <env>` and `Name`. A download that does not match deletes the snapshot and
+  registers nothing. A run that stops during the upload leaves the snapshot in the record
+  (`unfinished_snapshots`), and the next run deletes it and uploads again from the start.
+  When AWS refuses to delete it, for example while its upload is pending, the run logs the
+  answer of AWS, keeps the snapshot in the record for a later run or the removal, and goes
+  on. The installer gives `StartSnapshot` a timeout of 60 minutes, after which AWS cancels an
+  upload that gets no block. The run needs `aws`, and no Docker, no `ops` and no OpenTofu of
+  this machine (see "OpenTofu" below). With another Nanos kernel than the one of the release
+  (`--nanos`, or the field of the wizard), step 7 downloads `clanker-linux-arm64` of the
+  release into `~/.clanker/aws/<env>/build`, checks its SHA-256 against the manifest, and
+  makes the image with `ops`, which the run then needs. The copy of the images reads
+  `ghcr.io` without a sign-in and never with the Docker configuration of this machine, and
+  writes with a token of `ecr get-login-password`.
 - **A build from a checkout**, for development: `--source DIR`, the option "Build from a
   checkout of S.R.C. (development)" of the wizard, or any development build (`make build`).
   The run builds the runner image, the binary of the core and the application images from the
@@ -192,10 +210,12 @@ By hand:
 3. Push the images of the application for `linux/arm64` to `image_registry`
    with the build program of the pack (`apps/paperboat/build.sh --platform linux/arm64
    <image_registry>`): the core on a cloud does not publish them.
-4. Build the image of the core with `ops`, with `core_image_env` as its `Env` and
-   `up --cloud aws --env <env_name> --demo=false --addr 0.0.0.0:7070 --exit-delay=2m` as
-   its `Args`. When the start of the core fails, the core prints the error, waits 2 minutes
-   and then stops, so that the console of the instance still shows the error.
+4. Build the image of the core with `ops`, with the configuration that
+   `setup.ReleaseImageConfig` writes: `up --cloud aws --instance-settings --demo=false
+   --addr 0.0.0.0:7070 --exit-delay=2m` as its `Args`, the Amazon DNS server as its name
+   server, UEFI, and no `Env`. When the start of the core fails, the core prints the error,
+   waits 2 minutes and then stops, so that the console of the instance still shows the
+   error.
 5. Apply `00-bootstrap` and write its outputs to `bootstrap_parameter` (see the table
    above): `clanker bootstrap --cloud aws --env <env_name> --profile <profile> --region
    <region> --broker-principal <core_role_arn> --parameter-path <parameter_path> --kms-key
@@ -249,6 +269,14 @@ and the watch above) with the AWS SDK for Go, or with the AWS command line for t
 that #220 has not moved yet. Each SDK call is the API operation of the command that it
 replaced, so the session needs the same rights either way.
 
+The installer makes the image of the core outside the stack, with the same session. From
+the disk image of a release it calls `ebs:StartSnapshot`, `ebs:PutSnapshotBlock`,
+`ebs:CompleteSnapshot`, `ec2:DescribeSnapshots`, `ec2:RegisterImage` and `ec2:CreateTags`
+(the tags of the snapshot and of the image when they are made), and `ec2:DeleteSnapshot` for
+an upload that did not finish. It looks for the image with `ec2:DescribeImages`, and the
+removal calls `ec2:DeregisterImage` and `ec2:DeleteSnapshot`. `ops` calls the same EBS and
+EC2 actions. No S3 bucket and no `vmimport` role are needed.
+
 ## Cost for one week
 
 On-demand list prices, 168 hours, no tax. The load balancer and Fargate prices are from the
@@ -290,9 +318,9 @@ hand:
    two repositories with their images, the parameters (with `CLANKER_AWS_BOOTSTRAP`), the
    log groups, the certificate, its validation records and the alias records, and schedules
    the deletion of the key (7 days).
-4. Delete what is outside the state: the image of the core and its snapshot (`ops` made
-   them), and the task definitions of the two families. `tofu destroy` only deregisters a
-   task definition, which stays `INACTIVE`:
+4. Delete what is outside the state: the image of the core and its snapshot, a snapshot
+   of an upload that did not finish, and the task definitions of the two families.
+   `tofu destroy` only deregisters a task definition, which stays `INACTIVE`:
    `aws ecs delete-task-definitions --task-definitions <ARN of each revision>`.
 5. Prove that nothing is left: the tagging API with the tag `clanker_env = <env>`, and lists
    of what it does not find: the IAM roles, policies and instance profiles

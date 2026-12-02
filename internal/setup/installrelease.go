@@ -48,9 +48,29 @@ func (r *installRun) preflightRelease() error {
 	r.manifest, r.release, r.app = r.Release, r.Release.Version, app
 	r.vars.Application = app.Name
 	r.log("This program is the release %s. The installer copies the runner image and the "+
-		"images of the application of %s by their digests from %s, and makes the machine "+
-		"image of the core from %s of the release.", r.release, r.release,
-		registryOf(r.manifest.Runner.Repository), release.CoreAsset)
+		"images of the application of %s by their digests from %s.", r.release, r.release,
+		registryOf(r.manifest.Runner.Repository))
+	return r.checkKernel()
+}
+
+// checkKernel says how the run makes the machine image of the core of the release: from
+// the disk image of the release with the AWS SDK, or with ops for another kernel.
+func (r *installRun) checkKernel() error {
+	kernel := r.manifest.CoreImage.Nanos
+	if r.in.Nanos == "" || r.in.Nanos == kernel {
+		r.log("The installer makes the machine image of the core from %s of the release, "+
+			"with Nanos %s, with the AWS SDK.", release.CoreImageAsset, kernel)
+		return nil
+	}
+	if missing := Missing([]Check{opsCheck()}); len(missing) > 0 {
+		return fmt.Errorf("the release %s brings its image of the core with Nanos %s, and "+
+			"this run chose Nanos %s: that image is made with ops, which this machine lacks. "+
+			"Install ops from https://ops.city, or choose Nanos %s", r.release, kernel,
+			r.in.Nanos, kernel)
+	}
+	r.log("The installer makes the machine image of the core with ops and Nanos %s from %s "+
+		"of the release, because the release brings Nanos %s.", r.in.Nanos, release.CoreAsset,
+		kernel)
 	return nil
 }
 
@@ -172,27 +192,46 @@ func (r *installRun) downloads() string {
 
 // download writes the body of an address to path. A download that fails leaves no file.
 func (r *installRun) download(ctx context.Context, address, path string) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	body, err := r.fetch(ctx, address, 15*time.Minute)
 	if err != nil {
 		return err
+	}
+	defer body.Close()
+	if err := writeCapped(body, path); err != nil {
+		return fmt.Errorf("download %s: %w", address, err)
+	}
+	return nil
+}
+
+// openAsset starts the download of an asset of the release.
+func (r *installRun) openAsset(ctx context.Context, asset string) (io.ReadCloser, error) {
+	address := r.downloads() + "/" + url.PathEscape(r.manifest.Version) + "/" + asset
+	r.log("Downloading %s.", address)
+	return r.fetch(ctx, address, assetTimeout)
+}
+
+// fetch starts a GET of an address with the User-Agent of this program and a time limit.
+// The answer must be 200.
+func (r *installRun) fetch(ctx context.Context, address string, limit time.Duration) (
+	io.ReadCloser, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, err
 	}
 	request.Header.Set("User-Agent", r.userAgent())
 	client := r.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Minute}
+		client = &http.Client{Timeout: limit}
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", address, err)
+		return nil, fmt.Errorf("download %s: %w", address, err)
 	}
-	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s: HTTP %d", address, response.StatusCode)
+		response.Body.Close()
+		return nil, fmt.Errorf("download %s: HTTP %d", address, response.StatusCode)
 	}
-	if err := writeCapped(response.Body, path); err != nil {
-		return fmt.Errorf("download %s: %w", address, err)
-	}
-	return nil
+	return response.Body, nil
 }
 
 // writeCapped writes at most maxCoreBytes of a body to path, through a partial file that

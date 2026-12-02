@@ -199,13 +199,15 @@ Open the image, move the app to Applications, and open the app with a double-cli
 
 The owner builds each release on the release Mac with `make`. The app and the released
 `clanker` then install and upgrade on AWS with the images of their own release, with no
-Docker and no checkout on the machine of the person.
+Docker, no `ops` and no checkout on the machine of the person.
 
 ### One-time setup for a release with images
 
 1. The setups of "A signed and notarized image" and of "The key of the updates" above. A
    notarized build fails while `macos/Info.plist` has no public key of the updates.
-2. Docker with buildx, `jq`, `gh` signed in to the repository, Go, Node 22 and `pnpm`.
+2. Docker with buildx, `jq`, `gh` signed in to the repository, Go, Node 22, `pnpm`, and
+   `ops` from <https://ops.city> for the disk image of the core. `make` finds `ops` in `PATH`
+   or in `~/.ops/bin`; `OPS=<path>` names another.
 3. A token for the registry: a classic personal access token with the scope
    `write:packages` only. Keep it in the keychain or in a password manager, not in a file of
    the checkout.
@@ -244,12 +246,21 @@ Docker and no checkout on the machine of the person.
    ```
 
    `make release` builds `dist/clanker-linux-arm64` first, without a manifest: it is the
-   binary of the core, and the installer makes the machine image of the core from it.
-   `scripts/release/manifest` then writes `internal/release/release.json` with the version,
-   the commit, each image by its repository, tag and digest, and the SHA-256 of
-   `dist/clanker-linux-arm64`; it refuses a version that is not a tag and an image without a
-   digest. `make release` builds `clanker-darwin-arm64`, `clanker-darwin-amd64` and
-   `clanker-linux-amd64` with the build tag `release`, which embeds that manifest, and writes
+   binary of the core. `scripts/release/coreimage` then builds the disk image of the core
+   from it with `ops build`, the Nanos kernel that the release pins (`release.Nanos` in
+   `internal/release/manifest.go`) and the configuration of `setup.ReleaseImageConfig`: the
+   arguments of the core with `--instance-settings`, the Amazon DNS server and UEFI. The
+   image holds no setting of an installation; the core reads those from the user data of
+   its instance. `ops` keeps the kernel that it downloads and the image in
+   `build/core-image/.ops` (`OPS_HOME`), not in `~/.ops`. The tool compresses the image into
+   `dist/clanker-core-arm64.img.gz` and writes its SHA-256, its size, the size of the disk
+   and the kernel into `build/core-image/info.json`. `scripts/release/manifest` then writes
+   `internal/release/release.json` with the version, the commit, each image by its
+   repository, tag and digest, the SHA-256 of `dist/clanker-linux-arm64` and that disk
+   image; it refuses a version that is not a tag, an image without a digest and a disk
+   image without its checksum, sizes and kernel. `make release` builds
+   `clanker-darwin-arm64`, `clanker-darwin-amd64` and `clanker-linux-amd64` with the build
+   tag `release`, which embeds that manifest, and writes
    `dist/release.json` (the manifest with the SHA-256 of all four binaries) and
    `dist/checksums.txt`. `scripts/macos/package.sh` signs and notarizes the app with the two
    darwin binaries, as above.
@@ -260,14 +271,16 @@ Docker and no checkout on the machine of the person.
    make publish VERSION=v0.5.0
    ```
 
-   `scripts/release/publish.sh` checks that `dist/release.json` is the manifest of the tag and
-   that each binary in `dist` has its SHA-256, so that a later build without
-   `RELEASE_IMAGES` cannot slip in. For a tag vX.Y.Z it runs `scripts/macos/appcast.sh`, which
-   writes `dist/appcast.xml` for the update function of the app. It creates the release as a
-   draft with `gh`, uploads the four binaries, `checksums.txt`, `release.json`, `SRC.dmg` and
-   `appcast.xml`, and then publishes it, so that `releases/latest` never names a release
-   without its assets. A tag with a suffix, such as v0.5.0-rc.1, becomes a prerelease
-   without an appcast. A second run for the same tag replaces the assets.
+   `scripts/release/publish.sh` checks that `dist/release.json` is the manifest of the tag,
+   that each binary in `dist` has its SHA-256 and that `dist/clanker-core-arm64.img.gz` has
+   its SHA-256 and its size, so that a later build without `RELEASE_IMAGES` cannot slip in.
+   For a tag vX.Y.Z it runs `scripts/macos/appcast.sh`, which writes `dist/appcast.xml` for
+   the update function of the app. It creates the release as a
+   draft with `gh`, uploads the four binaries, `clanker-core-arm64.img.gz`, `checksums.txt`,
+   `release.json`, `SRC.dmg` and `appcast.xml`, and then publishes it, so that
+   `releases/latest` never names a release without its assets. A tag with a suffix, such as
+   v0.5.0-rc.1, becomes a prerelease without an appcast. A second run for the same tag
+   replaces the assets.
 
 5. After the first release only: on <https://github.com/statik?tab=packages>, open the
    packages `site-reliability-clanker/runner` and `site-reliability-clanker/paperboat`,
@@ -277,8 +290,11 @@ Docker and no checkout on the machine of the person.
    repository.
 
 The installer of a release build trusts only what the program carries: it copies each image
-by the digest of the manifest and checks the digest in the account after the copy, and it
-checks the SHA-256 of the downloaded `clanker-linux-arm64` against the manifest. A tag of the
+by the digest of the manifest and checks the digest in the account after the copy. It
+streams `clanker-core-arm64.img.gz` into an EBS snapshot with the AWS SDK and completes the
+snapshot only when the download has the SHA-256 and the size of the manifest; otherwise it
+deletes the snapshot. With another Nanos kernel, a development choice, it checks the SHA-256
+of the downloaded `clanker-linux-arm64` and makes the image with `ops`. A tag of the
 registry can change; the digest cannot.
 
 `make release` without `RELEASE_IMAGES` builds the same binaries without a manifest and reads
@@ -289,7 +305,15 @@ machine the installer always builds from a checkout.
 None of these steps has run for a real release yet. `make release` with a test file of
 images, `make publish` with a stand-in for `gh`, and the installer of a release build against
 registries in memory ran on 2026-12-02. `make release-images` did not run: it pushes to the
-real registry.
+real registry. On 2026-12-02 `make release` with a test file of images ran
+`scripts/release/coreimage` with `ops` 0.1.47 and Nanos 0.1.55 (a disk of 120 MiB, 22 MB
+compressed, with an EFI system partition), put its SHA-256 into the manifest of the darwin
+and linux-amd64 binaries and not into `clanker-linux-arm64`, and `scripts/release/publish.sh`
+uploaded the asset to a stand-in for `gh`. QEMU booted such a disk with the UEFI firmware
+of EDK2 on the machine `virt` with GICv3, without acceleration; the core read its user data
+from a stand-in of
+IMDSv2 and stopped at Parameter Store, which the stand-in does not serve. The upload into
+EBS ran against a stand-in of EBS and EC2 only.
 
 ## Limits
 

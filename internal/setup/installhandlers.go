@@ -97,7 +97,7 @@ func (s *Server) getDetails(r *http.Request) (any, error) {
 		details.Checkout = s.cfg.Checkout
 	}
 	if details.Nanos == "" {
-		details.Nanos = DefaultNanos
+		details.Nanos = releaseNanos(s.cfg.Release)
 	}
 	if details.Zones, err = account.Zones(r.Context()); err != nil {
 		details.ZonesError = err.Error()
@@ -154,18 +154,15 @@ func (s *Server) postDetails(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if body.Nanos == "" {
-		body.Nanos = DefaultNanos
-	}
-	if !nanosVersionPattern.MatchString(body.Nanos) {
-		return nil, invalid("the Nanos version %q is not valid: use the version of a release, "+
-			"for example %s", body.Nanos, DefaultNanos)
+	nanos, err := s.chosenNanos(body.Nanos, fromCheckout)
+	if err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state.ZoneID, s.state.ZoneName = zone.ID, zone.Name
 	s.state.TagKeys = slices.Sorted(maps.Keys(tags))
-	s.state.Source, s.state.FromCheckout, s.state.Nanos = source, fromCheckout, body.Nanos
+	s.state.Source, s.state.FromCheckout, s.state.Nanos = source, fromCheckout, nanos
 	s.tags = tags
 	s.review = nil
 	return s.state, s.save()
@@ -193,6 +190,27 @@ func (s *Server) chosenCheckout(state State, dir string, chosen bool) (string, b
 			"them, or deploy the release %s of this app", strings.Join(missing, ", "), version)
 	}
 	return source.dir, true, nil
+}
+
+// chosenNanos checks the kernel of the form and returns the one to keep in the state: ""
+// for the kernel of the release, so that a later release with another kernel takes its own.
+// A release build that deploys its release with another kernel makes the image with ops,
+// which the step "Check this machine" did not check.
+func (s *Server) chosenNanos(nanos string, fromCheckout bool) (string, error) {
+	kernel := releaseNanos(s.cfg.Release)
+	if nanos == "" || nanos == kernel {
+		return "", nil
+	}
+	if !nanosVersionPattern.MatchString(nanos) {
+		return "", invalid("the Nanos version %q is not valid: use the version of a release, "+
+			"for example %s", nanos, kernel)
+	}
+	if s.cfg.Release != nil && !fromCheckout && !opsCheck().OK {
+		return "", invalid("the release %s brings its image of the core with Nanos %s. Another "+
+			"kernel needs ops on this machine to make the image: install it from "+
+			"https://ops.city, or keep Nanos %s", s.cfg.Release.Version, kernel, kernel)
+	}
+	return nanos, nil
 }
 
 // checkTags checks the keys and the values of the required tags. An empty value keeps the

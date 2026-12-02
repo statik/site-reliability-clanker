@@ -374,7 +374,7 @@ func (s *Server) runFacts(ctx context.Context, state State, home awsHome,
 	}
 	chosen := merge(s.installInput(), saved)
 	chosen.Application = app.Name
-	facts.record, facts.nanos = record, cmp.Or(state.Nanos, DefaultNanos)
+	facts.record, facts.nanos = record, cmp.Or(state.Nanos, releaseNanos(s.cfg.Release))
 	facts.appBuild, facts.saved, facts.chosen = app.Deploy.Build != "", saved, chosen
 	return facts, nil
 }

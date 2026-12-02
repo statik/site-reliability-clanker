@@ -22,6 +22,21 @@ const VersionHeader = "X-Clanker-Version"
 // is made from it. It carries no manifest, because the manifest holds its checksum.
 const CoreAsset = "clanker-linux-arm64"
 
+// CoreImageAsset is the release asset with the raw Nanos disk image of the core on AWS,
+// compressed with gzip. `make release` builds it from CoreAsset with ops, and the installer
+// of a release writes it into an EBS snapshot of the account.
+const CoreImageAsset = "clanker-core-arm64.img.gz"
+
+// Nanos is the release of the Nanos kernel that the disk image of the core of a release
+// boots, and the default kernel of a build from a checkout. The arm64 kernel of 0.1.56
+// faults on Graviton, so a release pins 0.1.55. Another kernel is a development choice: the
+// installer then makes the image with ops.
+const Nanos = "0.1.55"
+
+// maxDiskSize is the largest raw disk image of the core that a manifest accepts. The image
+// of a release is about 100 MB.
+const maxDiskSize = 4 << 30
+
 // embedded is release.json, which `make release RELEASE_IMAGES=...` writes. It is nil in a
 // build without the tag `release`.
 var embedded []byte
@@ -50,6 +65,21 @@ type Manifest struct {
 	// Binaries is the SHA-256 of each `clanker-*` asset, in hex. The manifest that a binary
 	// carries has CoreAsset only; the asset release.json has every binary.
 	Binaries map[string]string `json:"binaries"`
+	// CoreImage is the asset CoreImageAsset.
+	CoreImage CoreImage `json:"core_image"`
+}
+
+// CoreImage is the disk image of the core in a release: the asset CoreImageAsset.
+type CoreImage struct {
+	// SHA256 is the SHA-256 of the asset, in hex.
+	SHA256 string `json:"sha256"`
+	// Size is the size of the asset in bytes.
+	Size int64 `json:"size"`
+	// DiskSize is the size of the raw disk image in the asset, in bytes: the snapshot of the
+	// image needs it before the download starts.
+	DiskSize int64 `json:"disk_size"`
+	// Nanos is the release of the Nanos kernel in the image.
+	Nanos string `json:"nanos"`
 }
 
 var (
@@ -60,6 +90,7 @@ var (
 	digestPattern     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	sumPattern        = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	assetPattern      = regexp.MustCompile(`^clanker-(darwin|linux)-(arm64|amd64)$`)
+	nanosPattern      = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 )
 
 // Parse reads a manifest and validates it. A field that the manifest does not know is an
@@ -78,7 +109,7 @@ func Parse(data []byte) (Manifest, error) {
 }
 
 // Validate checks every field: the version is a tag of a release, each image has a digest,
-// and the checksum of the core is present.
+// and the checksums of the core and of its disk image are present.
 func (m Manifest) Validate() error {
 	if !versionPattern.MatchString(m.Version) {
 		return fmt.Errorf("the release manifest has the version %q, which is not the tag of "+
@@ -98,7 +129,26 @@ func (m Manifest) Validate() error {
 	if err := m.validateApplications(); err != nil {
 		return err
 	}
-	return m.validateBinaries()
+	if err := m.validateBinaries(); err != nil {
+		return err
+	}
+	return m.CoreImage.validate(m.Version)
+}
+
+func (c CoreImage) validate(version string) error {
+	switch {
+	case !sumPattern.MatchString(c.SHA256):
+		return fmt.Errorf("the release manifest of %s has the checksum %q for %s, which is not "+
+			"a SHA-256 in hex", version, c.SHA256, CoreImageAsset)
+	case c.Size <= 0 || c.DiskSize <= 0 || c.DiskSize > maxDiskSize:
+		return fmt.Errorf("the release manifest of %s gives %s the size %d and the disk size "+
+			"%d: both must be above 0, and the disk at most %d bytes", version, CoreImageAsset,
+			c.Size, c.DiskSize, int64(maxDiskSize))
+	case !nanosPattern.MatchString(c.Nanos):
+		return fmt.Errorf("the release manifest of %s gives %s the Nanos release %q, which is "+
+			"not a version such as %s", version, CoreImageAsset, c.Nanos, Nanos)
+	}
+	return nil
 }
 
 func (m Manifest) validateApplications() error {

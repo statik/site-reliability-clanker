@@ -39,7 +39,7 @@ func keptParts(plan *AWSPlan, without ...string) []string {
 	return lines
 }
 
-// finishedRecord is the record of an installation of v1.0.0 with Nanos 0.1.56 that ended
+// finishedRecord is the record of an installation of v1.0.0 with Nanos 0.1.55 that ended
 // with every step.
 func finishedRecord() installRecord {
 	record := installRecord{Env: "test-env", Application: "v1.0.0", Installed: true,
@@ -97,28 +97,28 @@ func TestTheReviewSaysWhatTheRunDoes(t *testing.T) {
 		{name: "a removal that started", record: removing, release: "v1.1.0",
 			want: append([]string{"Continue: The last run stopped before the end. The record " +
 				"shows the home stack of phase 1, the runner image of v1.0.0, the images of " +
-				"the application of v1.0.0, the machine image of v1.0.0 with Nanos 0.1.56. " +
+				"the application of v1.0.0, the machine image of v1.0.0 with Nanos 0.1.55. " +
 				"Each step runs again: a step whose work exists checks it and goes on."},
 				adds...)},
 		{name: "an unknown release", record: finishedRecord(), want: adds},
 		{name: "the same release", record: finishedRecord(), release: "v1.0.0", upgrade: true,
-			want: []string{"Keep: Everything. The images of v1.0.0 with Nanos 0.1.56 run, and " +
+			want: []string{"Keep: Everything. The images of v1.0.0 with Nanos 0.1.55 run, and " +
 				"the inputs are those of the last run: the run changes nothing."}},
 		{name: "an older release", record: finishedRecord(), release: "v1.1.0", upgrade: true,
 			want: append([]string{"Upgrade: Upgrade from v1.0.0 to v1.1.0",
 				"Build: The runner image of v1.1.0 (now v1.0.0). New runner tasks use it.",
 				"Build: The images of the application of v1.1.0 (now v1.0.0)",
-				"Build: The machine image of the core of v1.1.0 with Nanos 0.1.56 (now v1.0.0 " +
-					"with Nanos 0.1.56)", replace},
+				"Build: The machine image of the core of v1.1.0 with Nanos 0.1.55 (now v1.0.0 " +
+					"with Nanos 0.1.55)", replace},
 				keptParts(plan, partCore, partMachineImage, partRunners, partImages)...)},
 		{name: "an upgrade that stopped before phase 2", record: upgraded, release: "v1.1.0",
 			upgrade: true, want: append([]string{"Upgrade: Upgrade from v1.0.0 to v1.1.0",
 				"Change: The runners: new tasks use the runner image of v1.1.0, which the last " +
 					"run pushed.", replace},
 				keptParts(plan, partCore, partRunners)...)},
-		{name: "another kernel", record: finishedRecord(), release: "v1.0.0", nanos: "0.1.55",
+		{name: "another kernel", record: finishedRecord(), release: "v1.0.0", nanos: "0.1.56",
 			upgrade: true, want: append([]string{"Build: The machine image of the core of " +
-				"v1.0.0 with Nanos 0.1.55 (now v1.0.0 with Nanos 0.1.56)", "Replace: The " +
+				"v1.0.0 with Nanos 0.1.56 (now v1.0.0 with Nanos 0.1.55)", "Replace: The " +
 				"instance of the core, which starts from the image of v1.0.0. The dashboard " +
 				"is away for a few minutes."}, keptParts(plan, partCore, partMachineImage)...)},
 	}
@@ -232,8 +232,8 @@ func TestTheReviewOfAnInstallationThatExistsOffersApplyChanges(t *testing.T) {
 	lines := reviewLines(server.review)
 	for _, want := range []string{
 		"Build: The runner image of " + release + " (now v0.0.1-old). New runner tasks use it.",
-		"Build: The machine image of the core of " + release + " with Nanos 0.1.56 (now " +
-			"v1.0.0 with Nanos 0.1.56)",
+		"Build: The machine image of the core of " + release + " with Nanos 0.1.55 (now " +
+			"v1.0.0 with Nanos 0.1.55)",
 		"Replace: The instance of the core, which starts from the image of " + release +
 			". The dashboard is away for a few minutes.",
 		"Keep: One PostgreSQL database", "Keep: One internal load balancer"} {
