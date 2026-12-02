@@ -309,6 +309,10 @@ func (a *Account) describeInstances(req *request) (any, error) {
 		found = append(found, reservation{Instances: []instance{{ID: one.ID, VPC: one.VPC,
 			State: one.State, Reason: one.Reason, Message: one.Message}}})
 	}
+	if len(found) < len(ids) {
+		return nil, &Error{Code: "InvalidInstanceID.NotFound",
+			Message: "The instance IDs do not all exist"}
+	}
 	items, next, err := page(found, req.Params.Get("NextToken"), a.pageSize())
 	return struct {
 		XMLName      xml.Name      `xml:"DescribeInstancesResponse"`

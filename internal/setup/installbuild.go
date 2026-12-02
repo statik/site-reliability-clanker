@@ -1,8 +1,8 @@
 package setup
 
 import (
-	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,6 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/release"
@@ -72,18 +76,28 @@ func repository(url string) (string, string) {
 	return host, name
 }
 
-// registryToken returns a token of the registry of the account, for the user AWS.
+// registryToken returns a token of the registry of the account, for the user AWS: ECR
+// gives "AWS:" and the token in base64.
 func (r *installRun) registryToken(ctx context.Context) (string, error) {
-	env, err := r.aws.cliEnvironment(ctx)
+	client, err := sdkClient(ctx, r.aws, "", newECR)
 	if err != nil {
 		return "", err
 	}
-	args := append([]string{"ecr", "get-login-password"}, r.aws.profileArgs()...)
-	token, err := r.aws.Run(ctx, env, append(args, "--region", r.aws.Region)...)
+	answer, err := client.GetAuthorizationToken(ctx, &ecr.GetAuthorizationTokenInput{})
 	if err != nil {
-		return "", fmt.Errorf("get a token of the registry: %w", err)
+		return "", fmt.Errorf("get a token of the registry: %w", r.aws.sdkFailure(err))
 	}
-	return string(bytes.TrimSpace(token)), nil
+	if len(answer.AuthorizationData) == 0 {
+		return "", errors.New("get a token of the registry: ECR gave none")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(aws.ToString(
+		answer.AuthorizationData[0].AuthorizationToken))
+	token, isAWS := strings.CutPrefix(string(decoded), "AWS:")
+	if err != nil || !isAWS || token == "" {
+		return "", errors.New("get a token of the registry: ECR gave a token that is not " +
+			"for the user AWS")
+	}
+	return token, nil
 }
 
 // login gives Docker a token of the registry of the account.
@@ -99,14 +113,46 @@ func (r *installRun) login(ctx context.Context, host string) error {
 // heldDigest returns the digest of an image in a repository, or "" when it has no such
 // image. The image is an image ID such as imageTag=v1 or imageDigest=sha256:...
 func (r *installRun) heldDigest(ctx context.Context, name, image string) (string, error) {
-	var digest string
-	err := r.aws.query(ctx, r.aws.Region, &digest, "ecr", "describe-images",
-		"--repository-name", name, "--image-ids", image, "--query",
-		"imageDetails[0].imageDigest")
-	if err != nil && strings.Contains(stderrOf(err), "ImageNotFoundException") {
+	client, err := sdkClient(ctx, r.aws, "", newECR)
+	if err != nil {
+		return "", err
+	}
+	id := ecrtypes.ImageIdentifier{}
+	if digest, found := strings.CutPrefix(image, "imageDigest="); found {
+		id.ImageDigest = aws.String(digest)
+	} else {
+		id.ImageTag = aws.String(strings.TrimPrefix(image, "imageTag="))
+	}
+	answer, err := client.DescribeImages(ctx, &ecr.DescribeImagesInput{
+		RepositoryName: aws.String(name), ImageIds: []ecrtypes.ImageIdentifier{id}})
+	switch {
+	case apiCode(err) == "ImageNotFoundException":
+		return "", nil
+	case err != nil:
+		return "", r.aws.sdkFailure(err)
+	case len(answer.ImageDetails) == 0:
 		return "", nil
 	}
-	return digest, err
+	return aws.ToString(answer.ImageDetails[0].ImageDigest), nil
+}
+
+// countImages counts the images of a repository.
+func (r *installRun) countImages(ctx context.Context, name string) (int, error) {
+	client, err := sdkClient(ctx, r.aws, "", newECR)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	pages := ecr.NewListImagesPaginator(client, &ecr.ListImagesInput{
+		RepositoryName: aws.String(name)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return 0, r.aws.sdkFailure(err)
+		}
+		count += len(page.ImageIds)
+	}
+	return count, nil
 }
 
 // pushRunner puts the runner image of the release into the repository of the stack: a copy
@@ -184,9 +230,8 @@ func (r *installRun) buildApplication(ctx context.Context) error {
 	host, prefix := repository(registry)
 	name := prefix + "/" + app.Name
 	if r.record.Application == r.release {
-		var count int
-		if err := r.aws.query(ctx, r.aws.Region, &count, "ecr", "list-images",
-			"--repository-name", name, "--query", "length(imageIds)"); err != nil {
+		count, err := r.countImages(ctx, name)
+		if err != nil {
 			return err
 		}
 		if count > 0 {
