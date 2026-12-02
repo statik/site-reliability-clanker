@@ -22,7 +22,8 @@ echo "${TF_VAR_eks_token_command-unset}" >> "$FAKE_TOFU_CALLS"
 if [ "$1" = output ]; then echo '{}'; fi
 `
 
-// tokenCommands applies a plan of layer 10-network on the cloud and returns the value of
+// tokenCommands applies a plan of layer 10-network on the cloud, as the core does, and
+// destroys the layer, as the installer does. It returns the value of
 // TF_VAR_eks_token_command in each call of tofu.
 func tokenCommands(t *testing.T, r *Runner, cloud string, backend map[string]string) []string {
 	t.Helper()
@@ -31,14 +32,20 @@ func tokenCommands(t *testing.T, r *Runner, cloud string, backend map[string]str
 	if err := os.WriteFile(r.Tofu, []byte(tokenCommandTofu), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	job := Job{Env: "prod", Cloud: cloud, Layer: "10-network", Checkout: Checkout{Dir: checkout},
+		Backend: backend, Log: &bytes.Buffer{}}
 	plan := []byte("the approved plan")
-	_, err := r.Apply(context.Background(), Job{Env: "prod", Cloud: cloud, Layer: "10-network",
-		Checkout: Checkout{Dir: checkout}, Backend: backend, Log: &bytes.Buffer{}}, plan,
-		jobspec.SHA256(plan))
-	if err != nil {
+	if _, err := r.Apply(context.Background(), job, plan, jobspec.SHA256(plan)); err != nil {
 		t.Fatal(err)
 	}
-	return readCalls(t, calls)
+	if err := r.Destroy(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	recorded := readCalls(t, calls)
+	if len(recorded) < 2 {
+		t.Fatalf("tofu was called %d times, want an apply and a destroy", len(recorded))
+	}
+	return recorded
 }
 
 func TestALayerOnAWSGetsThisProgramForTheTokenOfTheCluster(t *testing.T) {
@@ -65,11 +72,7 @@ func TestALayerOnAWSGetsThisProgramForTheTokenOfTheCluster(t *testing.T) {
 func TestALayerOfTheLocalTargetGetsNoTokenCommand(t *testing.T) {
 	t.Setenv("TF_VAR_eks_token_command", "")
 	os.Unsetenv("TF_VAR_eks_token_command")
-	calls := tokenCommands(t, newRunner(t), "local", nil)
-	if len(calls) == 0 {
-		t.Fatal("tofu was not called")
-	}
-	for _, call := range calls {
+	for _, call := range tokenCommands(t, newRunner(t), "local", nil) {
 		if call != "unset" {
 			t.Errorf("a call of tofu on the local target got the token command %q", call)
 		}

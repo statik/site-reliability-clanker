@@ -164,9 +164,10 @@ Limits:
   an `ExecCredential` that expires after 14 minutes, so the client renews it during a long
   apply. The runner sets `TF_VAR_eks_token_command` to its own program for each job on AWS:
   `/usr/local/bin/clanker` in the runner image, and the clanker of the installer (in the
-  macOS app `Contents/MacOS/clanker`) when it destroys the layers. A Go test and kubectl
-  1.37 against a stand-in API server checked the token; no live EKS cluster has taken one
-  yet.
+  macOS app `Contents/MacOS/clanker`) when it destroys the layers. Go tests, kubectl 1.37
+  and the kubernetes provider 3.5.0 against a stand-in API server, and
+  `aws-core-check.sh` with the new runner image checked the token; no live EKS cluster has
+  taken one yet.
 - **EKS layers.** `10-network` uses the existing VPC and changes nothing in it.
   `20-cluster` has Graviton nodes (`t4g.medium`) with a launch template that carries the
   required tags, and an access entry for the operator. The launch template names the
@@ -461,7 +462,9 @@ audit has not run yet, so the service control policies of the organization are n
 - The runner image of a release has no AWS command line (#285). Until the platform update
   of that release merges, the platform repository of an environment still has layers 30 to
   50 with `command = "aws"`, and a plan of those files fails in the new image. The work item
-  of the update plans with the new files.
+  of the update plans the head of its pull request, which has the new files. When main also
+  changed one of those files, the pull request keeps the version of main, and the layer
+  fails until a person brings the change of the release by hand.
 - The owner's AWS credentials come from a tool that needs an interactive shell. A session
   that is not interactive cannot renew them.
 - `clanker bootstrap` refuses Google Cloud and Azure. Their stacks only pass
