@@ -1661,11 +1661,11 @@ async function showRelease() {
   } catch {
     return;
   }
-  const notice = answer.notice;
-  if (!notice) return;
-  const link = (text) => el("a", { href: notice.url, target: "_blank", rel: "noopener" }, text);
+  const newer = answer.notice;
+  if (!newer) return;
+  const link = (text) => el("a", { href: newer.url, target: "_blank", rel: "noopener" }, text);
   const line = document.getElementById("release-notice");
-  line.replaceChildren(`S.R.C. ${notice.latest} is out. You run ${notice.running}. `,
+  line.replaceChildren(`S.R.C. ${newer.latest} is out. You run ${newer.running}. `,
     ...(view?.in_app
       ? ["To update, choose Check for Updates… in the S.R.C. menu. ", link("Release notes")]
       : [link("Release notes and downloads")]));
