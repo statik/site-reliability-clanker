@@ -298,7 +298,8 @@ describe("a debug session from a rolled-back work item", () => {
   it("opens a session for the environment and then its work item", async () => {
     client.post.mockResolvedValue({ ...testDetail().work_item, id: "WI-0002",
       kind: "debug-session" });
-    show(<NextStep onChanged={vi.fn()} detail={testDetail({ state: "RolledBack", kind: "app-upgrade" }, {
+    show(<NextStep onChanged={vi.fn()} detail={testDetail({ state: "RolledBack",
+      kind: "app-upgrade" }, {
       outcome: { state: "RolledBack", from: "Verifying", by: "orchestrator",
         reason: "the canary check failed", at: "2026-11-21T02:10:00.000Z" } })} />);
     await act(async () => {
@@ -311,7 +312,8 @@ describe("a debug session from a rolled-back work item", () => {
 
   it("is off for a viewer, and says why", () => {
     session.user = person("viewer");
-    show(<NextStep onChanged={vi.fn()} detail={testDetail({ state: "RolledBack", kind: "app-upgrade" })} />);
+    show(<NextStep onChanged={vi.fn()}
+      detail={testDetail({ state: "RolledBack", kind: "app-upgrade" })} />);
     expect(button("Open a debug session").disabled).toBe(true);
     expect(host.textContent).toContain("This needs the role approver or admin.");
   });

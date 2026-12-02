@@ -131,10 +131,10 @@ func (o *Orchestrator) VerifyAgain(id string, actor User) (WorkItem, error) {
 // verifyAgainInBackground runs the verification that VerifyAgain started and ends the work
 // item. A failure to record the end is recorded as verify.error.
 func (o *Orchestrator) verifyAgainInBackground(wi WorkItem) {
-	ctx, cancel := context.WithTimeout(context.Background(), verifyAgainTimeout)
-	defer cancel()
 	unlock := o.lockEnv(wi.Env)
 	defer unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), verifyAgainTimeout)
+	defer cancel()
 	var err error
 	if result := o.runVerification(ctx, wi); result.OK {
 		err = o.verified(ctx, &wi)
