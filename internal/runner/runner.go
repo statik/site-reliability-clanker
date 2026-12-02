@@ -39,6 +39,10 @@ type Runner struct {
 	StateRoot string
 	// PluginCache is shared by all jobs so that each provider downloads once.
 	PluginCache string
+	// Tofu is the path of the OpenTofu program. Empty means tofu on PATH, as in the runner
+	// image and on the local target; the commands of the operator on AWS give the program
+	// that the installer chose.
+	Tofu string
 	// WorkRoot holds the unpacked checkouts and the temporary files of the jobs.
 	WorkRoot string
 	// ExtraEnv is added to the environment of every job, for example TF_VAR_admin_token.
@@ -341,8 +345,16 @@ func (r *Runner) stateLocation(j Job) (string, error) {
 	return dir, nil
 }
 
+// tofuProgram returns the OpenTofu program of the jobs.
+func (r *Runner) tofuProgram() string {
+	if r.Tofu == "" {
+		return "tofu"
+	}
+	return r.Tofu
+}
+
 func (r *Runner) tofu(ctx context.Context, p run, log, capture io.Writer, args ...string) error {
-	cmd := exec.CommandContext(ctx, "tofu", args...)
+	cmd := exec.CommandContext(ctx, r.tofuProgram(), args...)
 	cmd.Dir = p.stack
 	cmd.Env = p.environ
 	interruptOnStop(cmd, r.stopGrace())
@@ -691,7 +703,7 @@ func (r *Runner) ToolDigest() string {
 	r.digestOnce.Do(func() {
 		h := sha256.New()
 		for _, args := range [][]string{
-			{"tofu", "version"}, {"helm", "version", "--short"},
+			{r.tofuProgram(), "version"}, {"helm", "version", "--short"},
 			{"kubectl", "version", "--client"},
 		} {
 			out, err := exec.Command(args[0], args[1:]...).Output()

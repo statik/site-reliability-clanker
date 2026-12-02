@@ -82,7 +82,7 @@ func (s *Server) getChecks(r *http.Request) (any, error) {
 	// A release build checks the programs of a build from a checkout only when the person
 	// chooses that build, in the step Names and tags.
 	if target == TargetAWS {
-		checks = InstallChecks(s.cfg.Release == nil)
+		checks = InstallChecks(s.cfg.Release == nil, s.installer.opentofu())
 	}
 	return map[string]any{"checks": checks, "ready": len(Missing(checks)) == 0}, nil
 }
