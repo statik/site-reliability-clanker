@@ -181,6 +181,16 @@ Limits:
   SHA-256 and makes the image of the core with `ops`: no Docker, no checkout. A development
   build, `--source DIR`, or the option "Build from a checkout of S.R.C. (development)" of the
   wizard build the images from a checkout as before. No release with images exists yet.
+- **OpenTofu in the release (#268).** A release runs one pinned release of OpenTofu,
+  1.13.11 (`internal/tofu/opentofu.sums`, from the GPG-signed checksum file of the release;
+  CI and the runner image use the same version, and a test checks that). The macOS app
+  carries it as `Contents/MacOS/tofu` for both processor types, signed with the app. A
+  released terminal binary downloads the zip once into `~/.clanker/tools/tofu/<version>`
+  and checks its SHA-256 against the pin in the binary. A development build runs the `tofu`
+  on `PATH`. Step 1 of the installer and of the removal chooses the program and logs it;
+  the home stack and `00-bootstrap` run only that program, with the plugin cache
+  `~/.clanker/plugin-cache`. "Check this machine" of a release build no longer asks for
+  OpenTofu. The local target still runs the `tofu` on `PATH`.
 - **Wizard.** The AWS path of `clanker setup` has the steps Where to run, Check this
   machine, Sign in, Network, Language model, Names and tags, Review, Create and Done, with
   Remove after Done or after a failure (#177, #198). The macOS app shows the same wizard.
@@ -213,8 +223,14 @@ Limits:
   environment. Before each step the installer renews the keys or checks the profile; a
   sign-in that ends makes the step wait for a new one and then go on (#220). The check of
   the sign-in calls STS through the SDK, and the profiles come from `~/.aws/config` and
-  `~/.aws/credentials`, so the step Sign in needs no AWS command line. The other AWS calls
-  of the installer still use the AWS command line; #220 lists them by area.
+  `~/.aws/credentials`, so the step Sign in needs no AWS command line. The survey of the
+  wizard (the regions, the networks, the Tailscale routers in ECS, the IAM policy
+  simulator) and the test of the path to a network call AWS through the SDK too, with the
+  same API operations, so the rights do not change. An SDK call whose credentials ended
+  gives the same new sign-in as the check of the sign-in. The other AWS calls of the
+  installer still use the AWS command line; #220 lists them by area. The Go tests answer
+  the SDK with `internal/setup/awstest`, a stand-in of the account in the wire formats of
+  the SDK; `TestMain` of `internal/setup` sends any other SDK call to a closed port.
 - **Amazon Bedrock.** The core calls the Converse API with the role of its instance (#195).
   The home stack gives that role `bedrock:InvokeModel` on the chosen inference profiles, and
   the installer and the wizard check each model with one call before anything is created
@@ -239,7 +255,8 @@ Limits:
     laptop (#155).
   - `tofu test` of the home stack: 19 runs (#201).
   - `web/scripts/setup-aws-survey-check.mjs`: the AWS wizard in a real browser against the
-    stand-ins of `web/scripts/fixtures/aws-account`, with Create, Create again after a
+    stand-ins of `web/scripts/fixtures/aws-account` and the fixture account of
+    `scripts/verify/fakeaccount` for the SDK (#220), with Create, Create again after a
     failure, Done and Remove (#177, #198, #201), a sign-in with a stand-in of IAM
     Identity Center that ends during Create again and goes on after a new sign-in (#220),
     and the review of a second run of the same checkout under Apply changes (#254), and
@@ -253,6 +270,16 @@ Limits:
     darwin and linux-amd64 binaries and not into `clanker-linux-arm64`, and the darwin
     binary showed only aws, tofu and ops under "Check this machine". `make publish` ran with
     a stand-in for `gh`. `make release-images` never ran: it pushes to the real registry.
+  - The pinned OpenTofu (#268), on 2026-12-02: the CI checks of every stack (`fmt`,
+    `init`, `validate`, `test`) with OpenTofu 1.13.11; a second `tofu init` of the home stack
+    took each provider from the plugin cache; an unsigned `scripts/macos/package.sh` put the
+    universal `tofu` into the app (225 MB in the app, about 46 MB more in the image), and
+    `codesign --verify --deep --strict`, `tofu version`, and `init` and `validate` of the
+    home stack with that signed program passed. The `tools` stage of the runner image built
+    for linux/arm64 with the new checksum. The download of a release build, its checksum,
+    and an install and removal with the downloaded program ran in Go tests against a test
+    server only. The Developer ID signature, the notarization and the Intel half of `tofu`
+    did not run.
   - `scripts/verify/aws-emulator-check.sh` on 2026-11-30 (#208), 0 failed checks. See the
     next section.
 - Ran against the real account, read calls only: the survey of the step Network

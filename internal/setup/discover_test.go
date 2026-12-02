@@ -3,14 +3,16 @@ package setup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 )
 
 func private(id, zone string) Subnet {
@@ -159,23 +161,21 @@ func TestARejectionNamesTheDefaultRouteOfEachSubnet(t *testing.T) {
 	}
 }
 
-// sharedCLI answers as an account that sees a network of another account: no route table
-// and no router of it, and no network interface in it.
-func sharedCLI() *fakeCLI {
-	cli := accountCLI()
-	cli.answers["ec2 describe-vpcs"] = `[{"id":"vpc-1","cidr":"10.2.0.0/16",
-		"cidrs":["10.2.0.0/16","100.64.0.0/16"],"default":false,"owner":"444455556666",
-		"tags":[{"Key":"Name","Value":"shared"}]}]`
-	cli.answers["ec2 describe-route-tables"] = `[]`
-	cli.answers["ecs list-clusters"] = `[]`
-	cli.answers["ec2 describe-regions"] = `[]`
-	cli.answers["ec2 describe-network-interfaces"] = `[]`
-	return cli
+// sharedAccount is an account that sees a network of another account: no route table and
+// no router of it, and no network interface in it.
+func sharedAccount() *awstest.Account {
+	account := surveyAccount()
+	account.VPCs = []awstest.VPC{{ID: "vpc-1", CIDR: "10.2.0.0/16",
+		CIDRs: []string{"100.64.0.0/16"}, Owner: "444455556666",
+		Tags: map[string]string{"Name": "shared"}}}
+	account.RouteTables, account.Services, account.TaskDefinitions = nil, nil, nil
+	return account
 }
 
 func TestTheSurveyOffersANetworkThatAnotherAccountSharesWithoutARouter(t *testing.T) {
-	cli := sharedCLI()
-	account := AWS{Profile: "team/operator", Run: cli.run, SDK: NewSDK(&fakeClients{cli: cli})}
+	cli := accountCLI()
+	awstest.Start(t, sharedAccount())
+	account := AWS{Profile: "team/operator", SDK: NewSDK(&fakeClients{cli: cli})}
 	found, err := account.Discover(context.Background(), "us-east-1", "eu-west-1")
 	if err != nil {
 		t.Fatal(err)
@@ -198,10 +198,8 @@ func TestTheSurveyOffersANetworkThatAnotherAccountSharesWithoutARouter(t *testin
 			t.Errorf("reasons = %q, want %q", reasons, want)
 		}
 	}
-	own := accountCLI()
-	own.answers["ec2 describe-regions"] = `[]`
-	found, err = AWS{Profile: "team/operator", Run: own.run, SDK: NewSDK(&fakeClients{cli: own})}.Discover(context.Background(),
-		"us-east-1", "eu-west-1")
+	awstest.Start(t, surveyAccount())
+	found, err = account.Discover(context.Background(), "us-east-1", "eu-west-1")
 	if err != nil || found.Networks[0].Shared {
 		t.Fatalf("a network without an owner of another account is shared: %+v, %v",
 			found.Networks, err)
@@ -209,7 +207,8 @@ func TestTheSurveyOffersANetworkThatAnotherAccountSharesWithoutARouter(t *testin
 }
 
 func TestPlaceInASharedNetworkNeedsNoRouterAndKeepsTheAccessRanges(t *testing.T) {
-	server, handler := newServer(t, sharedCLI())
+	awstest.Start(t, sharedAccount())
+	server, handler := newServer(t, accountCLI())
 	post(t, server, handler, "/api/target", `{"target":"aws","env":"prod"}`)
 	post(t, server, handler, "/api/aws/discover", `{"profile":"team/operator","region":"eu-west-1"}`)
 	code, body := post(t, server, handler, "/api/aws/place", `{"mode":"existing",
@@ -262,33 +261,11 @@ func TestARouterCoversANetworkOnlyWithItsWholeRange(t *testing.T) {
 	}
 }
 
-// accountCLI answers as an account with one network that a Tailscale router serves.
+// accountCLI answers who signed in, as the account of surveyAccount.
 func accountCLI() *fakeCLI {
 	return &fakeCLI{answers: map[string]string{
 		"sts get-caller-identity": `{"Account":"111122223333",
 			"Arn":"arn:aws:sts::111122223333:assumed-role/Operator/someone"}`,
-		"ec2 describe-vpcs": `[{"id":"vpc-1","cidr":"10.2.0.0/16","default":false,
-			"tags":[{"Key":"Name","Value":"apps"},{"Key":"owner","Value":"platform"}]}]`,
-		"ec2 describe-subnets": `[
-			{"id":"subnet-a","vpc":"vpc-1","cidr":"10.2.0.0/24","zone":"zone-a","tags":null},
-			{"id":"subnet-b","vpc":"vpc-1","cidr":"10.2.1.0/24","zone":"zone-b",
-			 "tags":[{"Key":"Name","Value":"private-b"}]},
-			{"id":"subnet-p","vpc":"vpc-1","cidr":"10.2.2.0/24","zone":"zone-a","tags":null}]`,
-		"ec2 describe-route-tables": `[
-			{"vpc":"vpc-1","main":true,"subnets":[null],"nat":null,"gateway":"igw-1"},
-			{"vpc":"vpc-1","main":false,"subnets":["subnet-a","subnet-b"],"nat":"nat-1","gateway":null}]`,
-		"ec2 describe-instances": `["vpc-1","vpc-1","vpc-other"]`,
-		"ecs list-clusters":      `["arn:aws:ecs:r:111122223333:cluster/routers"]`,
-		"ecs list-services":      `["arn:router","arn:web"]`,
-		"ecs describe-services": `[
-			{"name":"router","task":"task-router","running":1,"subnets":["subnet-a"],
-			 "groups":["sg-router","sg-other"]},
-			{"name":"stopped","task":"task-x","running":0,"subnets":["subnet-a"]}]`,
-		"ecs describe-task-definition": `[{"image":"tailscale/tailscale:stable",
-			"routes":"10.2.0.0/16, fd00::/56"}]`,
-		"iam get-role": `"arn:aws:iam::111122223333:role/Operator"`,
-		"iam simulate-principal-policy": `[{"action":"iam:CreateRole","decision":"allowed"},
-			{"action":"iam:PassRole","decision":"implicitDeny"}]`,
 	}}
 }
 
@@ -299,11 +276,45 @@ func argumentAfter(call []string, flag string) string {
 	return ""
 }
 
-// surveyed returns the one network of accountCLI and the calls that found it.
-func surveyed(t *testing.T) (Network, [][]string) {
+// surveyAccount is an account with one network that a Tailscale router serves, a stopped
+// service and a service without subnets of its own.
+func surveyAccount() *awstest.Account {
+	cluster := "arn:aws:ecs:eu-west-1:111122223333:cluster/routers"
+	return &awstest.Account{
+		VPCs: []awstest.VPC{{ID: "vpc-1", CIDR: "10.2.0.0/16",
+			Tags: map[string]string{"Name": "apps", "owner": "platform"}}},
+		Subnets: []awstest.Subnet{
+			{ID: "subnet-a", VPC: "vpc-1", CIDR: "10.2.0.0/24", Zone: "zone-a"},
+			{ID: "subnet-b", VPC: "vpc-1", CIDR: "10.2.1.0/24", Zone: "zone-b",
+				Tags: map[string]string{"Name": "private-b"}},
+			{ID: "subnet-p", VPC: "vpc-1", CIDR: "10.2.2.0/24", Zone: "zone-a"}},
+		RouteTables: []awstest.RouteTable{
+			{ID: "rtb-main", VPC: "vpc-1", Main: true, Default: &awstest.Route{Gateway: "igw-1"}},
+			{ID: "rtb-private", VPC: "vpc-1", Subnets: []string{"subnet-a", "subnet-b"},
+				Default: &awstest.Route{NAT: "nat-1"}}},
+		Instances: []awstest.Instance{{ID: "i-1", VPC: "vpc-1", State: "running"},
+			{ID: "i-2", VPC: "vpc-1", State: "running"},
+			{ID: "i-3", VPC: "vpc-other", State: "running"},
+			{ID: "i-4", VPC: "vpc-1", State: "stopped"}},
+		Services: []awstest.Service{
+			{Cluster: cluster, Name: "router", TaskDefinition: "task-router", Running: 1,
+				Subnets: []string{"subnet-a"}, Groups: []string{"sg-router", "sg-other"}},
+			{Cluster: cluster, Name: "stopped", TaskDefinition: "task-x",
+				Subnets: []string{"subnet-a"}},
+			{Cluster: cluster, Name: "web", TaskDefinition: "task-web", Running: 2}},
+		TaskDefinitions: []awstest.TaskDefinition{{ARN: "task-router",
+			Containers: []awstest.Container{{Image: "tailscale/tailscale:stable",
+				Environment: map[string]string{"TS_ROUTES": "10.2.0.0/16, fd00::/56"}}}}},
+		Roles:     []awstest.Role{{Name: "Operator"}},
+		Decisions: map[string]string{"iam:PassRole": "implicitDeny"},
+	}
+}
+
+// surveyed returns the one network of surveyAccount and the calls that found it.
+func surveyed(t *testing.T) (Network, []awstest.Call) {
 	t.Helper()
-	cli := accountCLI()
-	account := AWS{Profile: "team/operator", Run: cli.run}
+	stand := awstest.Start(t, surveyAccount())
+	account := AWS{Profile: "team/operator", SDK: NewSDK(&fakeClients{})}
 	networks, err := account.Networks(context.Background(), "eu-west-1")
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +322,7 @@ func surveyed(t *testing.T) (Network, [][]string) {
 	if len(networks) != 1 {
 		t.Fatalf("networks = %+v", networks)
 	}
-	return networks[0], cli.calls
+	return networks[0], stand.Calls()
 }
 
 func TestNetworksJoinsTagsSubnetsRoutesAndInstances(t *testing.T) {
@@ -339,7 +350,7 @@ func TestNetworksFindsTheTailscaleRouterOfARunningService(t *testing.T) {
 	}
 	tasks := 0
 	for _, call := range calls {
-		if call[1] == "describe-task-definition" {
+		if call.Operation == "ecs DescribeTaskDefinition" {
 			tasks++
 		}
 	}
@@ -351,72 +362,60 @@ func TestNetworksFindsTheTailscaleRouterOfARunningService(t *testing.T) {
 func TestNetworksCallsTheRegionWithTheProfile(t *testing.T) {
 	_, calls := surveyed(t)
 	for _, call := range calls {
-		if argumentAfter(call, "--region") != "eu-west-1" ||
-			argumentAfter(call, "--profile") != "team/operator" {
-			t.Fatalf("call %v does not name the region and the profile", call)
+		if call.Region != "eu-west-1" || call.Key != fakeProfileKey {
+			t.Fatalf("call %+v is not in the region with the keys of the profile", call)
 		}
 	}
 }
 
 func TestRightsSimulatesThePoliciesOfTheRoleOfTheSession(t *testing.T) {
-	cli := accountCLI()
-	account := AWS{Profile: "p", Region: "us-east-1", Run: cli.run}
+	stand := awstest.Start(t, surveyAccount())
+	account := AWS{Profile: "p", Region: "us-east-1", SDK: NewSDK(&fakeClients{})}
 	rights, err := account.Rights(context.Background(),
 		Identity{Arn: "arn:aws:sts::111122223333:assumed-role/Operator/someone"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Right{{Action: "iam:CreateRole", Allowed: true}, {Action: "iam:PassRole"}}
-	if !slices.Equal(rights, want) {
-		t.Fatalf("rights = %+v", rights)
+	if len(rights) != len(neededActions) {
+		t.Fatalf("rights = %+v, want one for each of the %d actions", rights, len(neededActions))
 	}
-	var role, source string
-	for _, call := range cli.calls {
-		role += argumentAfter(call, "--role-name")
-		source += argumentAfter(call, "--policy-source-arn")
+	for _, right := range rights {
+		if right.Allowed == (right.Action == "iam:PassRole") {
+			t.Fatalf("rights = %+v, want all but iam:PassRole allowed", rights)
+		}
 	}
-	if role != "Operator" || source != "arn:aws:iam::111122223333:role/Operator" {
-		t.Fatalf("role = %q, simulated ARN = %q", role, source)
+	role := stand.Calls("iam GetRole")
+	simulated := stand.Calls("iam SimulatePrincipalPolicy")
+	if len(role) != 1 || role[0].Params.Get("RoleName") != "Operator" || len(simulated) < 2 ||
+		simulated[0].Params.Get("PolicySourceArn") != "arn:aws:iam::111122223333:role/Operator" {
+		t.Fatalf("role calls = %+v, simulations = %+v", role, simulated)
 	}
 }
 
 func TestRightsOfAUserNeedNoRoleLookup(t *testing.T) {
-	cli := accountCLI()
-	_, err := AWS{Profile: "p", Region: "us-east-1", Run: cli.run}.Rights(context.Background(),
-		Identity{Arn: "arn:aws:iam::111122223333:user/someone"})
+	stand := awstest.Start(t, surveyAccount())
+	_, err := AWS{Profile: "p", Region: "us-east-1", SDK: NewSDK(&fakeClients{})}.Rights(
+		context.Background(), Identity{Arn: "arn:aws:iam::111122223333:user/someone"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cli.called("iam get-role") {
+	if stand.Called("iam GetRole") {
 		t.Fatal("the role of a user was looked up")
 	}
 }
 
-// countsForLengthQueries makes the fake answer a query that counts with a number. The
-// same two calls count what a region holds and list its networks and instances.
-func countsForLengthQueries(cli *fakeCLI) func(args []string) {
-	networks := cli.answers["ec2 describe-vpcs"]
-	return func(args []string) {
-		if strings.HasPrefix(argumentAfter(args, "--query"), "length(") {
-			cli.answers["ec2 describe-instances"] = `5`
-			cli.answers["ec2 describe-vpcs"] = `1`
-			return
-		}
-		cli.answers["ec2 describe-instances"] = `["vpc-1"]`
-		cli.answers["ec2 describe-vpcs"] = networks
-	}
-}
-
 func TestDiscoverKeepsTheNetworksWhenTheRightsAreNotKnown(t *testing.T) {
-	cli := accountCLI()
-	cli.answers["ec2 describe-regions"] = `["eu-west-1"]`
-	cli.errors = map[string]error{"iam simulate-principal-policy": errors.New("AccessDenied")}
-	cli.onCall = countsForLengthQueries(cli)
-	found, err := AWS{Profile: "p", Run: cli.run, SDK: NewSDK(&fakeClients{cli: cli})}.Discover(context.Background(), "us-east-1", "")
+	account := surveyAccount()
+	account.Regions = []string{"eu-west-1"}
+	stand := awstest.Start(t, account)
+	stand.Fail("iam SimulatePrincipalPolicy", awstest.Error{Status: 403, Code: "AccessDenied",
+		Message: "not authorized to perform: iam:SimulatePrincipalPolicy"})
+	found, err := AWS{Profile: "p", SDK: NewSDK(&fakeClients{cli: accountCLI()})}.Discover(
+		context.Background(), "us-east-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []RegionUse{{Name: "eu-west-1", Instances: 5, Networks: 1}}
+	want := []RegionUse{{Name: "eu-west-1", Instances: 3, Networks: 1}}
 	if found.Region != "eu-west-1" || !slices.Equal(found.Regions, want) {
 		t.Fatalf("regions = %+v, region = %q", found.Regions, found.Region)
 	}
@@ -460,9 +459,8 @@ func TestAProfileNameCanHaveASlash(t *testing.T) {
 }
 
 func TestTheWizardServesTheDiscovery(t *testing.T) {
-	cli := accountCLI()
-	cli.answers["ec2 describe-regions"] = `[]`
-	server, handler := newServer(t, cli)
+	awstest.Start(t, surveyAccount())
+	server, handler := newServer(t, accountCLI())
 	code, body := post(t, server, handler, "/api/aws/discover",
 		`{"profile":"team/operator","region":"eu-west-1"}`)
 	if code != http.StatusOK {
@@ -486,15 +484,16 @@ func post(t *testing.T, server *Server, handler http.Handler, path, body string)
 	return request(t, handler, server.Token(), http.MethodPost, path, body)
 }
 
-// surveyedServer is a wizard that surveyed the account of accountCLI.
-func surveyedServer(t *testing.T, cfg func(*fakeCLI)) (*Server, http.Handler) {
+// surveyedServer is a wizard that surveyed the account of surveyAccount, which cfg can
+// change first.
+func surveyedServer(t *testing.T, cfg func(*awstest.Account)) (*Server, http.Handler) {
 	t.Helper()
-	cli := accountCLI()
-	cli.answers["ec2 describe-regions"] = `[]`
+	account := surveyAccount()
 	if cfg != nil {
-		cfg(cli)
+		cfg(account)
 	}
-	server, handler := newServer(t, cli)
+	awstest.Start(t, account)
+	server, handler := newServer(t, accountCLI())
 	code, body := post(t, server, handler, "/api/aws/discover",
 		`{"profile":"team/operator","region":"eu-west-1"}`)
 	if code != http.StatusOK {
@@ -537,11 +536,9 @@ func TestPlaceRecordsANewNetworkWithTheFreeRange(t *testing.T) {
 }
 
 func TestPlaceRefusesWhatTheSurveyDoesNotAllow(t *testing.T) {
-	onlyPublic := func(cli *fakeCLI) {
-		cli.answers["ec2 describe-route-tables"] = `[
-			{"vpc":"vpc-1","main":true,"subnets":[null],"nat":null,"gateway":"igw-1"}]`
-		cli.answers["ec2 describe-vpcs"] = `[
-			{"id":"vpc-1","cidr":"10.0.0.0/8","default":false,"tags":null}]`
+	onlyPublic := func(account *awstest.Account) {
+		account.RouteTables = account.RouteTables[:1]
+		account.VPCs = []awstest.VPC{{ID: "vpc-1", CIDR: "10.0.0.0/8"}}
 	}
 	server, handler := surveyedServer(t, onlyPublic)
 	cases := []struct{ body, want string }{
@@ -591,19 +588,19 @@ func TestSignInWithoutARegionForgetsTheSurveyAndThePlace(t *testing.T) {
 }
 
 func TestRegionsListsEveryEnabledRegionTheMostUsedFirst(t *testing.T) {
-	cli := &fakeCLI{answers: map[string]string{
-		"ec2 describe-regions": `["ap-south-1","eu-west-1","us-east-1"]`}}
-	counts := map[string][2]string{"eu-west-1": {"7", "2"}, "us-east-1": {"0", "1"},
-		"ap-south-1": {"0", "0"}}
-	var lock sync.Mutex
-	run := func(ctx context.Context, env []string, args ...string) ([]byte, error) {
-		lock.Lock()
-		defer lock.Unlock()
-		pair := counts[argumentAfter(args, "--region")]
-		cli.answers["ec2 describe-instances"], cli.answers["ec2 describe-vpcs"] = pair[0], pair[1]
-		return cli.run(ctx, env, args...)
+	account := &awstest.Account{Regions: []string{"ap-south-1", "eu-west-1", "us-east-1"},
+		VPCs: []awstest.VPC{{Region: "eu-west-1", ID: "vpc-e1"}, {Region: "eu-west-1",
+			ID: "vpc-e2"}, {Region: "eu-west-1", ID: "vpc-e0", Default: true},
+			{Region: "us-east-1", ID: "vpc-u1"}}}
+	for index := range 7 {
+		account.Instances = append(account.Instances, awstest.Instance{Region: "eu-west-1",
+			ID: fmt.Sprintf("i-%d", index), VPC: "vpc-e1", State: "running"})
 	}
-	regions, err := AWS{Profile: "p", Run: run}.Regions(context.Background(), "us-east-1")
+	account.Instances = append(account.Instances, awstest.Instance{Region: "us-east-1",
+		ID: "i-stopped", VPC: "vpc-u1", State: "stopped"})
+	awstest.Start(t, account)
+	regions, err := AWS{Profile: "p", SDK: NewSDK(&fakeClients{})}.Regions(
+		context.Background(), "us-east-1")
 	if err != nil {
 		t.Fatal(err)
 	}

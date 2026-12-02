@@ -6,13 +6,15 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 )
 
 // Until the person chooses the zone, the tags and the checkout and presses Create, the
 // wizard only reads the account.
 func TestAWSPathOnlyReadsUntilCreate(t *testing.T) {
 	cli := accountCLI()
-	cli.answers["ec2 describe-regions"] = `[]`
+	stand := awstest.Start(t, surveyAccount())
 	server, handler := newServer(t, cli)
 	steps := []struct{ path, body string }{
 		{"/api/target", `{"target":"aws","env":"prod-1"}`},
@@ -43,6 +45,13 @@ func TestAWSPathOnlyReadsUntilCreate(t *testing.T) {
 		case "describe", "list", "get", "simulate":
 		default:
 			t.Errorf("the wizard made a call that is not a read: aws %s %s", call[0], call[1])
+		}
+	}
+	for _, call := range stand.Calls() {
+		_, operation, _ := strings.Cut(call.Operation, " ")
+		if !strings.HasPrefix(operation, "Describe") && !strings.HasPrefix(operation, "List") &&
+			!strings.HasPrefix(operation, "Get") && !strings.HasPrefix(operation, "Simulate") {
+			t.Errorf("the wizard made a call that is not a read: %s", call.Operation)
 		}
 	}
 	if server.state.Deployed {

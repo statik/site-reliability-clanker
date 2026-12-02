@@ -133,7 +133,8 @@ What a run deploys:
   then holds. A tag that holds the digest already is kept. Step 7 downloads
   `clanker-linux-arm64` of the same release into `~/.clanker/aws/<env>/build`, checks its
   SHA-256 against the manifest, removes a file that does not match, and makes the machine
-  image from it with `ops`. The run needs `aws`, `tofu` and `ops`, and no Docker. The copy
+  image from it with `ops`. The run needs `aws` and `ops`, and no Docker and no OpenTofu of
+  this machine (see "OpenTofu" below). The copy
   reads `ghcr.io` without a sign-in and never with the Docker configuration of this machine,
   and writes with a token of `ecr get-login-password`.
 - **A build from a checkout**, for development: `--source DIR`, the option "Build from a
@@ -171,6 +172,15 @@ it. The installer therefore keeps itself to what this environment created:
   that updates, replaces or deletes a resource whose state does not carry
   `clanker_env = <env>`. The plan file holds the values in clear; it is readable only by its
   owner and removed after the apply.
+
+OpenTofu: step 1 chooses the program and names it and its version in the log. The home stack
+and the layers then run only that program. A release of S.R.C. runs the release of OpenTofu
+that `internal/tofu/opentofu.sums` pins. The macOS app carries it next to `clanker`. A
+released terminal binary downloads it once into `~/.clanker/tools/tofu/<version>`, and checks
+the SHA-256 of the zip against the pin in the binary: a download that does not match installs
+nothing. A development build runs the `tofu` on `PATH`. The providers stay in the plugin cache
+`~/.clanker/plugin-cache` (`TF_PLUGIN_CACHE_DIR`). OpenTofu takes a provider from the cache
+when the lock file of the stack has its hash for the platform, as `.terraform.lock.hcl` has.
 
 By hand:
 
@@ -233,6 +243,11 @@ KMS, Systems Manager, ECS, ECR, CloudWatch Logs, Auto Scaling) and these IAM act
 `iam:AddRoleToInstanceProfile`, `iam:RemoveRoleFromInstanceProfile`,
 `iam:DeleteInstanceProfile` and `iam:PassRole` for the three roles. The data source
 `aws_iam_session_context` calls `iam:GetRole` for the role of the session.
+
+The wizard and the installer make their own calls (the survey, the preflight, the checks
+and the watch above) with the AWS SDK for Go, or with the AWS command line for the calls
+that #220 has not moved yet. Each SDK call is the API operation of the command that it
+replaced, so the session needs the same rights either way.
 
 ## Cost for one week
 

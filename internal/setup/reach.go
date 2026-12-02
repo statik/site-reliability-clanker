@@ -10,6 +10,10 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
 // The results of the reachability probe. A result is never a block: the person can accept
@@ -59,10 +63,10 @@ const unreachableText = "not reachable from this machine (the browser and the he
 	"will need a route)"
 
 type awsInterface struct {
-	IP          string `json:"ip"`
-	Type        string `json:"type"`
-	Description string `json:"description"`
-	Subnet      string `json:"subnet"`
+	IP          string
+	Type        string
+	Description string
+	Subnet      string
 }
 
 // kind names an interface and ranks it: an interface endpoint and a load balancer listen
@@ -82,11 +86,8 @@ func (i awsInterface) kind() (string, int) {
 // It only reads.
 func (a AWS) probeTargets(ctx context.Context, network string, subnets []string) (
 	[]probeTarget, error) {
-	var found []awsInterface
-	if err := a.query(ctx, a.Region, &found, "ec2", "describe-network-interfaces", "--filters",
-		"Name=vpc-id,Values="+network, "Name=status,Values=in-use", "--query",
-		"NetworkInterfaces[].{ip:PrivateIpAddress,type:InterfaceType,"+
-			"description:Description,subnet:SubnetId}"); err != nil {
+	found, err := a.interfacesInUse(ctx, network)
+	if err != nil {
 		return nil, fmt.Errorf("list the network interfaces of %s: %w", network, err)
 	}
 	chosen := map[string]bool{}
@@ -110,6 +111,31 @@ func (a AWS) probeTargets(ctx context.Context, network string, subnets []string)
 		targets = append(targets, probeTarget{IP: item.IP, Kind: kind})
 	}
 	return targets, nil
+}
+
+// interfacesInUse reads the network interfaces in use in a network.
+func (a AWS) interfacesInUse(ctx context.Context, network string) ([]awsInterface, error) {
+	client, err := sdkClient(ctx, a, "", newEC2)
+	if err != nil {
+		return nil, err
+	}
+	found := []awsInterface{}
+	pages := ec2.NewDescribeNetworkInterfacesPaginator(client,
+		&ec2.DescribeNetworkInterfacesInput{Filters: []ec2types.Filter{
+			{Name: aws.String("vpc-id"), Values: []string{network}},
+			{Name: aws.String("status"), Values: []string{"in-use"}}}})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		for _, one := range page.NetworkInterfaces {
+			found = append(found, awsInterface{IP: aws.ToString(one.PrivateIpAddress),
+				Type: string(one.InterfaceType), Description: aws.ToString(one.Description),
+				Subnet: aws.ToString(one.SubnetId)})
+		}
+	}
+	return found, nil
 }
 
 // probe dials port 443 of each target at once, with a short timeout. An answer, a refusal

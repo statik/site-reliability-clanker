@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/setup/stack"
+	"github.com/statik/site-reliability-clanker/internal/tofu"
 )
 
 // awsHome is the directory of one environment on AWS on this machine.
@@ -57,6 +58,8 @@ type homeStack struct {
 	home    awsHome
 	env     string
 	session AWS
+	// opentofu is the OpenTofu of the run, which its preflight chooses.
+	opentofu tofu.Program
 	// out gets the output of OpenTofu, line by line and redacted. errors are redacted too.
 	out    io.Writer
 	redact redactor
@@ -84,7 +87,7 @@ func (p phaseVars) args() []string {
 
 // environment is the environment of OpenTofu: this one without the settings of OpenTofu
 // and the sign-in of AWS, with the sign-in and the region of the session, the directory of
-// the working data and the realm of Keycloak.
+// the working data, the plugin cache and the realm of Keycloak.
 func (s homeStack) environment(ctx context.Context) ([]string, error) {
 	session, err := s.session.environment(ctx, os.Environ())
 	if err != nil {
@@ -96,8 +99,9 @@ func (s homeStack) environment(ctx context.Context) ([]string, error) {
 			env = append(env, entry)
 		}
 	}
-	return append(env, "TF_IN_AUTOMATION=1", "TF_INPUT=0", "TF_DATA_DIR="+s.home.data(),
-		"TF_VAR_keycloak_realm="+stack.KeycloakRealm()), nil
+	env = append(env, "TF_IN_AUTOMATION=1", "TF_INPUT=0", "TF_DATA_DIR="+s.home.data(),
+		"TF_VAR_keycloak_realm="+stack.KeycloakRealm())
+	return append(env, s.opentofu.Env()...), nil
 }
 
 // tofuStopTime is how long OpenTofu has to stop after an interrupt. It finishes the calls
@@ -105,11 +109,14 @@ func (s homeStack) environment(ctx context.Context) ([]string, error) {
 const tofuStopTime = 30 * time.Minute
 
 func (s homeStack) tofu(ctx context.Context, capture io.Writer, args ...string) error {
+	if s.opentofu.Path == "" {
+		return errors.New("the run did not choose its OpenTofu before it used the home stack")
+	}
 	env, err := s.environment(ctx)
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "tofu", args...)
+	cmd := exec.CommandContext(ctx, s.opentofu.Path, args...)
 	cmd.Dir = s.home.stack()
 	cmd.Env = env
 	// A stop sends one interrupt, so that OpenTofu ends the calls that run and saves its

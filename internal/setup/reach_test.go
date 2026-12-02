@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 )
 
 // fakeDial answers each address with its error; an address without one connects.
@@ -96,13 +98,19 @@ func TestProbeSaysReachableNotReachableOrNothingToProbe(t *testing.T) {
 }
 
 func TestProbeTestsEndpointsAndLoadBalancersOfTheChosenSubnetsFirst(t *testing.T) {
-	cli := &fakeCLI{answers: map[string]string{"ec2 describe-network-interfaces": `[
-		{"ip":"10.2.9.1","type":"interface","description":"an instance","subnet":"subnet-a"},
-		{"ip":"10.2.9.2","type":"vpc_endpoint","description":"","subnet":"subnet-other"},
-		{"ip":"10.2.9.3","type":"interface","description":"ELB app/web/1","subnet":"subnet-b"},
-		{"ip":"10.2.9.4","type":"vpc_endpoint","description":"","subnet":"subnet-a"},
-		{"ip":null,"type":"interface","description":"no address","subnet":"subnet-a"}]`}}
-	account := AWS{Profile: "p", Region: "eu-west-1", Run: cli.run}
+	in := func(ip, kind, description, subnet string) awstest.Interface {
+		return awstest.Interface{VPC: "vpc-1", IP: ip, Type: kind, Description: description,
+			Subnet: subnet, Status: "in-use"}
+	}
+	stand := awstest.Start(t, &awstest.Account{Interfaces: []awstest.Interface{
+		in("10.2.9.1", "interface", "an instance", "subnet-a"),
+		in("10.2.9.2", "vpc_endpoint", "", "subnet-other"),
+		in("10.2.9.3", "interface", "ELB app/web/1", "subnet-b"),
+		in("10.2.9.4", "vpc_endpoint", "", "subnet-a"),
+		in("", "interface", "no address", "subnet-a"),
+		{VPC: "vpc-1", IP: "10.2.9.5", Type: "interface", Status: "available"},
+		{VPC: "vpc-2", IP: "10.3.9.1", Type: "vpc_endpoint", Status: "in-use"}}})
+	account := AWS{Profile: "p", Region: "eu-west-1", SDK: NewSDK(&fakeClients{})}
 	targets, err := account.probeTargets(context.Background(), "vpc-1",
 		[]string{"subnet-a", "subnet-b"})
 	if err != nil {
@@ -113,12 +121,11 @@ func TestProbeTestsEndpointsAndLoadBalancersOfTheChosenSubnetsFirst(t *testing.T
 	if !slices.Equal(targets, want) {
 		t.Fatalf("targets = %v, want %v", targets, want)
 	}
-	call := strings.Join(cli.calls[0], " ")
-	if !strings.Contains(call, "Name=vpc-id,Values=vpc-1 Name=status,Values=in-use") ||
-		!strings.Contains(call, "--region eu-west-1") {
-		t.Fatalf("call = %s", call)
+	if call := stand.Calls()[0]; call.Region != "eu-west-1" {
+		t.Fatalf("call = %+v", call)
 	}
-	cli.errors = map[string]error{"ec2 describe-network-interfaces": errors.New("AccessDenied")}
+	stand.Fail("ec2 DescribeNetworkInterfaces", awstest.Error{Status: 403,
+		Code: "UnauthorizedOperation", Message: "AccessDenied"})
 	reach := account.probeNetwork(context.Background(), nil, "vpc-1", nil)
 	if reach.Status != ReachNothing || !strings.Contains(reach.Text, "AccessDenied") {
 		t.Fatalf("reach = %+v, want nothing to probe with the reason", reach)
@@ -127,9 +134,11 @@ func TestProbeTestsEndpointsAndLoadBalancersOfTheChosenSubnetsFirst(t *testing.T
 
 func TestTheWizardTestsANetworkAndTheReviewShowsTheResult(t *testing.T) {
 	withRoute(t)
-	cli := sharedCLI()
-	cli.answers["ec2 describe-network-interfaces"] = `[
-		{"ip":"10.2.0.10","type":"vpc_endpoint","description":"","subnet":"subnet-a"}]`
+	cli := accountCLI()
+	account := sharedAccount()
+	account.Interfaces = []awstest.Interface{{VPC: "vpc-1", IP: "10.2.0.10",
+		Type: "vpc_endpoint", Subnet: "subnet-a", Status: "in-use"}}
+	awstest.Start(t, account)
 	dial, dialed := fakeDial(map[string]error{"10.2.0.10:443": timedOut()})
 	server, err := New(context.Background(), Config{DataDir: t.TempDir(), Version: "v9.9.9",
 		DashboardURL: "http://127.0.0.1:1", CLI: cli.run, Dial: dial,
