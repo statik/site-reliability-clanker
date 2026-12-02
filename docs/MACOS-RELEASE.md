@@ -162,15 +162,22 @@ sign-in of Xcode. Do not publish that image.
 
 The first notarization of a team can take much longer than the later ones.
 
-Then write the appcast of the release. The script signs the image with the key of the updates
-in the keychain and checks that the key is the key in `macos/Info.plist`:
+Then write the appcast of the release, on the same Mac, in your login session. The script
+signs the image with the key of the updates in the login keychain, as `release-app.sh` of zag
+does, and checks that the key is the key in `macos/Info.plist`. The tag must be a release
+such as `v0.2.0`:
 
 ```sh
 scripts/macos/appcast.sh v0.2.0 dist/SRC.dmg dist
 ```
 
-Upload `dist/SRC.dmg` and `dist/appcast.xml` to the release with these names. The names have
-no version, so this address always gives the newest image:
+Upload `dist/SRC.dmg` and `dist/appcast.xml` to the release with these names:
+
+```sh
+gh release upload v0.2.0 dist/SRC.dmg dist/appcast.xml
+```
+
+The names have no version, so this address always gives the newest image:
 
 ```text
 https://github.com/statik/site-reliability-clanker/releases/latest/download/SRC.dmg

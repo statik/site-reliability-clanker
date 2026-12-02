@@ -55,8 +55,7 @@ struct SigningCheckTests {
 
     /// Small apps that are often installed, with a Developer ID signature.
     private static let candidates = [
-        "/Applications/KeyCastr.app", "/Applications/Rectangle.app",
-        "/Applications/Clock up Top.app", "/Applications/Stats.app",
+        "/Applications/KeyCastr.app", "/Applications/Rectangle.app", "/Applications/Stats.app",
     ]
 
     /// The first candidate whose intermediate certificate is the Developer ID authority, as

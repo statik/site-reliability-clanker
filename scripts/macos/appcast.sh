@@ -80,14 +80,21 @@ check_key() {
 # generate_appcast reads every archive in its folder and moves older ones away, so the
 # archive goes alone into a new folder.
 write_appcast() {
-  local stage="$1" feed="$1/appcast.xml" name
+  local stage="$1" feed="$1/appcast.xml" name rc=0
   name="$(basename "$archive")"
   cp "$archive" "$stage/$name"
   with_timeout "$tools/generate_appcast" --account "$KEY_ACCOUNT" \
     --download-url-prefix "$REPO_URL/releases/download/$tag/" \
     --full-release-notes-url "$REPO_URL/releases/tag/$tag" \
     --link "$REPO_URL/releases/latest" \
-    "$stage" || fail "generate_appcast did not write the appcast."
+    "$stage" || rc=$?
+  if [ "$rc" -eq 142 ]; then
+    fail "generate_appcast did not end in $KEYCHAIN_TIMEOUT seconds. The keychain probably" \
+      "asks for a confirmation to use the key '$KEY_ACCOUNT'. In Keychain Access, let" \
+      "generate_appcast use it without a question."
+  elif [ "$rc" -ne 0 ]; then
+    fail "generate_appcast ended with the status $rc and wrote no appcast."
+  fi
   [ -f "$feed" ] || fail "generate_appcast wrote no $feed."
   for want in "sparkle:edSignature=" "<sparkle:shortVersionString>$version<" \
     "url=\"$REPO_URL/releases/download/$tag/$name\""; do
