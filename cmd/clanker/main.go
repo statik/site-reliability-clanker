@@ -22,6 +22,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/packstore"
 	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/setup"
+	"github.com/statik/site-reliability-clanker/internal/tofu"
 )
 
 // version is the release of this binary. `make release` sets it.
@@ -205,7 +206,10 @@ type options struct {
 	// layerVariables are inputs of the layers on AWS that the installer gives a destroy,
 	// as TF_VAR_<name>: the values of CLANKER_AWS_LAYER_VARIABLES.
 	layerVariables map[string]string
-	install        installFlags
+	// tofu is the OpenTofu that the installer chose for the layers on AWS. Empty: the
+	// command chooses it as the installer does.
+	tofu    tofu.Program
+	install installFlags
 	// fakeAWS is for the checks only: the core on AWS calls the stand-in at
 	// CLANKER_TEST_AWS_ENDPOINT. aws makes the clients of AWS for `up`.
 	fakeAWS bool
@@ -451,11 +455,15 @@ func loadEnvFile(path string) error {
 }
 
 // preflight checks the tools of a target before anything starts, so that a first run
-// fails with one clear list and not in the middle of a job.
-func preflight(target string) error {
+// fails with one clear list and not in the middle of a job. On AWS a release build brings
+// its OpenTofu.
+func preflight(o options, target string) error {
 	checks, err := setup.Checks(target)
 	if err != nil {
 		return err
+	}
+	if target == setup.TargetAWS {
+		checks = append(checks, setup.TofuCheck(opentofu(o)))
 	}
 	lines := []string{}
 	for _, c := range checks {
@@ -534,14 +542,14 @@ func run() error {
 	case "discover":
 		return runDiscover(ctx, o)
 	case "preflight":
-		if err := preflight(setup.TargetLocal); err != nil {
+		if err := preflight(o, setup.TargetLocal); err != nil {
 			return err
 		}
 		fmt.Println("All required tools are present and Docker answers.")
 		return nil
 	case "bootstrap":
 		if o.cloud == setup.TargetLocal || o.cloud == setup.TargetAWS {
-			if err := preflight(o.cloud); err != nil {
+			if err := preflight(o, o.cloud); err != nil {
 				return err
 			}
 		}
@@ -552,7 +560,7 @@ func run() error {
 		return runUninstall(ctx, o)
 	case "destroy":
 		if o.cloud == setup.TargetAWS {
-			if err := preflight(o.cloud); err != nil {
+			if err := preflight(o, o.cloud); err != nil {
 				return err
 			}
 		}

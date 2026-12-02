@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/release"
+	"github.com/statik/site-reliability-clanker/internal/tofu"
 )
 
 // DefaultNanos is the Nanos release whose kernel the image of the core boots.
@@ -57,7 +58,9 @@ type LayerRequest struct {
 	// Variables go to each layer as TF_VAR_<name>, as the core gives them from
 	// CLANKER_AWS_LAYER_VARIABLES. A list or a map is JSON.
 	Variables map[string]string
-	Log       io.Writer
+	// Tofu is the OpenTofu that the installer chose for the run, with its plugin cache.
+	Tofu tofu.Program
+	Log  io.Writer
 }
 
 // Layers applies and destroys the layers of an environment on AWS with the sign-in of the
@@ -77,6 +80,10 @@ type Installer struct {
 	SDK *SDK
 	// Layers applies 00-bootstrap and destroys the layers.
 	Layers Layers
+	// Tofu chooses the OpenTofu of each run: the pinned release in a release build, the
+	// one on PATH in a development build. Its LookPath defaults to the LookPath of this
+	// package.
+	Tofu tofu.Finder
 	// Root holds a directory for each environment. Empty means ~/.clanker/aws.
 	Root string
 	// Version is the release of this binary, or "dev".
@@ -231,6 +238,15 @@ func writeRecord(path string, record installRecord) error {
 		return fmt.Errorf("write the record of the installer: %w", err)
 	}
 	return nil
+}
+
+// opentofu returns the finder of the OpenTofu of a run.
+func (i *Installer) opentofu() tofu.Finder {
+	finder := i.Tofu
+	if finder.LookPath == nil {
+		finder.LookPath = LookPath
+	}
+	return finder
 }
 
 func (i *Installer) home(env string) (awsHome, error) {

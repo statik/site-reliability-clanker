@@ -96,7 +96,7 @@ func openAWSTarget(ctx context.Context, o options, run setup.CLI, out io.Writer)
 		return awsTarget{}, fmt.Errorf("%s gave the account %q, which is not an AWS account "+
 			"ID", session.SignInName(), identity.Account)
 	}
-	r, err := runner.New(o.dataDir)
+	r, err := jobRunner(ctx, o, out)
 	if err != nil {
 		return awsTarget{}, err
 	}

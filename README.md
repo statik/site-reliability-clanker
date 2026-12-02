@@ -61,14 +61,17 @@ A released program deploys its own release on AWS: it copies the runner image an
 of the application of that release from `ghcr.io` by their digests, and makes the machine
 image of the core with `ops` from `clanker-linux-arm64` of the same release. The digests and
 the SHA-256 of that binary are in the program itself, so the installer trusts no tag and no
-download that they do not name. It needs `aws`, `tofu` and `ops`, and no Docker and no
-checkout. `clanker-linux-arm64` is the binary of the core and carries no release, so on a
-Linux arm64 machine the installer builds from a checkout.
+download that they do not name. It needs `aws` and `ops`, and no Docker, no OpenTofu and no
+checkout. A release runs one pinned release of OpenTofu (`internal/tofu/opentofu.sums`): the
+app carries it, and the terminal binary downloads it once into
+`~/.clanker/tools/tofu/<version>` and checks it against the SHA-256 that the binary carries.
+The providers stay in `~/.clanker/plugin-cache`. `clanker-linux-arm64` is the binary of the
+core and carries no release, so on a Linux arm64 machine the installer builds from a checkout.
 
 For development, the AWS flow builds the images from a checkout instead: `--source DIR`, or
 the option "Build from a checkout of S.R.C. (development)" of the wizard. A program that
 `make build` made has no release and always builds from a checkout, with Docker, `make`, `git`
-and `pnpm`. The release v0.4.0 is older than the AWS flow and has no images. The network must
+and `pnpm`, and runs the `tofu` on your `PATH`. The release v0.4.0 is older than the AWS flow and has no images. The network must
 exist. What the flow creates, and how it is removed, is in
 `internal/setup/stack/aws/README.md`.
 
