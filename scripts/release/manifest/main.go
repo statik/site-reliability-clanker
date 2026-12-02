@@ -1,11 +1,12 @@
 // Command manifest writes the manifest of a release (internal/release): the images that
-// scripts/release/push-images.sh pushed, the version, the commit and the SHA-256 of each
-// binary that it gets. It refuses a manifest that is not valid, so a release build cannot
-// carry one.
+// scripts/release/push-images.sh pushed, the version, the commit, the SHA-256 of each
+// binary that it gets, and the disk image of the core that scripts/release/coreimage built.
+// It refuses a manifest that is not valid, so a release build cannot carry one.
 //
 // Usage:
 //
-//	go run ./scripts/release/manifest -images FILE -version TAG -commit HASH -out FILE BINARY...
+//	go run ./scripts/release/manifest -images FILE -core-image FILE -version TAG \
+//	    -commit HASH -out FILE BINARY...
 package main
 
 import (
@@ -36,17 +37,19 @@ func main() {
 func run(args []string) error {
 	flags := flag.NewFlagSet("manifest", flag.ContinueOnError)
 	imagesFile := flags.String("images", "", "the file of scripts/release/push-images.sh")
+	coreImageFile := flags.String("core-image", "", "the file of scripts/release/coreimage")
 	version := flags.String("version", "", "the tag of the release")
 	commit := flags.String("commit", "", "the full hash of the commit of the tag")
 	out := flags.String("out", "", "the manifest to write")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if *imagesFile == "" || *out == "" || flags.NArg() == 0 {
-		return errors.New("give -images FILE, -version TAG, -commit HASH, -out FILE and the " +
-			"binaries")
+	if *imagesFile == "" || *coreImageFile == "" || *out == "" || flags.NArg() == 0 {
+		return errors.New("give -images FILE, -core-image FILE, -version TAG, -commit HASH, " +
+			"-out FILE and the binaries")
 	}
-	data, err := build(*imagesFile, *version, *commit, flags.Args())
+	data, err := build(sources{images: *imagesFile, coreImage: *coreImageFile}, *version,
+		*commit, flags.Args())
 	if err != nil {
 		return err
 	}
@@ -56,14 +59,25 @@ func run(args []string) error {
 	return nil
 }
 
-// build makes the manifest of the images and the checksums of the binaries.
-func build(imagesFile, version, commit string, binaries []string) ([]byte, error) {
-	pushed, err := readImages(imagesFile)
+// sources are the files of the other release steps that the manifest takes.
+type sources struct {
+	images, coreImage string
+}
+
+// build makes the manifest of the images, the disk image of the core and the checksums of
+// the binaries.
+func build(files sources, version, commit string, binaries []string) ([]byte, error) {
+	pushed, err := readImages(files.images)
 	if err != nil {
 		return nil, err
 	}
+	var coreImage release.CoreImage
+	if err := readStrict(files.coreImage, &coreImage); err != nil {
+		return nil, err
+	}
 	manifest := release.Manifest{Version: version, Commit: commit, Runner: pushed.Runner,
-		Applications: pushed.Applications, Binaries: map[string]string{}}
+		Applications: pushed.Applications, Binaries: map[string]string{},
+		CoreImage: coreImage}
 	for _, binary := range binaries {
 		sum, err := release.FileSHA256(binary)
 		if err != nil {
@@ -75,15 +89,23 @@ func build(imagesFile, version, commit string, binaries []string) ([]byte, error
 }
 
 func readImages(path string) (images, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
+	var pushed images
+	if err := readStrict(path, &pushed); err != nil {
 		return images{}, fmt.Errorf("read the images of the release: %w", err)
 	}
-	var pushed images
+	return pushed, nil
+}
+
+// readStrict reads a JSON file that has no unknown field.
+func readStrict(path string, value any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&pushed); err != nil {
-		return images{}, fmt.Errorf("read %s: %w", path, err)
+	if err := decoder.Decode(value); err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
 	}
-	return pushed, nil
+	return nil
 }

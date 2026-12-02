@@ -37,7 +37,7 @@ func (i *Installer) Uninstall(ctx context.Context, in InstallInput, report Repor
 			"machine, or its inputs are gone", in.Env, r.home.vars())
 	}
 	err = r.steps(ctx, report, RemoveSteps, []func(context.Context) error{r.removalPreflight,
-		r.stopCore, r.stopTasks, r.destroyLayers, r.destroyHome, r.removeImages, r.prove})
+		r.stopCore, r.stopTasks, r.destroyLayers, r.destroyHome, r.removeCoreImages, r.prove})
 	if err != nil {
 		return err
 	}
@@ -241,6 +241,24 @@ func (r *installRun) destroyHome(ctx context.Context) error {
 	r.record.Runner.Release, r.record.Runner.Digest = "", ""
 	r.log("The home stack is destroyed: its state holds no resource.")
 	return r.save()
+}
+
+// removeCoreImages removes the images with removeImages, and then the snapshots of uploads
+// of the image of the core that did not finish, which an image can use.
+func (r *installRun) removeCoreImages(ctx context.Context) error {
+	if err := r.removeImages(ctx); err != nil {
+		return err
+	}
+	if err := r.removeUnfinishedSnapshots(ctx); err != nil {
+		return err
+	}
+	if kept := r.record.UnfinishedSnapshots; len(kept) > 0 {
+		return fmt.Errorf("AWS did not delete the snapshots %s of an upload that did not "+
+			"finish, for the reason in the log. While an upload is pending, AWS cancels it "+
+			"after %d minutes without a block: run the removal again then",
+			strings.Join(kept, ", "), snapshotTimeout)
+	}
+	return nil
 }
 
 // removeImages removes the machine images of the core, recorded or tagged with the

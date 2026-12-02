@@ -55,14 +55,6 @@ output "bootstrap_parameter" {
   value       = aws_ssm_parameter.bootstrap.name
 }
 
-output "core_image_env" {
-  description = "The Env of the Nanos image of the core. The image holds no other setting."
-  value = {
-    CLANKER_PARAMETER_PATH = local.parameter_path
-    AWS_REGION             = var.region
-  }
-}
-
 output "core_role_arn" {
   description = "Role of the core: broker_principal of 00-bootstrap."
   value       = aws_iam_role.core.arn

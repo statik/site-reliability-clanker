@@ -78,7 +78,6 @@ home_outputs() {
   "approver_password": {"sensitive": true, "type": "string", "value": "fixture-approver-password"},
   "cluster_arn": {"sensitive": false, "type": "string", "value": "arn:aws:ecs:us-west-2:111122223333:cluster/clanker-${env}"},
   "core_autoscaling_group": {"sensitive": false, "type": "string", "value": $(if [ -f "${state}/phase2" ]; then echo "\"clanker-${env}-core\""; else echo null; fi)},
-  "core_image_env": {"sensitive": false, "type": ["object", {}], "value": {"AWS_REGION": "us-west-2", "CLANKER_PARAMETER_PATH": "/src/${env}"}},
   "core_role_arn": {"sensitive": false, "type": "string", "value": "arn:aws:iam::111122223333:role/clanker-${env}-core"},
   "core_target_group_arn": {"sensitive": false, "type": "string", "value": "arn:aws:elasticloadbalancing:us-west-2:111122223333:targetgroup/core-1/1"},
   "core_url": {"sensitive": false, "type": "string", "value": "${core}"},

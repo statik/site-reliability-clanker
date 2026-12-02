@@ -447,10 +447,7 @@ run "settings_are_secure_parameters_below_one_path" {
   }
 
   assert {
-    condition = (
-      output.parameter_path == "/src/test" &&
-      output.core_image_env.CLANKER_PARAMETER_PATH == "/src/test"
-    )
+    condition     = output.parameter_path == "/src/test"
     error_message = "The outputs must name the parameter path."
   }
 }
@@ -950,6 +947,15 @@ run "phase_two_starts_the_core_and_the_runners" {
       aws_launch_template.core[0].instance_type == "t4g.small"
     )
     error_message = "The core must need IMDSv2 and have no key pair."
+  }
+
+  assert {
+    condition = jsondecode(base64decode(aws_launch_template.core[0].user_data)) == {
+      env            = "test"
+      region         = var.region
+      parameter_path = "/src/test"
+    }
+    error_message = "The user data of the core must hold the settings of this installation only."
   }
 
   assert {

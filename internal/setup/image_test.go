@@ -179,7 +179,7 @@ func (s stage) opsMakesTheImage() {
 }
 
 const lookForBuiltImage = "ec2 describe-images --owners self --filters " +
-	"Name=tag:Name,Values=clanker-prod-v0-3-0 Name=tag:CreatedBy,Values=ops --query " +
+	"Name=tag:Name,Values=clanker-prod-v0-3-0 Name=tag:clanker_env,Values=prod --query " +
 	"Images[].{id:ImageId,snapshot:BlockDeviceMappings[0].Ebs.SnapshotId}"
 
 func TestBuildImageRunsOpsWithTheReleaseKernelAndTagsTheImage(t *testing.T) {
@@ -244,21 +244,47 @@ func TestBuildImageWritesAConfigurationWithoutASecret(t *testing.T) {
 	wantCloud := opsCloudConfig{Zone: "us-west-2a", Flavor: "t4g.small",
 		BucketName: "unused-ops-bucket", ImageName: "clanker-prod-v0-3-0",
 		Tags: []opsTag{{Key: "clanker_env", Value: "prod"}}}
-	if !reflect.DeepEqual(config.CloudConfig, wantCloud) {
+	if config.CloudConfig == nil || !reflect.DeepEqual(*config.CloudConfig, wantCloud) {
 		t.Fatalf("CloudConfig = %+v, want %+v", config.CloudConfig, wantCloud)
 	}
-	wantArgs := []string{"up", "--cloud", "aws", "--env", "prod", "--demo=false",
+	checkImageConfig(t, config)
+}
+
+// checkImageConfig checks the part of a configuration of ops that every image of the core
+// has: no setting of an installation, and the same in every account.
+func checkImageConfig(t *testing.T, config opsConfig) {
+	t.Helper()
+	wantArgs := []string{"up", "--cloud", "aws", "--instance-settings", "--demo=false",
 		"--addr", "0.0.0.0:7070", "--exit-delay=2m"}
 	if !slices.Equal(config.Args, wantArgs) {
-		t.Fatalf("Args = %q, want %q", config.Args, wantArgs)
-	}
-	wantEnv := map[string]string{"CLANKER_PARAMETER_PATH": "/src/prod", "AWS_REGION": "us-west-2"}
-	if !reflect.DeepEqual(config.Env, wantEnv) {
-		t.Fatalf("Env = %v, want only the parameter path and the region", config.Env)
+		t.Fatalf("Args = %q, want %q: the core reads env from the user data", config.Args,
+			wantArgs)
 	}
 	if !slices.Equal(config.NameServers, []string{"169.254.169.253"}) {
 		t.Fatalf("NameServers = %q, want the Amazon DNS server", config.NameServers)
 	}
+	if !config.Uefi {
+		t.Fatal("the image has no UEFI boot, which Graviton needs")
+	}
+}
+
+func TestTheImageOfAReleaseHoldsNoSettingOfAnInstallation(t *testing.T) {
+	data, err := ReleaseImageConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range []string{"CloudConfig", "Env", "prod", "us-west-2", "/src"} {
+		if strings.Contains(string(data), setting) {
+			t.Fatalf("the configuration of the image of a release has %q:\n%s", setting, data)
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var config opsConfig
+	if err := decoder.Decode(&config); err != nil {
+		t.Fatal(err)
+	}
+	checkImageConfig(t, config)
 }
 
 func TestBuildImageRefusesInputsBeforeItRunsAnything(t *testing.T) {

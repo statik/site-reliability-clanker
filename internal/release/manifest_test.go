@@ -19,7 +19,9 @@ func validManifest() Manifest {
 		Applications: map[string][]Image{"paperboat": {{
 			Repository: "ghcr.io/statik/site-reliability-clanker/paperboat", Tag: "1.2.0-bad",
 			Digest: testDigest}}},
-		Binaries: map[string]string{CoreAsset: testSum}}
+		Binaries: map[string]string{CoreAsset: testSum},
+		CoreImage: CoreImage{SHA256: testSum, Size: 40 << 20, DiskSize: 120 << 20,
+			Nanos: Nanos}}
 }
 
 func TestAValidManifestRoundTrips(t *testing.T) {
@@ -36,6 +38,9 @@ func TestAValidManifestRoundTrips(t *testing.T) {
 	}
 	if parsed.Applications["paperboat"][0].Tag != "1.2.0-bad" {
 		t.Errorf("applications = %+v", parsed.Applications)
+	}
+	if parsed.CoreImage != validManifest().CoreImage {
+		t.Errorf("core image = %+v", parsed.CoreImage)
 	}
 }
 
@@ -65,6 +70,16 @@ func TestAManifestWithoutAPinnedImageOrChecksumIsRefused(t *testing.T) {
 		"short checksum": {func(m *Manifest) { m.Binaries[CoreAsset] = "abc" }, "not a SHA-256"},
 		"other asset": {func(m *Manifest) { m.Binaries["install.sh"] = testSum },
 			"not a binary of a release"},
+		"no disk image": {func(m *Manifest) { m.CoreImage = CoreImage{} },
+			"for clanker-core-arm64.img.gz, which is not a SHA-256"},
+		"disk image without a size": {func(m *Manifest) { m.CoreImage.Size = 0 },
+			"must be above 0"},
+		"disk image without a disk size": {func(m *Manifest) { m.CoreImage.DiskSize = 0 },
+			"must be above 0"},
+		"disk image too large": {func(m *Manifest) { m.CoreImage.DiskSize = maxDiskSize + 1 },
+			"at most"},
+		"disk image without a kernel": {func(m *Manifest) { m.CoreImage.Nanos = "nightly" },
+			"Nanos release \"nightly\""},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

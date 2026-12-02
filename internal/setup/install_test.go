@@ -406,7 +406,7 @@ func checkStoppedPhaseTwo(t *testing.T, s *installStage, err error, views []Core
 	checkText(t, "the error", err.Error(),
 		"step 9 of 10 (Start the control plane (phase 2)) failed",
 		"the instance i-0f1c7e0000000001 crashed", "  "+bootFault+"\n",
-		"unhealthy (Target.Timeout: Request timed out)", "--nanos", "0.1.55 is the fallback")
+		"unhealthy (Target.Timeout: Request timed out)", "--nanos", "needs ops on this machine")
 	if interrupts := s.calls("tofu stack apply interrupted"); len(interrupts) != 1 {
 		t.Errorf("OpenTofu got %d interrupts, want 1", len(interrupts))
 	}
@@ -442,12 +442,12 @@ func TestInstallBuildsAnotherKernelUnderTheSameName(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := s.input()
-	in.Nanos = "0.1.55"
+	in.Nanos = "0.1.56"
 	if _, err := s.install(in); err != nil {
 		t.Fatal(err)
 	}
 	record, err := readRecord(filepath.Join(s.dir(), "install.json"))
-	if err != nil || len(record.Images) != 1 || record.Images[0].Nanos != "0.1.55" ||
+	if err != nil || len(record.Images) != 1 || record.Images[0].Nanos != "0.1.56" ||
 		!strings.HasSuffix(record.Images[0].ID, "2") {
 		t.Errorf("record = %+v, %v; want only the second image", record.Images, err)
 	}
@@ -471,7 +471,7 @@ func TestInstallWaitsForTheNewCoreOfAnUpgrade(t *testing.T) {
 	}
 	s.lines = nil
 	in := s.input()
-	in.Nanos = "0.1.55"
+	in.Nanos = "0.1.56"
 	if _, err := s.install(in); err != nil {
 		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
 	}

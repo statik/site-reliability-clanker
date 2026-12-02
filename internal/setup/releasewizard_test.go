@@ -21,7 +21,9 @@ func testRelease() *release.Manifest {
 	return &release.Manifest{Version: "v0.5.0", Commit: strings.Repeat("c", 40),
 		Runner: release.Image{Repository: "ghcr.io/statik/site-reliability-clanker/runner",
 			Tag: "v0.5.0", Digest: releaseRunner},
-		Binaries: map[string]string{release.CoreAsset: releaseCore}}
+		Binaries: map[string]string{release.CoreAsset: releaseCore},
+		CoreImage: release.CoreImage{SHA256: releaseCore, Size: 40 << 20, DiskSize: 120 << 20,
+			Nanos: release.Nanos}}
 }
 
 // releaseServer is a wizard of a release build after the choice of the network.
@@ -55,8 +57,9 @@ func TestAReleaseBuildChecksNoDockerAndDeploysItsRelease(t *testing.T) {
 	for _, check := range checks["checks"].([]any) {
 		names = append(names, check.(map[string]any)["name"].(string))
 	}
-	if !slices.Equal(names, []string{"aws", "tofu", "ops"}) {
-		t.Errorf("a release build checks %v, want aws, tofu and ops", names)
+	if !slices.Equal(names, []string{"aws", "tofu"}) {
+		t.Errorf("a release build checks %v, want aws and tofu: it makes the image of the "+
+			"core without ops", names)
 	}
 	_, read := request(t, handler, server.Token(), http.MethodGet, "/api/aws/details", "")
 	if read["release"] != "v0.5.0" || read["from_checkout"] != false {
@@ -68,7 +71,8 @@ func TestAReleaseBuildChecksNoDockerAndDeploysItsRelease(t *testing.T) {
 	}
 	plan := server.awsPlan(server.state)
 	if len(plan.Blocked) != 0 || !strings.Contains(details(plan), "of the release v0.5.0, "+
-		"copied by their digests") {
+		"copied by their digests") || !strings.Contains(details(plan), "the disk image of "+
+		"the release v0.5.0, written into a snapshot") {
 		t.Errorf("blocked = %v, plan = %s", plan.Blocked, details(plan))
 	}
 	if in := server.installInput(); in.Source != "" {
@@ -110,6 +114,39 @@ func TestAReleaseBuildBuildsFromACheckoutOnlyWhenChosen(t *testing.T) {
 	}
 }
 
+func TestAReleaseBuildNeedsOpsOnlyForAnotherKernel(t *testing.T) {
+	server, handler := releaseServer(t)
+	t.Setenv("HOME", t.TempDir())
+	stubCheckoutTools(t, "ops")
+	for _, nanos := range []string{"", release.Nanos} {
+		body := `{"zone_id":"ZLIVE","tags":{},"nanos":"` + nanos + `"}`
+		code, answer := post(t, server, handler, "/api/aws/details", body)
+		if code != http.StatusOK {
+			t.Fatalf("the kernel %q of the release: status = %d, body = %v", nanos, code, answer)
+		}
+		if server.state.Nanos != "" {
+			t.Errorf("the state keeps the kernel %q, want \"\" for the kernel of the release",
+				server.state.Nanos)
+		}
+	}
+	body := `{"zone_id":"ZLIVE","tags":{},"nanos":"0.1.56"}`
+	code, answer := post(t, server, handler, "/api/aws/details", body)
+	message, _ := answer["error"].(string)
+	if code != http.StatusBadRequest || !strings.Contains(message, "needs ops on this machine") {
+		t.Errorf("another kernel without ops: status = %d, error = %q", code, message)
+	}
+	stubCheckoutTools(t)
+	if code, answer := post(t, server, handler, "/api/aws/details", body); code != http.StatusOK ||
+		server.state.Nanos != "0.1.56" {
+		t.Errorf("another kernel with ops: status = %d, body = %v, state %q", code, answer,
+			server.state.Nanos)
+	}
+	if text := details(server.awsPlan(server.state)); !strings.Contains(text,
+		"with the ops tool and Nanos 0.1.56 from the core of the release v0.5.0") {
+		t.Errorf("the plan does not say that ops makes the image: %s", text)
+	}
+}
+
 // oldRecord is install.json of an installation from a checkout, written before the record
 // had the SHA-256 of the core and the source of the runner image.
 const oldRecord = `{
@@ -144,7 +181,7 @@ func TestTheReviewOfAReleaseCopiesWhatTheRecordLacks(t *testing.T) {
 			"v0.4.0-73-g5035aa1). New runner tasks use it.",
 		"Copy: The images of the application of v0.5.0, from the release by its digest (now " +
 			"v0.4.0-73-g5035aa1)",
-		"Build: The machine image of the core of v0.5.0 with Nanos 0.1.56 (now " +
+		"Build: The machine image of the core of v0.5.0 with Nanos 0.1.55 (now " +
 			"v0.4.0-73-g5035aa1 with Nanos 0.1.56)",
 		"Replace: The instance of the core, which starts from the image of v0.5.0. The " +
 			"dashboard is away for a few minutes."},
