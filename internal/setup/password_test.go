@@ -128,10 +128,11 @@ func TestPasswordRefusesAnUnknownUserAsAMistakeOfThePerson(t *testing.T) {
 }
 
 // installedState is setup.json of a wizard that installed test-env on AWS with a sign-in on
-// the access portal, from a version that still kept the command of the passwords.
+// the access portal, from a version that still kept the command of the passwords. Its
+// dashboard is an address where nothing answers: /api/state checks it.
 const installedState = `{"target":"aws","env":"test-env","sign_in":"portal","region":"us-west-2",
   "account":"111122223333","installed":true,
-  "result":{"dashboard_url":"https://src-test-env.example.com",
+  "result":{"dashboard_url":"http://127.0.0.1:1",
   "keycloak_url":"https://src-test-env-idp.example.com",
   "admin_email":"admin@src-test-env-idp.example.com",
   "approver_email":"approver@src-test-env-idp.example.com",
