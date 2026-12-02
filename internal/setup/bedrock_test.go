@@ -1,7 +1,7 @@
 package setup
 
 import (
-	"errors"
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,15 +15,21 @@ const bedrockModels = `{"triage":"us.anthropic.claude-haiku-5-5",` +
 	`"explainer":"us.anthropic.claude-haiku-5-5","author":"us.anthropic.claude-sonnet-5-5",` +
 	`"investigator":"us.anthropic.claude-sonnet-5-5","reviewer":"us.anthropic.claude-sonnet-5-5"}`
 
+// bedrockAccount is the account of the survey with system inference profiles in its region,
+// one of them legacy.
+func bedrockAccount() *awstest.Account {
+	account := surveyAccount()
+	account.InferenceProfiles = []awstest.InferenceProfile{
+		{ID: "us.moonshotai.kimi-k3.1", Name: "US Moonshot AI Kimi K3.1"},
+		{ID: "us.anthropic.claude-sonnet-5-5", Name: "US Sonnet"},
+		{ID: "us.anthropic.claude-haiku-5-5", Name: "US Haiku"},
+		{ID: "us.anthropic.claude-old", Name: "Old", Status: "LEGACY"}}
+	return account
+}
+
 func TestTheWizardChecksEachBedrockModelBeforeItKeepsTheChoice(t *testing.T) {
-	server, handler, cli := placedServer(t)
-	cli.answers["bedrock list-inference-profiles"] = `[
-		{"id":"us.moonshotai.kimi-k3.1","name":"US Moonshot AI Kimi K3.1","status":"ACTIVE"},
-		{"id":"us.anthropic.claude-sonnet-5-5","name":"US Sonnet","status":"ACTIVE"},
-		{"id":"us.anthropic.claude-haiku-5-5","name":"US Haiku","status":"ACTIVE"},
-		{"id":"us.anthropic.claude-old","name":"Old","status":"LEGACY"}]`
-	cli.answers["bedrock get-inference-profile"] = `"ACTIVE"`
-	cli.answers["bedrock-runtime converse"] = `{"stopReason":"max_tokens","usage":{"outputTokens":64}}`
+	server, handler, _ := placedServer(t)
+	stand := awstest.Start(t, bedrockAccount())
 	code, listed := request(t, handler, server.Token(), http.MethodGet, "/api/aws/bedrock", "")
 	ids := []string{}
 	for _, profile := range listed["profiles"].([]any) {
@@ -53,14 +59,11 @@ func TestTheWizardChecksEachBedrockModelBeforeItKeepsTheChoice(t *testing.T) {
 		t.Fatalf("job = %+v", job)
 	}
 	converse := []string{}
-	for _, call := range cli.calls {
-		if call[0] == "bedrock-runtime" {
-			converse = append(converse, argumentAfter(call, "--model-id")+" "+
-				argumentAfter(call, "--region")+" "+argumentAfter(call, "--profile"))
-		}
+	for _, call := range stand.Calls("bedrock-runtime Converse") {
+		converse = append(converse, call.Params.Get("ModelId")+" "+call.Region+" "+call.Key)
 	}
-	if strings.Join(converse, ", ") != "us.anthropic.claude-haiku-5-5 eu-west-1 team/operator, "+
-		"us.anthropic.claude-sonnet-5-5 eu-west-1 team/operator" {
+	if strings.Join(converse, ", ") != "us.anthropic.claude-haiku-5-5 eu-west-1 "+
+		fakeProfileKey+", us.anthropic.claude-sonnet-5-5 eu-west-1 "+fakeProfileKey {
 		t.Errorf("converse calls = %q, want one for each model with the sign-in", converse)
 	}
 	in := server.installInput()
@@ -89,11 +92,10 @@ func TestTheWizardChecksEachBedrockModelBeforeItKeepsTheChoice(t *testing.T) {
 }
 
 func TestTheWizardKeepsNoBedrockChoiceThatAModelRefused(t *testing.T) {
-	server, handler, cli := placedServer(t)
-	cli.answers["bedrock get-inference-profile"] = `"ACTIVE"`
-	cli.errors = map[string]error{"bedrock-runtime converse": &CLIError{
-		Command: "aws bedrock-runtime converse", Err: errors.New("exit status 254"),
-		Stderr: "AccessDeniedException: You don't have access to the model"}}
+	server, handler, _ := placedServer(t)
+	stand := awstest.Start(t, bedrockAccount())
+	stand.Fail("bedrock-runtime Converse", awstest.Error{Status: 403,
+		Code: "AccessDeniedException", Message: "You don't have access to the model"})
 	post(t, server, handler, "/api/model", `{"choice":"bedrock","models":`+bedrockModels+`}`)
 	job := waitJob(t, server)
 	if job.Status != "failed" || !strings.Contains(job.Error, "bedrock:InvokeModel") ||
@@ -156,5 +158,19 @@ func TestTheBudgetTextNamesTheModelsWithNoPrice(t *testing.T) {
 	if text := budgetText(mixed); !strings.Contains(text, "no price for us.moonshotai.kimi-k3.1,") ||
 		!strings.Contains(text, "5 million tokens") {
 		t.Errorf("a model with no price: %q", text)
+	}
+}
+
+func TestAnInferenceProfileThatBedrockDoesNotFindIsRefused(t *testing.T) {
+	awstest.Start(t, bedrockAccount())
+	session := AWS{Profile: "p", Region: "eu-west-1", SDK: NewSDK(&fakeClients{})}
+	err := session.checkProfile(context.Background(), "us.anthropic.claude-none")
+	if err == nil || !strings.Contains(err.Error(), "ResourceNotFoundException") ||
+		!strings.Contains(err.Error(), "bedrock:GetInferenceProfile") {
+		t.Fatalf("err = %v, want the profile that Bedrock does not find", err)
+	}
+	if err := session.checkProfile(context.Background(), "us.anthropic.claude-old"); err == nil ||
+		!strings.Contains(err.Error(), "is LEGACY, not ACTIVE") {
+		t.Fatalf("err = %v, want the profile that is not active", err)
 	}
 }

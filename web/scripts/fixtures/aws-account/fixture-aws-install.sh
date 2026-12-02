@@ -187,51 +187,8 @@ ecr_images() {
 }
 
 case "${call}" in
-"ec2 describe-security-groups")
-  case "$*" in
-  *"Name=tag"*) list ;;
-  *) echo '["vpc-f1c7e001"]' ;;
-  esac
-  ;;
+"ec2 describe-security-groups") list ;;
 "ec2 describe-network-interfaces") list ;;
-"route53 list-hosted-zones")
-  echo '[{"id":"/hostedzone/Z0F1C7E1","name":"example.com."},{"id":"/hostedzone/Z0F1C7E2","name":"example.com."}]'
-  ;;
-"route53 get-hosted-zone")
-  zone="$(arg --id "$@")"
-  case "${zone}:$*" in
-  Z0F1C7E1:*DelegationSet*)
-    # The delegated zone has the name servers that the internet knows for example.com, so
-    # that the check of the delegation passes with the real resolver of the program. A test
-    # that replaces the resolver gives them in SRC_FIXTURE_NAME_SERVERS.
-    servers="${SRC_FIXTURE_NAME_SERVERS:-$(dig +short NS example.com)}"
-    if [ -z "${servers}" ]; then
-      refuse "the stand-in found no name server of example.com: it needs DNS"
-    fi
-    echo "${servers}" | lines
-    ;;
-  Z0F1C7E2:*DelegationSet*) echo '["ns-1.awsdns-01.org","ns-2.awsdns-02.net"]' ;;
-  Z0F1C7E[12]:*) echo '{"name":"example.com.","private":false}' ;;
-  *) not_found NoSuchHostedZone GetHostedZone "No hosted zone found with ID: ${zone}" ;;
-  esac
-  ;;
-"ssm get-parameter") echo '"ami-0f1c7e0000000aa1"' ;;
-"ec2 run-instances")
-  # A launch in a subnet without a group uses the default group of the network, which the
-  # owner of a shared network keeps for itself.
-  if "${shared:-false}" && [ -n "$(arg --subnet-id "$@")" ] &&
-    [ -z "$(arg --security-group-ids "$@")" ]; then
-    refuse "An error occurred (InvalidParameterCombination) when calling the RunInstances operation: You do not have access to a default security group in VPC vpc-f1c7e001"
-  fi
-  case "$*" in
-  *"example:owner"*)
-    refuse "An error occurred (DryRunOperation) when calling the RunInstances operation: Request would have succeeded, but DryRun flag is set."
-    ;;
-  *)
-    refuse "An error occurred (UnauthorizedOperation) when calling the RunInstances operation: You are not authorized to perform this operation. User: arn:aws:sts::${account}:assumed-role/Operator/fixture is not authorized to perform: ec2:RunInstances with an explicit deny in a service control policy. Encoded authorization failure message: ENCODED-FIXTURE-MESSAGE-$(printf '%0900d' 0)"
-    ;;
-  esac
-  ;;
 "ecr get-login-password") echo "fixture-registry-token" ;;
 "ecr describe-images") ecr_images "$@" ;;
 "ecr list-images")
@@ -352,11 +309,6 @@ case "${call}" in
   esac
   ;;
 "iam list-role-tags") printf '"%s"\n' "$(environment)" ;;
-"s3api get-bucket-tagging")
-  if [ -f "${state}/buckets" ]; then printf '"%s"\n' "$(environment)"; else
-    not_found NoSuchBucket GetBucketTagging "The specified bucket does not exist"
-  fi
-  ;;
 "iam list-instance-profiles") left "clanker-fixture-core" ;;
 "logs describe-log-groups") left "/clanker/fixture/runner" ;;
 "ssm get-parameters-by-path") left "/src/fixture/CLANKER_DATABASE_URL" ;;

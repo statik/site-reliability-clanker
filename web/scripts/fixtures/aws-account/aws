@@ -4,13 +4,10 @@
 # that do not use the AWS SDK yet. It calls nothing. The calls of the AWS SDK go to the Go
 # stand-in of the same account, internal/setup/awstest (Fixture), through AWS_ENDPOINT_URL.
 #
-# With SRC_FIXTURE_SHARED=1 another account owns the network and shares its subnets: this
-# account owns no security group in it.
-#
-# Without SRC_FIXTURE_STATE it fails for every other call, so a walk of the survey cannot
-# change an account. With SRC_FIXTURE_STATE (a directory) it also answers the calls of the
-# installer and of the removal, and keeps what they made in that directory, together with
-# the stand-ins tofu, docker, ops and make of this directory.
+# Without SRC_FIXTURE_STATE it fails for every call, so a walk of the survey cannot change
+# an account. With SRC_FIXTURE_STATE (a directory) it answers the calls of the installer and
+# of the removal, and keeps what they made in that directory, together with the stand-ins
+# tofu, docker, ops and make of this directory.
 #
 # Each call needs one sign-in: --profile, or the keys of the wizard in the environment
 # without a profile.
@@ -49,10 +46,6 @@ case " $* " in
   fi
   ;;
 esac
-shared=false
-if [ "${SRC_FIXTURE_SHARED:-}" = 1 ]; then
-  shared=true
-fi
 
 # arg prints the value after an option.
 arg() {
@@ -72,86 +65,6 @@ refuse() {
   exit 254
 }
 
-# free_of prints the free addresses of a subnet. SRC_FIXTURE_SMALL_SUBNET names a subnet
-# that has 10 at the first count, so that a walk sees Create blocked, and then 180.
-free_of() {
-  local marker="${state:-/nonexistent}/small-subnet-counted"
-  if [ "$1" = "${SRC_FIXTURE_SMALL_SUBNET:-}" ] && [ -n "${state}" ] && [ ! -f "${marker}" ]; then
-    case "$*" in
-    *AvailableIpAddressCount*)
-      touch "${marker}"
-      echo 10
-      return
-      ;;
-    esac
-  fi
-  echo 180
-}
-
-reads() {
-  case "${call}" in
-  "bedrock list-inference-profiles")
-    echo '[{"id":"global.anthropic.claude-sonnet-5-5","name":"Global Anthropic Claude Sonnet 5.5","status":"ACTIVE"},
-      {"id":"us.anthropic.claude-haiku-5-5","name":"US Anthropic Claude Haiku 5.5","status":"ACTIVE"},
-      {"id":"us.anthropic.claude-sonnet-5-5","name":"US Anthropic Claude Sonnet 5.5","status":"ACTIVE"},
-      {"id":"us.moonshotai.kimi-k3.1","name":"US Moonshot AI Kimi K3.1","status":"ACTIVE"}]'
-    ;;
-  "bedrock get-inference-profile")
-    case "$(arg --inference-profile-identifier "$@")" in
-    global.anthropic.claude-sonnet-5-5 | us.anthropic.claude-haiku-5-5 | \
-      us.anthropic.claude-sonnet-5-5 | us.moonshotai.kimi-k3.1)
-      echo '"ACTIVE"'
-      ;;
-    *)
-      refuse "An error occurred (ResourceNotFoundException) when calling the GetInferenceProfile operation: The inference profile was not found."
-      ;;
-    esac
-    ;;
-  "bedrock-runtime converse")
-    echo '{"stopReason":"end_turn","usage":{"inputTokens":12,"outputTokens":3,"totalTokens":15},
-      "output":{"message":{"role":"assistant","content":[{"text":"ready"}]}}}'
-    ;;
-  "service-quotas get-service-quota")
-    case "$(arg --quota-code "$@")" in
-    L-53DA6B97 | L-69A177A2) echo 50 ;;
-    L-1194D53C) echo 100 ;;
-    L-3032A538) echo 6 ;;
-    L-E79EC296) echo 2500 ;;
-    *) refuse "An error occurred (NoSuchResourceException) when calling the GetServiceQuota operation" ;;
-    esac
-    ;;
-  "elbv2 describe-load-balancers")
-    echo '["application","network"]'
-    ;;
-  "eks list-clusters")
-    echo 0
-    ;;
-  "cloudwatch get-metric-statistics")
-    echo 1.0
-    ;;
-  "ec2 describe-security-groups")
-    case "$*" in
-    *"length(SecurityGroups)"*) echo 12 ;;
-    # The groups that this account owns in the network, for the dry run of a launch.
-    *"Name=owner-id"*)
-      if "${shared}"; then echo '[]'; else echo '[{"id":"sg-0f1c7e0d","name":"default"}]'; fi
-      ;;
-    *) return 1 ;;
-    esac
-    ;;
-  "ec2 describe-subnets")
-    echo "[{\"id\":\"subnet-0a\",\"vpc\":\"vpc-f1c7e001\",\"zone\":\"us-west-2a\",\"free\":200},
-      {\"id\":\"subnet-0b\",\"vpc\":\"vpc-f1c7e001\",\"zone\":\"us-west-2b\",\"free\":$(free_of subnet-0b "$@")}]"
-    ;;
-  *)
-    return 1
-    ;;
-  esac
-}
-
-if reads "$@"; then
-  exit 0
-fi
 if [ -z "${state}" ]; then
   echo "the fixture has no answer for: aws $*" >&2
   exit 1

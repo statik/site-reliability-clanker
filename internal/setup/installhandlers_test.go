@@ -32,13 +32,6 @@ func placedServer(t *testing.T) (*Server, http.Handler, *fakeCLI) {
 			t.Fatalf("%s: status = %d, body = %v", step.path, code, body)
 		}
 	}
-	cli.onCall = func(args []string) {
-		answer := `{"name":"example.org.","private":false}`
-		if strings.Contains(strings.Join(args, " "), "DelegationSet") {
-			answer = `["ns-1.example.net"]`
-		}
-		cli.answers["route53 get-hosted-zone"] = answer
-	}
 	lookup := LookupNS
 	LookupNS = func(context.Context, string) ([]*net.NS, error) {
 		return []*net.NS{{Host: "ns-1.example.net."}}, nil

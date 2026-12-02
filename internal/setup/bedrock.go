@@ -10,6 +10,12 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/bedrock"
+	bedrocktypes "github.com/aws/aws-sdk-go-v2/service/bedrock/types"
+	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
+	runtimetypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
+
 	"github.com/statik/site-reliability-clanker/internal/agent"
 )
 
@@ -36,22 +42,18 @@ type InferenceProfile struct {
 // InferenceProfiles lists the active system inference profiles of the region of the
 // session: those of Anthropic first, then the others, each group by ID.
 func (a AWS) InferenceProfiles(ctx context.Context) ([]InferenceProfile, error) {
-	var found []struct {
-		ID     string `json:"id"`
-		Name   string `json:"name"`
-		Status string `json:"status"`
-	}
-	if err := a.query(ctx, a.Region, &found, "bedrock", "list-inference-profiles",
-		"--type-equals", "SYSTEM_DEFINED", "--query",
-		"inferenceProfileSummaries[].{id:inferenceProfileId,name:inferenceProfileName,"+
-			"status:status}"); err != nil {
+	found, err := a.systemProfiles(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("list the inference profiles of Amazon Bedrock in %s: %w. "+
 			"Your sign-in needs bedrock:ListInferenceProfiles", a.Region, err)
 	}
 	profiles := []InferenceProfile{}
 	for _, profile := range found {
-		if profile.Status == "ACTIVE" && profileIDPattern.MatchString(profile.ID) {
-			profiles = append(profiles, InferenceProfile{ID: profile.ID, Name: profile.Name})
+		id := aws.ToString(profile.InferenceProfileId)
+		if profile.Status == bedrocktypes.InferenceProfileStatusActive &&
+			profileIDPattern.MatchString(id) {
+			profiles = append(profiles, InferenceProfile{ID: id,
+				Name: aws.ToString(profile.InferenceProfileName)})
 		}
 	}
 	sort.SliceStable(profiles, func(i, j int) bool {
@@ -64,6 +66,26 @@ func (a AWS) InferenceProfiles(ctx context.Context) ([]InferenceProfile, error) 
 	return profiles, nil
 }
 
+// systemProfiles lists the system inference profiles of the region of the session.
+func (a AWS) systemProfiles(ctx context.Context) ([]bedrocktypes.InferenceProfileSummary,
+	error) {
+	client, err := sdkClient(ctx, a, "", newBedrock)
+	if err != nil {
+		return nil, err
+	}
+	found := []bedrocktypes.InferenceProfileSummary{}
+	pages := bedrock.NewListInferenceProfilesPaginator(client, &bedrock.ListInferenceProfilesInput{
+		TypeEquals: bedrocktypes.InferenceProfileTypeSystemDefined})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		found = append(found, page.InferenceProfileSummaries...)
+	}
+	return found, nil
+}
+
 func isAnthropic(id string) bool {
 	_, rest, _ := strings.Cut(id, ".")
 	return strings.HasPrefix(rest, "anthropic.")
@@ -72,9 +94,8 @@ func isAnthropic(id string) bool {
 // checkProfile reads one inference profile, as the home stack reads it for the role of
 // the core, and refuses one that is not active.
 func (a AWS) checkProfile(ctx context.Context, id string) error {
-	var status string
-	if err := a.query(ctx, a.Region, &status, "bedrock", "get-inference-profile",
-		"--inference-profile-identifier", id, "--query", "status"); err != nil {
+	status, err := a.profileStatus(ctx, id)
+	if err != nil {
 		return fmt.Errorf("read the inference profile %s in %s: %w. Choose a profile that "+
 			"`aws bedrock list-inference-profiles` lists there; the home stack also reads it "+
 			"with bedrock:GetInferenceProfile", id, a.Region, err)
@@ -86,25 +107,43 @@ func (a AWS) checkProfile(ctx context.Context, id string) error {
 	return nil
 }
 
+// profileStatus reads the status of one inference profile.
+func (a AWS) profileStatus(ctx context.Context, id string) (string, error) {
+	client, err := sdkClient(ctx, a, "", newBedrock)
+	if err != nil {
+		return "", err
+	}
+	answer, err := client.GetInferenceProfile(ctx, &bedrock.GetInferenceProfileInput{
+		InferenceProfileIdentifier: aws.String(id)})
+	if err != nil {
+		return "", a.sdkFailure(err)
+	}
+	return string(answer.Status), nil
+}
+
 // converseCheck makes one small call of Converse with a model, as the person of the
 // profile, and returns the tokens of the answer. It proves that the account has access to
 // the model. An answer that stops at the small token limit also proves it.
 func (a AWS) converseCheck(ctx context.Context, id string) (int, error) {
-	var answer struct {
-		StopReason string `json:"stopReason"`
-		Usage      struct {
-			OutputTokens int `json:"outputTokens"`
-		} `json:"usage"`
-	}
-	err := a.query(ctx, a.Region, &answer, "bedrock-runtime", "converse", "--model-id", id,
-		"--messages", `[{"role":"user","content":[{"text":"Reply with the word ready."}]}]`,
-		"--inference-config", `{"maxTokens":64}`)
+	client, err := sdkClient(ctx, a, "", newBedrockRuntime)
 	if err != nil {
+		return 0, err
+	}
+	answer, err := client.Converse(ctx, &bedrockruntime.ConverseInput{ModelId: aws.String(id),
+		Messages: []runtimetypes.Message{{Role: runtimetypes.ConversationRoleUser,
+			Content: []runtimetypes.ContentBlock{&runtimetypes.ContentBlockMemberText{
+				Value: "Reply with the word ready."}}}},
+		InferenceConfig: &runtimetypes.InferenceConfiguration{MaxTokens: aws.Int32(64)}})
+	if err != nil {
+		err = a.sdkFailure(err)
 		return 0, fmt.Errorf("call the model %s in %s: %w. The account needs access to the "+
 			"model in Amazon Bedrock, and your sign-in needs bedrock:InvokeModel", id, a.Region,
 			err)
 	}
-	return answer.Usage.OutputTokens, nil
+	if answer.Usage == nil {
+		return 0, nil
+	}
+	return int(aws.ToInt32(answer.Usage.OutputTokens)), nil
 }
 
 // CheckBedrock checks each model of a choice with the session of the person: the profile

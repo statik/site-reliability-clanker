@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 )
 
 const (
@@ -180,15 +181,13 @@ func TestTheReviewNamesTheInputsThatChangeWithoutTheirValues(t *testing.T) {
 // against a record of a finished installation of an older release in the directory of the
 // environment, with the inputs of the run in home.tfvars.
 func TestTheReviewOfAnInstallationThatExistsOffersApplyChanges(t *testing.T) {
-	server, handler, cli := placedServer(t)
+	server, handler, _ := placedServer(t)
 	tags := `{"example:owner":"owner@example.com"}`
 	body := `{"zone_id":"ZLIVE","tags":` + tags + `,"checkout":"` + repoRoot(t) + `"}`
 	if code, answer := post(t, server, handler, "/api/aws/details", body); code != http.StatusOK {
 		t.Fatalf("details: status = %d, body = %v", code, answer)
 	}
-	room := roomyCLI()
-	maps.Copy(cli.answers, room.answers)
-	cli.errors = map[string]error{"s3api head-bucket": room.errors["s3api head-bucket"]}
+	awstest.Start(t, roomy(surveyAccount()))
 	if code, answer := post(t, server, handler, "/api/review", ""); code != http.StatusOK {
 		t.Fatalf("first review: status = %d, body = %v", code, answer)
 	}

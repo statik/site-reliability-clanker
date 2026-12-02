@@ -10,6 +10,17 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
+	cwtypes "github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/eks"
+	elb "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
+	elbtypes "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2/types"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
+	quotatypes "github.com/aws/aws-sdk-go-v2/service/servicequotas/types"
 )
 
 // Preflight is what the installer checks in the account before it creates anything: the
@@ -168,11 +179,14 @@ func (a AWS) preflight(ctx context.Context, in preflightInput) (Preflight, error
 // checkAddresses reads the free addresses of the chosen subnets and compares them with
 // the estimate.
 func (a AWS) checkAddresses(ctx context.Context, subnets []string, found *Preflight) error {
-	args := append([]string{"ec2", "describe-subnets", "--subnet-ids"}, subnets...)
-	args = append(args, "--query",
-		"Subnets[].{id:SubnetId,zone:AvailabilityZone,free:AvailableIpAddressCount}")
-	if err := a.query(ctx, a.Region, &found.Subnets, args...); err != nil {
+	described, err := a.describeSubnets(ctx, subnets)
+	if err != nil {
 		return fmt.Errorf("read the free addresses of the subnets: %w", err)
+	}
+	for _, subnet := range described {
+		found.Subnets = append(found.Subnets, SubnetRoom{ID: aws.ToString(subnet.SubnetId),
+			Zone: aws.ToString(subnet.AvailabilityZone),
+			Free: int(aws.ToInt32(subnet.AvailableIpAddressCount))})
 	}
 	anywhere := 0
 	for _, use := range found.Uses {
@@ -221,51 +235,59 @@ func (a AWS) checkQuotas(ctx context.Context, found *Preflight) error {
 // quotaValue reads the quota that applies to the account, or its default when the
 // account has no value of its own.
 func (a AWS) quotaValue(ctx context.Context, service, code string) (float64, error) {
-	var value float64
-	args := []string{"--service-code", service, "--quota-code", code, "--query", "Quota.Value"}
-	err := a.query(ctx, a.Region, &value, append([]string{"service-quotas",
-		"get-service-quota"}, args...)...)
-	if err != nil && strings.Contains(stderrOf(err), "NoSuchResourceException") {
-		err = a.query(ctx, a.Region, &value, append([]string{"service-quotas",
-			"get-aws-default-service-quota"}, args...)...)
+	client, err := sdkClient(ctx, a, "", newServiceQuotas)
+	if err != nil {
+		return 0, err
+	}
+	var quota *quotatypes.ServiceQuota
+	answer, err := client.GetServiceQuota(ctx, &servicequotas.GetServiceQuotaInput{
+		ServiceCode: aws.String(service), QuotaCode: aws.String(code)})
+	if err == nil {
+		quota = answer.Quota
+	} else if apiCode(err) == "NoSuchResourceException" {
+		var fallback *servicequotas.GetAWSDefaultServiceQuotaOutput
+		fallback, err = client.GetAWSDefaultServiceQuota(ctx,
+			&servicequotas.GetAWSDefaultServiceQuotaInput{ServiceCode: aws.String(service),
+				QuotaCode: aws.String(code)})
+		if err == nil {
+			quota = fallback.Quota
+		}
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read the quota %s of %s: %w", code, service, err)
+		return 0, fmt.Errorf("read the quota %s of %s: %w", code, service, a.sdkFailure(err))
 	}
-	return value, nil
+	if quota == nil {
+		return 0, fmt.Errorf("read the quota %s of %s: Service Quotas gave no value", code,
+			service)
+	}
+	return aws.ToFloat64(quota.Value), nil
 }
 
 // quotaUsage counts what the region holds for each quota of quotaNeeds.
 func (a AWS) quotaUsage(ctx context.Context) (map[string]float64, error) {
 	used := map[string]float64{}
-	var types []string
-	if err := a.query(ctx, a.Region, &types, "elbv2", "describe-load-balancers", "--query",
-		"LoadBalancers[].Type"); err != nil {
+	types, err := a.loadBalancerTypes(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("count the load balancers: %w", err)
 	}
 	for _, kind := range types {
 		switch kind {
-		case "application":
+		case elbtypes.LoadBalancerTypeEnumApplication:
 			used["L-53DA6B97"]++
-		case "network":
+		case elbtypes.LoadBalancerTypeEnumNetwork:
 			used["L-69A177A2"]++
 		}
 	}
-	counts := []struct {
-		code string
-		args []string
-	}{
-		{"L-1194D53C", []string{"eks", "list-clusters", "--query", "length(clusters)"}},
-		{"L-E79EC296", []string{"ec2", "describe-security-groups", "--query",
-			"length(SecurityGroups)"}},
+	clusters, err := a.countEKSClusters(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("count for the quota L-1194D53C: %w", err)
 	}
-	for _, count := range counts {
-		var value float64
-		if err := a.query(ctx, a.Region, &value, count.args...); err != nil {
-			return nil, fmt.Errorf("count for the quota %s: %w", count.code, err)
-		}
-		used[count.code] = value
+	used["L-1194D53C"] = clusters
+	groups, err := a.countSecurityGroups(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("count for the quota L-E79EC296: %w", err)
 	}
+	used["L-E79EC296"] = groups
 	vcpus, err := a.fargateUsage(ctx)
 	if err != nil {
 		return nil, err
@@ -274,24 +296,88 @@ func (a AWS) quotaUsage(ctx context.Context) (map[string]float64, error) {
 	return used, nil
 }
 
+// loadBalancerTypes returns the type of each load balancer of the region.
+func (a AWS) loadBalancerTypes(ctx context.Context) ([]elbtypes.LoadBalancerTypeEnum, error) {
+	client, err := sdkClient(ctx, a, "", newELB)
+	if err != nil {
+		return nil, err
+	}
+	types := []elbtypes.LoadBalancerTypeEnum{}
+	pages := elb.NewDescribeLoadBalancersPaginator(client, &elb.DescribeLoadBalancersInput{})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, a.sdkFailure(err)
+		}
+		for _, balancer := range page.LoadBalancers {
+			types = append(types, balancer.Type)
+		}
+	}
+	return types, nil
+}
+
+// countEKSClusters counts the EKS clusters of the region.
+func (a AWS) countEKSClusters(ctx context.Context) (float64, error) {
+	client, err := sdkClient(ctx, a, "", newEKS)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	pages := eks.NewListClustersPaginator(client, &eks.ListClustersInput{})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return 0, a.sdkFailure(err)
+		}
+		count += len(page.Clusters)
+	}
+	return float64(count), nil
+}
+
+// countSecurityGroups counts the security groups of the region.
+func (a AWS) countSecurityGroups(ctx context.Context) (float64, error) {
+	client, err := sdkClient(ctx, a, "", newEC2)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	pages := ec2.NewDescribeSecurityGroupsPaginator(client, &ec2.DescribeSecurityGroupsInput{})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return 0, a.sdkFailure(err)
+		}
+		count += len(page.SecurityGroups)
+	}
+	return float64(count), nil
+}
+
 // fargateUsage reads the highest number of Fargate On-Demand vCPUs of the last 15 minutes
 // from the usage metric of CloudWatch. No data point means none run.
 func (a AWS) fargateUsage(ctx context.Context) (float64, error) {
+	client, err := sdkClient(ctx, a, "", newCloudWatch)
+	if err != nil {
+		return 0, err
+	}
 	end := time.Now().UTC()
-	var maximum *float64
-	if err := a.query(ctx, a.Region, &maximum, "cloudwatch", "get-metric-statistics",
-		"--namespace", "AWS/Usage", "--metric-name", "ResourceCount", "--dimensions",
-		"Name=Service,Value=Fargate", "Name=Type,Value=Resource", "Name=Resource,Value=vCPU",
-		"Name=Class,Value=Standard/OnDemand", "--start-time",
-		end.Add(-15*time.Minute).Format(time.RFC3339), "--end-time", end.Format(time.RFC3339),
-		"--period", "300", "--statistics", "Maximum", "--query",
-		"max(Datapoints[].Maximum)"); err != nil {
-		return 0, fmt.Errorf("read the Fargate vCPUs in use: %w", err)
+	dimension := func(name, value string) cwtypes.Dimension {
+		return cwtypes.Dimension{Name: aws.String(name), Value: aws.String(value)}
 	}
-	if maximum == nil {
-		return 0, nil
+	answer, err := client.GetMetricStatistics(ctx, &cloudwatch.GetMetricStatisticsInput{
+		Namespace: aws.String("AWS/Usage"), MetricName: aws.String("ResourceCount"),
+		Dimensions: []cwtypes.Dimension{dimension("Service", "Fargate"),
+			dimension("Type", "Resource"), dimension("Resource", "vCPU"),
+			dimension("Class", "Standard/OnDemand")},
+		StartTime: aws.Time(end.Add(-15 * time.Minute)), EndTime: aws.Time(end),
+		Period: aws.Int32(300), Statistics: []cwtypes.Statistic{cwtypes.StatisticMaximum}})
+	if err != nil {
+		return 0, fmt.Errorf("read the Fargate vCPUs in use: %w", a.sdkFailure(err))
 	}
-	return *maximum, nil
+	maximum := 0.0
+	for _, point := range answer.Datapoints {
+		maximum = max(maximum, aws.ToFloat64(point.Maximum))
+	}
+	return maximum, nil
 }
 
 // homeState is what the preflight reads of the state file of the home stack.
@@ -377,11 +463,15 @@ func (a AWS) checkRecords(ctx context.Context, in preflightInput, held homeState
 	found *Preflight) error {
 	names := []string{"src-" + in.env + "." + in.zoneName, "src-" + in.env + "-idp." +
 		in.zoneName}
-	var existing []string
-	if err := a.query(ctx, a.Region, &existing, "route53", "list-resource-record-sets",
-		"--hosted-zone-id", in.zoneID, "--query", "ResourceRecordSets[?Name=='"+names[0]+
-			".' || Name=='"+names[1]+".'].Name"); err != nil {
+	records, err := a.recordNames(ctx, in.zoneID)
+	if err != nil {
 		return fmt.Errorf("read the records of the zone %s: %w", in.zoneID, err)
+	}
+	existing := []string{}
+	for _, record := range records {
+		if record == names[0]+"." || record == names[1]+"." {
+			existing = append(existing, record)
+		}
 	}
 	for _, name := range names {
 		state := nameFree
@@ -401,9 +491,8 @@ func (a AWS) checkRecords(ctx context.Context, in preflightInput, held homeState
 // environment's when it carries its tag.
 func (a AWS) checkRoles(ctx context.Context, env string, found *Preflight) error {
 	prefix := "clanker-" + env + "-"
-	var existing []string
-	if err := a.query(ctx, a.Region, &existing, "iam", "list-roles", "--query",
-		"Roles[?starts_with(RoleName, '"+prefix+"')].RoleName"); err != nil {
+	existing, err := a.roleNames(ctx, prefix)
+	if err != nil {
 		return fmt.Errorf("list the IAM roles: %w", err)
 	}
 	free := 0
@@ -413,13 +502,12 @@ func (a AWS) checkRoles(ctx context.Context, env string, found *Preflight) error
 			free++
 			continue
 		}
-		var tag *string
-		if err := a.query(ctx, a.Region, &tag, "iam", "list-role-tags", "--role-name", name,
-			"--query", "Tags[?Key=='"+planTagKey+"'].Value | [0]"); err != nil {
+		tag, err := a.roleTag(ctx, name)
+		if err != nil {
 			return fmt.Errorf("read the tags of the IAM role %s: %w", name, err)
 		}
 		state := nameTaken
-		if tag != nil && *tag == env {
+		if tag == env {
 			state = nameOurs
 		}
 		found.addName("IAM role", name, state, "exists and does not carry the tag "+
@@ -437,32 +525,59 @@ func (a AWS) checkRoles(ctx context.Context, env string, found *Preflight) error
 }
 
 // bucketState says whether a bucket name is free, this environment's or taken. HeadBucket
-// answers 404 for a free name and 403 for a bucket of another account.
+// answers 404 for a free name and 403 for a bucket of another account. A bucket of this
+// account in another region is read in its region.
 func (a AWS) bucketState(ctx context.Context, env, name string) (string, error) {
-	_, err := a.cli(ctx, "s3api", "head-bucket", "--bucket", name)
+	region, err := a.headBucket(ctx, name)
 	switch {
-	case err != nil && strings.Contains(stderrOf(err), "(404)"):
+	case httpStatus(err) == 404:
 		return nameFree, nil
-	case err != nil && strings.Contains(stderrOf(err), "(403)"):
+	case httpStatus(err) == 403:
 		return nameTaken, nil
 	case err != nil:
 		return "", fmt.Errorf("check the bucket name %s: %w", name, err)
 	}
-	return a.bucketOwner(ctx, env, name)
+	return a.bucketOwner(ctx, env, name, region)
+}
+
+// headBucket checks that a bucket exists and that this account may use it, and returns its
+// region. It follows an answer that names another region once, as the AWS command line
+// does.
+func (a AWS) headBucket(ctx context.Context, name string) (string, error) {
+	region := a.Region
+	for range 2 {
+		client, err := sdkClient(ctx, a, region, newS3)
+		if err != nil {
+			return "", err
+		}
+		_, err = client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(name)})
+		other := bucketRegion(err)
+		if other == "" || other == region {
+			return region, a.sdkFailure(err)
+		}
+		region = other
+	}
+	return "", fmt.Errorf("S3 named the region of the bucket %s twice", name)
 }
 
 // bucketOwner says whether a bucket of this account carries the tag of the environment.
-func (a AWS) bucketOwner(ctx context.Context, env, name string) (string, error) {
-	var tag *string
-	err := a.query(ctx, a.Region, &tag, "s3api", "get-bucket-tagging", "--bucket", name,
-		"--query", "TagSet[?Key=='"+planTagKey+"'].Value | [0]")
+func (a AWS) bucketOwner(ctx context.Context, env, name, region string) (string, error) {
+	client, err := sdkClient(ctx, a, region, newS3)
+	if err != nil {
+		return "", err
+	}
+	answer, err := client.GetBucketTagging(ctx, &s3.GetBucketTaggingInput{
+		Bucket: aws.String(name)})
 	switch {
-	case err != nil && strings.Contains(stderrOf(err), "NoSuchTagSet"):
+	case apiCode(err) == "NoSuchTagSet":
 		return nameTaken, nil
 	case err != nil:
-		return "", fmt.Errorf("read the tags of the bucket %s: %w", name, err)
-	case tag != nil && *tag == env:
-		return nameOurs, nil
+		return "", fmt.Errorf("read the tags of the bucket %s: %w", name, a.sdkFailure(err))
+	}
+	for _, tag := range answer.TagSet {
+		if aws.ToString(tag.Key) == planTagKey && aws.ToString(tag.Value) == env {
+			return nameOurs, nil
+		}
 	}
 	return nameTaken, nil
 }
