@@ -197,7 +197,8 @@ Docker and no checkout on the machine of the person.
 
 ### One-time setup for a release with images
 
-1. The setup of "A signed and notarized image" above.
+1. The setups of "A signed and notarized image" and of "The key of the updates" above. A
+   notarized build fails while `macos/Info.plist` has no public key of the updates.
 2. Docker with buildx, `jq`, `gh` signed in to the repository, Go, Node 22 and `pnpm`.
 3. A token for the registry: a classic personal access token with the scope
    `write:packages` only. Keep it in the keychain or in a password manager, not in a file of
@@ -255,8 +256,8 @@ Docker and no checkout on the machine of the person.
 
    `scripts/release/publish.sh` checks that `dist/release.json` is the manifest of the tag and
    that each binary in `dist` has its SHA-256, so that a later build without
-   `RELEASE_IMAGES` cannot slip in. For a tag vX.Y.Z it runs `scripts/macos/appcast.sh` when
-   that script exists (the update function of the app, #260). It creates the release as a
+   `RELEASE_IMAGES` cannot slip in. For a tag vX.Y.Z it runs `scripts/macos/appcast.sh`, which
+   writes `dist/appcast.xml` for the update function of the app. It creates the release as a
    draft with `gh`, uploads the four binaries, `checksums.txt`, `release.json`, `SRC.dmg` and
    `appcast.xml`, and then publishes it, so that `releases/latest` never names a release
    without its assets. A tag with a suffix, such as v0.5.0-rc.1, becomes a prerelease

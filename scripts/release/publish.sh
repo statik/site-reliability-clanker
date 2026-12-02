@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Publishes a release that `make dmg VERSION=<tag> RELEASE_IMAGES=dist/images.json` built:
 # it checks that dist/release.json is the manifest of the tag and that each binary in dist
-# has the SHA-256 of the manifest, writes the Sparkle appcast when scripts/macos/appcast.sh
-# exists, and uploads the assets to the GitHub release of the tag with gh. The release is a
+# has the SHA-256 of the manifest, writes the Sparkle appcast with scripts/macos/appcast.sh,
+# and uploads the assets to the GitHub release of the tag with gh. The release is a
 # draft until every asset is there, so that releases/latest never names a release without
 # its assets. A second run for the same tag replaces the assets.
 #
@@ -52,10 +52,8 @@ done
 # not in the feed of the update function of the app (#260), which takes vX.Y.Z only.
 kind=()
 if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  if [ -x scripts/macos/appcast.sh ]; then
-    scripts/macos/appcast.sh "$tag" dist/SRC.dmg dist
-    assets+=(dist/appcast.xml)
-  fi
+  scripts/macos/appcast.sh "$tag" dist/SRC.dmg dist
+  assets+=(dist/appcast.xml)
 else
   kind=(--prerelease)
 fi

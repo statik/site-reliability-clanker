@@ -84,7 +84,7 @@ macos-test:
 		swift test --package-path macos
 
 # Uploads the release that `make dmg VERSION=<tag> RELEASE_IMAGES=dist/images.json` built
-# to GitHub, with the appcast of the app when scripts/macos/appcast.sh exists.
+# to GitHub, with the appcast of the app (scripts/macos/appcast.sh).
 publish: release-check
 	scripts/release/publish.sh $(VERSION)
 
