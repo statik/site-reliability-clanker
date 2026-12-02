@@ -128,6 +128,23 @@ variable "database_instance_class" {
   }
 }
 
+variable "database_backup_days" {
+  description = <<-EOT
+    The days that RDS keeps the automatic backups of the database, 7 to 35. The database
+    can go back to any second of them.
+  EOT
+  type        = number
+  default     = 7
+
+  validation {
+    condition = (
+      var.database_backup_days >= 7 && var.database_backup_days <= 35 &&
+      floor(var.database_backup_days) == var.database_backup_days
+    )
+    error_message = "database_backup_days must be a whole number from 7 to 35."
+  }
+}
+
 variable "runner_image_digest" {
   description = <<-EOT
     Phase 2. Digest of the runner image in the repository that this stack creates, for

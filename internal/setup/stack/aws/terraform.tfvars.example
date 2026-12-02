@@ -41,6 +41,9 @@ t3_approvers = 1
 # db.t4g.small for production.
 # database_instance_class = "db.t4g.small"
 
+# The days of the automatic backups of the database, 7 to 35 (default 7).
+# database_backup_days = 14
+
 # Optional: the OpenRouter API key of the core. Without it, and without bedrock_models, the
 # core uses recorded answers.
 # model_api_key = "sk-or-..."

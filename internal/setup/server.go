@@ -135,6 +135,9 @@ type State struct {
 	// db.t4g.micro for a test environment, db.t4g.small for production. Empty keeps the
 	// class of home.tfvars, or gives DefaultDatabaseClass.
 	DatabaseClass string `json:"database_class"`
+	// BackupDays is the number of days of the automatic backups of the database that the
+	// person chose, 7 to 35. Zero keeps the number of home.tfvars, or gives 7.
+	BackupDays int `json:"backup_days"`
 	// Installed says that the installer on AWS ended with every step, and Result is what
 	// it printed at the end.
 	Installed bool           `json:"installed"`

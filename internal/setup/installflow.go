@@ -219,14 +219,17 @@ func (i *Installer) Install(ctx context.Context, in InstallInput, report Report)
 	if err != nil {
 		return InstallResult{}, err
 	}
+	// A new installation makes a new database: the final snapshot of a removal before it
+	// stays in RDS, and the record no longer names it.
+	r.record.FinalSnapshot = ""
 	err = r.steps(ctx, report, InstallSteps, []func(context.Context) error{r.preflight,
 		r.checkInputs, r.phaseOne, r.checkIdentity, r.pushRunner, r.pushApplication,
-		r.buildCore, r.bootstrap, r.applyDatabaseParameters,
+		r.buildCore, r.bootstrap, r.snapshotBeforeUpgrade, r.applyDatabaseParameters,
 		r.phaseTwo, r.checkHealth})
 	if err != nil {
 		return InstallResult{}, err
 	}
-	r.record.Installed = true
+	r.record.Installed, r.record.UpgradeSnapshot = true, ""
 	if err := r.save(); err != nil {
 		return InstallResult{}, err
 	}

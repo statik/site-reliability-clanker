@@ -89,6 +89,42 @@ func TestDetailsRefuseATagWithoutAValueAWrongCheckoutAndAWrongZone(t *testing.T)
 	}
 }
 
+// The step Names and tags chooses the class and the days of backups of the database, and
+// the review and the installer take them.
+func TestDetailsChooseTheDatabase(t *testing.T) {
+	server, handler, _ := placedServer(t)
+	checkout := `"checkout":"` + repoRoot(t) + `"`
+	for body, want := range map[string]string{
+		`{"zone_id":"ZLIVE","tags":{},"database_class":"db.r7g.large",` + checkout + `}`: "not offered",
+		`{"zone_id":"ZLIVE","tags":{},"backup_days":3,` + checkout + `}`:                 "choose 7 to 35",
+	} {
+		code, answer := post(t, server, handler, "/api/aws/details", body)
+		message, _ := answer["error"].(string)
+		if code != http.StatusBadRequest || !strings.Contains(message, want) {
+			t.Errorf("%s: status = %d, error = %q, want %q", body, code, message, want)
+		}
+	}
+	body := `{"zone_id":"ZLIVE","tags":{},"database_class":"db.t4g.small","backup_days":14,` +
+		checkout + `}`
+	if code, answer := post(t, server, handler, "/api/aws/details", body); code != http.StatusOK {
+		t.Fatalf("status = %d, body = %v", code, answer)
+	}
+	in := server.installInput()
+	if in.DatabaseClass != "db.t4g.small" || in.BackupDays != 14 {
+		t.Errorf("input = %+v, want the class and the days of the step", in)
+	}
+	plan := details(server.awsPlan(server.state))
+	if !strings.Contains(plan, "db.t4g.small, the class for production") ||
+		!strings.Contains(plan, "automatic backups for 14 days, with point-in-time restore") {
+		t.Errorf("the plan does not name the choices: %s", plan)
+	}
+	_, state := request(t, handler, server.Token(), http.MethodGet, "/api/state", "")
+	price, _ := state["final_snapshot"].(map[string]any)
+	if price["gib"] != float64(20) || price["monthly_usd"] == nil {
+		t.Errorf("the state has the price of a final snapshot %v", state["final_snapshot"])
+	}
+}
+
 func TestCreateOnAWSNeedsNoRouter(t *testing.T) {
 	server, handler, _ := placedServer(t)
 	body := `{"zone_id":"ZLIVE","tags":{},"checkout":"` + repoRoot(t) + `"}`

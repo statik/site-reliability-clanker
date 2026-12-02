@@ -187,7 +187,7 @@ func TestTheReviewOfAReleaseCopiesWhatTheRecordLacks(t *testing.T) {
 			"dashboard is away for a few minutes.",
 		"Change: Layer 00-bootstrap, from the code of v0.5.0 (the last apply is not recorded)",
 		"Change: Parameters (the settings of the last run are not recorded)",
-		"Change: " + firstDatabaseSettings},
+		"Change: " + firstDatabaseSettings(7), snapshotLine("v0-4-0-73-g5035aa1", "v0-5-0")},
 		keptParts(plan, partImages, partRunners, partMachineImage, partCore, partBootstrap,
 			partParameters, partDatabase)...)
 	if !slices.Equal(got, want) {

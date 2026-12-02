@@ -103,7 +103,8 @@ func fields(path string) [][]string {
 // removed marks in the files of the state what a call of the installer or of the removal
 // changed: the stop of the core (core-stopped), the stop of the runner task
 // (tasks-stopped), the deletion of task definitions (taskdefs), the tag of an image or a
-// snapshot that ops made, and the removal of one (images, snapshots).
+// snapshot that ops made, the removal of one (images, snapshots), and the end of the
+// deletion protection of the database (database-unprotected).
 func removed(call Call, state string) {
 	switch call.Operation {
 	case "autoscaling UpdateAutoScalingGroup":
@@ -118,6 +119,10 @@ func removed(call Call, state string) {
 		drop(filepath.Join(state, "images"), call.Params["ImageId"])
 	case "ec2 DeleteSnapshot":
 		drop(filepath.Join(state, "snapshots"), call.Params["SnapshotId"])
+	case "rds ModifyDBInstance":
+		if call.Params.Get("DeletionProtection") == "false" {
+			mark(state, "database-unprotected")
+		}
 	}
 }
 

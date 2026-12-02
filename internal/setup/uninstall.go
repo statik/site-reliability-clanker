@@ -23,9 +23,12 @@ var RemoveSteps = []string{
 	"Check this machine and the AWS session",
 	"Stop the control plane",
 	"Stop the runner tasks",
+	"Take the final snapshot of the database",
 	"Destroy the layers of the environment",
+	"Turn off the deletion protection of the database",
 	"Destroy the home of the control plane",
 	"Remove the machine images and the task definitions",
+	"Delete the snapshots of the database from upgrades",
 	"Check that nothing is left",
 }
 
@@ -42,16 +45,17 @@ func (i *Installer) Uninstall(ctx context.Context, in InstallInput, report Repor
 			"machine, or its inputs are gone", in.Env, r.home.vars())
 	}
 	err = r.steps(ctx, report, RemoveSteps, []func(context.Context) error{r.removalPreflight,
-		r.stopCore, r.stopTasks, r.destroyLayers, r.destroyHome, r.removeCoreImages, r.prove})
+		r.stopCore, r.stopTasks, r.finalSnapshot, r.destroyLayers, r.unprotectDatabase,
+		r.destroyHome, r.removeCoreImages, r.removeUpgradeSnapshots, r.prove})
 	if err != nil {
 		return err
 	}
-	r.record = installRecord{Env: in.Env}
+	r.record = installRecord{Env: in.Env, FinalSnapshot: r.record.FinalSnapshot}
 	if err := r.save(); err != nil {
 		return err
 	}
-	r.log("The environment %s is removed: each step was checked. Its inputs stay in %s.",
-		in.Env, r.home.vars())
+	r.log("The environment %s is removed: each step was checked. Its inputs stay in %s.%s",
+		in.Env, r.home.vars(), keptFinal(r.record))
 	r.out.Flush()
 	return nil
 }

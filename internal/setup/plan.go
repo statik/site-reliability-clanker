@@ -144,7 +144,7 @@ func awsPlan(state State, version string) *AWSPlan {
 			"a TLS certificate that DNS records in the zone validate"},
 		PlanItem{partCore, "t4g.small, in an auto scaling group of one, which " +
 			"replaces a machine that fails. It runs the control plane as a Nanos unikernel."},
-		PlanItem{partDatabase, databaseText(state.DatabaseClass)},
+		PlanItem{partDatabase, databaseText(state.DatabaseClass, state.BackupDays)},
 		PlanItem{partMachineImage, machineImageText(version, state.Nanos)},
 		PlanItem{"One internal load balancer", "with TLS: a certificate and two names in " +
 			"your DNS zone, one for the control plane and one for its identity provider"},
@@ -172,8 +172,9 @@ func awsPlan(state State, version string) *AWSPlan {
 	return &plan
 }
 
-// databaseText says what the database is, with its class or the default.
-func databaseText(class string) string {
+// databaseText says what the database is, with its class and the days of its backups, or
+// the defaults.
+func databaseText(class string, days int) string {
 	class = cmp.Or(class, DefaultDatabaseClass)
 	purpose := "a test environment"
 	if class != DefaultDatabaseClass {
@@ -182,7 +183,9 @@ func databaseText(class string) string {
 	return class + ", the class for " + purpose + ". It holds all state of the control " +
 		"plane. " + storageText() + ". Its own parameter group ends a dead session within " +
 		"a minute, and four alarms in CloudWatch watch its free storage, CPU credits, " +
-		"connections and free memory."
+		"connections and free memory. RDS keeps automatic backups for " +
+		strconv.Itoa(cmp.Or(days, DefaultBackupDays)) + " days, with point-in-time restore, " +
+		"and the deletion protection stays on until the removal turns it off."
 }
 
 // admitted names what the load balancer admits on 443 and 80.
