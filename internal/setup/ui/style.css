@@ -227,3 +227,18 @@ tfoot td { font-weight: 600; }
 .tag-row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin-top: 1rem; }
 .tag-row .field { margin-top: 0; }
 .tag-row button { min-height: 2.5rem; padding: 0.5rem 1rem; }
+
+/* A user of Keycloak on Done: the name, the password in a protected field, Show and Copy. */
+.password-row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center;
+  margin-top: 1rem; max-width: 52rem; }
+.password-user { display: flex; flex: 1 1 16rem; flex-direction: column; min-width: 0; }
+.password-title { font-size: 0.75rem; color: var(--text-helper); }
+.password-email { font-family: var(--font-mono); font-size: 0.875rem; overflow-wrap: anywhere; }
+.password-row input { flex: 1 1 12rem; min-width: 0; height: 2.5rem; padding: 0 1rem;
+  border: 1px solid var(--border-strong); border-radius: 0; background: var(--layer-01);
+  color: var(--text-primary); font-family: var(--font-mono); font-size: 0.875rem; }
+.password-row input::placeholder { color: var(--text-helper); opacity: 1; }
+.password-row button { min-height: 2.5rem; padding: 0.5rem 1rem; }
+.password-status { flex-basis: 100%; font-size: 0.75rem; color: var(--support-success); }
+.password-status.is-failed { color: var(--support-warning); }
+.password-status:empty { display: none; }

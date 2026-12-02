@@ -222,7 +222,7 @@ func (s *installStage) checkPrivate(err error) {
 	}
 	for _, text := range texts {
 		for _, private := range []string{fixtureTagValue, fixtureModelKey,
-			"fixture-admin-password", "fixture-registry-token"} {
+			"fixture-admin-password", "fixture-approver-password", "fixture-registry-token"} {
 			if strings.Contains(text, private) {
 				s.t.Errorf("a private value is in %q", text)
 			}
@@ -246,8 +246,19 @@ func TestInstallRunsEveryStepAndShowsNoPrivateValue(t *testing.T) {
 		t.Error("the plan output of the tags is not in the log with its value hidden")
 	}
 	if result.DashboardURL != s.healthz.URL || result.AdminEmail != "admin@src-fixture-idp.example.com" ||
-		!strings.Contains(result.Passwords, "TF_DATA_DIR="+filepath.Join(s.dir(), "tfdata")) {
+		result.ApproverEmail != "approver@src-fixture-idp.example.com" {
 		t.Errorf("result = %+v", result)
+	}
+	signIn := s.lines[slices.IndexFunc(s.lines, func(line string) bool {
+		return strings.HasPrefix(line, "Sign in as ")
+	})]
+	if !strings.Contains(signIn, "clanker password --env fixture --user admin") ||
+		strings.Contains(signIn, "tofu") {
+		t.Errorf("the line of the sign-in is %q", signIn)
+	}
+	if password, err := s.installer().Password("fixture", "approver"); err != nil ||
+		password != "fixture-approver-password" {
+		t.Errorf("the password of the approver after the installation is %q, %v", password, err)
 	}
 	for _, path := range []string{"home.tfvars", "install.json"} {
 		info, err := os.Stat(filepath.Join(s.dir(), path))

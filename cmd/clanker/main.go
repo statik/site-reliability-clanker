@@ -55,6 +55,10 @@ Usage:
   clanker uninstall --cloud aws --env NAME [--profile NAME]
                                     remove all that install created, in the order of the
                                     teardown, and check that nothing is left
+  clanker password --env NAME [--user admin|approver]
+                                    print the password of a user of Keycloak of the
+                                    environment on AWS, and nothing else. It needs no AWS
+                                    sign-in. On macOS, add | pbcopy to copy it
   clanker up                        start the control plane and the dashboard. With
                                     --exit-delay DURATION, such as 2m, a start that fails
                                     prints its error and waits that long before it stops,
@@ -508,6 +512,8 @@ func run() error {
 		return runLogin(ctx, args[1:])
 	case "token":
 		return runToken(args[1:])
+	case "password":
+		return runPassword(args[1:], os.Stdout)
 	case "git-credential":
 		return runGitCredential(args[1:])
 	case "up":

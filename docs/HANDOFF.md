@@ -194,7 +194,18 @@ Limits:
   review of a run that changes it starts with "Upgrade from vY to vX". A run of an older
   release than the core that runs stops at step 1 unless the person confirms the downgrade:
   `--allow-downgrade`, or the box on the review. The schema of the database only adds
-  tables and columns, so an older core can open it; no test ran one.
+  tables and columns, so an older core can open it; no test ran one. Done shows the
+  dashboard and the two users of Keycloak, admin and approver. The page fills a password field
+  for each from `POST /api/aws/password`, with Show and Copy. Copy writes the value with
+  `navigator.clipboard.writeText` in the click. On 2026-12-02 a test harness with a
+  WKWebView in the default configuration clicked Copy on Done at `http://127.0.0.1` with
+  real mouse events, and the pasteboard held each password. The app itself did not run
+  this check (#265).
+- **Passwords of Keycloak.** `clanker password --env NAME --user admin|approver` prints one
+  password and nothing else (`| pbcopy` on macOS). The wizard and the command read the
+  output `<user>_password` from `home.tfstate` on this machine, so they need no AWS
+  sign-in and no OpenTofu. The password goes into no state of the wizard, job line, log
+  or error. The last line of `clanker install` gives the command (#265).
 - **AWS sign-in.** The wizard and `clanker install` sign in with IAM Identity Center through
   the device code flow of the AWS SDK, with a profile, or with the AWS keys of the
   environment. The token and the role credentials stay in memory; the cache of the AWS
@@ -231,7 +242,8 @@ Limits:
     stand-ins of `web/scripts/fixtures/aws-account`, with Create, Create again after a
     failure, Done and Remove (#177, #198, #201), a sign-in with a stand-in of IAM
     Identity Center that ends during Create again and goes on after a new sign-in (#220),
-    and the review of a second run of the same checkout under Apply changes (#254).
+    and the review of a second run of the same checkout under Apply changes (#254), and
+    the passwords on Done with Copy (#265).
   - The installation of a release build, in the Go tests of `internal/setup` only (#259):
     the images copied between two registries in memory (an image and an index, a manifest
     with another digest refused, the digest checked after the copy), the binary of the core

@@ -75,6 +75,7 @@ home_outputs() {
   "admin_email": {"sensitive": false, "type": "string", "value": "admin@src-${env}-idp.example.com"},
   "admin_password": {"sensitive": true, "type": "string", "value": "fixture-admin-password"},
   "approver_email": {"sensitive": false, "type": "string", "value": "approver@src-${env}-idp.example.com"},
+  "approver_password": {"sensitive": true, "type": "string", "value": "fixture-approver-password"},
   "cluster_arn": {"sensitive": false, "type": "string", "value": "arn:aws:ecs:us-west-2:111122223333:cluster/clanker-${env}"},
   "core_autoscaling_group": {"sensitive": false, "type": "string", "value": $(if [ -f "${state}/phase2" ]; then echo "\"clanker-${env}-core\""; else echo null; fi)},
   "core_image_env": {"sensitive": false, "type": ["object", {}], "value": {"AWS_REGION": "us-west-2", "CLANKER_PARAMETER_PATH": "/src/${env}"}},
@@ -91,12 +92,16 @@ home_outputs() {
 EOF
 }
 
-# home_state prints the state of the home stack after an apply: a load balancer and the
-# two names of the zone, which the preflight of the installer finds as its own.
+# home_state prints the state of the home stack after an apply: the passwords of the two
+# users of Keycloak, a load balancer and the two names of the zone, which the preflight of
+# the installer finds as its own.
 home_state() {
   local env="$1"
   cat <<EOF
-{"version":4,"resources":[
+{"version":4,"outputs":{
+  "admin_password":{"value":"fixture-admin-password","type":"string","sensitive":true},
+  "approver_password":{"value":"fixture-approver-password","type":"string","sensitive":true}},
+"resources":[
   {"mode":"managed","type":"aws_lb","name":"this","instances":[{"attributes":{"id":"arn:aws:elasticloadbalancing:us-west-2:111122223333:loadbalancer/app/clanker-${env}/1"}}]},
   {"mode":"managed","type":"aws_route53_record","name":"alias","instances":[
     {"index_key":"core","attributes":{"fqdn":"src-${env}.example.com"}},

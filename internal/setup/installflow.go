@@ -234,8 +234,8 @@ func (i *Installer) Install(ctx context.Context, in InstallInput, report Report)
 	}
 	result := r.result()
 	r.log("The control plane runs at %s.", result.DashboardURL)
-	r.log("Sign in as %s. The passwords of the two users of Keycloak: %s", result.AdminEmail,
-		result.Passwords)
+	r.log("Sign in as %s, or as the approver %s. To copy the password of the admin: %s",
+		result.AdminEmail, result.ApproverEmail, passwordCommand(r.in.Env, "admin"))
 	r.log("It costs about %.2f USD each week until you remove it.", result.WeeklyUSD)
 	r.out.Flush()
 	return result, nil
@@ -245,8 +245,6 @@ func (r *installRun) result() InstallResult {
 	outputs := r.record.Outputs
 	return InstallResult{DashboardURL: outputs.CoreURL, KeycloakURL: outputs.IDPURL,
 		AdminEmail: outputs.AdminEmail, ApproverEmail: outputs.ApproverEmail,
-		Passwords: fmt.Sprintf("cd %s && TF_DATA_DIR=%s tofu output -raw admin_password "+
-			"(and approver_password)", r.home.stack(), r.home.data()),
 		Directory: r.home.dir, WeeklyUSD: weeklyPrice()}
 }
 

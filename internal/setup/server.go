@@ -294,6 +294,7 @@ func (s *Server) Handler(listenHost string) (http.Handler, error) {
 	api("GET /api/aws/details", s.getDetails)
 	api("POST /api/aws/details", s.postDetails)
 	api("POST /api/aws/remove", s.postRemove)
+	api("POST /api/aws/password", s.postPassword)
 	api("POST /api/review", s.postReview)
 	api("POST /api/deploy", s.postDeploy)
 	_, port, err := net.SplitHostPort(listenHost)

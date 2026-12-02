@@ -162,13 +162,13 @@ type Report struct {
 	SignIn func(ctx context.Context) error
 }
 
-// InstallResult is what the person needs after the installation.
+// InstallResult is what the person needs after the installation. It holds no password:
+// Installer.Password reads one when the person asks for it.
 type InstallResult struct {
 	DashboardURL  string  `json:"dashboard_url"`
 	KeycloakURL   string  `json:"keycloak_url"`
 	AdminEmail    string  `json:"admin_email"`
 	ApproverEmail string  `json:"approver_email"`
-	Passwords     string  `json:"passwords"`
 	Directory     string  `json:"directory"`
 	WeeklyUSD     float64 `json:"weekly_usd"`
 }
