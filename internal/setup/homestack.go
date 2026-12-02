@@ -71,6 +71,9 @@ type homeStack struct {
 type phaseVars struct {
 	RunnerDigest string `json:"runner_digest,omitempty"`
 	CoreImage    string `json:"core_image,omitempty"`
+	// KeptTemplate is the version of the launch template of the core that its group keeps in
+	// phase 1 of a run on an installation that exists. The record never holds it.
+	KeptTemplate string `json:"-"`
 }
 
 func (p phaseVars) args() []string {
@@ -80,6 +83,9 @@ func (p phaseVars) args() []string {
 	}
 	if p.CoreImage != "" {
 		args = append(args, "-var=core_image_id="+p.CoreImage)
+	}
+	if p.KeptTemplate != "" {
+		args = append(args, "-var=core_launch_template_version="+p.KeptTemplate)
 	}
 	return args
 }

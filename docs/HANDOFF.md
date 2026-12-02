@@ -155,6 +155,20 @@ Limits:
   the layers through `CLANKER_AWS_LAYER_VARIABLES`. The scrubber of the core and the log of
   the installer hide such a value by one rule: a value of 8 bytes or more everywhere, a
   shorter one only where it stands as a whole token, not inside a word (#292).
+- **Writer lock (#293).** A core holds the session advisory lock 7070002 of its database
+  while it runs (`internal/store/writer.go`). The session of the lock sets
+  `tcp_keepalives_idle` 20 s, `tcp_keepalives_interval` 10 s, `tcp_keepalives_count` 3 and
+  `tcp_user_timeout` 60 s for itself, and the client side of that connection has the same
+  keepalives, so PostgreSQL ends the session of a core that stopped without closing it after
+  about a minute. The core logs the values that PostgreSQL reports and warns when one is not
+  applied. A waiting core tries the lock every 2 seconds instead of a blocked
+  `pg_advisory_lock`, so a waiter that stops leaves no request that could get the lock. It
+  listens from its start: `/healthz` answers 503 "the control plane starts", and while it
+  waits "waiting for the writer lock; held by a session since <start>, last active
+  <time>"; the log names the process, the start, the last activity and the client address
+  of the holder at once and then every minute. A start that fails after it took the lock
+  ends the session before the wait of `--exit-delay`. On SIGTERM or SIGINT the core stops
+  its HTTP server and ends the session before it exits.
 - **Runners.** `build/runner/Dockerfile` (#143). A runner is one Fargate task (#141). The
   state is in S3 (#149). A remote runner has a start grace of 5 minutes, and every runner
   route is bound to the runner key of the first fetch (#139, #185). A stopped job interrupts
@@ -379,6 +393,37 @@ Limits:
   the console, and the image with 0.1.55 booted. Core images with 0.1.55 then booted on the
   first installation and on two upgrades (2026-12-01 and 2026-12-02), and each time the core
   answered `/healthz` behind the load balancer.
+- A live upgrade on 2026-12-02 (#293): after the installer reported the instance refresh as
+  done, the dashboard stayed down. Each new core logged "another control plane writes to
+  this database; waiting until it stops", and the group replaced it about six minutes later
+  for a failed health check of the load balancer; the next one waited the same way. A core
+  that stopped without closing its session had left the writer lock in RDS, which uses the
+  default parameter group and so the keepalives of the operating system (about two hours).
+  A reboot of the database ended that session. That upgrade was the first after #269: its
+  phase 1 changed the user data, so the group replaced the core with the old image, and
+  phase 2 replaced it again. The code shows one way to leave a dead session: a core whose
+  start failed after it took the lock, for example on settings of the new release, kept the
+  lock during `--exit-delay` and then powered off without closing the session. The fix of
+  #293 is not yet run on AWS. It ran in tests only:
+  - PostgreSQL 18.7 (tests and CI) and a throwaway 17.12: the four settings have the
+    context `user`, and a session over TCP reads them back as set.
+  - `internal/store`: a holder in a Docker container takes the lock with the settings of the
+    writer, on a Docker network that it shares only with the server, and the test takes it
+    off the network without closing its session. A new writer got the lock 62 seconds later.
+    Without the settings it still waited after 2 minutes. A waiting writer reports the
+    holder with its process, start, last activity and client address.
+  - `cmd/clanker`: `/healthz` answers 503 with the holder while a core waits and 503 "the
+    control plane starts" after it took the lock, and the handler of the control plane
+    after the start; a start that fails on unreadable `CLANKER_AWS_LAYER_VARIABLES` after it
+    took the lock lets the next core in at once.
+  - `internal/setup` with the stand-ins: phase 1 of an upgrade passes the version that the
+    group runs, phase 2 does not, and a stack that changes the launch template gets one
+    instance refresh, not two. `tofu test` of the home stack: the group keeps the given
+    version while the template changes.
+  - Nanos 0.1.55, from its source only: on the ACPI power button (the GED device on arm64,
+    which EC2 uses to stop or terminate an instance) the kernel sends SIGTERM to the program
+    and powers off 30 seconds later (`UNIX_SHUTDOWN_TIMEOUT_SECS`). No test sent a stop to
+    a core on EC2.
 - Ran in a real account since 2026-11-30: the installer, the home stack, `00-bootstrap`,
   `10-network` and part of `20-cluster`. Not tested in AWS itself: IAM and the key policy (only in
   the emulator), trust policies and session tags, Fargate start times, the network between a task and the core, the tag rule
@@ -495,10 +540,13 @@ policy (`PolicyExclusionList`) of that entry has not run live.
 
 ### Limits to know
 
-- The first upgrade of an installation from before #269: phase 1 applies the home stack with
-  the image that runs and now adds the user data to the launch template, so the group starts
-  an instance refresh with the old image, which ignores the user data. Phase 2 then replaces
-  the core with the new image. The core can be replaced twice in that run; no test ran it.
+- Phase 1 of a run on an installation that exists keeps the group of the core on the version
+  of the launch template that it runs (`core_launch_template_version`, #293), so a change of
+  the template in a new release (user data, tags) does not replace the core with the old
+  image; phase 2 replaces it once. After an upgrade whose phase 2 failed, phase 1 of the next
+  run keeps that failed core too, instead of a return to the old image. The review of a run
+  shows a line Replace only for a new image: a release that changes only the launch template
+  replaces the core in phase 2 without that line.
 - The network must exist and have a Tailscale subnet router. The installer creates no
   network.
 - The proof of the removal matches names by prefix: a sibling environment `<env>-x` shows up

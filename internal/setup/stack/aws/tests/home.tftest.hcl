@@ -970,6 +970,14 @@ run "phase_two_starts_the_core_and_the_runners" {
 
   assert {
     condition = (
+      aws_autoscaling_group.core[0].launch_template[0].version ==
+      tostring(aws_launch_template.core[0].latest_version)
+    )
+    error_message = "Phase 2 must give the group the latest version of the launch template."
+  }
+
+  assert {
+    condition = (
       aws_ecs_task_definition.runner[0].task_role_arn == null &&
       aws_ecs_task_definition.runner[0].execution_role_arn ==
       "arn:aws:iam::123456789012:role/clanker-test-runner-execution" &&
@@ -994,6 +1002,40 @@ run "phase_two_starts_the_core_and_the_runners" {
     }
     error_message = "CLANKER_AWS_RUNNER must have exactly the five fields of awsrunner.ParseConfig."
   }
+}
+
+# Phase 1 of an upgrade applies the stack of the new release with the image that runs. A
+# change of the launch template, here its instance type, gives the template a new version,
+# and the group stays on the version that it runs: no instance refresh until phase 2.
+run "phase_one_of_an_upgrade_keeps_the_version_that_the_group_runs" {
+  command = plan
+
+  variables {
+    runner_image_digest          = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    core_image_id                = "ami-0123456789abcdef0"
+    core_instance_type           = "t4g.medium"
+    core_launch_template_version = "7"
+  }
+
+  assert {
+    condition = (
+      aws_launch_template.core[0].instance_type == "t4g.medium" &&
+      aws_autoscaling_group.core[0].launch_template[0].version == "7"
+    )
+    error_message = "Phase 1 must keep the group on the version of the launch template that it runs."
+  }
+}
+
+run "a_kept_version_of_the_launch_template_is_a_number" {
+  command = plan
+
+  variables {
+    runner_image_digest          = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    core_image_id                = "ami-0123456789abcdef0"
+    core_launch_template_version = "$Latest"
+  }
+
+  expect_failures = [var.core_launch_template_version]
 }
 
 run "the_core_image_needs_the_runner_image" {

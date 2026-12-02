@@ -68,13 +68,16 @@ resource "aws_autoscaling_group" "core" {
   wait_for_elb_capacity     = 1
   wait_for_capacity_timeout = "15m"
 
+  # Phase 1 of a run on an installation that exists keeps the version that the group runs
+  # (core_launch_template_version), so that only phase 2 replaces the core.
   launch_template {
     id      = aws_launch_template.core[0].id
-    version = aws_launch_template.core[0].latest_version
+    version = coalesce(var.core_launch_template_version, aws_launch_template.core[0].latest_version)
   }
 
-  # A new image or instance type replaces the instance. There is one instance, so the core
-  # stops for the time of the replacement.
+  # A new version of the launch template, such as a new image, instance type or user data,
+  # replaces the instance. There is one instance, so the core stops for the time of the
+  # replacement.
   instance_refresh {
     strategy = "Rolling"
 

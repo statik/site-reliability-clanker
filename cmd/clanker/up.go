@@ -371,6 +371,9 @@ type target struct {
 // localTarget makes the data directory and the parts of the local target, which all use
 // files of that directory and start programs.
 func localTarget(c *components, o options) (target, error) {
+	if err := os.MkdirAll(o.dataDir, 0o755); err != nil {
+		return target{}, fmt.Errorf("create data directory %s: %w", o.dataDir, err)
+	}
 	var err error
 	if c.runner, err = runner.New(o.dataDir); err != nil {
 		return target{}, err
@@ -398,7 +401,9 @@ func localTarget(c *components, o options) (target, error) {
 		localModel:   localModelControl(os.Getenv, o.dataDir)}, nil
 }
 
-func build(ctx context.Context, o options) (*components, error) {
+// build takes the writer lock of the database and makes the parts of the control plane.
+// While it waits for the lock, gate says why.
+func build(ctx context.Context, o options, gate *startGate) (_ *components, err error) {
 	approvals, err := approvalsSetting(o.t3Approvers, os.Getenv)
 	if err != nil {
 		return nil, err
@@ -406,9 +411,6 @@ func build(ctx context.Context, o options) (*components, error) {
 	c := &components{}
 	var on target
 	if o.cloud == "local" {
-		if err := os.MkdirAll(o.dataDir, 0o755); err != nil {
-			return nil, fmt.Errorf("create data directory %s: %w", o.dataDir, err)
-		}
 		if on, err = localTarget(c, o); err != nil {
 			return nil, err
 		}
@@ -419,38 +421,77 @@ func build(ctx context.Context, o options) (*components, error) {
 		return nil, err
 	}
 	registerSecrets(secret, os.Getenv)
-	c.writer, err = store.HoldWriter(ctx, secret.databaseURL, func() {
-		slog.Warn("another control plane writes to this database; waiting until it stops")
-	})
-	if err != nil {
+	if c.writer, err = holdWriter(ctx, secret.databaseURL, gate); err != nil {
 		return nil, err
 	}
+	defer c.releaseOnError(&err)
+	if err := buildPipeline(ctx, c, o, &on, secret); err != nil {
+		return nil, err
+	}
+	if err := buildWatchers(ctx, c, o, on, approvals); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// releaseOnError ends the session of the writer lock and closes the database when *err is
+// not nil: a start that failed after it took the lock. The next core must not wait for this
+// one during the wait of --exit-delay, nor for a session that the end of the program leaves
+// open: the instance can power off without closing it.
+func (c *components) releaseOnError(err *error) {
+	if *err == nil {
+		return
+	}
+	if c.db != nil {
+		if closeErr := c.db.Close(); closeErr != nil {
+			slog.Error("close the database after a failed start", "error", closeErr)
+		}
+	}
+	if closeErr := c.writer.Close(); closeErr != nil {
+		slog.Error("give the writer lock back after a failed start", "error", closeErr)
+	}
+}
+
+// envConfig returns the environment of the control plane. On AWS it reads the outputs of
+// layer 00-bootstrap, which give the broker its issuer, and the variables of the layers.
+func envConfig(c *components, o options, on *target) (orchestrator.EnvConfig, error) {
+	env := orchestrator.EnvConfig{Name: o.env, Cloud: o.cloud}
+	if o.cloud != "aws" {
+		return env, nil
+	}
+	var err error
+	if env, on.issuer, err = awsEnvironment(c, env, o.aws.sts); err != nil {
+		return env, err
+	}
+	env.Variables, err = layerVariables(o.source, o.cloud, os.Getenv)
+	return env, err
+}
+
+// buildPipeline opens the database and makes the parts that carry a change: the clock, the
+// audit log, the forge, the dispatcher of the runners, the broker and the orchestrator.
+func buildPipeline(ctx context.Context, c *components, o options, on *target,
+	secret secrets) error {
+	var err error
 	if c.db, err = store.Open(secret.databaseURL); err != nil {
-		return nil, err
+		return err
 	}
-	slog.Info("database answers; this control plane holds the writer lock")
 	if c.clock, err = sim.NewClock(c.db); err != nil {
-		return nil, err
+		return err
 	}
 	c.log = audit.New(c.db, c.clock)
 	c.forge = forge.New(c.db)
-	env := orchestrator.EnvConfig{Name: o.env, Cloud: o.cloud}
-	if o.cloud == "aws" {
-		if env, on.issuer, err = awsEnvironment(c, env, o.aws.sts); err != nil {
-			return nil, err
-		}
-		if env.Variables, err = layerVariables(o.source, o.cloud, os.Getenv); err != nil {
-			return nil, err
-		}
+	env, err := envConfig(c, o, on)
+	if err != nil {
+		return err
 	}
 	if c.dispatcher, err = newDispatcher(ctx, o); err != nil {
-		return nil, err
+		return err
 	}
 	c.dispatcher.Refused = recordRefusal(c.log)
 	c.broker, err = broker.New(c.db, c.clock, secret.signingKey, on.issuer,
 		func() (policy.Approvals, error) { return orchestrator.ApprovalSettings(c.forge) })
 	if err != nil {
-		return nil, err
+		return err
 	}
 	c.orch = &orchestrator.Orchestrator{DB: c.db, Audit: c.log, Forge: c.forge,
 		Runners: c.dispatcher, Broker: c.broker, Clock: c.clock, DataDir: o.dataDir,
@@ -459,23 +500,27 @@ func build(ctx context.Context, o options) (*components, error) {
 		c.orch.JobVariables = map[string]string{"TF_VAR_admin_token": demoAdminToken}
 		scrub.Add(demoAdminToken)
 	}
-	if err := addCollectorVariables(c.orch, o.cloud, o.addr, o.env, os.Getenv); err != nil {
-		return nil, err
-	}
+	return addCollectorVariables(c.orch, o.cloud, o.addr, o.env, os.Getenv)
+}
+
+// buildWatchers seeds the forge and makes the parts that watch and report: the monitor,
+// the notifier, the agent, the detector and the simulator.
+func buildWatchers(ctx context.Context, c *components, o options, on target,
+	approvals approvalSeed) error {
 	c.monitor = monitor.New(c.db, c.clock)
 	c.monitor.App = o.app
 	// The demo users have no way to sign in. They exist only for the user switcher.
 	if o.demo {
 		if err := seedUsers(c.db, localUsers(o.operator)); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if err := seedForge(c.forge, o.source, o.app, approvals); err != nil {
-		return nil, err
+		return err
 	}
 	channelAdapters, err := adapters(c, o)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	c.notifier = notify.New(c.db, c.log, c.clock, linkBase(o.addr, os.Getenv), channelAdapters,
 		func() (notify.Rules, error) {
@@ -488,7 +533,7 @@ func build(ctx context.Context, o options) (*components, error) {
 		})
 	llm, models, err := chooseLLM(os.Getenv, bedrockFor(ctx, o))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	c.agent = &agent.Agent{DB: c.db, Audit: c.log, Orch: c.orch, Forge: c.forge,
 		Monitor: c.monitor, Clock: c.clock, LLM: llm, Models: models,
@@ -500,7 +545,7 @@ func build(ctx context.Context, o options) (*components, error) {
 		AdminToken: demoAdminToken, ManualChange: on.manualChange,
 		Env: o.env, App: o.app}
 	c.orch.Hooks = orchestratorHooks(c, o)
-	return c, nil
+	return nil
 }
 
 // orchestratorHooks connects the agent, the monitor and the image build to the pipeline.
@@ -724,53 +769,100 @@ func stopModelServer(control *ollama.Control) {
 	}
 }
 
+// up starts the control plane and serves it until ctx ends. It listens from its start:
+// until the control plane is ready, each request gets HTTP 503 with the reason. On a stop,
+// such as a SIGTERM, it ends its session of the writer lock before it returns.
 func up(ctx context.Context, o options) error {
-	c, err := build(ctx, o)
+	gate := newStartGate()
+	front, err := listen(o.addr, gate)
 	if err != nil {
+		return err
+	}
+	c, err := build(ctx, o, gate)
+	if err != nil {
+		front.stop()
 		return err
 	}
 	defer c.db.Close()
 	defer c.writer.Close()
+	defer front.stop()
 	// A control plane that lost its hold on the database must stop: another one can write.
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	go func() {
-		select {
-		case <-c.writer.Lost():
-			stop(errors.New("the connection that holds the writer lock of the database broke"))
-		case <-ctx.Done():
-		}
-	}()
+	go stopWhenLost(ctx, c.writer, stop)
 	if err := reconcile(ctx, c); err != nil {
 		return err
 	}
 	if err := recordPack(c.db, c.log, o); err != nil {
 		return err
 	}
+	defer stopModelServer(c.localModel)
+	handler, err := serveControlPlane(ctx, c, o)
+	if err != nil {
+		return err
+	}
+	gate.open(handler)
+	logListening(c, o)
+	return front.wait(ctx)
+}
+
+// stopWhenLost stops the control plane when the connection that holds the writer lock
+// breaks.
+func stopWhenLost(ctx context.Context, writer *store.Writer, stop context.CancelCauseFunc) {
+	select {
+	case <-writer.Lost():
+		stop(errors.New("the connection that holds the writer lock of the database broke"))
+	case <-ctx.Done():
+	}
+}
+
+// serveControlPlane makes the handler of the API and the dashboard, and starts the loops of
+// the control plane and its work.
+func serveControlPlane(ctx context.Context, c *components, o options) (http.Handler, error) {
 	server := &api.Server{App: o.app, Orch: c.orch, Audit: c.log, Forge: c.forge,
 		Broker:  c.broker,
 		Monitor: c.monitor, Notifier: c.notifier, Agent: c.agent, Detector: c.detector,
 		Sim: c.sim, Clock: c.clock, Runners: c.dispatcher.Handler(), LocalModel: c.localModel,
 		Version: version, Releases: &release.Checker{Client: release.Client{Version: version},
 			Every: 24 * time.Hour}}
-	defer stopModelServer(c.localModel)
 	if o.demo && o.operator != "" {
 		server.DefaultUser = operatorUserName(o.operator)
 	}
-	if _, err := fs.Stat(o.source, "web/dist/index.html"); err == nil {
-		if server.Web, err = fs.Sub(o.source, "web/dist"); err != nil {
-			return fmt.Errorf("open the built dashboard: %w", err)
-		}
-	} else {
-		slog.Warn("the dashboard is not built; only the API is served. Run `make web`")
+	var err error
+	if server.Web, err = builtDashboard(o.source); err != nil {
+		return nil, err
 	}
 	if err := withSignIn(ctx, server, c, o); err != nil {
-		return err
+		return nil, err
 	}
 	handler, err := server.Handler()
 	if err != nil {
-		return err
+		return nil, err
 	}
+	startLoops(ctx, c, o, server.Releases)
+	if err := startWork(ctx, c, o); err != nil {
+		return nil, err
+	}
+	return handler, nil
+}
+
+// builtDashboard returns the built dashboard of the source files, or nil when it is not
+// built.
+func builtDashboard(source fs.FS) (fs.FS, error) {
+	if _, err := fs.Stat(source, "web/dist/index.html"); err != nil {
+		slog.Warn("the dashboard is not built; only the API is served. Run `make web`")
+		return nil, nil
+	}
+	web, err := fs.Sub(source, "web/dist")
+	if err != nil {
+		return nil, fmt.Errorf("open the built dashboard: %w", err)
+	}
+	return web, nil
+}
+
+// startLoops starts the webhook sink of the demo, the notifier, the chat apps, the
+// scheduler and the check for new releases.
+func startLoops(ctx context.Context, c *components, o options, releases *release.Checker) {
 	if o.demo {
 		go func() {
 			if err := runSink(ctx, o.sinkAddr); err != nil {
@@ -781,33 +873,17 @@ func up(ctx context.Context, o options) error {
 	go c.notifier.Run(ctx)
 	go c.chat.run(ctx)
 	go schedulerLoop(ctx, c)
-	go server.Releases.Watch(ctx)
-	if err := startWork(ctx, c, o); err != nil {
-		return err
-	}
-	httpServer := &http.Server{Addr: o.addr, Handler: handler,
-		ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			slog.Error("stop control plane", "error", err)
-		}
-	}()
+	go releases.Watch(ctx)
+}
+
+// logListening says where the control plane answers.
+func logListening(c *components, o options) {
 	if o.demo {
 		slog.Info("control plane listens", "dashboard", "http://"+o.addr,
 			"agent_mode", c.agent.LLM.Mode(), "mail", "http://127.0.0.1:8025",
 			"webhook_sink", "http://"+o.sinkAddr)
-	} else {
-		slog.Info("control plane listens", "address", o.addr,
-			"dashboard", linkBase(o.addr, os.Getenv), "agent_mode", c.agent.LLM.Mode())
+		return
 	}
-	if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("control plane on %s: %w", o.addr, err)
-	}
-	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
-		return cause
-	}
-	return nil
+	slog.Info("control plane listens", "address", o.addr,
+		"dashboard", linkBase(o.addr, os.Getenv), "agent_mode", c.agent.LLM.Mode())
 }
