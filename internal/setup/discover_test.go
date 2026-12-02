@@ -615,12 +615,3 @@ func TestRegionsListsEveryEnabledRegionTheMostUsedFirst(t *testing.T) {
 		t.Fatalf("the region of an account that holds nothing = %q, want the fallback", got)
 	}
 }
-
-func TestAFailedLoginSaysWhatToDoForAProfileOfAnotherTool(t *testing.T) {
-	cli := &fakeCLI{errors: map[string]error{"sso login": errors.New("no sso_start_url")}}
-	err := AWS{Profile: "team/operator", Run: cli.run}.Login(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "sign in with that tool") ||
-		!strings.Contains(err.Error(), "no sso_start_url") {
-		t.Fatalf("error = %v", err)
-	}
-}

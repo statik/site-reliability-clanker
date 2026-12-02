@@ -294,8 +294,7 @@ func (s *Server) postLogin(r *http.Request) (any, error) {
 		return nil, invalid("%v", err)
 	}
 	err := s.start("login", func(ctx context.Context, log func(string)) error {
-		log("A browser window opens for the AWS sign-in. Finish it there.")
-		return candidate.Login(ctx)
+		return s.loginProfile(ctx, candidate.Profile, log)
 	})
 	return map[string]bool{"started": err == nil}, err
 }

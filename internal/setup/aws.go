@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -133,17 +132,6 @@ func (a AWS) WhoAmI(ctx context.Context) (Identity, error) {
 		return Identity{}, err
 	}
 	return Identity{Account: aws.ToString(answer.Account), Arn: aws.ToString(answer.Arn)}, nil
-}
-
-// Login starts the browser sign-in of the profile and waits for it.
-func (a AWS) Login(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	if _, err := a.Run(ctx, nil, "sso", "login", "--profile", a.Profile); err != nil {
-		return fmt.Errorf("%w. If the profile %s gets its credentials from another tool, "+
-			"sign in with that tool and choose \"Sign in\" again", err, a.Profile)
-	}
-	return nil
 }
 
 // Change is one part that the review lists, with what the run does to it: one of the
