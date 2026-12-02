@@ -20,6 +20,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/bundle"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/packstore"
+	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/setup"
 )
 
@@ -144,8 +145,13 @@ Flags of install on AWS (each one replaces the value of home.tfvars):
 // options are the settings shared by the commands.
 type options struct {
 	// dataDir and sourceDir are empty for the core on a cloud, which uses no directory.
-	dataDir   string
-	sourceDir string
+	// sourceGiven says that --source named the checkout.
+	dataDir     string
+	sourceDir   string
+	sourceGiven bool
+	// release is the manifest of the release of this binary for `install` and `setup`, or
+	// nil for a development build.
+	release *release.Manifest
 	// source holds the files of this repository: a checkout, or the files that a released
 	// binary carries.
 	source   fs.FS
@@ -252,6 +258,13 @@ func parse(command string, args []string) (options, error) {
 		"the core to the stand-in at "+testEndpointEnv)
 	if err := flags.Parse(args); err != nil {
 		return options{}, err
+	}
+	o.sourceGiven = o.sourceDir != ""
+	if command == "install" || command == "setup" {
+		var err error
+		if o.release, err = release.ForProgram(version); err != nil {
+			return options{}, err
+		}
 	}
 	// The options come back with an error too, so that `up` still has its exit delay.
 	return o, locateFiles(command, &o)

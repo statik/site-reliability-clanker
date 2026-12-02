@@ -223,7 +223,7 @@ func TestPlaceInASharedNetworkNeedsNoRouterAndKeepsTheAccessRanges(t *testing.T)
 		t.Fatalf("state = %+v", state)
 	}
 	state.ZoneID, state.Source = "ZLIVE", "/checkout"
-	plan := awsPlan(state)
+	plan := awsPlan(state, "")
 	if len(plan.Blocked) != 0 {
 		t.Fatalf("blocked = %v, want nothing without a router", plan.Blocked)
 	}

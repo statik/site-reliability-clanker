@@ -61,12 +61,15 @@ option_value() {
 }
 
 home_outputs() {
-  local env core idp
+  local env core idp registry
   env="$(sed -n 's/^env_name = "\(.*\)"$/\1/p' "${state}/home.tfvars")"
   core="${SRC_FIXTURE_CORE_URL:-https://src-${env}.example.com}"
   # SRC_FIXTURE_IDP_URL is a server of the test that answers the discovery document, so
   # that the check of Keycloak through the load balancer calls no other host.
   idp="${SRC_FIXTURE_IDP_URL:-https://src-${env}-idp.example.com}"
+  # SRC_FIXTURE_REGISTRY is a registry of the test, for a run that copies the images of a
+  # release.
+  registry="${SRC_FIXTURE_REGISTRY:-111122223333.dkr.ecr.us-west-2.amazonaws.com}"
   cat <<EOF
 {
   "admin_email": {"sensitive": false, "type": "string", "value": "admin@src-${env}-idp.example.com"},
@@ -80,10 +83,10 @@ home_outputs() {
   "core_url": {"sensitive": false, "type": "string", "value": "${core}"},
   "idp_url": {"sensitive": false, "type": "string", "value": "${idp}"},
   "oidc_issuer": {"sensitive": false, "type": "string", "value": "${idp}/realms/clanker"},
-  "image_registry": {"sensitive": false, "type": "string", "value": "111122223333.dkr.ecr.us-west-2.amazonaws.com/clanker-${env}"},
+  "image_registry": {"sensitive": false, "type": "string", "value": "${registry}/clanker-${env}"},
   "parameter_key_arn": {"sensitive": false, "type": "string", "value": "arn:aws:kms:us-west-2:111122223333:key/0f1c7e"},
   "parameter_path": {"sensitive": false, "type": "string", "value": "/src/${env}"},
-  "runner_repository_url": {"sensitive": false, "type": "string", "value": "111122223333.dkr.ecr.us-west-2.amazonaws.com/clanker-${env}/runner"}
+  "runner_repository_url": {"sensitive": false, "type": "string", "value": "${registry}/clanker-${env}/runner"}
 }
 EOF
 }

@@ -18,9 +18,6 @@ import (
 // is made from it. It carries no manifest, because the manifest holds its checksum.
 const CoreAsset = "clanker-linux-arm64"
 
-// Repository is the repository on GitHub whose releases carry the assets.
-const Repository = "statik/site-reliability-clanker"
-
 // embedded is release.json, which `make release RELEASE_IMAGES=...` writes. It is nil in a
 // build without the tag `release`.
 var embedded []byte
@@ -55,7 +52,7 @@ var (
 	versionPattern    = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
 	commitPattern     = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	repositoryPattern = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+$`)
-	tagPattern        = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+	imageTagPattern   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 	digestPattern     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	sumPattern        = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	assetPattern      = regexp.MustCompile(`^clanker-(darwin|linux)-(arm64|amd64)$`)
@@ -138,7 +135,7 @@ func (i Image) validate(what string) error {
 	case !repositoryPattern.MatchString(i.Repository):
 		return fmt.Errorf("%s has the repository %q, which is not a repository of a "+
 			"registry", what, i.Repository)
-	case !tagPattern.MatchString(i.Tag):
+	case !imageTagPattern.MatchString(i.Tag):
 		return fmt.Errorf("%s (%s) has the tag %q, which is not valid", what, i.Repository,
 			i.Tag)
 	case !digestPattern.MatchString(i.Digest):

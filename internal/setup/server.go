@@ -57,8 +57,12 @@ type Config struct {
 	// Layers applies 00-bootstrap and destroys the layers for the installer on AWS.
 	Layers Layers
 	// Checkout is the checkout of this repository that the wizard runs from, or "" for a
-	// released binary. The installer on AWS builds the runner and the core from a checkout.
+	// released binary. It fills the field of a build from a checkout.
 	Checkout string
+	// Release is the manifest of the release of this binary, or nil for a development
+	// build. With it the installer on AWS deploys this release by default; without it the
+	// installer builds the images from a checkout.
+	Release *release.Manifest
 	// AWSRoot holds the directory of each environment on AWS. Empty means ~/.clanker/aws.
 	AWSRoot string
 	// Region is the AWS region of --region. It is the default of the sign-in and of the
@@ -117,11 +121,15 @@ type State struct {
 	// ZoneID and ZoneName name the public zone of the names on AWS. TagKeys are the keys
 	// of the required tags: their values stay in memory and in home.tfvars. Source is the
 	// checkout that the installer builds from, and Nanos the release of the kernel.
-	ZoneID   string   `json:"zone_id"`
-	ZoneName string   `json:"zone_name"`
-	TagKeys  []string `json:"tag_keys"`
-	Source   string   `json:"source"`
-	Nanos    string   `json:"nanos"`
+	// FromCheckout says that the person chose to build from the checkout although this
+	// binary is a release: an option for development. A development build always builds
+	// from the checkout.
+	ZoneID       string   `json:"zone_id"`
+	ZoneName     string   `json:"zone_name"`
+	TagKeys      []string `json:"tag_keys"`
+	Source       string   `json:"source"`
+	FromCheckout bool     `json:"from_checkout"`
+	Nanos        string   `json:"nanos"`
 	// Installed says that the installer on AWS ended with every step, and Result is what
 	// it printed at the end.
 	Installed bool           `json:"installed"`
@@ -182,7 +190,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	sdk := NewSDK(cfg.Clients)
 	s := &Server{cfg: cfg, token: hex.EncodeToString(raw), baseCtx: ctx, sdk: sdk,
 		installer: &Installer{CLI: cfg.CLI, Layers: cfg.Layers, Version: cfg.Version,
-			Root: cfg.AWSRoot, Dial: cfg.Dial, SDK: sdk},
+			Release: cfg.Release, Root: cfg.AWSRoot, Dial: cfg.Dial, SDK: sdk},
 		release: &release.Checker{Client: release.Client{API: cfg.ReleaseAPI,
 			Version: cfg.Version}}}
 	if err := loadState(s.statePath(), &s.state); err != nil {

@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/statik/site-reliability-clanker/internal/release"
 )
 
 // DefaultNanos is the Nanos release whose kernel the image of the core boots.
@@ -31,9 +33,9 @@ var InstallSteps = []string{
 	"Check the inputs",
 	"Create the home of the control plane (phase 1)",
 	"Reach Keycloak through the load balancer",
-	"Build and push the runner image",
-	"Build and push the images of the application",
-	"Build the machine image of the core",
+	"Put the runner image into the account",
+	"Put the images of the application into the account",
+	"Make the machine image of the core",
 	"Apply layer 00-bootstrap",
 	"Start the control plane (phase 2)",
 	"Check the dashboard through the load balancer",
@@ -79,6 +81,17 @@ type Installer struct {
 	Root string
 	// Version is the release of this binary, or "dev".
 	Version string
+	// Release is the manifest of the release of this binary, or nil for a development
+	// build. A run without a checkout deploys this release: it copies the images of the
+	// manifest by their digests and makes the machine image of the core from the release
+	// asset that the manifest pins.
+	Release *release.Manifest
+	// Files are the files that this binary carries, with the application pack of the
+	// release. Nil means the bundle of the binary.
+	Files fs.FS
+	// Downloads is the address below which each release has its assets. Empty means the
+	// releases of the repository on GitHub.
+	Downloads string
 	// HTTP checks Keycloak and the dashboard. Nil means a client with a timeout.
 	HTTP *http.Client
 	// Dial opens the connections of the reachability probe. Nil means a real dial.
@@ -125,8 +138,9 @@ type InstallInput struct {
 	// Zero keeps the number of home.tfvars, or gives DefaultT3Approvers.
 	T3Approvers int
 	Nanos       string
-	// Source is a checkout of this repository. The runner image, the binary of the core
-	// and the images of the application are built from it.
+	// Source is a checkout of this repository, for development: the runner image, the
+	// binary of the core and the images of the application are then built from it. Empty
+	// deploys the release of this binary, which a development build does not have.
 	Source string
 }
 
@@ -156,11 +170,14 @@ type InstallResult struct {
 	WeeklyUSD     float64 `json:"weekly_usd"`
 }
 
-// recordedImage is a machine image of the core with the release and the kernel it has.
+// recordedImage is a machine image of the core with the release and the kernel it has, and
+// the SHA-256 of the binary of the core in it. A record of an earlier version has no
+// SHA-256.
 type recordedImage struct {
 	Image
 	Release string `json:"release"`
 	Nanos   string `json:"nanos"`
+	Binary  string `json:"binary_sha256,omitempty"`
 }
 
 // installRecord is what the installer did, in install.json. It holds no secret and no
@@ -169,10 +186,13 @@ type recordedImage struct {
 type installRecord struct {
 	Env     string      `json:"env"`
 	Outputs HomeOutputs `json:"outputs"`
-	// Runner is the runner image of a release in its repository.
+	// Runner is the runner image of a release in its repository. From is the image of the
+	// release that the installer copied, by its digest; it is empty for an image that was
+	// built from a checkout.
 	Runner struct {
 		Release string `json:"release"`
 		Digest  string `json:"digest"`
+		From    string `json:"from,omitempty"`
 	} `json:"runner"`
 	// Application is the release whose application images are in their repository.
 	Application string `json:"application_release"`

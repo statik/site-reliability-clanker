@@ -12,14 +12,15 @@ import (
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/release"
 )
 
 // The architecture of the core, the runners and the nodes on AWS.
 const imagePlatform = "linux/arm64"
 
-// checkout is a checkout of this repository. A released program carries the platform
-// files, but not the source of the runner and of the core, so the installer builds them
-// from a checkout.
+// checkout is a checkout of this repository, for development: the installer builds the
+// runner image, the core and the application images from it instead of deploying the
+// release of this binary.
 type checkout struct{ dir string }
 
 func openCheckout(dir string) (checkout, error) {
@@ -44,12 +45,7 @@ func openCheckout(dir string) (checkout, error) {
 // pack reads the application pack of the checkout: the one pack in apps, which the core
 // that the checkout builds carries.
 func (c checkout) pack() (pack.Pack, error) {
-	files := os.DirFS(c.dir)
-	dir, err := pack.Discover(files, "apps")
-	if err != nil {
-		return pack.Pack{}, err
-	}
-	return pack.Load(files, dir)
+	return packOf(os.DirFS(c.dir))
 }
 
 // release is the version of the checkout, as `make release` names it.
@@ -76,19 +72,28 @@ func repository(url string) (string, string) {
 	return host, name
 }
 
-// login gives Docker a token of the registry of the account.
-func (r *installRun) login(ctx context.Context, host string) error {
+// registryToken returns a token of the registry of the account, for the user AWS.
+func (r *installRun) registryToken(ctx context.Context) (string, error) {
 	env, err := r.aws.cliEnvironment(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	args := append([]string{"ecr", "get-login-password"}, r.aws.profileArgs()...)
 	token, err := r.aws.Run(ctx, env, append(args, "--region", r.aws.Region)...)
 	if err != nil {
-		return fmt.Errorf("get a token of the registry: %w", err)
+		return "", fmt.Errorf("get a token of the registry: %w", err)
 	}
-	return r.program.run(ctx, "", nil, bytes.NewReader(bytes.TrimSpace(token)), "docker",
-		"login", "--username", "AWS", "--password-stdin", host)
+	return string(bytes.TrimSpace(token)), nil
+}
+
+// login gives Docker a token of the registry of the account.
+func (r *installRun) login(ctx context.Context, host string) error {
+	token, err := r.registryToken(ctx)
+	if err != nil {
+		return err
+	}
+	return r.program.run(ctx, "", nil, strings.NewReader(token), "docker", "login",
+		"--username", "AWS", "--password-stdin", host)
 }
 
 // heldDigest returns the digest of an image in a repository, or "" when it has no such
@@ -104,9 +109,18 @@ func (r *installRun) heldDigest(ctx context.Context, name, image string) (string
 	return digest, err
 }
 
-// pushRunner builds the runner image of the release for ARM64, pushes it to the repository
-// of the stack and records its digest.
+// pushRunner puts the runner image of the release into the repository of the stack: a copy
+// of the image of the release, or a build from the checkout.
 func (r *installRun) pushRunner(ctx context.Context) error {
+	if r.manifest != nil {
+		return r.copyRunner(ctx)
+	}
+	return r.buildRunner(ctx)
+}
+
+// buildRunner builds the runner image of the checkout for ARM64, pushes it to the
+// repository of the stack and records its digest.
+func (r *installRun) buildRunner(ctx context.Context) error {
 	url := r.record.Outputs.RunnerRepository
 	host, name := repository(url)
 	if r.record.Runner.Release == r.release && r.record.Runner.Digest != "" {
@@ -142,15 +156,24 @@ func (r *installRun) pushRunner(ctx context.Context) error {
 	if !digestPattern.MatchString(digest) {
 		return fmt.Errorf("the repository %s has no image %s after the push", name, r.release)
 	}
-	r.record.Runner.Release, r.record.Runner.Digest = r.release, digest
+	r.record.Runner.Release, r.record.Runner.Digest, r.record.Runner.From = r.release, digest, ""
 	r.log("The runner image of %s is %s@%s.", r.release, url, digest)
 	return r.save()
 }
 
-// pushApplication builds the images of every release of the application for ARM64 with
-// the build program of its pack, and pushes them to image_registry. The core on a cloud
-// does not publish images.
+// pushApplication puts the images of the application into image_registry: copies of the
+// images of the release, or a build from the checkout. The core on a cloud does not
+// publish images.
 func (r *installRun) pushApplication(ctx context.Context) error {
+	if r.manifest != nil {
+		return r.copyApplication(ctx)
+	}
+	return r.buildApplication(ctx)
+}
+
+// buildApplication builds the images of every release of the application for ARM64 with
+// the build program of its pack in the checkout, and pushes them to image_registry.
+func (r *installRun) buildApplication(ctx context.Context) error {
 	source, app := r.source(), r.app
 	if app.Deploy.Build == "" {
 		r.log("The pack %s has no build program: its images are in a registry already.",
@@ -185,29 +208,26 @@ func (r *installRun) pushApplication(ctx context.Context) error {
 	return r.save()
 }
 
-// currentImage returns the recorded image of the core for the release and the kernel.
+// currentImage returns the recorded image of the core for the release and the kernel. For
+// a release it must hold the binary of the core that the manifest pins.
 func (r *installRun) currentImage() (recordedImage, bool) {
-	for _, image := range r.record.Images {
-		if image.Release == r.release && image.Nanos == r.in.Nanos {
-			return image, true
-		}
-	}
-	return recordedImage{}, false
+	return recordedImageOf(r.record.Images, r.release, r.in.Nanos, r.coreSum())
 }
 
-// buildCore builds the binary of the core in the build of the runner image and makes the
-// machine image of the core from it with ops.
+// coreSum is the SHA-256 of the binary of the core of the release, or "" for a build from
+// a checkout, whose binary is known only after the build.
+func (r *installRun) coreSum() string {
+	if r.manifest == nil {
+		return ""
+	}
+	return r.manifest.Binaries[release.CoreAsset]
+}
+
+// buildCore makes the machine image of the core with ops from the binary of the core: the
+// asset of the release, or a build in the build of the runner image of the checkout.
 func (r *installRun) buildCore(ctx context.Context) error {
-	if image, found := r.currentImage(); found {
-		held, err := r.aws.imagesNamed(ctx, image.Name)
-		if err != nil {
-			return err
-		}
-		if len(held) == 1 && held[0].ID == image.ID {
-			r.log("The image %s of %s with Nanos %s exists: %s.", image.Name, r.release,
-				r.in.Nanos, image.ID)
-			return nil
-		}
+	if exists, err := r.currentImageExists(ctx); err != nil || exists {
+		return err
 	}
 	if err := r.removeImageOfRelease(ctx); err != nil {
 		return err
@@ -220,20 +240,21 @@ func (r *installRun) buildCore(ctx context.Context) error {
 	if err := os.MkdirAll(build, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", build, err)
 	}
-	if err := r.program.run(ctx, r.source().dir, nil, nil, "docker", "buildx", "build",
-		"--platform", imagePlatform, "--build-arg", "VERSION="+r.release, "--file",
-		"build/runner/Dockerfile", "--target", "core", "--output",
-		"type=local,dest="+build, "."); err != nil {
+	binary, err := r.coreBinary(ctx, build)
+	if err != nil {
 		return err
 	}
-	r.log("Building the image with ops and the kernel of Nanos %s. This takes some minutes.",
+	sum, err := release.FileSHA256(binary)
+	if err != nil {
+		return err
+	}
+	r.log("Making the image with ops and the kernel of Nanos %s. This takes some minutes.",
 		r.in.Nanos)
-	image, err := r.aws.BuildImage(ctx, ImageBuild{Binary: filepath.Join(build, "clanker"),
-		Release: r.release, Nanos: r.in.Nanos, Zone: r.zone,
-		Bucket: "clanker-" + r.in.Env + "-ops", Dir: build})
+	image, err := r.aws.BuildImage(ctx, ImageBuild{Binary: binary, Release: r.release,
+		Nanos: r.in.Nanos, Zone: r.zone, Bucket: "clanker-" + r.in.Env + "-ops", Dir: build})
 	if image.ID != "" {
 		r.record.Images = append(r.record.Images, recordedImage{Image: image, Release: r.release,
-			Nanos: r.in.Nanos})
+			Nanos: r.in.Nanos, Binary: sum})
 		if saveErr := r.save(); saveErr != nil {
 			return errors.Join(err, saveErr)
 		}
@@ -243,6 +264,37 @@ func (r *installRun) buildCore(ctx context.Context) error {
 	}
 	r.log("The image of the core is %s, with the snapshot %s.", image.ID, image.SnapshotID)
 	return nil
+}
+
+// currentImageExists reports whether the recorded image of the core for the release and
+// the kernel exists in the account.
+func (r *installRun) currentImageExists(ctx context.Context) (bool, error) {
+	image, found := r.currentImage()
+	if !found {
+		return false, nil
+	}
+	held, err := r.aws.imagesNamed(ctx, image.Name)
+	if err != nil || len(held) != 1 || held[0].ID != image.ID {
+		return false, err
+	}
+	r.log("The image %s of %s with Nanos %s exists: %s.", image.Name, r.release, r.in.Nanos,
+		image.ID)
+	return true, nil
+}
+
+// coreBinary returns the binary of the core in the directory of the build: the asset of
+// the release, or the binary of the build of the runner image of the checkout.
+func (r *installRun) coreBinary(ctx context.Context, build string) (string, error) {
+	if r.manifest != nil {
+		return r.releaseCore(ctx, build)
+	}
+	if err := r.program.run(ctx, r.source().dir, nil, nil, "docker", "buildx", "build",
+		"--platform", imagePlatform, "--build-arg", "VERSION="+r.release, "--file",
+		"build/runner/Dockerfile", "--target", "core", "--output",
+		"type=local,dest="+build, "."); err != nil {
+		return "", err
+	}
+	return filepath.Join(build, "clanker"), nil
 }
 
 // removeImageOfRelease removes an image with the name of the release, which BuildImage

@@ -21,9 +21,50 @@ type AWSDetails struct {
 	SavedZone     string   `json:"saved_zone"`
 	SavedTagKeys  []string `json:"saved_tag_keys"`
 	SavedModelKey bool     `json:"saved_model_key"`
-	Checkout      string   `json:"checkout"`
-	Nanos         string   `json:"nanos"`
-	Directory     string   `json:"directory"`
+	// Release is the release of this binary, which a run deploys unless FromCheckout, or
+	// "" for a development build, which builds from Checkout.
+	Release      string `json:"release"`
+	FromCheckout bool   `json:"from_checkout"`
+	Checkout     string `json:"checkout"`
+	Nanos        string `json:"nanos"`
+	Directory    string `json:"directory"`
+}
+
+// checkoutOf returns the checkout that a run of the state builds from, or "" when the run
+// deploys the release of this binary. A development build always builds from the checkout.
+func (s *Server) checkoutOf(state State) string {
+	if s.cfg.Release != nil && !state.FromCheckout {
+		return ""
+	}
+	return state.Source
+}
+
+// programRelease returns the release of this binary, or "" for a development build.
+func (s *Server) programRelease() string {
+	if s.cfg.Release == nil {
+		return ""
+	}
+	return s.cfg.Release.Version
+}
+
+// deploysRelease returns the release of this binary when a run of the state deploys it,
+// or "" for a build from a checkout.
+func (s *Server) deploysRelease(state State) string {
+	if state.FromCheckout {
+		return ""
+	}
+	return s.programRelease()
+}
+
+// knowsRun reports whether the review knows what a run of the state deploys: the release
+// of this binary, or a checkout.
+func (s *Server) knowsRun(state State) bool {
+	return s.checkoutOf(state) != "" || s.deploysRelease(state) != ""
+}
+
+// awsPlan returns the plan for the choices of the state and what the run deploys.
+func (s *Server) awsPlan(state State) *AWSPlan {
+	return awsPlan(state, s.deploysRelease(state))
 }
 
 // placedAccount returns the session of the state, or why the step cannot run yet.
@@ -51,7 +92,7 @@ func (s *Server) getDetails(r *http.Request) (any, error) {
 		return nil, err
 	}
 	details := AWSDetails{Zones: []Zone{}, Checkout: state.Source, Nanos: state.Nanos,
-		SavedTagKeys: []string{}}
+		SavedTagKeys: []string{}, Release: s.programRelease(), FromCheckout: state.FromCheckout}
 	if details.Checkout == "" {
 		details.Checkout = s.cfg.Checkout
 	}
@@ -79,13 +120,16 @@ func (s *Server) getDetails(r *http.Request) (any, error) {
 }
 
 // postDetails records the zone, the required tags, the checkout and the kernel. The values
-// of the tags stay in memory until the installer writes them to home.tfvars.
+// of the tags stay in memory until the installer writes them to home.tfvars. A release
+// build deploys its release unless the person chooses the build from a checkout, for
+// development; a development build always needs the checkout.
 func (s *Server) postDetails(r *http.Request) (any, error) {
 	var body struct {
-		ZoneID   string            `json:"zone_id"`
-		Tags     map[string]string `json:"tags"`
-		Checkout string            `json:"checkout"`
-		Nanos    string            `json:"nanos"`
+		ZoneID       string            `json:"zone_id"`
+		Tags         map[string]string `json:"tags"`
+		FromCheckout bool              `json:"from_checkout"`
+		Checkout     string            `json:"checkout"`
+		Nanos        string            `json:"nanos"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -106,9 +150,9 @@ func (s *Server) postDetails(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	source, err := openCheckout(body.Checkout)
+	source, fromCheckout, err := s.chosenCheckout(state, body.Checkout, body.FromCheckout)
 	if err != nil {
-		return nil, invalid("%v", err)
+		return nil, err
 	}
 	if body.Nanos == "" {
 		body.Nanos = DefaultNanos
@@ -121,10 +165,34 @@ func (s *Server) postDetails(r *http.Request) (any, error) {
 	defer s.mu.Unlock()
 	s.state.ZoneID, s.state.ZoneName = zone.ID, zone.Name
 	s.state.TagKeys = slices.Sorted(maps.Keys(tags))
-	s.state.Source, s.state.Nanos = source.dir, body.Nanos
+	s.state.Source, s.state.FromCheckout, s.state.Nanos = source, fromCheckout, body.Nanos
 	s.tags = tags
 	s.review = nil
 	return s.state, s.save()
+}
+
+// chosenCheckout returns the checkout to keep in the state and whether the person chose to
+// build from it although this binary is a release. A run that deploys the release keeps
+// the saved checkout for the field and checks nothing. A build from a checkout needs a
+// checkout, and on a release build the programs of that build, which the step "Check this
+// machine" did not check.
+func (s *Server) chosenCheckout(state State, dir string, chosen bool) (string, bool, error) {
+	version := s.programRelease()
+	if version != "" && !chosen {
+		return state.Source, false, nil
+	}
+	source, err := openCheckout(dir)
+	if err != nil {
+		return "", false, invalid("%v", err)
+	}
+	if version == "" {
+		return source.dir, false, nil
+	}
+	if missing := Missing(CheckoutChecks()); len(missing) > 0 {
+		return "", false, invalid("a build from a checkout needs %s on this machine. Install "+
+			"them, or deploy the release %s of this app", strings.Join(missing, ", "), version)
+	}
+	return source.dir, true, nil
 }
 
 // checkTags checks the keys and the values of the required tags. An empty value keeps the
@@ -158,7 +226,7 @@ func (s *Server) installInput() InstallInput {
 		Region: state.Region, Network: state.Network, Subnets: state.Subnets,
 		RouterGroup: state.RouterGroup, AccessCIDRs: append([]string{}, state.AccessCIDRs...),
 		ZoneID: state.ZoneID, Tags: maps.Clone(s.tags), ModelKey: s.key, Nanos: state.Nanos,
-		Source: state.Source, T3Approvers: state.T3Approvers}
+		Source: s.checkoutOf(state), T3Approvers: state.T3Approvers}
 	switch state.KeyChoice {
 	case ModelBedrock:
 		in.ModelProvider, in.BedrockModels = ProviderBedrock, maps.Clone(state.BedrockModels)
@@ -183,7 +251,7 @@ func (s *Server) reviewAWS(ctx context.Context, state State) (any, error) {
 	if lost {
 		return nil, errSignInLost
 	}
-	plan := awsPlan(state)
+	plan := s.awsPlan(state)
 	if plan == nil {
 		return nil, invalid("choose the network of the control plane before the review")
 	}
@@ -209,7 +277,7 @@ func (s *Server) reviewAWS(ctx context.Context, state State) (any, error) {
 		}
 		preflight = &found
 	}
-	if record.finished() && state.Source != "" {
+	if record.finished() && s.knowsRun(state) {
 		if facts, err = s.runFacts(ctx, state, home, record); err != nil {
 			return nil, err
 		}
@@ -227,7 +295,7 @@ func (s *Server) deployAWS(state State, reviewed bool) error {
 	if !reviewed {
 		return invalid("review what will be created before you create it")
 	}
-	plan := awsPlan(state)
+	plan := s.awsPlan(state)
 	if plan == nil {
 		return invalid("choose the network of the control plane before you create it")
 	}

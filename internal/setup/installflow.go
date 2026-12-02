@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/release"
 )
 
 var (
@@ -32,12 +33,15 @@ type installRun struct {
 	redact  redactor
 	stack   homeStack
 	program program
-	// release is the version of the checkout; zone is the availability zone of the first
-	// subnet, where ops writes the snapshot.
-	release string
-	zone    string
-	account string
-	// app is the application pack of the checkout.
+	// release is the version that the run deploys: of the release of this binary, or of
+	// the checkout. manifest is the manifest of that release, or nil for a build from a
+	// checkout. zone is the availability zone of the first subnet, where ops writes the
+	// snapshot.
+	release  string
+	manifest *release.Manifest
+	zone     string
+	account  string
+	// app is the application pack of the release or of the checkout.
 	app pack.Pack
 	// showCore gets what the watch of phase 2 sees of the core.
 	showCore func(CoreView)
@@ -271,12 +275,22 @@ func (r *installRun) session(ctx context.Context) error {
 
 var accountPattern = regexp.MustCompile(`^[0-9]{12}$`)
 
-// preflight checks the session, the tools and the checkout.
+// preflight checks the session, the tools and what the run deploys: the release of this
+// binary, or a checkout that the person gave for development.
 func (r *installRun) preflight(ctx context.Context) error {
 	if err := r.session(ctx); err != nil {
 		return err
 	}
-	if missing := Missing(InstallChecks()); len(missing) > 0 {
+	if r.in.Source == "" {
+		return r.preflightRelease()
+	}
+	return r.preflightCheckout(ctx)
+}
+
+// preflightCheckout checks the tools of a build from a checkout and reads its release and
+// its pack.
+func (r *installRun) preflightCheckout(ctx context.Context) error {
+	if missing := Missing(InstallChecks(true)); len(missing) > 0 {
 		return fmt.Errorf("this machine lacks %s: `clanker setup` shows how to install each",
 			strings.Join(missing, ", "))
 	}
@@ -298,7 +312,7 @@ func (r *installRun) preflight(ctx context.Context) error {
 			r.release)
 	}
 	r.log("The checkout %s is at %s. The runner, the core and the application are built "+
-		"from it.", source.dir, r.release)
+		"from it, an option for development.", source.dir, r.release)
 	return nil
 }
 

@@ -101,7 +101,7 @@ func TestCreateOnAWSNeedsNoRouter(t *testing.T) {
 		t.Fatalf("details: status = %d, body = %v", code, answer)
 	}
 	server.state.RouterGroup, server.state.Access = "", AccessNone
-	plan := awsPlan(server.state)
+	plan := server.awsPlan(server.state)
 	if len(plan.Blocked) != 0 || strings.Contains(plan.Access, "Tailscale") {
 		t.Fatalf("blocked = %v, access = %q", plan.Blocked, plan.Access)
 	}

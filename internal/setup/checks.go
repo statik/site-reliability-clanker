@@ -96,8 +96,9 @@ func Missing(checks []Check) []string {
 	return missing
 }
 
-// installTools are the programs that the installer on AWS needs besides those of awsTools.
-var installTools = []tool{
+// checkoutTools are the programs that a build from a checkout needs besides those of
+// InstallChecks. A release brings its images, and its installer needs none of them.
+var checkoutTools = []tool{
 	{"docker", "builds the runner image, the core and the application images",
 		"Install Docker Desktop, then start it."},
 	{"make", "builds the files that the core carries", "xcode-select --install"},
@@ -112,10 +113,28 @@ var DockerBuilds = func() bool {
 }
 
 // InstallChecks returns the requirements of the installer on AWS and whether this machine
-// meets each one.
-func InstallChecks() []Check {
+// meets each one: the programs of awsTools and ops, which makes the machine image of the
+// core. With checkout, also the programs of a build from a checkout.
+func InstallChecks(checkout bool) []Check {
 	checks, _ := Checks(TargetAWS)
-	for _, t := range installTools {
+	ops := Check{Name: "ops", Why: "makes the machine image of the core"}
+	if path, err := findOps(); err == nil {
+		ops.OK, ops.Detail = true, path
+	} else {
+		ops.Detail, ops.Fix = "not installed", "Install it from https://ops.city."
+	}
+	checks = append(checks, ops)
+	if checkout {
+		checks = append(checks, CheckoutChecks()...)
+	}
+	return checks
+}
+
+// CheckoutChecks returns the requirements of a build of the images from a checkout, for
+// development, and whether this machine meets each one.
+func CheckoutChecks() []Check {
+	checks := []Check{}
+	for _, t := range checkoutTools {
 		check := Check{Name: t.name, Why: t.why}
 		if path, err := LookPath(t.name); err == nil {
 			check.OK, check.Detail = true, path
@@ -124,17 +143,11 @@ func InstallChecks() []Check {
 		}
 		checks = append(checks, check)
 	}
-	ops := Check{Name: "ops", Why: "builds the machine image of the core"}
-	if path, err := findOps(); err == nil {
-		ops.OK, ops.Detail = true, path
-	} else {
-		ops.Detail, ops.Fix = "not installed", "Install it from https://ops.city."
-	}
 	daemon := Check{Name: "Docker buildx", Why: "builds the images for linux/arm64"}
 	if DockerBuilds() {
 		daemon.OK, daemon.Detail = true, "answers"
 	} else {
 		daemon.Detail, daemon.Fix = "does not answer", "Start Docker Desktop, then check again."
 	}
-	return append(checks, ops, daemon)
+	return append(checks, daemon)
 }

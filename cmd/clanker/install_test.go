@@ -9,8 +9,32 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/setup"
 )
+
+func TestAReleaseBuildInstallsItsReleaseUnlessSourceIsGiven(t *testing.T) {
+	manifest := &release.Manifest{Version: "v0.5.0"}
+	cases := []struct {
+		name string
+		o    options
+		want string
+	}{
+		{"a development build builds from the checkout it runs in",
+			options{sourceDir: "/checkout"}, "/checkout"},
+		{"a release build deploys its release",
+			options{sourceDir: "/home/.clanker/source-1", release: manifest}, ""},
+		{"a release build builds from --source",
+			options{sourceDir: "/checkout", sourceGiven: true, release: manifest}, "/checkout"},
+	}
+	for _, tc := range cases {
+		tc.o.cloud, tc.o.env, tc.o.profile = setup.TargetAWS, "prod-1", "team/operator"
+		in, err := installInput(tc.o)
+		if err != nil || in.Source != tc.want {
+			t.Errorf("%s: source %q, %v; want %q", tc.name, in.Source, err, tc.want)
+		}
+	}
+}
 
 func TestInstallFlagsChooseTheModel(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "key")

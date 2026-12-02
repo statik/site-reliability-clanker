@@ -66,7 +66,7 @@ func TestTheWizardChecksEachBedrockModelBeforeItKeepsTheChoice(t *testing.T) {
 		in.ModelKey != "" || in.BedrockModels["reviewer"] != "us.anthropic.claude-sonnet-5-5" {
 		t.Errorf("state %q, input %+v", server.state.KeyChoice, in)
 	}
-	plan := awsPlan(server.state)
+	plan := server.awsPlan(server.state)
 	if !strings.Contains(plan.Model, "us.anthropic.claude-sonnet-5-5 for the Author") ||
 		!strings.Contains(plan.Model, "Bedrock bills each token") ||
 		!slices.ContainsFunc(plan.NotPriced, func(item string) bool {
