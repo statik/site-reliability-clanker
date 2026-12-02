@@ -16,3 +16,4 @@ web/test-results/
 /build/macos/
 # The inputs of the home stack describe one AWS account.
 internal/setup/stack/**/*.tfvars
+/macos/.build/

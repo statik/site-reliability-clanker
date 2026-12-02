@@ -1,4 +1,5 @@
-.PHONY: build web demo test lint lint-core destroy clean-data bundle release dmg runner-image
+.PHONY: build web demo test lint lint-core destroy clean-data bundle release dmg runner-image \
+	macos-test
 
 build:
 	go build -o bin/clanker ./cmd/clanker
@@ -35,6 +36,13 @@ dmg: release
 	scripts/macos/package.sh $(VERSION)
 	cd dist && shasum -a 256 clanker-* SRC.dmg > checksums.txt
 
+# The unit tests of the macOS app, with the Sparkle of scripts/macos/sparkle-tools.sh. They
+# need Xcode, which has the test frameworks.
+macos-test:
+	scripts/macos/sparkle-tools.sh
+	DEVELOPER_DIR="$${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" \
+		swift test --package-path macos
+
 RUNNER_IMAGE ?= clanker-runner:$(VERSION)
 
 # The image of the runner for a Fargate task on ARM64, loaded into the local Docker. The
@@ -51,7 +59,7 @@ test:
 # The core of the control plane must run as a unikernel, which cannot start a program.
 CORE_PACKAGES := agent api applayer audit awsdenial awsrunner awstarget chatops detect dispatch forge \
 	jobspec layerpreview monitor notify observation ollama orchestrator otlp pack planfacts \
-	policy price runbook scrub signin store
+	policy price release runbook scrub signin store
 
 lint-core:
 	scripts/lint-core.sh $(CORE_PACKAGES)

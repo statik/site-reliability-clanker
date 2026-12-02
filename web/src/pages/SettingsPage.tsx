@@ -2,8 +2,9 @@ import { useState } from "react";
 import { Button, InlineNotification, Tag, Tile } from "@carbon/react";
 import { PlayFilledAlt, StopFilledAlt } from "@carbon/icons-react";
 import { apiPost, errorMessage } from "@/api/client";
-import type { LocalInference, ModelSettings, User } from "@/api/types";
+import type { LocalInference, ModelSettings, User, VersionInfo } from "@/api/types";
 import { ErrorNote, Loaded, PageHeader, Section } from "@/components/common";
+import { ReleaseNoticeView } from "@/components/ReleaseNotice";
 import { SimpleTable } from "@/components/SimpleTable";
 import type { Column } from "@/components/SimpleTable";
 import { StatusTag } from "@/components/status";
@@ -174,6 +175,18 @@ export function ModelSection({ data, user, reload }: {
   );
 }
 
+/** The section "Version": the release that the control plane runs, and a newer one. */
+export function VersionSection({ info, user }: { info: VersionInfo; user: User | null }) {
+  return (
+    <Section title="Version">
+      <ReleaseNoticeView info={info} user={user} />
+      <p>
+        The control plane runs S.R.C. <span className="app-mono">{info.version}</span>.
+      </p>
+    </Section>
+  );
+}
+
 /** The settings of the control plane that a person can see and change from the dashboard. */
 export function SettingsPage() {
   const { user } = useSession();
@@ -182,14 +195,18 @@ export function SettingsPage() {
     pollMs: 10_000,
     ignoreAsOf: true,
   });
+  const version = useApi<VersionInfo>("/version", { ignoreAsOf: true });
   return (
     <>
       <PageHeader title="Settings">
-        What this control plane uses to write and to explain, and the model server on this
-        machine.
+        What this control plane uses to write and to explain, the model server on this
+        machine, and the version of S.R.C.
       </PageHeader>
       <Loaded state={settings} what="the settings">
         {(data) => <ModelSection data={data} user={user} reload={settings.reload} />}
+      </Loaded>
+      <Loaded state={version} what="the version">
+        {(data) => <VersionSection info={data} user={user} />}
       </Loaded>
     </>
   );

@@ -23,6 +23,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/ollama"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/sim"
 )
 
@@ -65,6 +66,10 @@ type Server struct {
 	// Nil on a target that cannot start a program: the settings then say that the local
 	// inference is not available.
 	LocalModel *ollama.Control
+	// Version is the release of this program, or "dev".
+	Version string
+	// Releases knows whether a newer release of S.R.C. is out. Nil never says so.
+	Releases *release.Checker
 }
 
 // ErrNotSignedIn means that a request carries no valid sign-in.
@@ -212,6 +217,7 @@ func (s *Server) Handler() (http.Handler, error) {
 		"POST /api/v1/environments/{env}/blank-slate": s.postBlankSlate,
 		"POST /api/v1/environments/{env}/teardown":    s.postTeardown,
 		"GET /api/v1/settings/model":                  s.getModelSettings,
+		"GET /api/v1/version":                         s.getVersion,
 		"POST /api/v1/settings/model/local/start":     s.postLocalModelStart,
 		"POST /api/v1/settings/model/local/stop":      s.postLocalModelStop,
 

@@ -1535,6 +1535,27 @@ function draw() {
   for (const log of main.querySelectorAll("div.log")) log.scrollTop = log.scrollHeight;
 }
 
+// showRelease shows one line under the header when a newer release of S.R.C. is out than
+// this program, on every step. In the app, the app installs it; in a terminal, the person
+// downloads it. A check that fails shows nothing.
+async function showRelease() {
+  let answer;
+  try {
+    answer = await call("GET", "/api/release");
+  } catch {
+    return;
+  }
+  const notice = answer.notice;
+  if (!notice) return;
+  const link = (text) => el("a", { href: notice.url, target: "_blank", rel: "noopener" }, text);
+  const line = document.getElementById("release-notice");
+  line.replaceChildren(`S.R.C. ${notice.latest} is out. You run ${notice.running}. `,
+    ...(view?.in_app
+      ? ["To update, choose Check for Updates… in the S.R.C. menu. ", link("Release notes")]
+      : [link("Release notes and downloads")]));
+  line.hidden = false;
+}
+
 async function start() {
   if (token === "") {
     main.replaceChildren(el("div", { class: "notice notice-error" },
@@ -1547,6 +1568,7 @@ async function start() {
     main.replaceChildren(el("div", { class: "notice notice-error" }, error.message));
     return;
   }
+  showRelease();
   form.target = view.state.target;
   form.env = view.state.env || form.env;
   form.operator = view.state.operator || form.operator;

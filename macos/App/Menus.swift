@@ -33,6 +33,7 @@ enum Menus {
         let menu = NSMenu()
         let about = #selector(NSApplication.orderFrontStandardAboutPanel(_:))
         menu.addItem(item("About S.R.C.", about))
+        menu.addItem(item("Check for Updates…", #selector(AppDelegate.checkForUpdates(_:))))
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(AppDelegate.showSettings(_:)), ","))
         menu.addItem(.separator())
