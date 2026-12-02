@@ -19,6 +19,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/awssso"
 	"github.com/statik/site-reliability-clanker/internal/ollama"
+	"github.com/statik/site-reliability-clanker/internal/release"
 )
 
 //go:embed ui
@@ -65,6 +66,9 @@ type Config struct {
 	Region string
 	// Dial opens the connections of the reachability probe. Nil means a real dial.
 	Dial Dialer
+	// ReleaseAPI is the API of GitHub for the check of the newest release. Empty means
+	// api.github.com.
+	ReleaseAPI string
 }
 
 // State is what the wizard remembers between starts. It holds no secret.
@@ -155,6 +159,8 @@ type Server struct {
 	keys   Keys
 	// resume is closed when the person signed in again for a job that waits for it.
 	resume chan struct{}
+	// release asks GitHub once for each start whether a newer release is out.
+	release *release.Checker
 }
 
 // New loads the saved state and makes the token of this start.
@@ -176,7 +182,9 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	sdk := NewSDK(cfg.Clients)
 	s := &Server{cfg: cfg, token: hex.EncodeToString(raw), baseCtx: ctx, sdk: sdk,
 		installer: &Installer{CLI: cfg.CLI, Layers: cfg.Layers, Version: cfg.Version,
-			Root: cfg.AWSRoot, Dial: cfg.Dial, SDK: sdk}}
+			Root: cfg.AWSRoot, Dial: cfg.Dial, SDK: sdk},
+		release: &release.Checker{Client: release.Client{API: cfg.ReleaseAPI,
+			Version: cfg.Version}}}
 	if err := loadState(s.statePath(), &s.state); err != nil {
 		return nil, err
 	}
@@ -256,6 +264,7 @@ func (s *Server) Handler(listenHost string) (http.Handler, error) {
 		})
 	}
 	api("GET /api/state", s.getState)
+	api("GET /api/release", s.getRelease)
 	api("GET /api/checks", s.getChecks)
 	api("POST /api/target", s.postTarget)
 	api("POST /api/model", s.postModel)

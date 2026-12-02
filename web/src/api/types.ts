@@ -298,6 +298,20 @@ export interface Overview {
   planned_clouds: string[];
 }
 
+/** A release of S.R.C. that is newer than the control plane. */
+export interface NewerRelease {
+  latest: string;
+  running: string;
+  /** The page of the release on GitHub: its notes and its downloads. */
+  url: string;
+}
+
+/** The version of the control plane. Only an admin gets the newer release. */
+export interface VersionInfo {
+  version: string;
+  newer_release?: NewerRelease;
+}
+
 /** The local inference: the model server on the machine of the control plane. */
 export interface LocalInference {
   /** False when this control plane cannot start or stop a model server. */

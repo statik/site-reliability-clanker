@@ -59,6 +59,7 @@ ran on the local target.
 | Dashboard | Served by the control plane at http://127.0.0.1:7070. `pnpm lint`, `tsc --noEmit` and 249 tests pass (#201) |
 | Evals | Inspect AI suite in `evals/`. Results in `evals/RESULTS.md`. CI does not run them |
 | macOS app | `SRC.dmg` of v0.4.0, signed and notarized. A run of this release is not recorded here. `docs/MACOS-RELEASE.md` has the build |
+| Release notices | The macOS app has Sparkle 2.10.1 and Check for Updates… (#260). The wizard shows one line under its header, and the dashboard shows an admin a notice on Overview and Settings, when a newer release is out. Tested with a stand-in for GitHub (`internal/release`, `internal/setup`, `internal/api`), the dashboard tests and `make macos-test`. Sparkle never installed a real update: the key of the updates is not set yet, and no release has an `appcast.xml` (`docs/MACOS-RELEASE.md`, "The key of the updates") |
 | iOS app | `ios/build.sh`: 105 tests passed and the app ran in the simulator with the device flow (2026-11-17). Never run on a real phone |
 | Site and video | https://statik.github.io/site-reliability-clanker/, built from the main branch. The video uses the owner's ElevenLabs voice |
 | Platform code of a new release | A start whose platform code differs from the branch `upstream` of the forge opens the pull request "Update the platform code to release X" and its work item (#258). See "Platform code of a new release" |
@@ -339,6 +340,17 @@ These are from 2026-11-25 to 2026-12-02. The earlier decisions are in section 12
 | 2026-11-30 | Development environments use one T3 approver. Two-person approval stays a capability, not a requirement while developing | #201 |
 | 2026-11-30 | The owner sets the deadlines and does the approvals | - |
 | 2026-12-02 | An upgraded core brings the platform code of its release in a pull request of its forge, which goes through the pipeline | #258 |
+| 2026-12-02 | The macOS app updates itself with Sparkle, as zag does. The wizard and the dashboard say when a newer release is out | #260 |
+
+### What the core sends outside the network of the customer
+
+Besides the calls to the cloud and to the model provider, the core sends one HTTPS GET a day
+to `https://api.github.com/repos/statik/site-reliability-clanker/releases/latest`, to know
+whether a newer release is out (#260). The request has no token, no cookie and no query. It
+carries nothing about the person or the installation except the User-Agent
+`site-reliability-clanker/<version>`. A core whose network does not reach GitHub logs the
+failure at the level info and shows no notice. A `dev` build sends nothing. The wizard sends
+the same request once for each start.
 
 ## Open issues worth knowing
 

@@ -34,6 +34,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/policy"
+	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/runbook"
 	"github.com/statik/site-reliability-clanker/internal/runner"
 	"github.com/statik/site-reliability-clanker/internal/scrub"
@@ -749,7 +750,9 @@ func up(ctx context.Context, o options) error {
 	server := &api.Server{App: o.app, Orch: c.orch, Audit: c.log, Forge: c.forge,
 		Broker:  c.broker,
 		Monitor: c.monitor, Notifier: c.notifier, Agent: c.agent, Detector: c.detector,
-		Sim: c.sim, Clock: c.clock, Runners: c.dispatcher.Handler(), LocalModel: c.localModel}
+		Sim: c.sim, Clock: c.clock, Runners: c.dispatcher.Handler(), LocalModel: c.localModel,
+		Version: version, Releases: &release.Checker{Client: release.Client{Version: version},
+			Every: 24 * time.Hour}}
 	defer stopModelServer(c.localModel)
 	if o.demo && o.operator != "" {
 		server.DefaultUser = operatorUserName(o.operator)
@@ -778,6 +781,7 @@ func up(ctx context.Context, o options) error {
 	go c.notifier.Run(ctx)
 	go c.chat.run(ctx)
 	go schedulerLoop(ctx, c)
+	go server.Releases.Watch(ctx)
 	if err := startWork(ctx, c, o); err != nil {
 		return err
 	}

@@ -39,5 +39,19 @@
   <string>Apache License 2.0</string>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
+  <key>SRCSigningTeam</key>
+  <string>@SIGNING_TEAM@</string>
+  <key>SUFeedURL</key>
+  <string>https://github.com/statik/site-reliability-clanker/releases/latest/download/appcast.xml</string>
+  <key>SUPublicEDKey</key>
+  <string>REPLACE_WITH_SPARKLE_PUBLIC_ED_KEY</string>
+  <key>SUEnableAutomaticChecks</key>
+  <true/>
+  <key>SUAutomaticallyUpdate</key>
+  <false/>
+  <key>SUEnableSystemProfiling</key>
+  <false/>
+  <key>SUVerifyUpdateBeforeExtraction</key>
+  <true/>
 </dict>
 </plist>

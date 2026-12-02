@@ -2,8 +2,10 @@ import AppKit
 import WebKit
 
 /// Starts the program `clanker setup` from the bundle and shows its wizard in a window.
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let backend = Backend()
+    private let updater = Updater()
     private var windows: [WebWindow] = []
     private var main: WebWindow?
     private var quitting = false
@@ -12,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationDidFinishLaunching(_: Notification) {
         NSApp.mainMenu = Menus.build()
+        // An update waits while a reset runs: a quit would leave the environment half removed.
+        updater.watcher.busy = { [weak self] in self?.resetting ?? false }
         let window = open(configuration: WKWebViewConfiguration())
         main = window
         window.showMessage(title: "S.R.C. starts", body: "The setup wizard opens in a moment.")
@@ -134,6 +138,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func afterReset(_ status: Int32, _ output: String) {
         resetting = false
+        // The new release starts the program after it installed, so it need not start here.
+        if updater.watcher.isWaiting {
+            updater.watcher.resume()
+            return
+        }
         guard status == 0 else {
             mainWindow().showMessage(
                 title: "The reset did not finish",
@@ -156,7 +165,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    /// The menu item Check for Updates…. A release asks the feed and shows the answer of
+    /// Sparkle. Another copy cannot install a release, so it says where to download one.
+    @objc func checkForUpdates(_: Any?) {
+        guard updater.available else {
+            explainNoUpdates()
+            return
+        }
+        updater.checkForUpdates()
+    }
+
+    private func explainNoUpdates() {
+        let alert = NSAlert()
+        alert.messageText = "This copy of S.R.C. does not update itself"
+        alert.informativeText = "Only a signed release of S.R.C. installs a new release. "
+            + "Download the newest release from the releases page."
+        alert.addButton(withTitle: "Open Releases Page")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.open(Updater.releasesPage)
+        }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(checkForUpdates(_:)) {
+            return !updater.available || updater.canCheck
+        }
         // During a reset no control plane runs, so there is no page Settings to show.
         let needsBackend = [#selector(resetDemoEnvironment(_:)), #selector(showSettings(_:))]
         guard let action = item.action, resetting else { return true }
@@ -173,8 +207,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 }
 
-let application = NSApplication.shared
-let delegate = AppDelegate()
-application.delegate = delegate
-application.setActivationPolicy(.regular)
-application.run()
+// The program starts on the main thread, and AppKit and Sparkle need it.
+MainActor.assumeIsolated {
+    let application = NSApplication.shared
+    let delegate = AppDelegate()
+    application.delegate = delegate
+    application.setActivationPolicy(.regular)
+    application.run()
+}

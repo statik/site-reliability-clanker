@@ -3,19 +3,21 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LocalInference, ModelSettings, Role, User } from "@/api/types";
+import type { LocalInference, ModelSettings, Role, User, VersionInfo } from "@/api/types";
 import type { ApiState } from "@/hooks/useApi";
 import { localControl, ModelSection, SettingsPage } from "@/pages/SettingsPage";
 
 const post = vi.hoisted(() => vi.fn());
-const api = vi.hoisted(() => ({ state: null as unknown }));
+const api = vi.hoisted(() => ({ state: null as unknown, version: null as unknown }));
 const session = vi.hoisted(() => ({ user: null as unknown }));
 
 vi.mock("@/api/client", () => ({
   apiPost: post,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
-vi.mock("@/hooks/useApi", () => ({ useApi: () => api.state }));
+vi.mock("@/hooks/useApi", () => ({
+  useApi: (path: string) => (path === "/version" ? api.version : api.state),
+}));
 vi.mock("@/state/session", () => ({ useSession: () => ({ user: session.user }) }));
 
 function person(role: Role): User {
@@ -197,8 +199,10 @@ describe("the buttons Start and Stop", () => {
   });
 });
 
-function page(state: Partial<ApiState<ModelSettings>>, role: Role): string {
+function page(state: Partial<ApiState<ModelSettings>>, role: Role,
+  version: VersionInfo = { version: "v0.4.0" }): string {
   api.state = { data: null, error: null, loading: false, reload: () => undefined, ...state };
+  api.version = { data: version, error: null, loading: false, reload: () => undefined };
   session.user = person(role);
   act(() => root.render(<SettingsPage />));
   return host.textContent ?? "";
@@ -223,5 +227,20 @@ describe("the page Settings", () => {
     expect(button("Start").disabled).toBe(false);
     page({ data: settings() }, "viewer");
     expect(button("Start").disabled).toBe(true);
+  });
+
+  it("shows the version of the control plane to every user", () => {
+    expect(page({ data: settings() }, "viewer"))
+      .toContain("The control plane runs S.R.C. v0.4.0.");
+  });
+
+  it("shows a newer release to an admin only", () => {
+    const newer: VersionInfo = { version: "v0.4.0", newer_release: { latest: "v0.5.0",
+      running: "v0.4.0",
+      url: "https://github.com/statik/site-reliability-clanker/releases/tag/v0.5.0" } };
+    expect(page({ data: settings() }, "admin", newer))
+      .toContain("S.R.C. v0.5.0 is out. The control plane runs v0.4.0.");
+    expect(page({ data: settings() }, "approver", newer)).not.toContain("is out");
+    expect(page({ data: settings() }, "admin")).not.toContain("is out");
   });
 });

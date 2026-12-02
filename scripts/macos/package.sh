@@ -6,6 +6,10 @@
 # Input:  dist/clanker-darwin-arm64 and dist/clanker-darwin-amd64
 # Output: dist/SRC.dmg, with "Site Reliability Clanker.app" for both processor types.
 #
+# The app embeds Sparkle, which installs a new release (scripts/macos/sparkle-tools.sh puts
+# it into build/macos/sparkle). The updater starts only in a copy with the Developer ID
+# signature of SIGNING_TEAM and a public key in macos/Info.plist.
+#
 # With SIGNING_TEAM (a team ID) and NOTARY_PROFILE (a keychain profile of notarytool) in
 # the environment, Xcode signs the app with the Developer ID certificate that Apple keeps
 # for the team, and the script sends the app and the image to the Apple notary service,
@@ -36,6 +40,8 @@ fi
 
 work="build/macos"
 app="$work/$APP_NAME.app"
+sparkle="$work/sparkle/Sparkle.xcframework/macos-arm64_x86_64"
+embedded="$app/Contents/Frameworks/Sparkle.framework"
 dmg="dist/SRC.dmg"
 team="${SIGNING_TEAM:-}"
 profile="${NOTARY_PROFILE:-}"
@@ -70,6 +76,18 @@ check_inputs() {
   if [ -n "$profile" ]; then
     xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1 ||
       fail "notarytool cannot use the profile of NOTARY_PROFILE. See docs/MACOS-RELEASE.md."
+    check_update_key
+  fi
+}
+
+# A release without the public key of the updates could never update itself. The key is
+# 32 bytes in base64, as `generate_keys` of Sparkle prints it.
+check_update_key() {
+  local key
+  key="$(plutil -extract SUPublicEDKey raw -o - macos/Info.plist)"
+  if [ "$(printf '%s' "$key" | base64 -d 2>/dev/null | wc -c | tr -d ' ')" != 32 ]; then
+    fail "macos/Info.plist has no public key of Sparkle in SUPublicEDKey. A release without" \
+      "it cannot update itself. See 'The key of the updates' in docs/MACOS-RELEASE.md."
   fi
 }
 
@@ -89,11 +107,14 @@ build_app() {
   lipo -create dist/clanker-darwin-arm64 dist/clanker-darwin-amd64 \
     -output "$app/Contents/MacOS/clanker"
   for arch in arm64 x86_64; do
-    xcrun swiftc -O -swift-version 5 -target "$arch-apple-macos$MIN_MACOS" \
-      -o "$work/shell-$arch" macos/App/*.swift
+    xcrun swiftc -O -swift-version 5 -warnings-as-errors -target "$arch-apple-macos$MIN_MACOS" \
+      -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
+      -o "$work/shell-$arch" macos/App/*.swift macos/App/Updates/*.swift
   done
   lipo -create "$work/shell-arm64" "$work/shell-x86_64" -output "$app/Contents/MacOS/SRC"
-  sed "s/@SHORT_VERSION@/$(short_version)/g" macos/Info.plist >"$app/Contents/Info.plist"
+  embed_sparkle
+  sed -e "s/@SHORT_VERSION@/$(short_version)/g" -e "s/@SIGNING_TEAM@/$team/g" \
+    macos/Info.plist >"$app/Contents/Info.plist"
   plutil -lint -s "$app/Contents/Info.plist"
 
   xcrun swiftc -O -swift-version 5 macos/art/icon.swift -o "$work/icon"
@@ -102,13 +123,49 @@ build_app() {
   iconutil -c icns "$work/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 }
 
-# Signs the program inside the app first, then the app, ad hoc and with the hardened
-# runtime. For a release, Xcode replaces these signatures and keeps the runtime setting.
+# Copies Sparkle into the app with its links. The app has no sandbox, so it does not use
+# the XPC services of Sparkle, and the copy leaves them out: less code to sign.
+embed_sparkle() {
+  mkdir -p "$app/Contents/Frameworks"
+  ditto "$sparkle/Sparkle.framework" "$embedded"
+  trash "$embedded/XPCServices" "$embedded/Versions/B/XPCServices"
+}
+
+# The code inside Sparkle, in the order of the signature: the inner parts first.
+sparkle_code() {
+  echo "$embedded/Versions/B/Autoupdate"
+  echo "$embedded/Versions/B/Updater.app"
+  echo "$embedded"
+}
+
+# Signs the code inside the app first, then the app, ad hoc and with the hardened runtime.
+# For a release, Xcode replaces these signatures and keeps the runtime setting.
+#
+# The library validation of the hardened runtime loads only a framework of the same team,
+# and an ad hoc signature has no team. Thus a test image, without SIGNING_TEAM, gets the
+# entitlement that turns the validation off, or the app does not start. A release must not
+# have it: Xcode keeps the entitlements, so with SIGNING_TEAM the app does not get it.
 sign_ad_hoc() {
-  local sign=(codesign --force --options runtime --timestamp=none --sign -)
+  local sign=(codesign --force --options runtime --timestamp=none --sign -) code
+  local entitlements="$work/test.entitlements"
+  while IFS= read -r code; do
+    "${sign[@]}" "$code"
+  done < <(sparkle_code)
   "${sign[@]}" --identifier io.github.statik.clanker.cli "$app/Contents/MacOS/clanker"
-  "${sign[@]}" "$app"
-  codesign --verify --strict --verbose=2 "$app"
+  if [ -z "$team" ]; then
+    cat >"$entitlements" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.disable-library-validation</key><true/>
+</dict>
+</plist>
+PLIST
+    "${sign[@]}" --entitlements "$entitlements" "$app"
+  else
+    "${sign[@]}" "$app"
+  fi
+  codesign --verify --deep --strict --verbose=2 "$app"
 }
 
 # Puts the app into an Xcode archive and lets Xcode export it with the Developer ID
@@ -116,7 +173,7 @@ sign_ad_hoc() {
 # no private key is on this machine. The account in Xcode must have that right.
 sign_with_xcode() {
   local archive="$work/SRC.xcarchive" options="$work/ExportOptions.plist"
-  local export_dir="$work/export" short
+  local export_dir="$work/export" short code
   short="$(short_version)"
   discard "$archive"
   discard "$export_dir"
@@ -162,6 +219,13 @@ PLIST
   ditto "$export_dir/$APP_NAME.app" "$app"
   check_signature "$app"
   check_signature "$app/Contents/MacOS/clanker"
+  while IFS= read -r code; do
+    check_signature "$code"
+  done < <(sparkle_code)
+  if codesign --display --entitlements - "$app" 2>/dev/null |
+    grep -F -q disable-library-validation; then
+    fail "the signature of $app turns the library validation off. A release must not."
+  fi
   codesign --verify --deep --strict "$app"
 }
 
@@ -248,6 +312,7 @@ verify_release() {
 
 check_inputs
 mkdir -p "$work"
+scripts/macos/sparkle-tools.sh
 build_app
 sign_ad_hoc
 if [ -n "$team" ]; then

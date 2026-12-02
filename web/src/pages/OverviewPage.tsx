@@ -17,6 +17,7 @@ import { apiPost, errorMessage } from "@/api/client";
 import type { CatchUp, EnvironmentSummary, Overview, Posture, WorkItem } from "@/api/types";
 import { AiMark, AppLink, Empty, ErrorNote,
   Loaded, PageHeader, ScrollRegion, Section } from "@/components/common";
+import { ReleaseNotice } from "@/components/ReleaseNotice";
 import { IconTag, StatusTag, TierTag } from "@/components/status";
 import { anyEvent, useApi } from "@/hooks/useApi";
 import { counted, waitingText } from "@/lib/count";
@@ -351,6 +352,7 @@ export function OverviewPage() {
   return (
     <>
       <PageHeader title="Overview" />
+      <ReleaseNotice />
       <Loaded state={overview} what="the overview">
         {(data) => <Body overview={data} />}
       </Loaded>
