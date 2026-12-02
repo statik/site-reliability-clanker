@@ -43,6 +43,10 @@ type Runner struct {
 	// image and on the local target; the commands of the operator on AWS give the program
 	// that the installer chose.
 	Tofu string
+	// Clanker is the path of the clanker program that the layers on AWS run for the token
+	// of the EKS cluster: `clanker eks token`. Empty means this program, which is clanker in
+	// the runner image and in the installer.
+	Clanker string
 	// WorkRoot holds the unpacked checkouts and the temporary files of the jobs.
 	WorkRoot string
 	// ExtraEnv is added to the environment of every job, for example TF_VAR_admin_token.
@@ -282,6 +286,16 @@ func (r *Runner) prepare(j Job) (run, func(), error) {
 	if err != nil {
 		return run{}, nil, err
 	}
+	env, err := r.environ(j, stateLocation, kubeconfig)
+	if err != nil {
+		remove()
+		return run{}, nil, err
+	}
+	return run{job: j, stack: stack, environ: env, backend: backend}, remove, nil
+}
+
+// environ returns the environment of the OpenTofu of a job.
+func (r *Runner) environ(j Job, stateLocation, kubeconfig string) ([]string, error) {
 	env := append(os.Environ(),
 		"TF_IN_AUTOMATION=1",
 		"TF_INPUT=0",
@@ -304,19 +318,26 @@ func (r *Runner) prepare(j Job) (run, func(), error) {
 	if j.DataDir != "" {
 		env = append(env, "TF_DATA_DIR="+j.DataDir)
 	}
+	if j.Cloud == "aws" {
+		// After the variables of the job: the program that runs the layer gives its own path.
+		clanker, err := r.clankerProgram()
+		if err != nil {
+			return nil, err
+		}
+		env = append(env, "TF_VAR_eks_token_command="+clanker)
+	}
 	if kubeconfig != "" {
 		env = append(env, "KUBE_CONFIG_PATH="+kubeconfig, "KUBECONFIG="+kubeconfig)
 	} else {
 		env = append(env, "KUBE_CONFIG_PATH=", "KUBECONFIG=/dev/null")
 	}
-	env = append(env, awsEnv(j.AWS)...)
-	return run{job: j, stack: stack, environ: env, backend: backend}, remove, nil
+	return append(env, awsEnv(j.AWS)...), nil
 }
 
 // awsEnv returns the keys of the AWS session of a job as environment variables, or none
 // for a job without one. The keys exist only in the environment of the programs of the
-// job, which `aws eks get-token` in a kubeconfig also reads. They come last, so they replace
-// keys that the runner itself has. No file holds them.
+// job, which `clanker eks token` in a kubeconfig or in a layer also reads. They come last,
+// so they replace keys that the runner itself has. No file holds them.
 func awsEnv(session *jobspec.AWSSession) []string {
 	if session == nil {
 		return nil
@@ -343,6 +364,21 @@ func (r *Runner) stateLocation(j Job) (string, error) {
 		return "", nil
 	}
 	return dir, nil
+}
+
+// clankerProgram returns the program of the EKS token of the layers on AWS. The layers
+// take it from TF_VAR_eks_token_command and not with -var, because the layers that
+// configure no Kubernetes provider do not declare the variable.
+func (r *Runner) clankerProgram() (string, error) {
+	if r.Clanker != "" {
+		return r.Clanker, nil
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("find the path of this program, which the layers on AWS run "+
+			"for the token of the EKS cluster: %w", err)
+	}
+	return self, nil
 }
 
 // tofuProgram returns the OpenTofu program of the jobs.

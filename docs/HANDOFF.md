@@ -156,6 +156,18 @@ Limits:
   state is in S3 (#149). A remote runner has a start grace of 5 minutes, and every runner
   route is bound to the runner key of the first fetch (#139, #185). A stopped job interrupts
   its programs and waits for them (#181).
+- **EKS token.** No layer needs the AWS command line, and the runner image has none (#285).
+  The `kubernetes` and `helm` providers of layers 30 to 50, the wait for the load balancer
+  address in `40-platform` and the kubeconfigs of the broker run
+  `clanker eks token --cluster NAME --region NAME`. It presigns STS `GetCallerIdentity` with
+  the AWS SDK and the credentials of its environment, as `aws eks get-token` does, and prints
+  an `ExecCredential` that expires after 14 minutes, so the client renews it during a long
+  apply. The runner sets `TF_VAR_eks_token_command` to its own program for each job on AWS:
+  `/usr/local/bin/clanker` in the runner image, and the clanker of the installer (in the
+  macOS app `Contents/MacOS/clanker`) when it destroys the layers. Go tests, kubectl 1.37
+  and the kubernetes provider 3.5.0 against a stand-in API server, and
+  `aws-core-check.sh` with the new runner image checked the token; no live EKS cluster has
+  taken one yet.
 - **EKS layers.** `10-network` uses the existing VPC and changes nothing in it. Each layer
   with an AWS provider (10 to 40) puts the required tags of the organization
   (`required_tags`) on what it creates: in the `default_tags` of its provider, in the launch
@@ -165,8 +177,8 @@ Limits:
   cluster security group, because a participant of a shared VPC cannot use its default
   security group (#248). `40-platform` puts Envoy Gateway
   behind an internal NLB in the private subnets (#150, #161, #176). The broker gives debug
-  and runbook jobs a kubeconfig that uses `aws eks get-token` (#176). The debugger is bound
-  to the Kubernetes role `view` (#180).
+  and runbook jobs a kubeconfig that uses `clanker eks token` (#176, #285). The debugger is
+  bound to the Kubernetes role `view` (#180).
 - **Bootstrap and destroy.** `clanker bootstrap --cloud aws` and `clanker destroy --cloud aws`
   move the state of `00-bootstrap` into its bucket and out again (#164).
 - **Installer.** `clanker install --cloud aws --env NAME --profile NAME` runs ten steps:
@@ -253,8 +265,10 @@ Limits:
   `~/.aws/credentials`, so the step Sign in needs no AWS command line. The survey of the
   wizard (the regions, the networks, the Tailscale routers in ECS, the IAM policy
   simulator), the test of the path to a network, the zones, the dry run of a launch, the
-  check of the Bedrock models, the preflight of the review and step 2 of the installer
-  call AWS through the SDK too, with the same API operations, so the rights do not change.
+  check of the Bedrock models, the preflight of the review, step 2 of the installer, the
+  token and the images of the registry, the watch of the core in phase 2, the wait for an
+  instance refresh and the check of the health call AWS through the SDK too, with the same
+  API operations, so the rights do not change.
   An SDK call whose credentials ended gives the same new sign-in as the check of the
   sign-in: the review answers 409, and a step of the installer waits for the sign-in. The
   check of a bucket name follows the region that S3 names for a bucket of another region,
@@ -471,6 +485,12 @@ policy (`PolicyExclusionList`) of that entry has not run live.
   sessions end.
 - The NLB comes from the in-tree service controller of the AWS cloud provider, not from the
   AWS Load Balancer Controller.
+- The runner image of a release has no AWS command line (#285). Until the platform update
+  of that release merges, the platform repository of an environment still has layers 30 to
+  50 with `command = "aws"`, and a plan of those files fails in the new image. The work item
+  of the update plans the head of its pull request, which has the new files. When main also
+  changed one of those files, the pull request keeps the version of main, and the layer
+  fails until a person brings the change of the release by hand.
 - The owner's AWS credentials come from a tool that needs an interactive shell. A session
   that is not interactive cannot renew them.
 - `clanker bootstrap` refuses Google Cloud and Azure. Their stacks only pass

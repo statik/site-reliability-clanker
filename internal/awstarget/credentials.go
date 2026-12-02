@@ -184,7 +184,7 @@ func (c Credentials) Issue(ctx context.Context, g broker.Grant, remaining time.D
 	if kubeconfig != "" {
 		data["cluster"] = cluster
 		mechanism += fmt.Sprintf("; a kubeconfig for the EKS cluster %s that gets its tokens "+
-			"with aws eks get-token", cluster)
+			"with clanker eks token", cluster)
 	}
 	// Without the event nobody can join the session to the grant, so the keys are dropped
 	// when the audit log does not take it.

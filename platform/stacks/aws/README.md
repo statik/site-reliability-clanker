@@ -105,10 +105,11 @@ the local target does for its debugger.
 For a debug or a runbook grant the broker gives the STS session of the role and a kubeconfig
 for the cluster. The kubeconfig comes from the outputs `cluster_name`, `cluster_endpoint` and
 `cluster_certificate_authority_data` of `20-cluster`. Its user runs
-`aws eks get-token --cluster-name <name> --region <region>`, which signs with the keys of the
-session. The runner gives the keys only to the environment of kubectl or of the runbook
-script. The plan and apply jobs get no kubeconfig: the `kubernetes` and `helm` providers of
-layers 30 to 50 run `aws eks get-token` with the keys of the job themselves.
+`clanker eks token --cluster <name> --region <region>`, which signs with the keys of the
+session as `aws eks get-token` does. `clanker` is on the PATH of the runner image. The runner
+gives the keys only to the environment of kubectl or of the runbook script. The plan and
+apply jobs get no kubeconfig: the `kubernetes` and `helm` providers of layers 30 to 50 run
+`clanker eks token` with the keys of the job themselves.
 
 The broker passes the session tags in `sts:AssumeRole`. The broker's own IAM policy decides
 when it can do so. The session tags are in CloudTrail for each call. The broker also passes
@@ -241,8 +242,11 @@ environment with `iam:SimulatePrincipalPolicy`.
    below it from the state bucket.
 5. Push the Paperboat images to `<image_registry>/paperboat` before `50-app`.
 
-The machine that runs `tofu` for layers 30 to 50 needs the AWS CLI, because the `kubernetes`
-and `helm` providers get a token from `aws eks get-token`.
+No layer needs the AWS CLI. The `kubernetes` and `helm` providers of layers 30 to 50 get
+the token of the cluster from `clanker eks token`. The input `eks_token_command` names the
+program, `clanker` on the PATH by default. The runner gives each job its own path, and so
+does the installer when it destroys the layers. To run `tofu` for these layers by hand, put
+`clanker` on the PATH or give `-var eks_token_command=<path of clanker>`.
 
 ## Cost estimate
 

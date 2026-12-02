@@ -6,7 +6,7 @@ locals {
   data      = data.terraform_remote_state.data.outputs
 
   eks_token_args = [
-    "eks", "get-token", "--cluster-name", local.cluster.cluster_name, "--region", var.region,
+    "eks", "token", "--cluster", local.cluster.cluster_name, "--region", var.region,
   ]
 
   postgres_admin = jsondecode(data.aws_secretsmanager_secret_version.postgres_admin.secret_string)
@@ -91,7 +91,7 @@ provider "kubernetes" {
 
   exec {
     api_version = "client.authentication.k8s.io/v1beta1"
-    command     = "aws"
+    command     = var.eks_token_command
     args        = local.eks_token_args
   }
 }
@@ -103,7 +103,7 @@ provider "helm" {
 
     exec = {
       api_version = "client.authentication.k8s.io/v1beta1"
-      command     = "aws"
+      command     = var.eks_token_command
       args        = local.eks_token_args
     }
   }
@@ -149,6 +149,7 @@ module "load_balancer" {
   cluster_ca_data  = local.cluster.cluster_certificate_authority_data
   region           = var.region
   service          = module.platform.envoy_service
+  token_command    = var.eks_token_command
 
   depends_on = [module.platform]
 }

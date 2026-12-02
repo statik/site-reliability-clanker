@@ -22,7 +22,8 @@
 # approval of the admin alone through the API must be enough, and every layer must be
 # applied in runner tasks with STS sessions and state in the bucket. The variables of the
 # collector must reach 40-platform. Then a debug session must reach the stand-in cluster
-# with the kubeconfig of the broker and the keys of the session of the debugger role.
+# with the kubeconfig of the broker and tokens of `clanker eks token` in the runner image,
+# signed with the keys of the session of the debugger role.
 # Last, a core with its own database and a 10-network whose plan fails as when AWS denies a
 # call must read the reason of the denial from the stand-in for the IAM toolbox, with the
 # keys of --fake-aws, and put it in the plan.failed event and at the end of the job log.
@@ -30,8 +31,8 @@
 # Usage: scripts/verify/aws-core-check.sh
 #
 # It needs Docker Desktop, because a runner container reaches the core on this machine as
-# host.docker.internal. It builds the runner image from the commit, unless RUNNER_IMAGE
-# names an image that exists. It makes its own containers, network and image, and removes
+# host.docker.internal, and the AWS CLI v2, which reads the state from MinIO. It builds the
+# runner image from the commit, unless RUNNER_IMAGE names an image that exists. It makes its own containers, network and image, and removes
 # them at the end. It does not touch the local demo or kind.
 set -euo pipefail
 
@@ -92,12 +93,13 @@ sql() {
   docker exec "${database}" psql -U postgres -d "${2:-clanker}" -At -c "$1"
 }
 
-# aws_cli runs the AWS CLI of the runner image against MinIO, as the MinIO user.
+# aws_cli runs the AWS CLI of this machine against MinIO, as the MinIO user. It reads no
+# configuration and no credential of the person.
 aws_cli() {
-  docker run --rm --platform linux/arm64 --network "${network}" \
-    --env AWS_ACCESS_KEY_ID="${minio_key}" --env AWS_SECRET_ACCESS_KEY="${minio_secret}" \
-    --env AWS_DEFAULT_REGION="${region}" --env AWS_ENDPOINT_URL=http://minio:9000 \
-    --entrypoint aws "${image}" "$@"
+  env -i PATH="${PATH}" HOME="${work}" AWS_CONFIG_FILE=/dev/null \
+    AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true \
+    AWS_ACCESS_KEY_ID="${minio_key}" AWS_SECRET_ACCESS_KEY="${minio_secret}" \
+    AWS_DEFAULT_REGION="${region}" AWS_ENDPOINT_URL="http://${minio_address}" aws "$@"
 }
 
 # sign_in signs the cookie jar $2 in as $1 and prints the role of the signed-in user. The
@@ -429,7 +431,7 @@ echo "$(jq length <<<"${kube_tokens}") requests reached the stand-in cluster"
     .action != "GetCallerIdentity" or (.has_session_token | not) or
     (.signed_headers | split(";") | index("x-k8s-aws-id") == null))] | length' \
   <<<"${kube_tokens}")" = 0 ] ||
-  fail "a token is not from aws eks get-token with the debugger session: ${kube_tokens}"
+  fail "a token is not from clanker eks token with the debugger session: ${kube_tokens}"
 [ "$(sql "SELECT data FROM events WHERE type = 'credential.issued' ORDER BY seq DESC LIMIT 1" |
   jq -r .cluster)" = "${env_name}-cluster" ] ||
   fail "the credential of the debug session does not name the cluster of 20-cluster"

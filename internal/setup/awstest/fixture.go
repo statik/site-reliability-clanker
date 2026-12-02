@@ -55,6 +55,9 @@ func Fixture() *Account {
 			return err
 		}
 		a.countSmall(call, state)
+		if state != "" {
+			a.watched(call, state)
+		}
 		if err := appendLog(os.Getenv("SRC_FIXTURE_LOG"), call); err != nil {
 			return err
 		}
@@ -166,8 +169,9 @@ var envName = regexp.MustCompile(`(?m)^env_name = "(.*)"$`)
 
 // made sets what the home stack and the layers made, as the stand-ins mark it in the state
 // directory: the role of the core and the record of the core in the delegated zone when
-// the home stack holds resources, and the two buckets of 00-bootstrap. They carry the tag
-// of the environment of the last plan of the home stack.
+// the home stack holds resources, the two buckets of 00-bootstrap, the core and the images
+// of the registry. They carry the tag of the environment of the last plan of the home
+// stack.
 func (a *Account) made(state string) {
 	a.Roles, a.Buckets = []Role{{Name: "Operator"}}, nil
 	if state == "" {
@@ -193,6 +197,8 @@ func (a *Account) made(state string) {
 				DefaultID, Region: fixtureRegion, Tags: tags})
 		}
 	}
+	a.core(state, env)
+	a.repositories(state)
 }
 
 // countSmall gives the small subnet of SRC_FIXTURE_SMALL_SUBNET 10 free addresses until the

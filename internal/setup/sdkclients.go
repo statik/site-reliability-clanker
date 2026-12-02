@@ -7,11 +7,13 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
 	"github.com/aws/aws-sdk-go-v2/service/bedrock"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/aws/aws-sdk-go-v2/service/ebs"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	elb "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
@@ -148,6 +150,24 @@ func newBedrock(cfg aws.Config) *bedrock.Client {
 func newBedrockRuntime(cfg aws.Config) *bedrockruntime.Client {
 	return bedrockruntime.NewFromConfig(cfg, func(o *bedrockruntime.Options) {
 		if endpoint := serviceEndpoint(bedrockruntime.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newAutoScaling returns a client of EC2 Auto Scaling with a configuration of the session.
+func newAutoScaling(cfg aws.Config) *autoscaling.Client {
+	return autoscaling.NewFromConfig(cfg, func(o *autoscaling.Options) {
+		if endpoint := serviceEndpoint(autoscaling.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newECR returns a client of ECR with a configuration of the session.
+func newECR(cfg aws.Config) *ecr.Client {
+	return ecr.NewFromConfig(cfg, func(o *ecr.Options) {
+		if endpoint := serviceEndpoint(ecr.ServiceID); endpoint != nil {
 			o.BaseEndpoint = endpoint
 		}
 	})

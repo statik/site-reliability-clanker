@@ -23,7 +23,7 @@ output "cluster_certificate_authority_data" {
 }
 
 output "kubeconfig_path" {
-  description = "Empty. Use exec authentication: aws eks get-token --cluster-name <cluster_name>."
+  description = "Empty. Use exec authentication: clanker eks token --cluster <cluster_name>."
   value       = ""
 }
 

@@ -6,7 +6,7 @@ locals {
   cluster   = data.terraform_remote_state.cluster.outputs
 
   eks_token_args = [
-    "eks", "get-token", "--cluster-name", local.cluster.cluster_name, "--region", var.region,
+    "eks", "token", "--cluster", local.cluster.cluster_name, "--region", var.region,
   ]
 
   # The provider puts these tags on each resource of this layer. A clanker_* tag wins over a
@@ -62,7 +62,7 @@ provider "kubernetes" {
 
   exec {
     api_version = "client.authentication.k8s.io/v1beta1"
-    command     = "aws"
+    command     = var.eks_token_command
     args        = local.eks_token_args
   }
 }

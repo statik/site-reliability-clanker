@@ -337,7 +337,7 @@ func TestAStepThatMeetsAnExpiredTokenRunsAgainWithNewCredentials(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newInstallStage(t)
-			t.Setenv("SRC_FIXTURE_EXPIRE", "aws ecr get-login-password")
+			t.Setenv("SRC_FIXTURE_EXPIRE", "aws ecr GetAuthorizationToken")
 			report := s.report()
 			report.SignIn = func(context.Context) error {
 				t.Error("credentials that the sign-in can renew asked the person to sign in")
@@ -399,7 +399,7 @@ func TestASessionWithoutAProfileOrKeysRunsNoProgram(t *testing.T) {
 
 func TestAnotherFailureOfAStepDoesNotAskForASignIn(t *testing.T) {
 	s := newInstallStage(t)
-	t.Setenv("SRC_FIXTURE_FAIL", "aws ecr get-login-password")
+	t.Setenv("SRC_FIXTURE_FAIL", "aws ecr GetAuthorizationToken")
 	report := s.report()
 	report.SignIn = func(context.Context) error {
 		t.Error("a failure that is not the end of the sign-in asked for a new sign-in")
