@@ -49,6 +49,7 @@ instance=""
 team_sg=""
 made_backup=""
 made_database=""
+made_service_linked_roles=""
 
 fail() {
   echo "FAILED: $1"
@@ -83,6 +84,9 @@ cleanup() {
       quiet aws iam detach-role-policy --role-name "${role}" --policy-arn "${policy}"
     done
     quiet aws iam delete-role --role-name "${role}"
+  done
+  for role in ${made_service_linked_roles}; do
+    quiet aws iam delete-service-linked-role --role-name "${role}"
   done
   quiet aws secretsmanager delete-secret --secret-id "team-secret-${run}" \
     --force-delete-without-recovery
@@ -355,6 +359,25 @@ scoped cluster "${cluster}" "give it the tag of the environment other" \
   fail "the role of the other team has a new policy"
 aws iam get-role --role-name "${other_env_role}" >/dev/null ||
   fail "the role of the environment other is gone"
+
+echo "== IAM: the service-linked roles that the layers may make"
+# Before EKS makes a node group, it checks with the rights of the caller that the
+# service-linked role of node groups exists. The administrator makes each role that is absent.
+for pair in eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup \
+  rds.amazonaws.com/AWSServiceRoleForRDS; do
+  if aws iam get-role --role-name "${pair#*/}" >/dev/null 2>&1; then
+    echo "the service-linked role ${pair#*/} exists already, so the check does not make it"
+  else
+    aws iam create-service-linked-role --aws-service-name "${pair%/*}" >/dev/null
+    made_service_linked_roles="${made_service_linked_roles} ${pair#*/}"
+  fi
+done
+allowed cluster "${cluster}" "read the service-linked role of EKS node groups" \
+  aws iam get-role --role-name AWSServiceRoleForAmazonEKSNodegroup
+refused cluster "${cluster}" "read the service-linked role of RDS" \
+  aws iam get-role --role-name AWSServiceRoleForRDS
+allowed data "${data}" "read the service-linked role of RDS" \
+  aws iam get-role --role-name AWSServiceRoleForRDS
 
 echo "== the data of other services: a secret, log events, a parameter"
 for who in data cluster runbook planner; do
