@@ -20,11 +20,15 @@ import (
 // core whose start failed waits before it stops: Nanos then powers the instance off, and
 // a stopped instance has an empty console. Two minutes covers the looks of the watch of
 // phase 2 every fastEvery for fastFor, and at least one look every watchEvery after them.
+// instanceSettings makes the core read the name of the environment, the region and
+// parameterPathEnv from the user data of its instance, which the home stack writes: the
+// image holds no setting of one installation, so one image of a release fits every account.
 const (
 	coreFlavor       = "t4g.small"
 	coreAddr         = "0.0.0.0:7070"
 	coreExitDelay    = "--exit-delay=2m"
 	parameterPathEnv = "CLANKER_PARAMETER_PATH"
+	instanceSettings = "--instance-settings"
 )
 
 var (
@@ -86,10 +90,12 @@ type opsCloudConfig struct {
 }
 
 type opsConfig struct {
-	CloudConfig opsCloudConfig    `json:"CloudConfig"`
-	Args        []string          `json:"Args"`
-	Env         map[string]string `json:"Env"`
-	NameServers []string          `json:"NameServers"`
+	CloudConfig *opsCloudConfig `json:"CloudConfig,omitempty"`
+	Args        []string        `json:"Args"`
+	NameServers []string        `json:"NameServers"`
+	// Uefi gives the image the UEFI boot of Graviton. `ops image create -t aws` sets it for
+	// an arm64 flavor; `ops build` of a release needs it in the file.
+	Uefi bool `json:"Uefi"`
 }
 
 // amazonDNS is the address of the Amazon DNS server that every instance in a VPC reaches.
@@ -103,20 +109,38 @@ func (a AWS) imageName(release string) string {
 	return "clanker-" + a.Env + "-" + strings.ReplaceAll(release, ".", "-")
 }
 
-// opsConfig returns the configuration of ops for the image. ops writes Env into the image,
-// so Env holds only the path of the settings and the region of their store, never a secret.
-// ops puts the tags on the snapshot and on the image when it makes them, so a build that
-// stops after the snapshot leaves one that carries the tag of the environment.
-func (a AWS) opsConfig(build ImageBuild) opsConfig {
+// imageConfig is the configuration of the disk image of the core: the same for a release
+// and for a build from a checkout, and the same in every account. It has no Env: the core
+// reads the settings of its installation from the user data of its instance.
+func imageConfig() opsConfig {
 	return opsConfig{
-		CloudConfig: opsCloudConfig{Zone: build.Zone, Flavor: coreFlavor,
-			BucketName: build.Bucket, ImageName: a.imageName(build.Release),
-			Tags: []opsTag{{Key: planTagKey, Value: a.Env}}},
-		Args: []string{"up", "--cloud", "aws", "--env", a.Env, "--demo=false",
-			"--addr", coreAddr, coreExitDelay},
-		Env:         map[string]string{parameterPathEnv: parameterPath(a.Env), "AWS_REGION": a.Region},
+		Args: []string{"up", "--cloud", "aws", instanceSettings, "--demo=false", "--addr",
+			coreAddr, coreExitDelay},
 		NameServers: []string{amazonDNS},
+		Uefi:        true,
 	}
+}
+
+// ReleaseImageConfig returns the configuration file of ops for the disk image of the core of
+// a release, which scripts/release/coreimage gives `ops build`.
+func ReleaseImageConfig() ([]byte, error) {
+	config, err := json.MarshalIndent(imageConfig(), "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode the configuration of ops: %w", err)
+	}
+	return append(config, '\n'), nil
+}
+
+// opsConfig returns the configuration of ops for an image that ops uploads into the account:
+// imageConfig with the zone, the flavor and the name of the image. ops puts the tags on the
+// snapshot and on the image when it makes them, so a build that stops after the snapshot
+// leaves one that carries the tag of the environment.
+func (a AWS) opsConfig(build ImageBuild) opsConfig {
+	config := imageConfig()
+	config.CloudConfig = &opsCloudConfig{Zone: build.Zone, Flavor: coreFlavor,
+		BucketName: build.Bucket, ImageName: a.imageName(build.Release),
+		Tags: []opsTag{{Key: planTagKey, Value: a.Env}}}
+	return config
 }
 
 func (a AWS) validateBuild(build ImageBuild) error {
@@ -143,12 +167,12 @@ func (a AWS) validateBuild(build ImageBuild) error {
 	if build.Dir == "" {
 		return errors.New("the directory for the configuration of ops is not set")
 	}
-	return checkARM64(build.Binary)
+	return CheckARM64(build.Binary)
 }
 
-// checkARM64 fails unless the file is a 64-bit ELF program for arm64, the architecture
+// CheckARM64 fails unless the file is a 64-bit ELF program for arm64, the architecture
 // of the instance type.
-func checkARM64(path string) error {
+func CheckARM64(path string) error {
 	file, err := elf.Open(path)
 	if err != nil {
 		return fmt.Errorf("read the binary %s: %w. Build it with `make release` and give "+
@@ -248,15 +272,15 @@ func (a AWS) runOps(ctx context.Context, program string, build ImageBuild) (stri
 	return lastPart(output.String()), nil
 }
 
-// imagesNamed returns the images of the account in the region that ops made with the tag
-// Name.
+// imagesNamed returns the images of the account in the region with the tag Name and the tag
+// of the environment: made by ops, or by the installer from the disk image of a release.
 func (a AWS) imagesNamed(ctx context.Context, name string) ([]Image, error) {
 	var found []struct {
 		ID       string `json:"id"`
 		Snapshot string `json:"snapshot"`
 	}
 	if err := a.query(ctx, a.Region, &found, "ec2", "describe-images", "--owners", "self",
-		"--filters", "Name=tag:Name,Values="+name, "Name=tag:CreatedBy,Values=ops",
+		"--filters", "Name=tag:Name,Values="+name, "Name=tag:"+planTagKey+",Values="+a.Env,
 		"--query", "Images[].{id:ImageId,snapshot:BlockDeviceMappings[0].Ebs.SnapshotId}",
 	); err != nil {
 		return nil, fmt.Errorf("look for the image %s: %w", name, err)

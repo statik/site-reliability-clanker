@@ -63,7 +63,10 @@ Usage:
   clanker up                        start the control plane and the dashboard. With
                                     --exit-delay DURATION, such as 2m, a start that fails
                                     prints its error and waits that long before it stops,
-                                    so that the console of a cloud instance keeps the error
+                                    so that the console of a cloud instance keeps the error.
+                                    On AWS, --instance-settings reads --env, the region and
+                                    the path of the settings in Parameter Store from the
+                                    user data of the instance, which the home stack writes
   clanker destroy --env local       destroy every layer of an environment
   clanker destroy --cloud aws --env NAME --profile NAME --region NAME --broker-principal ARN
                                     check the state of each layer of an AWS environment,
@@ -136,7 +139,9 @@ Flags of install on AWS (each one replaces the value of home.tfvars):
   --zone-id ID            a public Route 53 zone that its parent zone delegates
   --tag KEY=VALUE         a tag that the organization requires; repeat it. The values are
                           never printed
-  --nanos VERSION         Nanos release of the kernel of the core (default 0.1.56)
+  --nanos VERSION         Nanos release of the kernel of the core (default: the kernel of
+                          the release). Another release is for development: the installer
+                          then makes the image of the core with ops
   --model-provider NAME   bedrock: the core calls Amazon Bedrock in the account with the
                           role of its instance, and needs no key. openrouter: the core
                           uses the key of --model-key-file. The installer calls each Bedrock
@@ -176,6 +181,9 @@ type options struct {
 	demo     bool
 	// exitDelay is how long `up` waits after a failed start before it stops (see holdError).
 	exitDelay time.Duration
+	// instanceSettings makes `up` on AWS read env, the region and the path of the settings
+	// from the user data of its instance (see readInstanceSettings).
+	instanceSettings bool
 	// packDir is the directory of the application pack: in the source files, or on this
 	// machine. Empty means the one pack in the directory apps of the source files. app is
 	// the pack that was read from it, packOrigin says where it came from, and packDisk is
@@ -238,6 +246,9 @@ func parse(command string, args []string) (options, error) {
 	flags.BoolVar(&o.demo, "demo", true, "demo mode: simulator, local mail and webhook sink")
 	flags.DurationVar(&o.exitDelay, "exit-delay", 0, "up: after a failed start, wait this "+
 		"long before the control plane stops, so that the console keeps the error")
+	flags.BoolVar(&o.instanceSettings, "instance-settings", false, "up on AWS: read the "+
+		"environment, the region and the path of the settings from the user data of the "+
+		"EC2 instance")
 	flags.StringVar(&o.profile, "profile", "", "AWS CLI profile of the account")
 	flags.StringVar(&o.region, "region", "", "AWS region (discover: default the most used one)")
 	flags.StringVar(&o.brokerPrincipal, "broker-principal", "", "ARN of the IAM role that the "+

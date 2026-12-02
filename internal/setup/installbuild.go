@@ -5,10 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/pack"
@@ -223,19 +221,39 @@ func (r *installRun) coreSum() string {
 	return r.manifest.Binaries[release.CoreAsset]
 }
 
-// buildCore makes the machine image of the core with ops from the binary of the core: the
-// asset of the release, or a build in the build of the runner image of the checkout.
+// buildCore makes the machine image of the core: from the disk image of the release with
+// the AWS SDK, or with ops when the run builds from a checkout or chose another kernel than
+// the one of the release. It first removes an image of the release that is not the recorded
+// one, then the snapshots of uploads that did not finish: a run that stopped after the
+// registration of its image left both.
 func (r *installRun) buildCore(ctx context.Context) error {
-	if exists, err := r.currentImageExists(ctx); err != nil || exists {
+	exists, err := r.currentImageExists(ctx)
+	if err != nil {
 		return err
 	}
-	if err := r.removeImageOfRelease(ctx); err != nil {
+	if !exists {
+		if err := r.removeImageOfRelease(ctx); err != nil {
+			return err
+		}
+	}
+	if err := r.removeUnfinishedSnapshots(ctx); err != nil || exists {
 		return err
 	}
-	if !maps.Equal(r.record.Outputs.CoreImageEnv, r.aws.opsConfig(ImageBuild{}).Env) {
-		return fmt.Errorf("the home stack gives the image of the core the settings %v, and "+
-			"the build would write others", slices.Sorted(maps.Keys(r.record.Outputs.CoreImageEnv)))
+	if r.releaseKernel() {
+		return r.importCore(ctx)
 	}
+	return r.opsCore(ctx)
+}
+
+// releaseKernel reports whether the run deploys the release of this binary with the kernel
+// of its disk image, which needs no ops.
+func (r *installRun) releaseKernel() bool {
+	return r.manifest != nil && r.in.Nanos == r.manifest.CoreImage.Nanos
+}
+
+// opsCore makes the machine image of the core with ops from the binary of the core: the
+// asset of the release, or a build in the build of the runner image of the checkout.
+func (r *installRun) opsCore(ctx context.Context) error {
 	build := r.home.build()
 	if err := os.MkdirAll(build, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", build, err)
@@ -297,9 +315,8 @@ func (r *installRun) coreBinary(ctx context.Context, build string) (string, erro
 	return filepath.Join(build, "clanker"), nil
 }
 
-// removeImageOfRelease removes an image with the name of the release, which BuildImage
-// would refuse: one with another kernel, or one of a run that stopped before it was
-// recorded.
+// removeImageOfRelease removes an image with the name of the release, which the build would
+// refuse: one with another kernel, or one of a run that stopped before it was recorded.
 func (r *installRun) removeImageOfRelease(ctx context.Context) error {
 	name := r.aws.imageName(r.release)
 	held, err := r.aws.imagesNamed(ctx, name)

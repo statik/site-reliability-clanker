@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrock"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
+	"github.com/aws/aws-sdk-go-v2/service/ebs"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
@@ -37,6 +38,15 @@ func serviceEndpoint(serviceID string) *string {
 func newEC2(cfg aws.Config) *ec2.Client {
 	return ec2.NewFromConfig(cfg, func(o *ec2.Options) {
 		if endpoint := serviceEndpoint(ec2.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newEBS returns a client of the EBS direct APIs with a configuration of the session.
+func newEBS(cfg aws.Config) *ebs.Client {
+	return ebs.NewFromConfig(cfg, func(o *ebs.Options) {
+		if endpoint := serviceEndpoint(ebs.ServiceID); endpoint != nil {
 			o.BaseEndpoint = endpoint
 		}
 	})

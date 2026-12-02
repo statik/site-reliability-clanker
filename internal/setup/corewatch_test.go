@@ -203,7 +203,7 @@ func TestCoreWatchStopsAtAFaultOfTheKernel(t *testing.T) {
 	checkFault(t, s.look(), "the instance i-new crashed", "fault of the kernel",
 		"  "+bootBanner+"\n  "+bootFault+"\n",
 		"initial (Elb.RegistrationInProgress: Target registration is in progress)",
-		"choose another release of the Nanos kernel", "--nanos", fallbackNanos+" is the fallback",
+		"choose another release of the Nanos kernel", "--nanos", "needs ops on this machine",
 		"OpenTofu saved its state")
 	checkText(t, "the step output", strings.Join(s.lines, "\n"), "console i-new: "+bootFault,
 		"The group launched the instance i-new")

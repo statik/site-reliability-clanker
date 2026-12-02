@@ -1,10 +1,18 @@
 # The core: a Nanos unikernel on one instance, in an auto scaling group of one that replaces
 # an instance that fails its health check on the load balancer. Phase 2: the image exists
-# only after `ops image create`.
+# only after the installer made it.
 
 locals {
   # Tags on the request of ec2:RunInstances. The provider does not add default_tags there.
   instance_tags = merge(local.tags, { Name = "${local.name}-core" })
+
+  # The settings of this installation, which the core reads from the user data of its
+  # instance (--instance-settings). The image of the core is the same in every account.
+  core_user_data = {
+    env            = var.env_name
+    region         = var.region
+    parameter_path = local.parameter_path
+  }
 }
 
 resource "aws_launch_template" "core" {
@@ -15,6 +23,7 @@ resource "aws_launch_template" "core" {
   instance_type          = var.core_instance_type
   vpc_security_group_ids = [aws_security_group.core.id]
   update_default_version = true
+  user_data              = base64encode(jsonencode(local.core_user_data))
 
   iam_instance_profile {
     arn = aws_iam_instance_profile.core.arn

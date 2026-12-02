@@ -36,20 +36,19 @@ func (h awsHome) plan() string { return filepath.Join(h.dir, "home.tfplan") }
 
 // HomeOutputs are the outputs of the home stack that are not secret.
 type HomeOutputs struct {
-	CoreURL          string            `json:"core_url"`
-	IDPURL           string            `json:"idp_url"`
-	OIDCIssuer       string            `json:"oidc_issuer"`
-	AdminEmail       string            `json:"admin_email"`
-	ApproverEmail    string            `json:"approver_email"`
-	ParameterPath    string            `json:"parameter_path"`
-	ParameterKey     string            `json:"parameter_key_arn"`
-	CoreRole         string            `json:"core_role_arn"`
-	RunnerRepository string            `json:"runner_repository_url"`
-	ImageRegistry    string            `json:"image_registry"`
-	Cluster          string            `json:"cluster_arn"`
-	TargetGroup      string            `json:"core_target_group_arn"`
-	AutoScalingGroup string            `json:"core_autoscaling_group"`
-	CoreImageEnv     map[string]string `json:"core_image_env"`
+	CoreURL          string `json:"core_url"`
+	IDPURL           string `json:"idp_url"`
+	OIDCIssuer       string `json:"oidc_issuer"`
+	AdminEmail       string `json:"admin_email"`
+	ApproverEmail    string `json:"approver_email"`
+	ParameterPath    string `json:"parameter_path"`
+	ParameterKey     string `json:"parameter_key_arn"`
+	CoreRole         string `json:"core_role_arn"`
+	RunnerRepository string `json:"runner_repository_url"`
+	ImageRegistry    string `json:"image_registry"`
+	Cluster          string `json:"cluster_arn"`
+	TargetGroup      string `json:"core_target_group_arn"`
+	AutoScalingGroup string `json:"core_autoscaling_group"`
 }
 
 // homeStack runs OpenTofu in the copy of the home stack, with the state of the environment

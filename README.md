@@ -59,14 +59,16 @@ step asks for a new one, and the step goes on after it.
 
 A released program deploys its own release on AWS: it copies the runner image and the images
 of the application of that release from `ghcr.io` by their digests, and makes the machine
-image of the core with `ops` from `clanker-linux-arm64` of the same release. The digests and
-the SHA-256 of that binary are in the program itself, so the installer trusts no tag and no
-download that they do not name. It needs `aws` and `ops`, and no Docker, no OpenTofu and no
-checkout. A release runs one pinned release of OpenTofu (`internal/tofu/opentofu.sums`): the
-app carries it, and the terminal binary downloads it once into
-`~/.clanker/tools/tofu/<version>` and checks it against the SHA-256 that the binary carries.
-The providers stay in `~/.clanker/plugin-cache`. `clanker-linux-arm64` is the binary of the
-core and carries no release, so on a Linux arm64 machine the installer builds from a checkout.
+image of the core from the disk image of the same release, which it writes into an EBS
+snapshot with the AWS SDK. The digests and the SHA-256 of that disk image are in the program
+itself, so the installer trusts no tag and no download that they do not name. It needs
+`aws`, and no `ops`, no Docker, no OpenTofu and no checkout. A release runs one pinned
+release of OpenTofu (`internal/tofu/opentofu.sums`): the app carries it, and the terminal
+binary downloads it once into `~/.clanker/tools/tofu/<version>` and checks it against the
+SHA-256 that the binary carries. The providers stay in `~/.clanker/plugin-cache`. Another
+Nanos kernel than the one of the release (`--nanos`) is for development and makes the image
+with `ops`. `clanker-linux-arm64` is the binary of the core and carries no release, so on a
+Linux arm64 machine the installer builds from a checkout.
 
 For development, the AWS flow builds the images from a checkout instead: `--source DIR`, or
 the option "Build from a checkout of S.R.C. (development)" of the wizard. A program that
