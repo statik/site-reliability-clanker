@@ -199,6 +199,10 @@ These calls are not scoped, and why that is acceptable:
   `aws:`.
 - A create in the existing network names the VPC and the subnets of the account, which it does
   not change. Only the new resource must carry the tag.
+- The path ARN `arn:aws:eks:<region>:<account>:/createaddon`, which names no cluster. EKS has
+  checked the create of an add-on and its tags against it (#300). The create also names the
+  cluster, and the scope still checks that ARN (Service Authorization Reference, IAM
+  simulator).
 - A call that an AWS service makes for the role (`aws:ViaAWSService`): EFS makes the network
   interfaces of its mount targets, and RDS makes its admin secret and uses the default keys.
   The service acts only on the resource that the scoped call named.

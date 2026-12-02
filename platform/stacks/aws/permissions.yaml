@@ -1314,6 +1314,47 @@ entries:
     arn: "arn:{partition}:eks:{region}:{account}:podidentityassociation/clanker-{env}/*"
     context: *env
     source: [SAR eks UpdateAddon, SAR eks DeleteAddon]
+  # The path ARNs that EKS has used for add-on calls (aws/containers-roadmap#1172).
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_addon
+    phases: [create]
+    actions: [eks:CreateAddon, eks:TagResource]
+    arn: "arn:{partition}:eks:{region}:{account}:/createaddon"
+    simulate:
+      arn: "*"
+      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
+    context: *create
+    source: ["seen live #300", "doc https://github.com/aws/containers-roadmap/issues/1172"]
+    note: >-
+      The live apply of #300 failed at CreateAddon of eks-pod-identity-agent (403, no
+      message, no resource in CloudTrail), and the IAM simulator allows CreateAddon on the
+      cluster ARN and TagResource on the add-on ARN. In 2020 and 2021 EKS checked CreateAddon,
+      and later the tags of the new add-on, against this path ARN, and the scope statement
+      ClusterOfThisEnvironmentOnly refused it. So this ARN is the likely one, not one that
+      was seen. Both add-ons use it. The simulator takes no path ARN: it gets "*" without
+      the scope policy.
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_addon
+    phases: [delete]
+    actions: [eks:DeleteAddon]
+    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/addons/eks-pod-identity-agent"
+    simulate:
+      arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/eks-pod-identity-agent/*"
+    source: ["doc https://github.com/aws/containers-roadmap/issues/1172"]
+    note: Not seen live. If EKS still checks the create on a path ARN, it may check the
+      delete on this one too.
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_addon
+    phases: [delete]
+    actions: [eks:DeleteAddon]
+    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/addons/aws-efs-csi-driver"
+    simulate:
+      arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/aws-efs-csi-driver/*"
+    source: ["doc https://github.com/aws/containers-roadmap/issues/1172"]
+    note: As for eks-pod-identity-agent.
 
   # Access entries and their access policies (one entry for the planner stands for all).
   - layer: 20-cluster
