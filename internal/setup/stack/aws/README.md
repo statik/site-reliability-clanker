@@ -20,7 +20,7 @@ The stack uses an existing VPC and changes nothing in it.
 | Part | Resources |
 |---|---|
 | Load balancer | Internal Application Load Balancer in the private subnets. ACM certificate for `src-<env>.<zone>` and `src-<env>-idp.<zone>`, validated with DNS records in the zone. Alias records for the two names. HTTPS listener (TLS 1.3 and 1.2) with one host rule for each name, and an HTTP listener that redirects to HTTPS |
-| Core (phase 2) | Launch template (the Nanos image, `t4g.small`, IMDSv2 required, no key pair, the instance profile, the required tags on the instance and its volume) and an auto scaling group of one. Its health check is the health check of the load balancer on `/healthz`, port 7070 |
+| Core (phase 2) | Launch template (the Nanos image, `t4g.small`, IMDSv2 required, no key pair, the instance profile, the required tags on the instance and its volume) and an auto scaling group of one. Its health check is the health check of the load balancer on `/livez`, port 7070: the liveness of the core, 200 also while it waits for the writer lock or its database |
 | Database | RDS for PostgreSQL 18 (the current minor version of RDS), `database_instance_class` (`db.t4g.micro` for a test environment, `db.t4g.small` for production), 20 GiB gp3 that RDS grows by itself up to 100 GiB, encrypted, private, one zone, automatic backups for `database_backup_days` (7 by default) with point-in-time restore, deletion protection. The destroy takes no final snapshot: the removal takes it before (see "Backups, snapshots and restore"). Its own parameter group (see "The parameters of the database") and four CloudWatch alarms. The URL has `sslmode=require` and a statement timeout of 5 minutes |
 | Settings | A customer KMS key (deletion window of 7 days) and SecureString parameters below `/src/<env>`. Keycloak's own parameters are below `/src/<env>/idp` |
 | Roles | The role of the core (the broker principal of `00-bootstrap`) with its instance profile. It may read why AWS denied a call of a failed job (`iam:GetRequestAuthorizationDetails`, `sts:DecodeAuthorizationMessage`), not the documents of the policies. With `bedrock_models` it may invoke the chosen inference profiles of Amazon Bedrock and the foundation models that they route to. The execution roles of the runner and of Keycloak. No task role |
@@ -313,7 +313,7 @@ By hand:
    `pending-reboot`, restart the database and wait until the group is `in-sync` (see "The
    parameters of the database").
 6. **Phase 2.** Apply with `runner_image_digest` and `core_image_id`. The apply waits until
-   the core answers `/healthz` behind the load balancer (up to 15 minutes). While it waits,
+   the core answers `/livez` behind the load balancer (up to 15 minutes). While it waits,
    the installer looks at each instance that the group launches: its state in the group and
    in EC2, its target and its latest console (`ec2 get-console-output --latest`). It reads
    the state and the console every 2 seconds in the first 2 minutes of an instance and while
@@ -364,6 +364,14 @@ the server ends such a session after about a minute, within the grace period of 
 seconds. A core that waits for the lock answers `/healthz` with 503 and the start and the
 last activity of the session that holds it, and logs that session with its client address
 at once and then every minute.
+
+The load balancer checks `/livez`, not `/healthz`. `/livez` answers 200 while the core
+makes progress, also while it starts, waits for the writer lock or connects again after a
+restart or a failover of the database; it answers 503 when the core made no progress for 2
+minutes. `/healthz` is the readiness and answers 503 in those times, so a check of
+`/healthz` would have the group replace a core that recovers by itself (issue #308). The
+group keeps the health check type `ELB`: it replaces a core that exits or hangs. The last
+step of the installer still needs `/healthz` to answer 200 from this machine.
 
 The core reads its settings and the discovery document of Keycloak only when it starts, and
 stops when one of them is missing. Phase 2 therefore comes after step 5, and the auto

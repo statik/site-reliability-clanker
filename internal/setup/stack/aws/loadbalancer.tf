@@ -47,6 +47,10 @@ resource "aws_lb" "this" {
 }
 
 # A target group name has 32 characters or fewer, so the provider adds a suffix to a prefix.
+# The load balancer and the group of the core ask /livez, the liveness of the core: it answers
+# 200 while the program runs and makes progress, also while the core waits for the writer lock
+# or connects again to its database (issue #308). /healthz, the readiness, answers 503 then, so
+# a check of /healthz would have the group replace a core that recovers by itself.
 resource "aws_lb_target_group" "core" {
   name_prefix          = "core-"
   port                 = local.core_port
@@ -56,7 +60,7 @@ resource "aws_lb_target_group" "core" {
   deregistration_delay = 30
 
   health_check {
-    path                = "/healthz"
+    path                = "/livez"
     matcher             = "200"
     interval            = 15
     healthy_threshold   = 2

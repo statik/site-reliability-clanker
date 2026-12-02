@@ -259,6 +259,14 @@ run "load_balancer_is_internal_with_tls" {
 
   assert {
     condition = (
+      aws_lb_target_group.core.health_check[0].path == "/livez" &&
+      aws_lb_target_group.core.health_check[0].matcher == "200"
+    )
+    error_message = "The load balancer must check the liveness of the core, /livez, not /healthz."
+  }
+
+  assert {
+    condition = (
       aws_acm_certificate.this.domain_name == "src-test.example.com" &&
       aws_acm_certificate.this.subject_alternative_names == toset(["src-test-idp.example.com"]) &&
       toset(keys(aws_route53_record.validation)) ==

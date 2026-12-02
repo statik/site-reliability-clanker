@@ -58,15 +58,22 @@ environment. The answer is `{}` with the status 200. The errors: 401 with no val
 the targets of the environment are not known, which is before the first apply of the layer
 `40-platform`.
 
-A load balancer asks `GET /healthz` whether the core is up. This path is not below `/api/v1`
-and needs no signed-in user. The answer is `ok` with the status 200. The header
+`GET /healthz` says whether the core is ready, for people, the dashboard, the wizard and the
+last step of the installer. This path is not below `/api/v1` and needs no signed-in user.
+The answer is `ok` with the status 200. The header
 `X-Clanker-Version` names the release of the program of the core, such as `v0.5.0`. A core
 whose program has no version sends no header, and so does a core of a release before this
 header. After a run, the installer on AWS checks that the core that answers names the
 release of the run.
 
-While the core is not ready, each request, `/healthz` and every other path, gets the status
-503 and a line of text that says why:
+`GET /livez` is the liveness of the core, which the load balancer of the core on AWS checks.
+It needs no signed-in user and names the release like `/healthz`. It answers `ok` with the
+status 200 while the core makes progress, also while it is not ready, and 503 with `the core
+made no progress for <time>` when the core made no progress for 2 minutes: then the group
+replaces it.
+
+While the core is not ready, each request, `/healthz` and every other path but `/livez`,
+gets the status 503 and a line of text that says why:
 
 | Answer | When |
 |---|---|

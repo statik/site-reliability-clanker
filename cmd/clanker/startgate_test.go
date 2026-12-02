@@ -68,7 +68,7 @@ func TestTheGateAnswers503WithTheReasonUntilItOpens(t *testing.T) {
 	gate.open(context.Background(), http.HandlerFunc(func(w http.ResponseWriter,
 		_ *http.Request) {
 		io.WriteString(w, "ok")
-	}))
+	}), nil)
 	checkHealthz(t, page.URL, "after the start", http.StatusOK, "ok")
 }
 
