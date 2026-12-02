@@ -190,7 +190,7 @@ case "${call}" in
 "ec2 describe-security-groups")
   case "$*" in
   *"Name=tag"*) list ;;
-  *) echo '["vpc-0f1c7e01"]' ;;
+  *) echo '["vpc-f1c7e001"]' ;;
   esac
   ;;
 "ec2 describe-network-interfaces") list ;;
@@ -221,7 +221,7 @@ case "${call}" in
   # owner of a shared network keeps for itself.
   if "${shared:-false}" && [ -n "$(arg --subnet-id "$@")" ] &&
     [ -z "$(arg --security-group-ids "$@")" ]; then
-    refuse "An error occurred (InvalidParameterCombination) when calling the RunInstances operation: You do not have access to a default security group in VPC vpc-0f1c7e01"
+    refuse "An error occurred (InvalidParameterCombination) when calling the RunInstances operation: You do not have access to a default security group in VPC vpc-f1c7e001"
   fi
   case "$*" in
   *"example:owner"*)

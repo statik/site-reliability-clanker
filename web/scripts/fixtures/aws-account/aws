@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # shellcheck source-path=SCRIPTDIR
-# A stand-in for the AWS command line. It answers the read calls of the setup wizard as
-# one account with one network that a Tailscale subnet router serves. It calls nothing.
+# A stand-in for the AWS command line, for the calls of the setup wizard and the installer
+# that do not use the AWS SDK yet. It calls nothing. The calls of the AWS SDK go to the Go
+# stand-in of the same account, internal/setup/awstest (Fixture), through AWS_ENDPOINT_URL.
 #
 # With SRC_FIXTURE_SHARED=1 another account owns the network and shares its subnets: this
-# account sees no route table and no router of it, and one interface endpoint at 192.0.2.10,
-# an address of the documentation range that answers nothing.
+# account owns no security group in it.
 #
 # Without SRC_FIXTURE_STATE it fails for every other call, so a walk of the survey cannot
 # change an account. With SRC_FIXTURE_STATE (a directory) it also answers the calls of the
@@ -50,24 +50,9 @@ case " $* " in
   ;;
 esac
 shared=false
-owner="111122223333"
 if [ "${SRC_FIXTURE_SHARED:-}" = 1 ]; then
   shared=true
-  owner="444455556666"
 fi
-# A query with length() counts what runs in a region. Only us-west-2 holds something.
-counts=false
-case "$*" in
-*"length(Reservations"* | *"length(Vpcs"*)
-  case "$*" in
-  *"--region us-west-2"*) counts=true ;;
-  *)
-    echo 0
-    exit 0
-    ;;
-  esac
-  ;;
-esac
 
 # arg prints the value after an option.
 arg() {
@@ -105,62 +90,6 @@ free_of() {
 
 reads() {
   case "${call}" in
-  "ec2 describe-regions")
-    echo '["us-west-2","us-east-1"]'
-    ;;
-  "ec2 describe-instances")
-    # The watch of phase 2 reads the state of the core: an answer of the installer.
-    case "$*" in *StateReason*) return 1 ;; esac
-    if "${counts}"; then echo 2; else echo '["vpc-0f1c7e01","vpc-0f1c7e01"]'; fi
-    ;;
-  "ec2 describe-vpcs")
-    if "${counts}"; then
-      echo 1
-    else
-      echo "[{\"id\":\"vpc-0f1c7e01\",\"cidr\":\"10.2.0.0/16\",\"cidrs\":[\"10.2.0.0/16\"],
-        \"default\":false,\"owner\":\"${owner}\",\"tags\":[{\"Key\":\"Name\",\"Value\":\"apps\"}]}]"
-    fi
-    ;;
-  "ec2 describe-route-tables")
-    if "${shared}"; then
-      echo '[]'
-    else
-      echo '[{"vpc":"vpc-0f1c7e01","main":true,"subnets":[null],"nat":null,"gateway":"igw-1"},
-        {"vpc":"vpc-0f1c7e01","main":false,"subnets":["subnet-0a","subnet-0b"],"nat":"nat-1","gateway":null}]'
-    fi
-    ;;
-  "ec2 describe-network-interfaces")
-    # Only the probe of the wizard asks for the interfaces in use; the removal asks for others.
-    case "$*" in
-    *"Name=status,Values=in-use"*)
-      if "${shared}"; then
-        echo '[{"ip":"192.0.2.10","type":"vpc_endpoint","description":"VPC Endpoint Interface","subnet":"subnet-0a"}]'
-      else
-        echo '[]'
-      fi
-      ;;
-    *) return 1 ;;
-    esac
-    ;;
-  "ecs list-clusters")
-    if "${shared}"; then
-      echo '[]'
-    else
-      echo '["arn:aws:ecs:us-west-2:111122223333:cluster/routers"]'
-    fi
-    ;;
-  "ecs list-services")
-    echo '["arn:router"]'
-    ;;
-  "ecs describe-services")
-    echo '[{"name":"router","task":"task-router","running":1,"subnets":["subnet-0a"],"groups":["sg-0f1c7e02"]}]'
-    ;;
-  "ecs describe-task-definition")
-    echo '[{"image":"tailscale/tailscale:stable","routes":"10.2.0.0/16"}]'
-    ;;
-  "iam get-role")
-    echo '"arn:aws:iam::111122223333:role/Operator"'
-    ;;
   "bedrock list-inference-profiles")
     echo '[{"id":"global.anthropic.claude-sonnet-5-5","name":"Global Anthropic Claude Sonnet 5.5","status":"ACTIVE"},
       {"id":"us.anthropic.claude-haiku-5-5","name":"US Anthropic Claude Haiku 5.5","status":"ACTIVE"},
@@ -210,18 +139,9 @@ reads() {
     *) return 1 ;;
     esac
     ;;
-  "iam simulate-principal-policy")
-    echo '[{"action":"iam:CreateRole","decision":"allowed"},{"action":"ec2:RunInstances","decision":"allowed"}]'
-    ;;
   "ec2 describe-subnets")
-    if [ -n "$(arg --subnet-ids "$@")" ]; then
-      echo "[{\"id\":\"subnet-0a\",\"vpc\":\"vpc-0f1c7e01\",\"zone\":\"us-west-2a\",\"free\":200},
-        {\"id\":\"subnet-0b\",\"vpc\":\"vpc-0f1c7e01\",\"zone\":\"us-west-2b\",\"free\":$(free_of subnet-0b "$@")}]"
-    else
-      echo '[{"id":"subnet-0a","vpc":"vpc-0f1c7e01","cidr":"10.2.0.0/24","zone":"us-west-2a","tags":null},
-        {"id":"subnet-0b","vpc":"vpc-0f1c7e01","cidr":"10.2.1.0/24","zone":"us-west-2b","tags":null},
-        {"id":"subnet-0c","vpc":"vpc-0f1c7e01","cidr":"10.2.2.0/24","zone":"us-west-2a","tags":null}]'
-    fi
+    echo "[{\"id\":\"subnet-0a\",\"vpc\":\"vpc-f1c7e001\",\"zone\":\"us-west-2a\",\"free\":200},
+      {\"id\":\"subnet-0b\",\"vpc\":\"vpc-f1c7e001\",\"zone\":\"us-west-2b\",\"free\":$(free_of subnet-0b "$@")}]"
     ;;
   *)
     return 1

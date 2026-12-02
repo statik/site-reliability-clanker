@@ -234,6 +234,11 @@ KMS, Systems Manager, ECS, ECR, CloudWatch Logs, Auto Scaling) and these IAM act
 `iam:DeleteInstanceProfile` and `iam:PassRole` for the three roles. The data source
 `aws_iam_session_context` calls `iam:GetRole` for the role of the session.
 
+The wizard and the installer make their own calls (the survey, the preflight, the checks
+and the watch above) with the AWS SDK for Go, or with the AWS command line for the calls
+that #220 has not moved yet. Each SDK call is the API operation of the command that it
+replaced, so the session needs the same rights either way.
+
 ## Cost for one week
 
 On-demand list prices, 168 hours, no tax. The load balancer and Fargate prices are from the
