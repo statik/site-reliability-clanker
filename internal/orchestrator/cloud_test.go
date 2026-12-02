@@ -382,9 +382,9 @@ func TestAnApplyOnAWSCanUseTheWindowOfEachLayerAndLocally45Minutes(t *testing.T)
 		{WorkItem{Env: localEnv.Name, Layers: Layers}, 45 * time.Minute},
 		{WorkItem{Env: localEnv.Name}, 45 * time.Minute},
 		{WorkItem{Env: sandbox.Name, Layers: sandbox.BlankSlateLayers()},
-			5*time.Hour + 15*time.Minute},
+			5*time.Hour + 20*time.Minute},
 		{WorkItem{Env: sandbox.Name, Layers: []string{"20-cluster"}},
-			time.Hour + 15*time.Minute},
+			time.Hour + 20*time.Minute},
 	}
 	for _, c := range cases {
 		if got := o.applyTimeout(c.wi); got != c.want {

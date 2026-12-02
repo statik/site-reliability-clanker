@@ -96,6 +96,30 @@ func TestAnUpgradeTakesASnapshotAndKeepsTheNewestThree(t *testing.T) {
 	}
 }
 
+// RDS takes a snapshot only of an available database: the step waits while the database
+// backs up.
+func TestTheSnapshotWaitsForABusyDatabase(t *testing.T) {
+	run, account, _ := upgradeRun(t)
+	account.DBInstances[0].Status = "backing-up"
+	reads := 0
+	account.OnCall = func(call awstest.Call) error {
+		if call.Operation == databaseCall {
+			reads++
+			if reads == 3 {
+				account.DBInstances[0].Status = "available"
+			}
+		}
+		return nil
+	}
+	if err := run.snapshotBeforeUpgrade(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if reads < 3 || len(account.Calls(createSnapshotCall)) != 1 {
+		t.Errorf("reads %d, creates %d: want the snapshot after the backup", reads,
+			len(account.Calls(createSnapshotCall)))
+	}
+}
+
 func TestARunOfTheReleaseThatRunsTakesNoSnapshot(t *testing.T) {
 	run, account, lines := upgradeRun(t)
 	run.release = "v1.0.0"

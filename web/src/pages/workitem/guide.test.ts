@@ -87,6 +87,7 @@ const APPLIED = testJob({ kind: "apply", status: "succeeded", ended_at: AT });
 const RUNS_AGAIN = { possible: true, roles: ["admin" as const] };
 const CANNOT_RUN_AGAIN = { possible: false, reason: "it failed in its verification",
   roles: ["admin" as const] };
+const VERIFIES_AGAIN = { possible: true, roles: ["approver" as const, "admin" as const] };
 
 describe("the note after the decision", () => {
   const cases: [string, WorkItemDetail, string, string][] = [
@@ -124,6 +125,13 @@ describe("the note after the decision", () => {
       "This work item was approved, then it failed.",
       "Approved by alice. It failed during Verifying: the health check failed. The top of the " +
         "page says what to do next."],
+    ["approved, then failed in the verification, which can run again",
+      decided("Failed", { outcome: outcome("Failed", "Verifying", "verifier",
+        "the address of the application gave no answer"), run_again: CANNOT_RUN_AGAIN,
+      verify_again: VERIFIES_AGAIN }),
+      "This work item was approved, then it failed.",
+      "Approved by alice. It failed during Verifying: the address of the application gave no " +
+        "answer. To check it again, use Verify again at the top of the page."],
     ["failed in the plan, before any approval",
       testDetail({ state: "Failed" }, { outcome: PLAN_FAILED, run_again: RUNS_AGAIN }),
       "The plan failed. No decision is possible.",
@@ -362,6 +370,38 @@ describe("nextStep", () => {
       run_again: { possible: false, reason: "every layer of WI-0001 was applied", roles: [] } }));
     expect(step.action).toBe("debug-session");
     expect(step.happened).toContain("Failed by verifier");
+  });
+
+  it("offers Verify again and a debug session for a work item that failed in the " +
+    "verification", () => {
+    const step = nextStep(testDetail({ state: "Failed" }, {
+      outcome: { ...FAILED, from: "Verifying", by: "verifier",
+        reason: "the address of the application gave no answer for 10 minutes" },
+      run_again: { possible: false, reason: "every layer of WI-0001 was applied", roles: [] },
+      verify_again: VERIFIES_AGAIN }));
+    expect(step.kind).toBe("error");
+    expect(step.action).toBe("verify-again");
+    expect(step.alternative).toBe("debug-session");
+    expect(step.happened).toContain("gave no answer for 10 minutes");
+    expect(step.next).toBe("Every layer was applied. Verify again checks the application " +
+      "again, without a new plan or apply. When it passes, this work item is done. To find " +
+      "the cause first, open a debug session. It reads the environment and changes nothing.");
+  });
+
+  it("links the later work that stops a verify again, and offers a debug session", () => {
+    const later = "WI-0004 came after WI-0001 and applied layer 50-app of local, so a " +
+      "verification now would check that later work. Open WI-0004 instead";
+    const step = nextStep(testDetail({ state: "Failed" }, {
+      outcome: { ...FAILED, from: "Verifying", by: "verifier" },
+      run_again: { possible: false, reason: "every layer of WI-0001 was applied. Find the " +
+        "cause with a debug session", roles: [] },
+      verify_again: { possible: false, reason: later, blocker: "WI-0004",
+        roles: ["approver", "admin"] } }));
+    expect(step.action).toBe("debug-session");
+    expect(step.alternative).toBeUndefined();
+    expect(step.link?.to).toBe("/work/WI-0004");
+    expect(step.next).toBe("Every layer of WI-0001 was applied. Find the cause with a debug " +
+      `session. ${later}.`);
   });
 
   it("sends a failed runbook to the runbooks page", () => {

@@ -112,9 +112,13 @@ func detailOf(t *testing.T, handler http.Handler, id string) (detail struct {
 	Outcome  orchestrator.Outcome  `json:"outcome"`
 	Links    orchestrator.Links    `json:"links"`
 	RunAgain struct {
-		orchestrator.RunAgainCheck
+		orchestrator.ActionCheck
 		Roles []string `json:"roles"`
 	} `json:"run_again"`
+	VerifyAgain struct {
+		orchestrator.ActionCheck
+		Roles []string `json:"roles"`
+	} `json:"verify_again"`
 }) {
 	t.Helper()
 	answer := ask(handler, "GET", "/api/v1/work-items/"+id)

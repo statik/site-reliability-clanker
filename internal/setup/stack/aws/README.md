@@ -114,7 +114,8 @@ The core can read them later with `cloudwatch:DescribeAlarms` on the names
   snapshot of the database before the upgrade" runs before the restart for the parameters
   and before phase 2, whose new core can change the schema. It takes the manual snapshot
   `clanker-<env>-core-upgrade-<from>-to-<to>-<UTC time>` with the required tags and the tag
-  of the environment, waits until it is available (up to 60 minutes), and then deletes the
+  of the environment once the database is available (RDS refuses a snapshot while it backs
+  up or changes), waits until the snapshot is available (up to 60 minutes), and deletes the
   older snapshots of upgrades of the environment except the newest 3. `install.json` keeps
   the name until the run ends, so a run after a failure waits for the same snapshot. A run
   of the release that runs, for example a rebuild under the same release, takes none; the
@@ -131,10 +132,10 @@ The core can read them later with `cloudwatch:DescribeAlarms` on the names
   security group that admits PostgreSQL from what the load balancer admits (the ranges of the
   network, `access_cidrs`, the router group), restores the snapshot into the new private
   database `clanker-<env>-drill-<UTC time>` (`db.t4g.micro`, one zone, no deletion
-  protection) in the subnets of the database, and waits until it is available (10 to 30
-  minutes). It reads the user and the password from `CLANKER_DATABASE_URL`, connects from
-  this machine with a session that only reads (`default_transaction_read_only`), and checks
-  the whole audit chain. Then it deletes the database and the group, also when a step failed.
+  protection) in the subnets of the database, and waits until it is available (often 10 to
+  30 minutes; the drill waits up to 60). It reads the user and the password from
+  `CLANKER_DATABASE_URL`, connects from this machine with a session that only reads
+  (`default_transaction_read_only`), and checks the whole audit chain. Then it deletes the database and the group, also when a step failed.
   This machine needs a path into the network, as it does for the dashboard. It calls
   `rds:DescribeDBSnapshots`, `rds:RestoreDBInstanceFromDBSnapshot`, `rds:AddTagsToResource`,
   `rds:DescribeDBInstances`, `rds:DeleteDBInstance`, `ec2:DescribeVpcs`,

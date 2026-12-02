@@ -174,8 +174,11 @@ function againText(detail: WorkItemDetail): string {
   if (detail.links.retried_by !== "") {
     return `It runs again as ${detail.links.retried_by}.`;
   }
-  return detail.run_again.possible ? "To try again, use Run again at the top of the page."
-    : "The top of the page says what to do next.";
+  if (detail.run_again.possible) {
+    return "To try again, use Run again at the top of the page.";
+  }
+  return detail.verify_again.possible ? "To check it again, use Verify again at the top of " +
+    "the page." : "The top of the page says what to do next.";
 }
 
 function failedNote(detail: WorkItemDetail): Note {
@@ -301,7 +304,7 @@ export function outdatedApprovers(valid: string[], approvals: Approval[]): strin
   return [...new Set(names)].toSorted();
 }
 
-export type NextAction = "run-again" | "debug-session";
+export type NextAction = "run-again" | "verify-again" | "debug-session";
 
 /** What the top of the work item page says: what happened, and what a person can do next. */
 export interface NextStep {
@@ -315,6 +318,8 @@ export interface NextStep {
   link?: { to: string; label: string };
   /** The action that the page offers. */
   action?: NextAction;
+  /** A second action that the page offers next to the first one. */
+  alternative?: NextAction;
 }
 
 /** Says who or what made the last change of state of a work item, when, and why. */
@@ -350,9 +355,25 @@ function otherKindStep(detail: WorkItemDetail): Partial<NextStep> | null {
   return null;
 }
 
+const VERIFY_NEXT = "Every layer was applied. Verify again checks the application again, " +
+  "without a new plan or apply. When it passes, this work item is done. To find the cause " +
+  "first, open a debug session. It reads the environment and changes nothing.";
+
+/**
+ * The next step of a work item that failed during its verification and cannot be verified
+ * again now: a debug session, and the work item that stands in the way.
+ */
+function verifyFailedStep(detail: WorkItemDetail, reason: string): Partial<NextStep> {
+  const { links, verify_again: verify } = detail;
+  const blocker = links.rolled_back_by === "" ? verify.blocker : links.rolled_back_by;
+  const why = verify.blocker === undefined ? "" : sentence(verify.reason ?? "");
+  return { next: join(reason, why), action: "debug-session",
+    ...(blocker === undefined ? {} : { link: workLink(blocker) }) };
+}
+
 /** The next step of a work item that failed or has changes requested. */
 function stoppedStep(detail: WorkItemDetail): Partial<NextStep> {
-  const { links, run_again: again, outcome } = detail;
+  const { links, run_again: again, verify_again: verify, outcome } = detail;
   if (links.retried_by !== "") {
     return { next: `It runs again as ${links.retried_by}.`, link: workLink(links.retried_by) };
   }
@@ -360,14 +381,16 @@ function stoppedStep(detail: WorkItemDetail): Partial<NextStep> {
     return { next: "Run again opens a new work item for the same layers, with a new plan and " +
       "a new approval. This work item stays as it is.", action: "run-again" };
   }
+  if (verify.possible) {
+    return { next: VERIFY_NEXT, action: "verify-again", alternative: "debug-session" };
+  }
   const other = otherKindStep(detail);
   if (other !== null) {
     return other;
   }
   const reason = sentence(again.reason ?? "nothing can continue this work item");
   if (outcome.from === "Verifying") {
-    const rollback = links.rolled_back_by === "" ? {} : { link: workLink(links.rolled_back_by) };
-    return { next: reason, action: "debug-session", ...rollback };
+    return verifyFailedStep(detail, reason);
   }
   return again.blocker === undefined ? { next: reason }
     : { next: reason, link: workLink(again.blocker) };

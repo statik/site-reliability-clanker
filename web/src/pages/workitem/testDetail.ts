@@ -21,6 +21,8 @@ export function testDetail(item: Partial<WorkItem> = {},
     outcome: { state: workItem.state, from: "", by: "", reason: "", at: CREATED },
     links: { retried_by: "", rolled_back_by: "" },
     run_again: { possible: false, reason: "WI-0001 is in state Detected", roles: ["admin"] },
+    verify_again: { possible: false, reason: "WI-0001 is in state Detected",
+      roles: ["approver", "admin"] },
     ...detail,
   };
 }

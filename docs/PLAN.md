@@ -238,6 +238,8 @@ stateDiagram-v2
   Applying --> Verifying
   Verifying --> Done
   Applying --> Failed
+  Verifying --> Failed
+  Failed --> Verifying: Verify again
   Verifying --> RolledBack
   Applying --> Planned: plan stale, re-plan
   Rejected --> [*]

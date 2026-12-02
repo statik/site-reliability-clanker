@@ -74,8 +74,9 @@ func (i *Installer) RestoreDrill(ctx context.Context, in InstallInput, snapshot 
 	return d.result, err
 }
 
-// drillCleanupTime is how long the removal of the restored database may take.
-const drillCleanupTime = 30 * time.Minute
+// drillCleanupTime is how long the removal of the restored database may take: a restore
+// that still runs, and then the deletion, each up to 60 minutes.
+const drillCleanupTime = 2*time.Hour + 10*time.Minute
 
 // check checks the session and the inputs of the environment.
 func (d *restoreDrill) check(ctx context.Context) error {
@@ -147,9 +148,10 @@ func (d *restoreDrill) restore(ctx context.Context) error {
 	d.result.Database = d.database
 	d.log("RDS restores the snapshot into the new database %s. This takes 10 to 30 minutes.",
 		d.database)
-	instance, err := d.waitForDatabase(ctx, d.database, func(instance rdstypes.DBInstance) bool {
-		return aws.ToString(instance.DBInstanceStatus) == dbAvailable
-	})
+	instance, err := d.waitForDatabase(ctx, d.database, restoreTries,
+		func(instance rdstypes.DBInstance) bool {
+			return aws.ToString(instance.DBInstanceStatus) == dbAvailable
+		})
 	if err != nil {
 		return err
 	}
@@ -189,7 +191,8 @@ func (d *restoreDrill) drillGroup(ctx context.Context, name string) (string, err
 		rule.IpRanges = append(rule.IpRanges, ec2types.IpRange{CidrIp: aws.String(cidr)})
 	}
 	if d.vars.RouterGroup != "" {
-		rule.UserIdGroupPairs = []ec2types.UserIdGroupPair{{GroupId: aws.String(d.vars.RouterGroup)}}
+		rule.UserIdGroupPairs = []ec2types.UserIdGroupPair{
+			{GroupId: aws.String(d.vars.RouterGroup)}}
 	}
 	_, err = client.AuthorizeSecurityGroupIngress(ctx, &ec2.AuthorizeSecurityGroupIngressInput{
 		GroupId: aws.String(group), IpPermissions: []ec2types.IpPermission{rule}})
@@ -329,7 +332,7 @@ func (d *restoreDrill) deleteDrillDatabase(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := d.settledDatabase(ctx, d.database); err != nil {
+	if _, err := d.waitForDatabase(ctx, d.database, restoreTries, settled); err != nil {
 		return err
 	}
 	_, err = client.DeleteDBInstance(ctx, &rds.DeleteDBInstanceInput{
@@ -339,7 +342,7 @@ func (d *restoreDrill) deleteDrillDatabase(ctx context.Context) error {
 		return fmt.Errorf("delete the restored database %s: %w", d.database,
 			d.aws.sdkFailure(err))
 	}
-	gone, err := d.poll(ctx, databaseTries, func() (bool, error) {
+	gone, err := d.poll(ctx, restoreTries, func() (bool, error) {
 		_, err := d.aws.dbInstance(ctx, d.database)
 		if apiCode(err) == "DBInstanceNotFound" {
 			return true, nil
@@ -350,7 +353,7 @@ func (d *restoreDrill) deleteDrillDatabase(ctx context.Context) error {
 		return fmt.Errorf("wait for the deletion of %s: %w", d.database, err)
 	}
 	if !gone {
-		return fmt.Errorf("RDS still deletes the restored database %s after 15 minutes: "+
+		return fmt.Errorf("RDS still deletes the restored database %s after 60 minutes: "+
 			"check that it goes away", d.database)
 	}
 	d.log("Deleted the restored database %s.", d.database)

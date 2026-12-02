@@ -145,6 +145,11 @@ func (r *installRun) takeSnapshot(ctx context.Context, id string) (rdstypes.DBSn
 		return rdstypes.DBSnapshot{}, fmt.Errorf("read the snapshot %s: %w", id, err)
 	}
 	if !found {
+		// RDS takes a snapshot only of an available database, not while it backs up or
+		// changes.
+		if _, err := r.settledDatabase(ctx, databaseID(r.in.Env)); err != nil {
+			return rdstypes.DBSnapshot{}, err
+		}
 		if err := r.aws.createDBSnapshot(ctx, databaseID(r.in.Env), id,
 			r.snapshotTags()); err != nil {
 			return rdstypes.DBSnapshot{}, fmt.Errorf("take the snapshot %s of the database: %w",
@@ -311,10 +316,11 @@ func (r *installRun) unprotectDatabase(ctx context.Context) error {
 	if err := r.aws.protectDatabase(ctx, id, false); err != nil {
 		return fmt.Errorf("turn off the deletion protection of the database %s: %w", id, err)
 	}
-	if _, err := r.waitForDatabase(ctx, id, func(instance rdstypes.DBInstance) bool {
+	unprotected := func(instance rdstypes.DBInstance) bool {
 		return aws.ToString(instance.DBInstanceStatus) == dbAvailable &&
 			!aws.ToBool(instance.DeletionProtection)
-	}); err != nil {
+	}
+	if _, err := r.waitForDatabase(ctx, id, databaseTries, unprotected); err != nil {
 		return err
 	}
 	r.log("The deletion protection of the database %s is off, as you confirmed the removal.",

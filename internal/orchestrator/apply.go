@@ -342,7 +342,9 @@ const defaultApplyTimeout = 45 * time.Minute
 
 // awsApplyMargin is how long the apply of a work item on AWS can run after the apply
 // windows of its layers: for the plans of deferred layers, the verification and a rollback.
-const awsApplyMargin = 15 * time.Minute
+// The verification of a first deployment can take about 14 minutes, because it waits up to
+// 10 minutes for a new load balancer to answer.
+const awsApplyMargin = 20 * time.Minute
 
 // applyTimeout returns how long the apply of a work item can take. On AWS each layer can
 // use its apply window, and awsApplyMargin follows. Elsewhere it is defaultApplyTimeout.

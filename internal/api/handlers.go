@@ -163,11 +163,15 @@ func (s *Server) addPull(detail map[string]any, wi orchestrator.WorkItem) error 
 	return nil
 }
 
-// runAgain says whether a work item can run again now, and which roles may run it again.
-type runAgain struct {
-	orchestrator.RunAgainCheck
+// offer says whether a person can take an action on a work item now, and which roles may
+// take it.
+type offer struct {
+	orchestrator.ActionCheck
 	Roles []string `json:"roles"`
 }
+
+// verifyAgainRoles are the roles that may verify a work item again.
+var verifyAgainRoles = []string{"approver", "admin"}
 
 // runAgainRoles are the roles that may run a work item of the kind again: those that may
 // start that work. A blank-slate deployment needs an admin, as postBlankSlate does.
@@ -180,7 +184,7 @@ func runAgainRoles(kind string) []string {
 
 // addNextStep adds what the page needs to say what happened to a work item and what a
 // person can do next: its last change of state with the one that made it, the work items
-// that follow it, and whether it can run again and who may do that.
+// that follow it, and whether it can run again or be verified again and who may do that.
 func (s *Server) addNextStep(detail map[string]any, wi orchestrator.WorkItem) error {
 	outcome, err := s.Orch.Outcome(wi)
 	if err != nil {
@@ -190,12 +194,17 @@ func (s *Server) addNextStep(detail map[string]any, wi orchestrator.WorkItem) er
 	if err != nil {
 		return err
 	}
-	check, err := s.Orch.CheckRunAgain(wi)
+	again, err := s.Orch.CheckRunAgain(wi)
+	if err != nil {
+		return err
+	}
+	verify, err := s.Orch.CheckVerifyAgain(wi)
 	if err != nil {
 		return err
 	}
 	detail["outcome"], detail["links"] = outcome, links
-	detail["run_again"] = runAgain{RunAgainCheck: check, Roles: runAgainRoles(wi.Kind)}
+	detail["run_again"] = offer{ActionCheck: again, Roles: runAgainRoles(wi.Kind)}
+	detail["verify_again"] = offer{ActionCheck: verify, Roles: verifyAgainRoles}
 	return nil
 }
 
@@ -223,6 +232,25 @@ func (s *Server) postRunAgain(r *http.Request) (any, error) {
 		_, err := s.Orch.PlanWorkItem(ctx, wi.ID)
 		return err
 	})
+	return wi, nil
+}
+
+// postVerifyAgain verifies a work item that failed in its verification again, without a
+// plan or an apply. It answers at once with the work item in Verifying; the verification
+// runs in the background.
+func (s *Server) postVerifyAgain(r *http.Request) (any, error) {
+	failed, err := s.Orch.Get(r.PathValue("id"))
+	if err != nil {
+		return nil, notFound(err)
+	}
+	user, err := s.requireRole(r, verifyAgainRoles...)
+	if err != nil {
+		return nil, err
+	}
+	wi, err := s.Orch.VerifyAgain(failed.ID, user)
+	if err != nil {
+		return nil, err
+	}
 	return wi, nil
 }
 
