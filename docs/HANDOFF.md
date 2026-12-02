@@ -130,7 +130,7 @@ Limits:
   Load Balancer with TLS: an ACM certificate with DNS validation in a public Route 53 zone of
   the same account, with one name for the core and one for Keycloak. The core image in an
   auto scaling group of one (`t4g.small`, IMDSv2) with the health check of the load balancer
-  on `/healthz`. RDS for PostgreSQL 18 on `db.t4g.micro`. A customer KMS key and SecureString
+  on `/livez`, the liveness of the core (#308). RDS for PostgreSQL 18 on `db.t4g.micro`. A customer KMS key and SecureString
   parameters below `/src/<env>`. Keycloak 26.8.2 on Fargate, which imports
   `internal/setup/stack/keycloak-realm.json`. ECR, an ECS cluster and the Fargate task
   definition of the runner (ARM64, no task role). The role of the core is the broker
@@ -188,9 +188,21 @@ Limits:
   a core that dies in a transaction leaves no row lock for longer than about a minute.
   `store.Open` (no lock, no keepalives) is now used only by the tests. A transaction must not
   begin on the context of a request: a failed rollback on an ended context makes pgx close
-  the session, and so the lock. Open point: the target group of the core marks it unhealthy
-  after 3 failed checks 15 seconds apart, and the group (health check type `ELB`) then
-  replaces it, so an outage longer than about 45 seconds still replaces the core.
+  the session, and so the lock.
+- **Liveness (#308).** `/livez` answers 200 while the core makes progress, also while it
+  starts, waits for the writer lock or connects again to its database, and 503 "the core made
+  no progress for <time>" after `stuckAfter` (2 minutes) without a step of the supervisor of
+  `up` (a change of the gate: a try to connect, a report of the holder of the lock, the start
+  or the end of a control plane) and, while a control plane serves, without a check of the
+  watch of its writer lock (`store.Writer.Checked`, every 2 seconds). The longest normal gap
+  is about a minute: the report of the holder while the core waits for the lock, and a
+  statement or a connection on a dead network, which the keepalives and timeouts end. The
+  target group of the core checks `/livez` (every 15 s, unhealthy after 3), and the group
+  keeps the health check type `ELB`: a database outage or a wait for the lock no longer
+  replaces the core, a core that hangs is replaced about 3 minutes after its last progress,
+  and a core that exits as before. The load balancer also sends requests to a core that is
+  not ready; it answers them with 503 and the reason. `/healthz` stays the readiness for
+  people, the dashboard, the wizard and the last step of the installer.
 - **Runners.** `build/runner/Dockerfile` (#143). A runner is one Fargate task (#141). The
   state is in S3 (#149). A remote runner has a start grace of 5 minutes, and every runner
   route is bound to the runner key of the first fetch (#139, #185). A stopped job interrupts
@@ -226,8 +238,11 @@ Limits:
   image, `00-bootstrap`, phase 2, health. On an upgrade, phase 2 waits for the instance
   refresh that replaces the core, and fails with its reason when it fails. Health passes
   when a healthy target of the load balancer is an instance of the launch template version
-  of the group, and `/healthz` answers from this machine (#255; tested with the stand-ins,
-  not yet on AWS). The core names its release in the header `X-Clanker-Version` of
+  of the group, and `/healthz` answers 200 from this machine (#255; tested with the
+  stand-ins, not yet on AWS). Since the load balancer checks `/livez` (#308), a healthy
+  target can be a core that is not ready yet: the step waits up to 2 minutes for `/healthz`
+  and fails with its reason ("the core runs, but it is not ready: … answers HTTP 503: …"),
+  apart from a core that this machine cannot reach. The core names its release in the header `X-Clanker-Version` of
   `/healthz`, and the check fails when it names another release than the run (#261).
   `clanker uninstall --cloud aws` runs seven steps and reports success only when nothing with
   the tag of the environment is left (#173, #203). A run after a failure goes on from the
@@ -554,6 +569,15 @@ Limits:
     `Failed`, then `Verifying`, then `Done`, or `Failed` with the new reason. It never starts
     a rollback. The dashboard shows it where it showed only "find the cause with a debug
     session", with Open a debug session next to it.
+- Liveness (#308) ran only in tests on this machine, not on AWS. `cmd/clanker` with a clock
+  of the test: `/livez` stays 200 through 5 minutes of tries to connect every 5 seconds and 5
+  reports of a holder of the lock 1 minute apart, answers 503 "the core made no progress for
+  2m0s" 2 minutes after the last step, and follows the checks of the watch while a control
+  plane serves (fails without the steps or without the watch). The outage test of the core
+  above: `/livez` 200 before the outage, during it and during the wait for the lock.
+  `tofu test` of the home stack: the target group of the core checks `/livez` (fails with
+  `/healthz`). `internal/setup`: the health step passes once `/healthz` answers 200 behind a
+  healthy target, and fails with the reason of a core that stays not ready.
 - Ran in a real account since 2026-11-30: the installer, the home stack, `00-bootstrap`,
   `10-network` and part of `20-cluster`. Not tested in AWS itself: IAM and the key policy (only in
   the emulator), trust policies and session tags, Fargate start times, the network between a task and the core, the tag rule

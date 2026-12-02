@@ -64,7 +64,7 @@ resource "aws_autoscaling_group" "core" {
   target_group_arns         = [aws_lb_target_group.core.arn]
   health_check_type         = "ELB"
   health_check_grace_period = 300
-  # The apply ends when the core answers /healthz behind the load balancer.
+  # The apply ends when the core answers /livez behind the load balancer.
   wait_for_elb_capacity     = 1
   wait_for_capacity_timeout = "15m"
 

@@ -868,7 +868,7 @@ func startControlPlane(work context.Context, o options, gate *startGate,
 	if err != nil {
 		return nil, err
 	}
-	gate.open(work, handler)
+	gate.open(work, handler, c.writer)
 	logListening(c, o)
 	return c, nil
 }

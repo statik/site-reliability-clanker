@@ -21,10 +21,31 @@ const (
 	lostReason     = "the database connection was lost; reconnecting"
 )
 
+// livePath is the path of liveness: the load balancer asks it, and the group of the core
+// replaces a core that does not answer 200. /healthz is readiness: it answers 503 while the
+// core starts, waits for the writer lock or connects again to its database.
+const livePath = "/livez"
+
+// stuckAfter is how long the core may make no progress before /livez answers 503. The longest
+// normal gap between two signs of progress is about a minute: while the core waits for the
+// writer lock, it reports the session that holds the lock every minute, and the keepalives
+// and timeouts of a session end a statement or a connection on a dead network within about a
+// minute (tcp_user_timeout of 60 s). Twice that leaves room for a slow step. With the 3
+// failed checks 15 seconds apart of the load balancer, the group replaces a hung core about
+// 3 minutes after it stopped making progress.
+const stuckAfter = 2 * time.Minute
+
+// checker is the watch of the session of the writer lock (store.Writer): the time of its last
+// check moves while it makes progress.
+type checker interface{ Checked() time.Time }
+
 // startGate answers each request while the control plane is not ready: HTTP 503 with why,
-// so that /healthz behind the load balancer says, for example, that the core waits for the
-// writer lock. open hands the requests to the handler of the control plane, and wait takes
-// them back from it.
+// so that /healthz says, for example, that the core waits for the writer lock. open hands the
+// requests to the handler of the control plane, and wait takes them back from it.
+//
+// The gate also answers /livez. Each change of the gate is a step of the supervisor of the
+// control plane (up), and while the control plane serves, each check of the watch of its
+// writer lock is one too. /livez answers 503 after stuckAfter without a step.
 type startGate struct {
 	mu      sync.RWMutex
 	reason  string
@@ -32,26 +53,63 @@ type startGate struct {
 	// work is the context of the work of the control plane of handler. A request to handler
 	// ends when it ends.
 	work context.Context
+	// watch is the watch of the writer lock of the control plane of handler.
+	watch checker
+	// progress is the time of the last step of the supervisor.
+	progress time.Time
+	now      func() time.Time
 }
 
-func newStartGate() *startGate { return &startGate{reason: startingReason} }
+func newStartGate() *startGate {
+	return &startGate{reason: startingReason, progress: time.Now(), now: time.Now}
+}
 
 // wait answers each request from now on with 503 and reason.
 func (g *startGate) wait(reason string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.reason, g.handler = reason, nil
+	g.reason, g.handler, g.watch, g.progress = reason, nil, nil, g.now()
 }
 
 // open hands each request from now on to handler, the handler of a control plane whose work
-// runs until work ends.
-func (g *startGate) open(work context.Context, handler http.Handler) {
+// runs until work ends and whose writer lock watch watches.
+func (g *startGate) open(work context.Context, handler http.Handler, watch checker) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.handler, g.work = handler, work
+	g.handler, g.work, g.watch, g.progress = handler, work, watch, g.now()
+}
+
+// stalled returns how long the core made no progress: no step of the supervisor and, while
+// the control plane serves, no check of the watch of its writer lock.
+func (g *startGate) stalled() time.Duration {
+	g.mu.RLock()
+	last, watch, now := g.progress, g.watch, g.now()
+	g.mu.RUnlock()
+	if watch != nil {
+		if checked := watch.Checked(); checked.After(last) {
+			last = checked
+		}
+	}
+	return now.Sub(last)
+}
+
+// live answers /livez: 200 while the core makes progress, also while it is not ready, and 503
+// when it made none for stuckAfter.
+func (g *startGate) live(w http.ResponseWriter) {
+	w.Header().Set(release.VersionHeader, version)
+	if stalled := g.stalled(); stalled >= stuckAfter {
+		http.Error(w, fmt.Sprintf("the core made no progress for %s",
+			stalled.Round(time.Second)), http.StatusServiceUnavailable)
+		return
+	}
+	fmt.Fprintln(w, "ok")
 }
 
 func (g *startGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == livePath {
+		g.live(w)
+		return
+	}
 	g.mu.RLock()
 	handler, reason, work := g.handler, g.reason, g.work
 	g.mu.RUnlock()

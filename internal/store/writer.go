@@ -122,9 +122,11 @@ type Writer struct {
 	settings []Setting
 	// connected is set by the first connection of the pool, the session of the lock.
 	connected atomic.Bool
-	lost      chan struct{}
-	lose      sync.Once
-	stop      context.CancelFunc
+	// checked is the time of the last check of the watch, in Unix nanoseconds.
+	checked atomic.Int64
+	lost    chan struct{}
+	lose    sync.Once
+	stop    context.CancelFunc
 }
 
 // HoldWriter takes the writer lock of the database at url, with the keepalives of
@@ -169,6 +171,7 @@ func holdWriter(ctx context.Context, url string, waiting func(Holder),
 		return nil, err
 	}
 	w.db = db
+	w.checked.Store(time.Now().UnixNano())
 	watch, stop := context.WithCancel(context.Background())
 	w.stop = stop
 	go w.watch(watch)
@@ -316,7 +319,9 @@ func (w *Writer) watch(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		if !w.answers(ctx, &silent) {
+		alive := w.answers(ctx, &silent)
+		w.checked.Store(time.Now().UnixNano())
+		if !alive {
 			w.end()
 			return
 		}
@@ -344,6 +349,11 @@ func (w *Writer) answers(ctx context.Context, silent *time.Time) bool {
 }
 
 func (w *Writer) end() { w.lose.Do(func() { close(w.lost) }) }
+
+// Checked returns when the watch last checked the session of the lock, whatever it found: the
+// watch makes progress while this time moves. It is the time of the lock before the first
+// check.
+func (w *Writer) Checked() time.Time { return time.Unix(0, w.checked.Load()) }
 
 // DB returns the database of the control plane: the pool of the one session that holds the
 // lock. After the end of that session each statement fails.

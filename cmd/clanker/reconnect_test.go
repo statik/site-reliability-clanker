@@ -28,7 +28,8 @@ import (
 const writerLockKey = 7070002
 
 // The core loses the session of its writer lock, as at a restart of the database. While the
-// database lets no session in, the core answers 503 and refuses writes. Meanwhile another
+// database lets no session in, the core answers 503 and refuses writes; /livez answers 200
+// throughout. Meanwhile another
 // control plane takes the lock, and the core waits for it. When the lock is free, the same
 // process holds it again, records the reconnection and writes again.
 func TestTheCoreRidesOutTheLossOfItsDatabase(t *testing.T) {
@@ -43,6 +44,7 @@ func TestTheCoreRidesOutTheLossOfItsDatabase(t *testing.T) {
 	}
 	checkRequest(t, base, http.MethodPost, "/api/v1/me/seen", "before the outage",
 		http.StatusOK, `{"ok":true}`)
+	checkRequest(t, base, http.MethodGet, livePath, "before the outage", http.StatusOK, "ok")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	// The sessions of the test exist before the database keeps new ones out.
@@ -67,6 +69,7 @@ func TestTheCoreRidesOutTheLossOfItsDatabase(t *testing.T) {
 		t.Fatalf("the other control plane did not take the lock: %v", err)
 	}
 	waitForAnswer(ctx, t, base, lostReason)
+	checkRequest(t, base, http.MethodGet, livePath, "during the outage", http.StatusOK, "ok")
 	checkRequest(t, base, http.MethodPost, "/api/v1/me/seen", "during the outage",
 		http.StatusServiceUnavailable, lostReason)
 	checkRequest(t, base, http.MethodGet, "/api/v1/users", "a read during the outage",
@@ -76,6 +79,8 @@ func TestTheCoreRidesOutTheLossOfItsDatabase(t *testing.T) {
 	checkRequest(t, base, http.MethodPost, "/api/v1/me/seen",
 		"while the other control plane holds the lock", http.StatusServiceUnavailable,
 		"waiting for the writer lock")
+	checkRequest(t, base, http.MethodGet, livePath,
+		"while the other control plane holds the lock", http.StatusOK, "ok")
 	if _, err := other.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`,
 		writerLockKey); err != nil {
 		t.Fatal(err)

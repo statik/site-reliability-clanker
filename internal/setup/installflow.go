@@ -649,7 +649,7 @@ func (r *installRun) bootstrap(ctx context.Context) error {
 }
 
 // phaseTwo applies the home stack with the runner image and the image of the core. The
-// apply ends when the core answers /healthz behind the load balancer, or when the watch of
+// apply ends when the core answers /livez behind the load balancer, or when the watch of
 // the core finds that it does not start. When the group of the core already runs an
 // instance, a new image starts an instance refresh that ends after the apply: the step
 // waits for it. The record keeps the inputs before the wait, so that a run after an

@@ -20,7 +20,7 @@ import (
 )
 
 // coreGrace is health_check_grace_period of the group of the core in stack/aws/core.tf:
-// the time that a new instance has to answer /healthz behind the load balancer.
+// the time that a new instance has to answer /livez behind the load balancer.
 const coreGrace = 300 * time.Second
 
 // watchEvery is the pause between two looks at the core while phase 2 runs.

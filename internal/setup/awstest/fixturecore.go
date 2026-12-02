@@ -21,8 +21,8 @@ const (
 // stand-in marks them in the state directory: phase2 after phase 2, core-launched while a
 // core that crashes runs (SRC_FIXTURE_CORE_CRASH=1), core-stopped after the removal
 // stopped the core, and count-refresh for each instance refresh that an apply started. A
-// test marks core-unhealthy for a core that answers /healthz with 503 until a refresh
-// replaces it.
+// test marks core-unhealthy for a core that fails the check of the load balancer until a
+// refresh replaces it.
 func (a *Account) core(state, env string) {
 	a.Groups, a.TargetGroups, a.Consoles = nil, map[string][]Target{FixtureTargetGroup: {}},
 		map[string]string{}
