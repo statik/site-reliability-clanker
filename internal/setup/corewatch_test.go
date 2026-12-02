@@ -399,7 +399,8 @@ func TestCoreWatchStopsWhenTheGroupReplacesTheCore(t *testing.T) {
 func TestCoreWatchStopsWhenTheTargetStaysUnhealthyPastTheGrace(t *testing.T) {
 	s := newWatchStage(t)
 	s.launch("InService", "Healthy")
-	s.fake.targets = []awstest.Target{target("i-new", "unhealthy", "Target.Timeout", "Request timed out")}
+	s.fake.targets = []awstest.Target{target("i-new", "unhealthy", "Target.Timeout",
+		"Request timed out")}
 	s.fake.consoles["i-new"] = console(bootBanner, "en1: assigned 10.2.0.10")
 	if fault := s.look(); fault != nil {
 		t.Fatalf("the watch stopped at once: %v", fault)
@@ -481,7 +482,8 @@ func TestCoreWatchLeavesOutTheInstancesOfAnEarlierApply(t *testing.T) {
 	}
 	s.fake.members = []awstest.GroupInstance{member("i-old", "Terminating", "Healthy"),
 		member("i-new", "Pending", "Healthy")}
-	s.fake.targets = []awstest.Target{target("i-old", "draining", "Target.DeregistrationInProgress", "")}
+	s.fake.targets = []awstest.Target{target("i-old", "draining",
+		"Target.DeregistrationInProgress", "")}
 	if fault := s.look(); fault != nil {
 		t.Fatalf("the watch judged the instance of an earlier apply: %v", fault)
 	}

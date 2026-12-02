@@ -85,8 +85,8 @@ func (a *Account) describeAutoScalingGroups(req *request) (any, error) {
 		if len(names) > 0 && !slices.Contains(names, one.Name) {
 			continue
 		}
-		item := group{Name: one.Name, Template: launchTemplate{ID: "lt-f1c7e0", Version: one.Version},
-			Min: one.Min, Max: 1, Desired: one.Desired}
+		item := group{Name: one.Name, Min: one.Min, Max: 1, Desired: one.Desired,
+			Template: launchTemplate{ID: "lt-f1c7e0", Version: one.Version}}
 		for _, member := range one.Instances {
 			item.Instances = append(item.Instances, instance{ID: member.ID,
 				Lifecycle: member.Lifecycle, Health: member.Health,

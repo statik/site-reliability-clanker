@@ -28,8 +28,8 @@ func TestTheSDKReadsTheGroupOfTheCoreAndItsHealth(t *testing.T) {
 	scaling := autoscaling.NewFromConfig(config("us-west-2"), func(o *autoscaling.Options) {
 		o.BaseEndpoint = endpoint()
 	})
-	groups, err := scaling.DescribeAutoScalingGroups(ctx, &autoscaling.DescribeAutoScalingGroupsInput{
-		AutoScalingGroupNames: []string{"core"}})
+	groups, err := scaling.DescribeAutoScalingGroups(ctx,
+		&autoscaling.DescribeAutoScalingGroupsInput{AutoScalingGroupNames: []string{"core"}})
 	if err != nil || len(groups.AutoScalingGroups) != 1 ||
 		aws.ToString(groups.AutoScalingGroups[0].LaunchTemplate.Version) != "3" ||
 		aws.ToString(groups.AutoScalingGroups[0].Instances[0].LaunchTemplate.Version) != "2" {
