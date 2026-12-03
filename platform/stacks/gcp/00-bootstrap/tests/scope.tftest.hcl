@@ -150,9 +150,21 @@ run "conditions_are_exactly_these" {
   assert {
     condition = (
       google_project_iam_member.scoped["applier-30-data/roles/cloudsql.admin"].condition[0].expression ==
-      "resource.type == \"cloudresourcemanager.googleapis.com/Project\" || resource.name.startsWith(\"projects/test-project/instances/clanker-test-30-\")"
+      "resource.name.startsWith(\"projects/test-project/instances/clanker-test-30-\")"
     )
-    error_message = "applier-30-data must have cloudsql.admin only on the instances clanker-test-30-* and on the project for list and create."
+    error_message = "applier-30-data must have cloudsql.admin only on the instances clanker-test-30-*."
+  }
+
+  # The tests above read only the names and the prefixes of a condition. A clause on the type
+  # of the resource could match every resource of a type, such as the project.
+  assert {
+    condition = alltrue([
+      for expression in concat(
+        [for binding in google_project_iam_member.scoped : binding.condition[0].expression],
+        [for binding in google_storage_bucket_iam_member.state : binding.condition[0].expression],
+      ) : !strcontains(expression, "resource.type") && !strcontains(expression, "!=")
+    ])
+    error_message = "An agent condition must test names only: no clause on the type of a resource and no negation."
   }
 
   assert {

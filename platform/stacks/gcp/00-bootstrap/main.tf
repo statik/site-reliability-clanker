@@ -58,8 +58,9 @@ module "evidence_bucket" {
 
 # This layer makes the backup bucket of 30-data and the secret of its database password, so
 # that no agent identity needs a role on the buckets or the secrets of the whole project.
-# An IAM condition on a name cannot allow a create of a bucket or a secret: Google Cloud
-# checks those creates on the project.
+# Secret Manager checks the create of a secret on the project, so a condition on the name
+# cannot allow it, and no Google Cloud document says that one can allow the create of a
+# bucket.
 module "backup_bucket" {
   source = "../../../modules/gcp/object-storage"
 

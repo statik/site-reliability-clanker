@@ -73,20 +73,22 @@ The home of the control plane can share the project. Its names start with
 database of that home:
 
 - No agent identity has a Secret Manager, Cloud Storage or Cloud KMS role on the project.
-  An IAM condition on a name cannot allow the create of a secret or a bucket, because Google
-  Cloud checks those creates on the project. So `00-bootstrap` makes the backup bucket and
-  the database secret of `30-data`, and gives the roles on that secret and on the state
-  bucket only.
+  Secret Manager checks the create of a secret on the project, so a condition on the name
+  cannot allow it, and no Google Cloud document says that one can allow the create of a
+  bucket. So `00-bootstrap` makes the backup bucket and the database secret of `30-data`,
+  and gives the roles on that secret and on the state bucket only.
 - The state bindings have IAM conditions on the object names below `<env>/`.
-- `applier-30-data` has `roles/cloudsql.admin` with an IAM condition: the project (Cloud SQL
-  lists instances there) or an instance whose name starts with `clanker-<env>-30-`. An
-  environment name has no part `core` and no part of two digits, so this prefix matches no
-  instance of another environment and no instance of the home. IAM Conditions do not cover
-  Cloud SQL users, so the binding gives no right on a user, on any instance: Cloud SQL sets
-  the password of `postgres` when `30-data` creates the instance.
+- `applier-30-data` has `roles/cloudsql.admin` with an IAM condition: only an instance whose
+  name starts with `clanker-<env>-30-`. It lists and reads instances with
+  `roles/cloudsql.viewer`, which changes nothing. An environment name has no part `core` and
+  no part of two digits, so this prefix matches no instance of another environment and no
+  instance of the home. The condition has no clause for the project, so it is meant to fail
+  closed: a right that Cloud SQL checks on the project, or on a resource that IAM Conditions
+  do not cover (users, databases), is not granted on any instance. `30-data` needs no right
+  on users: Cloud SQL sets the password of `postgres` when the layer creates the instance.
 - The tests in `00-bootstrap/tests/scope.tftest.hcl` take each name and each prefix out of the
   rendered conditions and check that none matches a name of the home or of another
-  environment.
+  environment, and that no condition has a clause on the type of a resource.
 
 Still open: `applier-10-network` has Artifact Registry and network admin roles on the whole
 project until `10-network` uses the existing network (#386).
@@ -162,9 +164,10 @@ Not done:
 - No `tofu plan` and no `tofu apply`. No resource exists.
 - The IAM role lists, the IAM conditions and the denied permissions are not tested against
   the real API. A role can be too small for its layer, and the deny policy API can refuse a
-  permission name. In particular: that Cloud SQL checks the create and the operations of an
-  instance on the project or on the instance name, and that the condition gives no right on
-  Cloud SQL users.
+  permission name. In particular: that Cloud SQL checks the create of an instance on its
+  name (Google documents create by name prefix as a use case of conditions; if Cloud SQL
+  checks it on the project, the apply of `30-data` fails and gives no access), and that the
+  condition gives no right on Cloud SQL users.
 - The cluster is made with no default node pool. The provider documents that GKE
   `1.36.4-gke.1469000` and later permit this, so `kubernetes_version` must be `1.36` or later.
   This was not tested.

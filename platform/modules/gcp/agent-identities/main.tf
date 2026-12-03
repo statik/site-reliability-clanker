@@ -42,7 +42,10 @@ locals {
       "roles/compute.viewer",
       "roles/container.admin",
     ]
+    # cloudsql.viewer lists and reads instances and operations, and changes nothing. The
+    # changes are in scoped_bindings.
     "applier-30-data" = [
+      "roles/cloudsql.viewer",
       "roles/compute.networkViewer",
       "roles/container.admin",
       "roles/file.editor",
@@ -65,10 +68,10 @@ locals {
   # instance name cannot be used again for a week after a delete, so the name has a random
   # suffix and the condition tests a prefix. env_name has no part "core" and no part of two
   # digits, so this prefix matches no instance of another environment and no instance
-  # clanker-<env>-core-* of the home of the control plane. Instances are listed, and perhaps
-  # created, on the project: the project is the resource of those checks. IAM Conditions do
-  # not cover Cloud SQL users, so this binding gives no right on a user: 30-data sets the
-  # password of postgres when it creates the instance.
+  # clanker-<env>-core-* of the home of the control plane. The condition has no clause for
+  # the project: a permission that Cloud SQL checks on the project, or on a resource that
+  # IAM Conditions do not cover (users, databases), is not granted, so it fails closed.
+  # 30-data needs no user right: Cloud SQL sets the password of postgres on create.
   sql_instance_prefix = "${local.account_prefix}-30-"
 
   scoped_bindings = {
@@ -77,10 +80,7 @@ locals {
       role        = "roles/cloudsql.admin"
       title       = "clanker-cloud-sql-of-30-data"
       description = "Only the Cloud SQL instances whose name starts with ${local.sql_instance_prefix}."
-      expression = join(" || ", [
-        "resource.type == \"cloudresourcemanager.googleapis.com/Project\"",
-        "resource.name.startsWith(\"projects/${var.project_id}/instances/${local.sql_instance_prefix}\")",
-      ])
+      expression  = "resource.name.startsWith(\"projects/${var.project_id}/instances/${local.sql_instance_prefix}\")"
     }
   }
 
