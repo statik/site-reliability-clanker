@@ -215,7 +215,12 @@ Limits:
   once.
 - **Runners.** `build/runner/Dockerfile` (#143). A runner is one Fargate task (#141). The
   state is in S3 (#149). A remote runner has a start grace of 5 minutes, and every runner
-  route is bound to the runner key of the first fetch (#139, #185). A stopped job interrupts
+  route is bound to the runner key of the first fetch (#139, #185). The core gives the job
+  only to a first fetch from the private address of the task that it started: it reads the
+  address of the network interface of the task with `ecs:DescribeTasks` at that fetch. A
+  fetch from another address gets 403 and binds nothing, so a job token that someone read in
+  `RunTask` or `DescribeTasks` opens nothing (#182). The runner must reach the core directly:
+  through a load balancer or a proxy every first fetch is refused. A stopped job interrupts
   its programs and waits for them (#181).
 - **EKS token.** No layer needs the AWS command line, and the runner image has none (#285).
   The `kubernetes` and `helm` providers of layers 30 to 50, the wait for the load balancer
@@ -261,6 +266,20 @@ Limits:
   the home stack does: a plan that imports, or that changes or deletes a resource without
   `clanker_env=<env>` and not part of one with it, is refused before anything is applied
   (#210). Tested with stand-ins of OpenTofu, not yet on AWS.
+- **Tag policy of the organization (#221).** The step Names and tags and step 2 of the
+  installer read the effective tag policy of the account (`organizations
+  DescribeEffectivePolicy` with `TAG_POLICY`, through the SDK; a member account may call
+  it). For each required tag that a rule names, the step shows the allowed values or
+  patterns, offers the plain values in a list, and names the resource types that enforce the
+  rule. Before anything is created, both refuse a key in another case than the rule and a
+  value that no allowed value or pattern matches (one `*` stands for any text; the case
+  counts), when the rule has `enforced_for`: AWS refuses such a tag on those types, as it
+  did with `aws_kms_key` and `aws_lb_target_group` in the first live run. The refusal names
+  the key, what the rule allows and the types, never the value. A value that home.tfvars
+  keeps is checked too. A rule without `enforced_for` is only logged. An account in
+  no organization or with no tag policy has no rules. When the policy cannot be read, such as
+  without `organizations:DescribeEffectivePolicy`, the step says why and the dry run of a
+  launch checks the tags alone, as before. Tested with the stand-ins, not yet on AWS.
 - **Release images (#259).** The owner builds each release on the release Mac with `make`
   (`docs/MACOS-RELEASE.md`, "A release with images"): `make release-images` pushes the
   runner image and the application images (linux/arm64) to `ghcr.io`, `make dmg ...
@@ -622,10 +641,26 @@ Limits:
   work item of a platform update, an incident with a read-only debug session, and a snapshot
   of the database before an upgrade. On 2026-12-03 the database restarted, and the core rode
   it out: `/healthz` answered 503 "the database connection was lost; reconnecting", `/livez`
-  answered 200, and the core was not replaced. Not tested in AWS itself: IAM and the key
-  policy (only in the emulator), trust policies and session tags, Fargate start times, the
-  network between a task and the core, the tag rule of the organization for launches by Auto
-  Scaling and EKS, PostgreSQL 18 on `db.t4g.micro` in the region.
+  answered 200, and the core was not replaced.
+- Proven in that account:
+  - IAM: the applier and planner roles with their scope policies, the permissions boundary
+    and the tags of the organization. The plans and applies of the layers 10 to 50 ran
+    under them, after the fixes #238, #271, #284, #301 and #332.
+  - The runner jobs on Fargate: each plan and apply ran as a Fargate task with STS grants
+    for its job. So the trust policies and the session tags allow a tagged grant, and the
+    network between a task and the core works: each task fetched its job from the core.
+  - The tag rule of the organization for launches by Auto Scaling and EKS: the EKS node
+    group of `20-cluster` launched after #284 put the tags of the organization on launches,
+    and so did the auto scaling group of the core.
+  - PostgreSQL 18.3 on `db.t4g.micro` for the database of the core, with the parameter group
+    of #303, the restart above, and a restore drill whose audit chain of 272 events verified.
+  - PostgreSQL 17.10 for the database of the application, in `30-data`.
+- Not tested in AWS itself, and why:
+  - That the key policy refuses the planner: only the emulator checked it. The simulator of
+    the live audit does not evaluate resource policies.
+  - That a trust policy refuses a session without the session tags: the simulator of the
+    live audit does not evaluate trust policies.
+  - The start times of Fargate tasks: the runs did not record them.
 
 ### The AWS Emulator check
 
@@ -769,8 +804,6 @@ The rehearsal ran only against a fake IAM simulator in the tests, never against 
 
 ### Before the first live apply
 
-- #182 is open: the first fetch of a job needs only the job token, which `RunTask` carries.
-  The parameter part of #134 is done (#146, #153, #163); #182 is what is left of it.
 - #284 renamed the input `instance_tags` to `required_tags`. The home stack writes the new
   name into `CLANKER_AWS_LAYER_VARIABLES` in the same apply that replaces the core, and a core
   of this release refuses the old name at its start. Until the pull request "Update the
@@ -957,8 +990,6 @@ the same request once for each start.
 | Issue | What |
 |---|---|
 | #133 | The AWS run: plan, steps and decisions in its comments |
-| #182 | Bind the first fetch of a job to the runner task. A gate before an apply on AWS |
-| #134 | The planner could read the secrets of the core. Done except #182 |
 | #162 | Retry the discovery document of the identity provider at start |
 | #206 | `TestTheNumberOfT3ApproversIsOneUnlessThePersonChoosesTwo` depends on map order (flaky in CI) |
 | #179 | `TestTheNotifierGivesARequestForApprovalToTheApp` writes after the database closed (flaky in CI) |
@@ -974,7 +1005,7 @@ owner. Several are settled by later decisions; the owner closes them.
 ## How to continue
 
 1. Read this file, section 12 of `docs/PLAN.md`, #133 and #148 with their comments.
-2. Fix #182 before the first live apply. Fix #162 if time allows.
+2. Fix #162 if time allows.
 3. The owner runs the live AWS test. Help with the inputs, read the logs, and prove the
    removal. Do not create or change anything in an AWS account yourself.
 4. The small fixes: #206, #179, #172, #194, #191, #51.

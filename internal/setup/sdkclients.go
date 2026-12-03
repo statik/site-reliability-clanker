@@ -20,6 +20,7 @@ import (
 	elb "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/aws/aws-sdk-go-v2/service/organizations"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
 	tagging "github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi"
 	"github.com/aws/aws-sdk-go-v2/service/route53"
@@ -199,6 +200,17 @@ func newRDS(cfg aws.Config) *rds.Client {
 func newKMS(cfg aws.Config) *kms.Client {
 	return kms.NewFromConfig(cfg, func(o *kms.Options) {
 		if endpoint := serviceEndpoint(kms.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newOrganizations returns a client of AWS Organizations with a configuration of the session.
+// The SDK sends its calls to the endpoint of the partition, us-east-1 for AWS, from any
+// region.
+func newOrganizations(cfg aws.Config) *organizations.Client {
+	return organizations.NewFromConfig(cfg, func(o *organizations.Options) {
+		if endpoint := serviceEndpoint(organizations.ServiceID); endpoint != nil {
 			o.BaseEndpoint = endpoint
 		}
 	})
