@@ -133,9 +133,10 @@ It gives the jobs two variables: `pack_inputs`, which is ephemeral, and
 `pack_inputs_revision`, a keyed hash of the values. The layer `40-platform` writes the
 values into the Secret `<name>-inputs` with a write-only argument, so no plan, no state,
 no log of the core and no audit event holds a value (`platform/CONTRACT.md`,
-`40-platform`). The values files of the pack read the Secret by name. A new value reaches
-the Secret at the next apply of `40-platform`. `packs/connect` uses an input for its
-licence.
+`40-platform`). The values files of the pack read the Secret by name. When a value changes, the next start of the core opens a work item that applies
+`40-platform` for the pack, runs its incident runbook, which restarts the component that
+reads the value, applies `50-app` for the pack and verifies it (`docs/PACKS.md` D.4). `packs/connect` uses an input for
+its licence.
 
 An input of the kind `generated` has no setting: the core makes its value, 32 characters
 of base64 for URLs, from HKDF-SHA256 of the signing key of its broker with the name of the

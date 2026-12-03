@@ -43,3 +43,8 @@ output "collector_namespace" {
   value       = module.platform.collector_namespace
   description = "Namespace of the collector. Empty when there is no collector."
 }
+
+output "pack_inputs_revision" {
+  value       = var.pack_inputs_revision
+  description = "Revision of the inputs of each pack that this apply wrote into <name>-inputs: a keyed hash that tells nothing about a value. At each start the core compares it with the revision of its settings and opens a work item that applies the new inputs when they differ."
+}
