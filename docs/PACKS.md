@@ -6,8 +6,8 @@ observability data, so that a pack can describe a legacy application that does n
 Kubernetes, also on servers in a data centre. Section B.13 has what is decided and what is
 open. Part C is the design of several packs in one environment. Part D is built: the values
 that a person gives when a pack is installed, such as the licence of Posit Connect. Part E
-is decided and not built yet: the runtime on hosts that AWS makes, with Posit Connect on a
-virtual machine as its first pack.
+is decided, and its steps 1 to 4 are built: the runtime on hosts that AWS makes, with Posit
+Connect on a virtual machine as its first pack.
 
 `docs/PLAN.md` section 5.7 has the rules of a pack. `apps/paperboat/PACK.md` has the fields
 of the manifest and the commands.
@@ -1410,7 +1410,9 @@ restore drill, and what needs a real licence.
 
 **Decided 2026-12-03 by the owner (#328):** the design of this part, with the choices of
 section E.15. The two licence modes are equal: a person evaluates Connect, or uses a
-licence from the install on (E.12). Nothing of Part E is built yet; E.16 is the order.
+licence from the install on (E.12). Steps 1 to 4 of E.16 are built: the rights, the
+manifest, the machine, and the step `install` with the pack `packs/connect-vm`. Step 5 is the
+first live run.
 
 The owner asked for Posit Connect on a virtual machine of its own. In a container Connect
 needs a licence: on kind it logged "We were unable to start a trial on this machine" (#324).
@@ -1551,6 +1553,15 @@ Why Run Command and not cloud-init: user data runs once, at the first boot. A ch
 replaces the machine or does nothing, and its output and its result do not reach the apply.
 A step of Run Command runs at each apply that needs it, and its failure fails the apply.
 
+**Built in step 4:** the plan of the addition of a pack is made before `40-platform` makes
+the machine, so the plan of `50-app` cannot hold the ID of the instance or of the data
+volume. `clanker host run --env <env> --pack <name>` finds them when it runs, by their Name
+tags `clanker-<env>-<name>-host` and `clanker-<env>-<name>-data` with the tag `clanker_env`,
+and gives the ID of the volume to the document as the parameter `volume`. Each value that
+a later step needs from the machine, such as the private address for the EndpointSlice of
+the route (E.8), has the same limit: it is read when the step runs, or the addition plans
+`50-app` after the apply of `40-platform`.
+
 ### E.6 Install and configuration
 
 The first apply of `50-app` for the pack:
@@ -1574,6 +1585,17 @@ The first apply of `50-app` for the pack:
 3. **The ingress rule** of the security group from the cluster nodes, and the route (E.8).
    Until step 2 has passed, the port of the host takes no connection from outside the host,
    so nobody else can make the first account.
+
+**Built in step 4:** the step `install` without `uv`, Python and the PostgreSQL client. It
+writes the configuration files, the environment file and a drop-in of each unit before it
+installs the packages, because the package of Connect starts its unit when it is
+installed. The drop-in makes the unit need the mount of the data volume and the guard of
+the metadata address. The manifest names the variable of the password
+(`deploy.host.database_password_variable`); for Connect it is `CONNECT_POSTGRES_PASSWORD`.
+The step waits for the first check of the manifest on the loopback address, and accepts a
+Debian revision of the release (`2026.11.1-1` for `2026.11.1`). A host pack with a value of
+Part D does not install yet: the module of the steps refuses the revision of its inputs
+until the step `licence` exists, so that a licence never leaves an evaluation running.
 
 The configuration file `rstudio-connect.gcfg` comes from the pack with placeholders of a
 fixed list: `@@SERVER_ADDRESS@@` (the URL output), `@@DATABASE_HOST@@`, `@@DATABASE_PORT@@`,

@@ -69,13 +69,13 @@ jobs:
             "${RUNNER_TEMP}/clanker" pack validate "${dir}"
             echo "::endgroup::"
           done
-      - name: Check the runbook scripts of the packs in packs
+      - name: Check the runbook and host scripts of the packs in packs
         run: |
           set -euo pipefail
           shopt -s nullglob
-          scripts=(packs/*/runbooks/*.sh)
+          scripts=(packs/*/runbooks/*.sh packs/*/host/*.sh)
           if [ "${#scripts[@]}" -eq 0 ]; then
-            echo "packs/ has no runbook scripts"
+            echo "packs/ has no runbook or host scripts"
             exit 0
           fi
           go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1

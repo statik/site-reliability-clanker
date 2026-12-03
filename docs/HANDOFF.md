@@ -991,6 +991,31 @@ and `scripts/verify/aws-permissions-check.sh`, which also refuses a change with 
 record name. Not run on AWS: the record, the rights and an addition of JupyterHub or Coder
 wait for the next installer run and the platform update of the live installation.
 
+The runtime on hosts (`docs/PACKS.md` part E), steps 1 to 4 of E.16:
+
+| Step | What | PR |
+|---|---|---|
+| 1 | The rights of the agent roles for hosts, the third scope policy | #332 |
+| 2 | The manifest of `deploy.kind` `host` | #335 |
+| 3 | The machine of a host pack in `40-platform` | #337 |
+| 4 | `clanker host run`; the deploy document and the step `install` in `50-app`; the files of a host pack on AWS; `packs/connect-vm` | #349, #362, #366, and the pull request of the pack |
+
+Checked offline:
+
+- The tofu tests of `40-platform` and `50-app` on AWS, among them a document rendered
+  from `packs/connect-vm`.
+- The Go tests with fakes of Systems Manager and EC2, and `scripts/verify/aws-permissions-check.sh`.
+- A container run of the step: Ubuntu 24.04 with systemd, and fakes of the instance
+  metadata, of Systems Manager (it checked the SigV4 of curl) and of a package server
+  with stub packages. The volume was a file on a loop device. A second run kept the file
+  system and the data.
+
+Not run on AWS: the first live slice (E.16 step 5) needs an installer run for the rights
+of 00-bootstrap, a runner image with `clanker host run`, and an addition of
+`connect-vm` on an environment with `app_domain`. Until steps 6 to 9 the pack has no route,
+no first user, no licence step, no debug reads and no runbooks, and its checks fail
+through the gateway.
+
 Not done:
 
 - The runbooks of a pack that is added after the first start do not reach the runbooks

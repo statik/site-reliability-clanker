@@ -116,9 +116,9 @@ CORE_PACKAGES := agent api applayer audit awsdenial awsrunner awstarget chatops 
 lint-core:
 	scripts/lint-core.sh $(CORE_PACKAGES)
 
-# The packs in apps/ and packs/, and the runbook scripts of the packs in packs/.
+# The packs in apps/ and packs/, and the runbook and host scripts of the packs in packs/.
 PACK_DIRS := $(wildcard apps/*/ packs/*/)
-PACK_SCRIPTS := $(wildcard packs/*/runbooks/*.sh)
+PACK_SCRIPTS := $(wildcard packs/*/runbooks/*.sh packs/*/host/*.sh)
 
 lint: lint-core
 	test -z "$$(gofmt -l cmd internal scripts apps/paperboat)"
