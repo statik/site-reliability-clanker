@@ -1292,7 +1292,7 @@ on the same data, and check the plans of its update pull request.
    the check after an apply, the health samples, the observation and the release and
    incident checks of each pack, the debug session in the namespace of the pack of an
    incident, and the pack endpoints of the API. Not built yet: the runbooks of a pack that
-   is added after the first start, and the runbooks in `jobs/<name>/` (C.8); until then the
+   is added after the first start, and the runbooks in `jobs/<name>/` (C.8, #334); until then the
    runbooks repository has the runbooks of the first pack, and a mitigation of an incident
    of another pack is refused before it runs.
 3. The dashboard, the wizard and the API documents. Built (#331).

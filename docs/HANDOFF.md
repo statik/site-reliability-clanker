@@ -826,7 +826,7 @@ Ran on kind with Paperboat and nginx (one data directory, replay mode):
 Not done:
 
 - The runbooks of a pack that is added after the first start do not reach the runbooks
-  repository, and the runbooks are not yet in `jobs/<name>/`.
+  repository, and the runbooks are not yet in `jobs/<name>/` (#334).
 - Host names on AWS (#330): no layer of AWS has `app_domain`, so an environment on AWS can
   have one pack (`docs/PACKS.md` C.3). It needs a DNS record in the zone of the account,
   which the owner approves first.
