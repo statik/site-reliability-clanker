@@ -1308,7 +1308,7 @@ on the same data, and check the plans of its update pull request.
    incident checks of each pack, the debug session in the namespace of the pack of an
    incident, and the pack endpoints of the API. The runbooks of each pack in
    `jobs/<name>/`, those of an added pack, and the mitigation of an incident of any pack
-   with a runbook of that pack: built (#334).
+   with a runbook of that pack: built (#371).
 3. The dashboard, the wizard and the API documents. Built (#331).
 4. Host names on AWS (C.3, #330): the record `*.src-<env>.<zone>`, which the owner
    approved on 2026-12-03, and the rights for that record only. Built (#351).
