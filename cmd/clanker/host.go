@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
 	"github.com/statik/site-reliability-clanker/internal/awshost"
 )
 
-const hostUsage = "usage: clanker host run --region NAME --instance ID --document NAME " +
+const hostUsage = "usage: clanker host run --region NAME --env NAME --pack NAME " +
 	"[--document-version N] --step NAME --timeout SECONDS"
 
 // The limits of the time of one step on a host (deploy.timeout_seconds of a host pack).
@@ -25,24 +26,31 @@ const (
 )
 
 var (
-	instancePattern = regexp.MustCompile(`^i-[0-9a-f]{8,17}$`)
-	documentPattern = regexp.MustCompile(`^clanker-[a-z0-9-]{1,100}$`)
+	hostPackPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 	versionPattern  = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
 	stepPattern     = regexp.MustCompile(`^[a-z][a-z-]{0,30}$`)
 )
 
 // hostStep is the command line of `clanker host run`.
 type hostStep struct {
-	region  string
-	command awshost.Command
+	region, env, pack, step, version string
+	timeout                          time.Duration
+}
+
+// hostAPIs are the clients of AWS that `clanker host run` uses.
+type hostAPIs struct {
+	ssm awshost.API
+	ec2 awshost.EC2
 }
 
 // runHost is `clanker host run`: it runs a step of a host pack on its host with Run Command
 // of AWS Systems Manager, and is the command of a local-exec provisioner of 50-app on AWS
-// (docs/PACKS.md E.5). It signs with the AWS credentials of its environment, the keys of
-// the job. It prints the output of the step and fails when the step fails.
+// (docs/PACKS.md E.5). It finds the host and its data volume by their names when it runs,
+// because the plan of the addition of a pack is made before 40-platform makes the host. It
+// signs with the AWS credentials of its environment, the keys of the job. It prints the
+// output of the step and fails when the step fails.
 func runHost(ctx context.Context, args []string, out io.Writer,
-	newAPI func(context.Context, string) (awshost.API, error)) error {
+	newAPIs func(context.Context, string) (hostAPIs, error)) error {
 	if len(args) == 0 || args[0] != "run" {
 		return errors.New(hostUsage)
 	}
@@ -50,26 +58,34 @@ func runHost(ctx context.Context, args []string, out io.Writer,
 	if err != nil {
 		return err
 	}
-	api, err := newAPI(ctx, step.region)
+	apis, err := newAPIs(ctx, step.region)
 	if err != nil {
 		return err
 	}
-	return runHostStep(ctx, awshost.New(api), step.command, out)
+	return runHostStep(ctx, apis, awshost.New(apis.ssm), step, out)
 }
 
-// runHostStep runs the command and prints its output.
-func runHostStep(ctx context.Context, client awshost.Client, cmd awshost.Command,
+// runHostStep finds the host, runs the step and prints its output.
+func runHostStep(ctx context.Context, apis hostAPIs, client awshost.Client, step hostStep,
 	out io.Writer) error {
-	fmt.Fprintf(out, "Run the step %s of %s on the host %s.\n", cmd.Parameters["step"][0],
-		cmd.Document, cmd.Instance)
-	result, err := client.Run(ctx, cmd)
+	host, err := awshost.Find(ctx, apis.ec2, step.env, step.pack)
+	if err != nil {
+		return err
+	}
+	document := awshost.DeployDocument(step.env, step.pack)
+	fmt.Fprintf(out, "Run the step %s of %s on the host %s with the data volume %s.\n",
+		step.step, document, host.Instance, host.Volume)
+	result, err := client.Run(ctx, awshost.Command{Instance: host.Instance,
+		Document: document, DocumentVersion: step.version,
+		Parameters: map[string][]string{"step": {step.step}, "volume": {host.Volume}},
+		Timeout:    step.timeout, Comment: "clanker " + step.pack + " step " + step.step})
 	if err != nil {
 		return err
 	}
 	printHostResult(out, result)
 	if !result.Succeeded() {
 		return fmt.Errorf("the step %s of %s on the host %s ended with %s (exit code %d, "+
-			"command %s)", cmd.Parameters["step"][0], cmd.Document, cmd.Instance, result.Status,
+			"command %s)", step.step, document, host.Instance, result.Status,
 			result.ResponseCode, result.CommandID)
 	}
 	return nil
@@ -99,11 +115,12 @@ func printHostResult(out io.Writer, result awshost.Result) {
 func parseHostStep(args []string) (hostStep, error) {
 	flags := flag.NewFlagSet("clanker host run", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	region := flags.String("region", "", "AWS region of the host")
-	instance := flags.String("instance", "", "ID of the instance of the host")
-	document := flags.String("document", "", "name of the deploy document")
-	version := flags.String("document-version", "", "version of the document")
-	step := flags.String("step", "", "the step of the document")
+	var step hostStep
+	flags.StringVar(&step.region, "region", "", "AWS region of the host")
+	flags.StringVar(&step.env, "env", "", "the environment")
+	flags.StringVar(&step.pack, "pack", "", "the host pack")
+	flags.StringVar(&step.version, "document-version", "", "version of the deploy document")
+	flags.StringVar(&step.step, "step", "", "the step of the deploy document")
 	seconds := flags.Int("timeout", 0, "execution timeout of the step in seconds")
 	if err := flags.Parse(args); err != nil {
 		return hostStep{}, fmt.Errorf("%w\n%s", err, hostUsage)
@@ -112,11 +129,11 @@ func parseHostStep(args []string) (hostStep, error) {
 		return hostStep{}, fmt.Errorf("clanker host run takes no argument %q\n%s",
 			flags.Arg(0), hostUsage)
 	}
-	err := checkHostFlags([]hostFlag{{"--region", *region, regionPattern, false},
-		{"--instance", *instance, instancePattern, false},
-		{"--document", *document, documentPattern, false},
-		{"--document-version", *version, versionPattern, true},
-		{"--step", *step, stepPattern, false}})
+	err := checkHostFlags([]hostFlag{{"--region", step.region, regionPattern, false},
+		{"--env", step.env, envNamePattern, false},
+		{"--pack", step.pack, hostPackPattern, false},
+		{"--document-version", step.version, versionPattern, true},
+		{"--step", step.step, stepPattern, false}})
 	if err != nil {
 		return hostStep{}, err
 	}
@@ -124,11 +141,8 @@ func parseHostStep(args []string) (hostStep, error) {
 		return hostStep{}, fmt.Errorf("--timeout is %d; it must be from %d to %d seconds\n%s",
 			*seconds, minStepSeconds, maxStepSeconds, hostUsage)
 	}
-	return hostStep{region: *region, command: awshost.Command{Instance: *instance,
-		Document: *document, DocumentVersion: *version,
-		Parameters: map[string][]string{"step": {*step}},
-		Timeout:    time.Duration(*seconds) * time.Second,
-		Comment:    "clanker step " + *step}}, nil
+	step.timeout = time.Duration(*seconds) * time.Second
+	return step, nil
 }
 
 // hostFlag is a flag of `clanker host run` with the pattern of its value.
@@ -150,14 +164,14 @@ func checkHostFlags(flags []hostFlag) error {
 	return nil
 }
 
-// newSSMAPI returns the client of Systems Manager of a region, with the credentials of the
-// environment.
-func newSSMAPI(ctx context.Context, region string) (awshost.API, error) {
+// newHostAPIs returns the clients of Systems Manager and EC2 of a region, with the
+// credentials of the environment.
+func newHostAPIs(ctx context.Context, region string) (hostAPIs, error) {
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
 	if err != nil {
-		return nil, fmt.Errorf("read the AWS configuration for Run Command in %s: %w. Give "+
-			"the credentials in the environment: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, "+
-			"or a profile in AWS_PROFILE", region, err)
+		return hostAPIs{}, fmt.Errorf("read the AWS configuration for Run Command in %s: %w. "+
+			"Give the credentials in the environment: AWS_ACCESS_KEY_ID and "+
+			"AWS_SECRET_ACCESS_KEY, or a profile in AWS_PROFILE", region, err)
 	}
-	return ssm.NewFromConfig(cfg), nil
+	return hostAPIs{ssm: ssm.NewFromConfig(cfg), ec2: ec2.NewFromConfig(cfg)}, nil
 }
