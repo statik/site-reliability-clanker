@@ -357,10 +357,6 @@ function otherKindStep(detail: WorkItemDetail): Partial<NextStep> | null {
   if (kind === "debug-session") {
     return { next: "Open a new debug session.", action: "debug-session" };
   }
-  if (kind === "incident") {
-    return { next: `The investigator could not end the incident. ${DEBUG_NEXT}`,
-      action: "debug-session" };
-  }
   return null;
 }
 

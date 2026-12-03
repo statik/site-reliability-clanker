@@ -117,12 +117,17 @@ layers is never superseded. The failed work item records `workitem.superseded` w
 verification checked the whole environment after it applied <layers>". At start, the core
 marks the failures that earlier runs superseded in the same way.
 
-An incident that the Investigator cannot mitigate with a routine runbook moves from
-`Drafting` to `NeedsHuman` and records `incident.escalated`. It waits there until a person
-resolves it, which moves it to `Done`. Running a runbook, opening a debug session or
-proposing a change for it leaves it in `NeedsHuman`. At start, the core moves each incident
-that is `Failed` and has an `incident.escalated` event, from before this state existed, to
-`NeedsHuman` (by `orchestrator`).
+An incident that the Investigator cannot end moves from `Drafting` to `NeedsHuman` and
+records `incident.escalated`: when no routine runbook mitigates it, and when a step fails or
+does not help, such as the debug session, the diagnosis, or a mitigation runbook that fails
+or after which the error rate does not return to zero. In the second case the event has
+`tried`, what the Investigator tried, and `reason`, why it did not help, and the reason of
+the change of state says both. An incident that a stop of the core interrupted moves to
+`NeedsHuman` too (by `orchestrator`). An incident never ends `Failed`. It waits in
+`NeedsHuman` until a person resolves it, which moves it to `Done`. Running a runbook, opening
+a debug session or proposing a change for it leaves it in `NeedsHuman`. At start, the core
+moves each incident that is `Failed`, from before this rule, to `NeedsHuman` (by
+`orchestrator`); the reason keeps the reason of the failure.
 
 ## Audit event
 
@@ -152,7 +157,7 @@ that is `Failed` and has an `incident.escalated` event, from before this state e
 | Verification | `verify.requested` (Verify again, by the person who asked), `verify.passed`, `verify.failed`, `verify.error` (Verify again could not record its end), `rollback.authorized`, `rollback.failed`, `rollback.refused` |
 | Runbooks | `runbook.succeeded`, `runbook.failed` |
 | Detectors | `finding.opened`, `detector.failed` |
-| Incidents | `incident.opened`, `incident.diagnosed`, `incident.escalated` (the incident moves to `NeedsHuman`), `incident.resolved` (by the Investigator after a mitigation, or by a person with `note`), `incident.runbook_started`, `incident.debug_session_opened`, `incident.change_requested`, `incident.change_proposed` |
+| Incidents | `incident.opened`, `incident.diagnosed`, `incident.escalated` (the incident moves to `NeedsHuman`; with `tried` and `reason` when a step failed or did not help), `incident.resolved` (by the Investigator after a mitigation, or by a person with `note`), `incident.runbook_started`, `incident.debug_session_opened`, `incident.change_requested`, `incident.change_proposed` |
 | Agent | `agent.drafted`, `agent.explained`, `agent.answered`, `agent.failed`, `agent.budget_reached` |
 | Notifications | `notify.sent`, `notify.failed`, `notify.skipped` |
 | Settings | `model.local_started`, `model.local_stopped` |

@@ -7,8 +7,12 @@ import { AppLink, ErrorNote, WorkItemLink } from "@/components/common";
 import { formatTime } from "@/lib/time";
 import { useSession } from "@/state/session";
 
-/** The events that record what people and the Author did for an incident. */
+/**
+ * The events that record what the investigator, people and the Author did for an incident,
+ * each with the field of the work item that it links.
+ */
 const FOLLOW_UPS: Record<string, string> = {
+  "incident.escalated": "",
   "incident.runbook_started": "run",
   "incident.debug_session_opened": "session",
   "incident.change_requested": "",
