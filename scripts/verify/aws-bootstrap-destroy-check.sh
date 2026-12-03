@@ -2,11 +2,12 @@
 # Run `clanker bootstrap --cloud aws` and `clanker destroy --cloud aws` against a MinIO
 # container that stands in for S3. The source files are the fixture in
 # scripts/verify/awsfixture: the six AWS layers with terraform_data resources and an s3
-# backend. A stub of the aws program answers ssm and gives every other call to the AWS CLI,
-# which talks to MinIO. clanker asks STS who signed in with the AWS SDK; a stand-in on this
-# machine answers it and records the key that signed each call. Nothing reaches AWS: the check
-# removes the AWS variables of the shell, the AWS CLI and the SDK read temporary
-# configuration files, and every endpoint is MinIO or the stand-in.
+# backend. clanker calls AWS with the AWS SDK: S3 goes to MinIO, and a stand-in on this
+# machine answers STS GetCallerIdentity and SSM PutParameter, the write of the setting
+# CLANKER_AWS_BOOTSTRAP (#365). The stand-in records the key that signed each call and the
+# request of the write. Nothing reaches AWS: the check removes the AWS variables of the shell,
+# the AWS CLI and the SDK read temporary configuration files, and every endpoint is MinIO or
+# the stand-in.
 #
 # Then the local target: two bootstraps with two data directories from this checkout, which
 # must stay as it is (#140), and a local destroy of one of them. They touch no kind cluster.
@@ -72,7 +73,7 @@ docker run -d --name "${minio}" -p 127.0.0.1::9000 \
   --env MINIO_KMS_SECRET_KEY="${kms_key}" "${minio_image}" >/dev/null
 port="$(docker port "${minio}" 9000 | head -1 | sed 's/.*://')"
 
-mkdir -p "${work}/aws" "${work}/bin" "${work}/record"
+mkdir -p "${work}/aws" "${work}/record"
 printf '[profile check]\nregion = us-east-1\n' >"${work}/aws/config"
 printf '[check]\naws_access_key_id = %s\naws_secret_access_key = %s\n' \
   "${access_key}" "${secret_key}" >"${work}/aws/credentials"
@@ -81,41 +82,66 @@ export AWS_SHARED_CREDENTIALS_FILE="${work}/aws/credentials"
 export AWS_ENDPOINT_URL="http://127.0.0.1:${port}"
 export AWS_ENDPOINT_URL_S3="http://127.0.0.1:${port}"
 export AWS_EC2_METADATA_DISABLED=true
-export REAL_AWS="${real_aws}" STUB_RECORD="${work}/record"
 
-# The stand-in of STS: GetCallerIdentity in its XML. It writes the access key ID of each
-# signed call to the record.
-python3 -I - "${work}/sts-port" "${work}/record/sts-keys" <<'STS' &
+# The stand-in of STS and SSM. STS GetCallerIdentity answers in its XML. SSM PutParameter
+# (JSON, X-Amz-Target AmazonSSM.PutParameter) writes the request without its value to
+# put-request.json and the value to put-value. Each call adds the access key ID that signed
+# it to sts-keys or ssm-keys.
+python3 -I - "${work}/sts-port" "${work}/record" <<'STANDIN' &
 import http.server
+import json
+import os
 import re
 import sys
 
-ANSWER = (b"<GetCallerIdentityResponse><GetCallerIdentityResult><Account>000000000000"
-          b"</Account><Arn>arn:aws:iam::000000000000:user/check</Arn><UserId>AIDACHECK</UserId>"
-          b"</GetCallerIdentityResult></GetCallerIdentityResponse>")
+IDENTITY = (b"<GetCallerIdentityResponse><GetCallerIdentityResult><Account>000000000000"
+            b"</Account><Arn>arn:aws:iam::000000000000:user/check</Arn><UserId>AIDACHECK"
+            b"</UserId></GetCallerIdentityResult></GetCallerIdentityResponse>")
+RECORD = sys.argv[2]
 
 
-class STS(http.server.BaseHTTPRequestHandler):
+def record(name, text):
+    with open(os.path.join(RECORD, name), "a") as out:
+        out.write(text)
+
+
+class StandIn(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         found = re.search(r"Credential=([^/]+)/", self.headers.get("Authorization", ""))
-        with open(sys.argv[2], "a") as record:
-            record.write((found.group(1) if found else "unsigned") + "\n")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/xml")
-        self.send_header("Content-Length", str(len(ANSWER)))
+        key = found.group(1) if found else "unsigned"
+        target = self.headers.get("X-Amz-Target", "")
+        if not target.startswith("AmazonSSM."):
+            record("sts-keys", key + "\n")
+            self.answer(200, "text/xml", IDENTITY)
+            return
+        record("ssm-keys", key + "\n")
+        if target != "AmazonSSM.PutParameter":
+            self.answer(400, "application/x-amz-json-1.1",
+                        json.dumps({"__type": "UnsupportedOperation",
+                                    "message": "the stand-in answers only PutParameter"}).encode())
+            return
+        request = json.loads(body)
+        record("put-value", request.pop("Value", ""))
+        record("put-request.json", json.dumps(request, sort_keys=True))
+        self.answer(200, "application/x-amz-json-1.1", b'{"Version":1,"Tier":"Standard"}')
+
+    def answer(self, status, kind, data):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(ANSWER)
+        self.wfile.write(data)
 
     def log_message(self, *args):
         pass
 
 
-server = http.server.HTTPServer(("127.0.0.1", 0), STS)
+server = http.server.HTTPServer(("127.0.0.1", 0), StandIn)
 with open(sys.argv[1], "w") as port:
     port.write(str(server.server_address[1]))
 server.serve_forever()
-STS
+STANDIN
 sts_pid=$!
 for _ in $(seq 1 50); do
   if [ -s "${work}/sts-port" ]; then break; fi
@@ -123,27 +149,7 @@ for _ in $(seq 1 50); do
 done
 sts_port="$(cat "${work}/sts-port")"
 export AWS_ENDPOINT_URL_STS="http://127.0.0.1:${sts_port}"
-
-cat >"${work}/bin/aws" <<'STUB'
-#!/usr/bin/env bash
-# The aws program of the check: ssm answers here, the rest goes to MinIO.
-set -euo pipefail
-case "$1 $2" in
-"ssm put-parameter")
-  printf '%s\n' "$@" >"${STUB_RECORD}/put-arguments"
-  value=""
-  while [ "$#" -gt 0 ]; do
-    if [ "$1" = --value ]; then value="$2"; fi
-    shift
-  done
-  cp "${value#file://}" "${STUB_RECORD}/put-value"
-  echo '{"Version":1,"Tier":"Standard"}'
-  ;;
-*) exec "${REAL_AWS}" "$@" ;;
-esac
-STUB
-chmod +x "${work}/bin/aws"
-export PATH="${work}/bin:${PATH}"
+export AWS_ENDPOINT_URL_SSM="http://127.0.0.1:${sts_port}"
 
 s3() {
   "${real_aws}" --profile check "$@"
@@ -230,16 +236,20 @@ expect "each output of the setting is as tofu output -json prints it" grep -qx t
   <<<"$(jq 'all(.[]; .sensitive == false and has("type") and has("value"))' <<<"${put_value}")"
 expect "the value of the sensitive output was neither printed nor written" \
   not grep -q "fixture-secret-value" "${work}/bootstrap-1.log" "${work}/record/put-value"
-arguments="$(tr '\n' ' ' <"${work}/record/put-arguments")"
-want_put="--name /src/check/CLANKER_AWS_BOOTSTRAP --type SecureString --key-id alias/check"
-expect "put-parameter wrote a SecureString with the key: ${arguments}" \
-  grep -q -- "${want_put} .*--overwrite" <<<"${arguments}"
+request="$(jq -c '{Name, Type, KeyId, Overwrite}' "${work}/record/put-request.json" \
+  2>/dev/null || true)"
+want_put='{"Name":"/src/check/CLANKER_AWS_BOOTSTRAP","Type":"SecureString",'
+want_put="${want_put}"'"KeyId":"alias/check","Overwrite":true}'
+expect "PutParameter wrote a SecureString with the key once: ${request}" \
+  test "${request}" = "${want_put}"
 expect "the bootstrap left no file in the source files" \
   test "$(cd "${work}/source" && find . | sort)" = "${source_files}"
 
-signers="$(sort -u "${work}/record/sts-keys" 2>/dev/null | tr '\n' ' ')"
-expect "STS saw only the keys of the profile, not those of the shell (${signers})" \
-  test "${signers}" = "${access_key} "
+for service in sts ssm; do
+  signers="$(sort -u "${work}/record/${service}-keys" 2>/dev/null | tr '\n' ' ')"
+  expect "${service} saw only the keys of the profile, not those of the shell (${signers})" \
+    test "${signers}" = "${access_key} "
+done
 
 echo "== a second bootstrap applies with the state in the bucket"
 if ! clanker_aws bootstrap "${common[@]}" --parameter-path /src/check \

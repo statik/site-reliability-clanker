@@ -78,7 +78,8 @@ Some resources do not get the default tags from the provider:
 - The load balancer of `40-platform`: the tags annotation carries the default tags (see
   "The load balancer").
 - The EFS access points that the EFS CSI driver makes for a claim get only the tags of the
-  driver. No layer passes tags to the driver yet.
+  driver. No layer passes tags to the driver yet. The removal waits until the driver has
+  deleted them (see "The removal").
 
 The values reach a plan in clear: OpenTofu does not carry a sensitive mark from the provider
 configuration to `tags_all`, so a plan never marks them. The core gives each value of its
@@ -86,6 +87,45 @@ setting `CLANKER_AWS_LAYER_VARIABLES` to its scrubber when it starts, and the sc
 removes them from what a model or a notification gets. It removes a value shorter than 8
 bytes only where the value stands as a whole token, such as `"dev"` in the JSON of a plan,
 and not inside a word.
+
+### The removal
+
+`clanker destroy --cloud aws`, which `clanker uninstall --cloud aws` runs, destroys the
+layers from `50-app` down. Three kinds of object in the cluster are not in the state of a
+layer, and each one can stop a destroy or leave a resource in the account. The removal
+handles them in this order (#191):
+
+1. `50-app`: Helm removes the releases of each pack. The pods that an application started
+   stay: the servers of the JupyterHub users, the workspaces of Coder, the content jobs of
+   Posit Connect.
+2. Before `40-platform`: the removal reads the cluster from the outputs of `20-cluster`
+   and signs with the session of the operator. It deletes each pod that mounts a claim of
+   `40-platform`, with its Job, Deployment or other controller, and waits until no pod
+   mounts the claim. Without this step the claim stays `Terminating` (finalizer
+   `kubernetes.io/pvc-protection`) and the destroy of `40-platform` waits until the
+   provider gives up. A layer applied with this code also has the module `claim` of each
+   pack, which runs `clanker claim release` before the claim goes, also when the core
+   removes one pack.
+3. `40-platform`: the claims, the namespaces (the namespace `<name>-workloads` takes the
+   workspaces of Coder with it), Envoy Gateway and the Gateway.
+4. After `40-platform`: the removal deletes each Service of type `LoadBalancer` that is
+   left, such as the Envoy Service when Helm removed Envoy Gateway before it deleted the
+   Service. It waits until each Service is gone: the service controller deletes the NLB,
+   its target groups and its network interfaces before it lets the Service go. It then
+   waits until the EFS CSI driver has deleted each released volume with the reclaim policy
+   `Delete`, which deletes its EFS access point.
+5. `30-data`: the storage class, the mount targets, the file system and RDS. `20-cluster`:
+   the add-ons, the node group and the cluster. `10-network`.
+
+Each wait stops after five minutes with the names of what is left. A second run after a
+failure of step 4 runs the step again while the cluster exists; when the step fails again,
+the destroy goes on, and the check at the end of `clanker uninstall` lists what is left: in
+the VPC, the load balancers, target groups, security groups and network interfaces with
+the tag `kubernetes.io/cluster/clanker-<env>`, and the NLB by its tag `clanker_env`. The EFS
+access points carry no tag of the environment, so step 4 waits for them. `DeleteFileSystem`
+refuses a file system only while it has mount targets (or a replication), so an access
+point does not stop the destroy of `30-data`, and the tagging API finds the file system
+while it exists.
 
 ## Identities
 

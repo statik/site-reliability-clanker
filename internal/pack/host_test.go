@@ -2,11 +2,13 @@ package pack_test
 
 import (
 	"encoding/json"
+	"io/fs"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
 )
 
 const hostSHA = "712e07c1ff3ab7049fd8f32b931112145aca25d45bbdad225dcfc9933061c61c"
@@ -98,9 +100,8 @@ func TestAHostPackLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !app.IsHost() || app.HostArch() != pack.ArchARM64 ||
-		app.Deploy.Host.DatabasePasswordVariable != "LEDGER_DATABASE_PASSWORD" {
-		t.Fatalf("IsHost %v, arch %q, host %+v", app.IsHost(), app.HostArch(), app.Deploy.Host)
+	if !app.IsHost() || app.HostArch() != pack.ArchARM64 {
+		t.Fatalf("IsHost %v, arch %q", app.IsHost(), app.HostArch())
 	}
 	record, found := app.Record("4.2.1")
 	if !found || len(record.Packages) != 1 || record.Runtimes[0].Executable != "/opt/R/4.6.2/bin/R" {
@@ -109,6 +110,16 @@ func TestAHostPackLoads(t *testing.T) {
 	// The evaluation is a choice without a value, so the licence is no need.
 	if needs := app.Deploy.InputNeeds(); len(needs) != 0 {
 		t.Fatalf("needs %v, want none: the group license is optional", needs)
+	}
+}
+
+func TestAHostPackNamesTheVariableOfItsDatabasePassword(t *testing.T) {
+	app, err := pack.Load(hostPack(t, hostManifest(), hostRecord(), hostConfig), "ledger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if app.Deploy.Host.DatabasePasswordVariable != "LEDGER_DATABASE_PASSWORD" {
+		t.Errorf("host %+v", app.Deploy.Host)
 	}
 }
 
@@ -271,5 +282,24 @@ func TestAHelmPackHasNoHostFields(t *testing.T) {
 	_, err := pack.Load(hostPack(t, manifest, record, hostConfig), "ledger")
 	if err == nil || !strings.Contains(err.Error(), "deploy.host is only for deploy.kind") {
 		t.Fatalf("error %v, want the host fields refused", err)
+	}
+}
+
+// The layer reads the configuration files and the hook of a host pack from host/ of its
+// deploy files, beside its records.
+func TestAHostPackBringsItsHostFilesToThePlatform(t *testing.T) {
+	trees, err := packtest.Host(t).PlatformFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dir, files := range map[string][]string{
+		"apps/ledger/host":     {"after-start.sh", "ledger.conf"},
+		"apps/ledger/releases": {"4.2.1.json"},
+	} {
+		for _, name := range files {
+			if _, err := fs.Stat(trees[dir], name); err != nil {
+				t.Errorf("%s/%s: %v", dir, name, err)
+			}
+		}
 	}
 }

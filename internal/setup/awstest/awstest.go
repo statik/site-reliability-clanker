@@ -70,6 +70,8 @@ type Account struct {
 	Groups            []Group
 	// TargetGroups are the targets of each target group by its ARN.
 	TargetGroups map[string][]Target
+	// TargetGroupList are the target groups that DescribeTargetGroups lists.
+	TargetGroupList []TargetGroup
 	// Consoles are the console outputs of the instances by their IDs.
 	Consoles map[string]string
 	// RegistryToken is the password of the registry of the account for the user AWS.

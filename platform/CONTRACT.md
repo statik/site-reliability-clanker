@@ -64,7 +64,15 @@ own state starts local and `clanker bootstrap` migrates it.
   to `<env_name>/00-bootstrap.tfstate` in the bucket `clanker-<env_name>-state-<account>`
   with `tofu init -migrate-state -force-copy`. `clanker destroy --cloud aws` reads the state
   of every layer first, destroys the layers with resources from `50-app` down, then moves
-  the state of `00-bootstrap` back to a local file and destroys it.
+  the state of `00-bootstrap` back to a local file and destroys it. Around `40-platform` it
+  runs two steps in the cluster (#191), and so does `clanker destroy` on the local target:
+  before the layer, it deletes each pod that mounts a claim of the layer (label
+  `clanker_layer=40-platform`), with its controller, and waits until none does; after the
+  layer, it deletes each Service of type `LoadBalancer` and waits until each is gone, and it
+  waits until the CSI driver has deleted each volume with the reclaim policy `Delete` whose
+  claim is gone. Each wait stops after five minutes with the names of what is left. The
+  file system, its mount targets and the cluster go only after these steps, in `30-data`
+  and `20-cluster`.
 - On a cloud target the job carries the backend settings. The runner passes them to
   `tofu init` and, when the settings have a `bucket`, sets `TF_VAR_state_location` to it.
   A job on a cloud target without backend settings fails before `tofu` runs. On AWS the
@@ -172,7 +180,9 @@ Types use OpenTofu syntax. "Local" shows how the local target satisfies the row.
 | `postgres_storage_gb` | `number` | Database storage |
 | `shared_fs_capacity_gb` | `number` | Shared file system capacity |
 | `backup_retention_days` | `number` | Retention for automatic backups |
-| `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`). Default `clanker`. The runner gives its own path (section 2) |
+| `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`), and the steps of a host pack run for `host run`. Default `clanker`. The runner gives its own path (section 2) |
+| `required_tags` | `map(string)` | AWS only. The tags that the organization requires, in the `default_tags` of the AWS provider with the `clanker_*` tags. Default `{}`. The control plane gives it from its setting |
+| `pack_inputs_revision` | `map(number)` | AWS only. The revision of the inputs of each pack. The module of a host pack refuses a revision: the step that brings inputs to a host is not built yet. Default `{}` |
 
 | Output | Type | Meaning | Local |
 |---|---|---|---|
@@ -194,12 +204,15 @@ application. `40-platform` makes that database.
 |---|---|---|
 | `packs` | `list(string)` | Names of the application packs of the environment, in the order of their installation, for example `["paperboat"]`. Required, one or more. For each pack the namespace, the database role, the database, the secret `<name>-db` and the claim `<name>-shared` have its name. The control plane writes the line |
 | `workloads_namespaces` | `list(string)` | Packs that get the namespace `<name>-workloads` for the pods that the application starts, such as the workspaces of Coder. Default `[]`. The control plane writes the line from `deploy.workloads_namespace` of each pack |
+| `hosts` | `map(object)` | AWS only. The host packs of the environment (`docs/PACKS.md` part E), each with its `instance_type` and the size of its data volume `data_gb`. Default `{}`. Each must be in `packs`. The control plane writes the line, on one line, from `deploy.host` of each host pack, and keeps the entry of a pack that stays: a person changes a machine there |
 | `public_port` | `number` | Port of the public listener. Default `80` |
 | `collector_endpoint` | `string` | Address of the control plane for the data of the collector, for example `http://host:7070/otlp`. Default empty: no collector |
 | `collector_token` | `string`, sensitive | Token that the collector sends to the control plane. Default empty |
 | `pack_inputs` | `map(map(string))`, sensitive, ephemeral | The inputs of each pack (`deploy.inputs`), by the name of the pack and the key of the input. Default `{}`. The control plane gives it in each job from its settings `CLANKER_PACK_<NAME>_<KEY>`, and the value that it makes for each generated input. It is ephemeral: no plan file and no state holds it |
 | `pack_inputs_revision` | `map(number)` | For each pack with inputs, a keyed hash of the values from the control plane, 1 or more. Default `{}`. The layer writes the secret `<name>-inputs` again when it changes |
-| `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`). Default `clanker`. The runner gives its own path (section 2) |
+| `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`), and the steps of a host pack run for `host run`. Default `clanker`. The runner gives its own path (section 2) |
+| `required_tags` | `map(string)` | AWS only. The tags that the organization requires, in the `default_tags` of the AWS provider with the `clanker_*` tags. Default `{}`. The control plane gives it from its setting |
+| `pack_inputs_revision` | `map(number)` | AWS only. The revision of the inputs of each pack. The module of a host pack refuses a revision: the step that brings inputs to a host is not built yet. Default `{}` |
 | `dns_zone_id` | `string` | AWS only. ID of the public Route 53 zone of the installation, in which the layer makes the record `*.<app_domain>`. Default empty: no record and no domain. The home stack gives it in `CLANKER_AWS_LAYER_VARIABLES` |
 | `app_domain` | `string` | AWS only. Domain of the host names of the packs, `src-<env>.<zone>`: the host name of the dashboard, whose own record is the installer's. Set with `dns_zone_id`, or neither. The home stack gives it in `CLANKER_AWS_LAYER_VARIABLES`, and the core does not scrub it |
 
@@ -271,6 +284,21 @@ collector. `moved.tf` moves the objects of a layer from before several packs, wh
 `module.platform` itself, into the instance of the first pack; a move of an object that is
 not in the state does nothing (`docs/PACKS.md` C.9).
 
+An application can start pods of its own that mount the claim `<name>-shared`, such as the
+servers of the JupyterHub users or the content jobs of Posit Connect. They are in no Helm
+release, so the destroy of `50-app` leaves them, and while one runs the claim stays
+`Terminating` (finalizer `kubernetes.io/pvc-protection`). So each instance has the module
+`claim` when the root gives `claim_release` (local and aws): a `terraform_data` that names
+the claim, so OpenTofu destroys it first. Its destroy-time `local-exec` runs `clanker claim
+release`, which deletes each pod that mounts the claim with its Job, Deployment or other
+controller and waits until none does, or fails after five minutes with each pod that is
+left. The runner and the installer give their own program in `CLANKER_PROGRAM`. With `{}`
+the step reads the kubeconfig in `KUBE_CONFIG_PATH`; with `eks` it gets the token of the
+cluster from the AWS keys of the job, as `clanker eks token` does. This covers the removal
+of one pack through the core. A layer applied before this step has no such resource in its
+state; the destroy of the environment runs the same release before `40-platform` (section
+2).
+
 The database of each pack is the same on every target:
 
 - Only the cluster reaches Postgres on every target, so a Kubernetes Job in the namespace
@@ -328,12 +356,24 @@ control plane writes.
 The variables and the outputs of the packs of one environment are in one root module, so
 two packs cannot have the same variable or the same output name (`docs/PACKS.md` C.1).
 
+A host pack (`deploy.kind` `host`, `docs/PACKS.md` part E) runs on a machine that
+`40-platform` makes on AWS. Its `app-<name>.tf` is in the stack of AWS only, and the
+control plane refuses the pack on another target. The file calls
+`modules/aws/host-app` with the host fields of the manifest. That module writes the Run
+Command document `clanker-<env>-deploy-<name>` and runs its step `install` on the host with
+`clanker host run` from a `local-exec` provisioner. The file has no ID of the host: the plan
+of an addition is made before `40-platform` makes the machine, and `clanker host run` finds
+it by its name when it runs. The deploy files of a host pack also have `host/` of the
+pack. Its URL output is empty until the route of a host pack is built.
+
 | Input | Type | Meaning |
 |---|---|---|
 | `<version_variable>` | `string` | Release to run, for example `1.1.0`. It must match `^[0-9]+.[0-9]+.[0-9]+(-[a-z][a-z0-9]*)?$`. Paperboat: `paperboat_version` |
 | A variable for each entry of `deploy.settings` | `number` or `bool` | A number has a validation for its bounds. Paperboat: `api_replicas`, `worker_replicas`, `web_replicas` (1 to 5) and `loadgen_enabled` |
 | `admin_token` | `string`, sensitive | Local only. The token for fault injection in demo mode. Default empty |
-| `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`). Default `clanker`. The runner gives its own path (section 2) |
+| `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`), and the steps of a host pack run for `host run`. Default `clanker`. The runner gives its own path (section 2) |
+| `required_tags` | `map(string)` | AWS only. The tags that the organization requires, in the `default_tags` of the AWS provider with the `clanker_*` tags. Default `{}`. The control plane gives it from its setting |
+| `pack_inputs_revision` | `map(number)` | AWS only. The revision of the inputs of each pack. The module of a host pack refuses a revision: the step that brings inputs to a host is not built yet. Default `{}` |
 
 | Output | Type | Meaning |
 |---|---|---|

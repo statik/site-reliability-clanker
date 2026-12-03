@@ -318,12 +318,14 @@ func (r *Runner) environ(j Job, stateLocation, kubeconfig string) ([]string, err
 	if j.DataDir != "" {
 		env = append(env, "TF_DATA_DIR="+j.DataDir)
 	}
+	// After the variables of the job: the program that runs the layer gives its own path.
+	// The destroy-time step of the claim of a pack runs it as CLANKER_PROGRAM.
+	clanker, err := r.clankerProgram()
+	if err != nil {
+		return nil, err
+	}
+	env = append(env, "CLANKER_PROGRAM="+clanker)
 	if j.Cloud == "aws" {
-		// After the variables of the job: the program that runs the layer gives its own path.
-		clanker, err := r.clankerProgram()
-		if err != nil {
-			return nil, err
-		}
 		env = append(env, "TF_VAR_eks_token_command="+clanker)
 	}
 	if kubeconfig != "" {
@@ -366,9 +368,10 @@ func (r *Runner) stateLocation(j Job) (string, error) {
 	return dir, nil
 }
 
-// clankerProgram returns the program of the EKS token of the layers on AWS. The layers
-// take it from TF_VAR_eks_token_command and not with -var, because the layers that
-// configure no Kubernetes provider do not declare the variable.
+// clankerProgram returns this program for the layers: the EKS token of the layers on AWS,
+// which they take from TF_VAR_eks_token_command and not with -var, because the layers that
+// configure no Kubernetes provider do not declare the variable, and the destroy-time step
+// of the claim of a pack, which takes it from CLANKER_PROGRAM.
 func (r *Runner) clankerProgram() (string, error) {
 	if r.Clanker != "" {
 		return r.Clanker, nil
