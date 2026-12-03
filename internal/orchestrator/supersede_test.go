@@ -3,8 +3,13 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/audit"
+	"github.com/statik/site-reliability-clanker/internal/forge"
 )
 
 var allLayers = []string{"10-network", "20-cluster", "30-data", "40-platform", "50-app"}
@@ -202,5 +207,302 @@ func TestARunAgainThatEndsDoneSupersedesTheFailedWorkItem(t *testing.T) {
 	links, err := o.Links(first.ID)
 	if err != nil || links.SupersededBy != again.ID || links.RetriedBy != again.ID {
 		t.Errorf("links = %+v, %v; want %s", links, err, again.ID)
+	}
+}
+
+// updateOrchestrator has the environment on AWS with layers 00-bootstrap and 10-network
+// applied, the approvers, and runners whose plans change an output. It also returns the
+// runners of releaseOrchestrator, whose plans change nothing.
+func updateOrchestrator(t *testing.T) (*Orchestrator, Executor) {
+	t.Helper()
+	o := releaseOrchestrator(t, "00-bootstrap", "10-network")
+	unchanged := o.Runners
+	o.Runners = &outputRunners{}
+	addPeople(t, o)
+	t.Cleanup(o.WaitForApplies)
+	return o, unchanged
+}
+
+// proposeUpdate opens the pull request of release n, which changes layer 10-network, and
+// its work item.
+func proposeUpdate(t *testing.T, o *Orchestrator, n int) WorkItem {
+	t.Helper()
+	update, found, err := o.ProposeRelease(sandbox.Name, fmt.Sprintf("v%d", n),
+		platformTree(map[string]string{"platform/stacks/aws/10-network/main.tf": fmt.Sprintf(
+			"module \"network\" { v = %d }\n", n)}))
+	if err != nil || !found || update.WorkItem.ID == "" {
+		t.Fatalf("release v%d: %+v, %v, %v", n, update, found, err)
+	}
+	return update.WorkItem
+}
+
+// planUpdate opens the pull request of release n and plans its work item, which must end in
+// the state want.
+func planUpdate(t *testing.T, o *Orchestrator, n int, want string) WorkItem {
+	t.Helper()
+	wi, err := o.PlanWorkItem(context.Background(), proposeUpdate(t, o, n).ID)
+	if err != nil || wi.State != want {
+		t.Fatalf("release v%d: state %s, %v; want %s", n, wi.State, err, want)
+	}
+	return wi
+}
+
+// moveTo moves a work item through the states, as the pipeline would.
+func moveTo(t *testing.T, o *Orchestrator, id string, states ...string) {
+	t.Helper()
+	for _, state := range states {
+		if _, err := o.Transition(id, state, "orchestrator", "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// pullState returns the state of the pull request of a work item.
+func pullState(t *testing.T, o *Orchestrator, wi WorkItem) string {
+	t.Helper()
+	pr, err := o.Forge.Pull(wi.PRID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pr.State
+}
+
+// checkSuperseded checks that newer superseded the older update: older ended Superseded by
+// the orchestrator with a reason that names newer, its pull request is closed, its plans are
+// superseded, and the audit log records it. The pull request of newer is not closed.
+func checkSuperseded(t *testing.T, o *Orchestrator, older, newer WorkItem) {
+	t.Helper()
+	wi, err := o.Get(older.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := o.Outcome(wi)
+	if err != nil || outcome.State != StateSuperseded || outcome.By != "orchestrator" ||
+		!strings.HasPrefix(outcome.Reason, newer.ID+" updates the platform code to a newer") {
+		t.Errorf("outcome of %s = %+v, %v; want Superseded by %s", older.ID, outcome, err,
+			newer.ID)
+	}
+	checkClosed(t, o, older, newer)
+	checkSupersededRecord(t, o, older, newer)
+}
+
+// checkClosed checks that the pull request of the older update is closed and its plans are
+// superseded, and that the pull request of newer is not closed.
+func checkClosed(t *testing.T, o *Orchestrator, older, newer WorkItem) {
+	t.Helper()
+	if state := pullState(t, o, older); state != "closed" {
+		t.Errorf("pull request of %s is %s, want closed", older.ID, state)
+	}
+	if state := pullState(t, o, newer); state == "closed" {
+		t.Errorf("pull request of %s is closed, want open or merged", newer.ID)
+	}
+	if plans, err := o.Plans(older.ID, false); err != nil || len(plans) != 0 {
+		t.Errorf("current plans of %s = %d, %v; want none", older.ID, len(plans), err)
+	}
+}
+
+// checkSupersededRecord checks that the links and the audit log of the older update name
+// newer.
+func checkSupersededRecord(t *testing.T, o *Orchestrator, older, newer WorkItem) {
+	t.Helper()
+	links, err := o.Links(older.ID)
+	if err != nil || links.SupersededBy != newer.ID {
+		t.Errorf("links of %s = %+v, %v; want superseded by %s", older.ID, links, err, newer.ID)
+	}
+	events, err := o.Audit.Query(audit.Filter{WorkItem: older.ID,
+		Types: []string{"workitem.superseded"}})
+	if err != nil || len(events) != 1 || events[0].Actor != "orchestrator" {
+		t.Errorf("workitem.superseded events of %s = %+v, %v; want one", older.ID, events, err)
+	}
+}
+
+// The live case: the update of release v2 waits for approval when the core brings release
+// v3. The update of v3 has the changes of v2, so v2 needs no decision any more.
+func TestANewerUpdateOfThePlatformCodeSupersedesAnOlderOneThatWaits(t *testing.T) {
+	o, _ := updateOrchestrator(t)
+	older := planUpdate(t, o, 2, StateAwaitingApproval)
+	newer := planUpdate(t, o, 3, StateAwaitingApproval)
+	checkSuperseded(t, o, older, newer)
+	if state := storedState(t, o, newer.ID); state != StateAwaitingApproval {
+		t.Errorf("%s is %s, want AwaitingApproval", newer.ID, state)
+	}
+}
+
+// Each state before the apply is superseded, also a plan that ends Done because it changes
+// nothing, and a work item that waits to be planned: its plan does not start again.
+func TestANewerUpdateSupersedesAnOlderOneInEachStateBeforeTheApply(t *testing.T) {
+	for _, states := range [][]string{{StateChangesRequested}, {StateApproved},
+		{StateApproved, StateScheduled}} {
+		t.Run(states[len(states)-1], func(t *testing.T) {
+			o, _ := updateOrchestrator(t)
+			older := planUpdate(t, o, 2, StateAwaitingApproval)
+			moveTo(t, o, older.ID, states...)
+			checkSuperseded(t, o, older, planUpdate(t, o, 3, StateAwaitingApproval))
+		})
+	}
+	t.Run("newer Done", func(t *testing.T) {
+		o, unchanged := updateOrchestrator(t)
+		older := planUpdate(t, o, 2, StateAwaitingApproval)
+		o.Runners = unchanged
+		checkSuperseded(t, o, older, planUpdate(t, o, 3, StateDone))
+	})
+	t.Run(StateDrafting, func(t *testing.T) {
+		o, _ := updateOrchestrator(t)
+		older := proposeUpdate(t, o, 2)
+		checkSuperseded(t, o, older, planUpdate(t, o, 3, StateAwaitingApproval))
+		wi, err := o.PlanWorkItem(context.Background(), older.ID)
+		if err != nil || wi.State != StateSuperseded {
+			t.Errorf("a plan of %s after it was superseded: %s, %v", older.ID, wi.State, err)
+		}
+	})
+}
+
+// An older update that applies or verifies is left alone. Another older one that waits is
+// superseded in the same plan.
+func TestANewerUpdateLeavesAloneAnOlderOneThatApplies(t *testing.T) {
+	for _, states := range [][]string{{StateApproved, StateApplying},
+		{StateApproved, StateApplying, StateVerifying}} {
+		t.Run(states[len(states)-1], func(t *testing.T) {
+			o, _ := updateOrchestrator(t)
+			busy := planUpdate(t, o, 2, StateAwaitingApproval)
+			moveTo(t, o, busy.ID, states...)
+			waiting := planUpdate(t, o, 3, StateAwaitingApproval)
+			newer := planUpdate(t, o, 4, StateAwaitingApproval)
+			checkSuperseded(t, o, waiting, newer)
+			if state := storedState(t, o, busy.ID); state != states[len(states)-1] {
+				t.Errorf("%s is %s, want %s", busy.ID, state, states[len(states)-1])
+			}
+			if state := pullState(t, o, busy); state != "open" {
+				t.Errorf("pull request of %s is %s, want open", busy.ID, state)
+			}
+		})
+	}
+}
+
+// openReleasePull opens the pull request of release n, which changes layer 10-network,
+// without a work item, as a start that stopped after it opened the pull request does.
+func openReleasePull(t *testing.T, o *Orchestrator, n int) {
+	t.Helper()
+	p, found, err := o.Forge.PrepareRelease(PlatformRepo, platformTree(map[string]string{
+		"platform/stacks/aws/10-network/main.tf": fmt.Sprintf(
+			"module \"network\" { v = %d }\n", n)}), fmt.Sprintf("v%d", n))
+	if err != nil || !found {
+		t.Fatalf("release v%d: %v, %v", n, found, err)
+	}
+	if _, err := o.Forge.OpenPull(forge.PullRequest{Repo: PlatformRepo, Branch: p.Branch,
+		Title: p.Release, Author: forge.ReleaseAuthor}, "now"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An older update that runs again as another work item is left alone: the run again has its
+// pull request. Here the run again applied and merged it.
+func TestANewerUpdateLeavesAloneAnOlderOneThatRunsAgain(t *testing.T) {
+	o, _ := updateOrchestrator(t)
+	ctx := context.Background()
+	older := planUpdate(t, o, 2, StateAwaitingApproval)
+	if _, err := o.Decide(ctx, older.ID, Decision{User: "alice", Decision: "request_changes",
+		Comment: "later"}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := o.RunAgain(older.ID, carol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.PlanWorkItem(ctx, again.ID); err != nil {
+		t.Fatal(err)
+	}
+	approveFully(t, o, again.ID)
+	o.WaitForApplies()
+	planUpdate(t, o, 3, StateAwaitingApproval)
+	want := older.ID + " ChangesRequested, " + again.ID + " Done"
+	if got := states(t, o, older.ID, again.ID); got != want {
+		t.Errorf("states %s, want %s", got, want)
+	}
+	if links, err := o.Links(older.ID); err != nil || links.SupersededBy != "" {
+		t.Errorf("links of %s = %+v, %v; want no superseded_by", older.ID, links, err)
+	}
+}
+
+// The order of the pull requests decides which update is older, not the order of the work
+// items: a start finishes the pull requests that earlier starts left without a work item
+// from the newest one.
+func TestTheOrderOfThePullRequestsDecidesWhichUpdateIsOlder(t *testing.T) {
+	o, _ := updateOrchestrator(t)
+	openReleasePull(t, o, 2)
+	openReleasePull(t, o, 3)
+	updates, err := o.FinishReleases(sandbox.Name)
+	if err != nil || len(updates) != 2 || updates[0].Pull.Title != "v3" {
+		t.Fatalf("updates %+v, %v; want v3, then v2", updates, err)
+	}
+	newer, older := updates[0].WorkItem, updates[1].WorkItem
+	for _, wi := range []WorkItem{older, newer} {
+		if planned, err := o.PlanWorkItem(context.Background(), wi.ID); err != nil ||
+			planned.State != StateAwaitingApproval {
+			t.Fatalf("%s: state %s, %v; want AwaitingApproval", wi.ID, planned.State, err)
+		}
+	}
+	checkSuperseded(t, o, older, newer)
+	if state := storedState(t, o, newer.ID); state != StateAwaitingApproval {
+		t.Errorf("%s of release v3 is %s, want AwaitingApproval", newer.ID, state)
+	}
+}
+
+// The update of another environment is left alone: the core of each environment decides on
+// its own updates.
+func TestANewerUpdateLeavesAloneTheUpdateOfAnotherEnvironment(t *testing.T) {
+	o, _ := updateOrchestrator(t)
+	o.Envs["other"] = EnvConfig{Name: "other", Cloud: "local"}
+	older := planUpdate(t, o, 2, StateAwaitingApproval)
+	other, err := o.Create(NewWorkItem{Title: "Update the platform code to release v2",
+		Kind: KindPlatformUpdate, Env: "other", Trigger: "test", Actor: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It has the pull request of the older update, so only its environment differs.
+	other.PRID, other.Layers = older.PRID, older.Layers
+	if err := o.save(other); err != nil {
+		t.Fatal(err)
+	}
+	moveTo(t, o, other.ID, StateDrafting, StatePlanned, StateAwaitingApproval)
+	newer := planUpdate(t, o, 3, StateAwaitingApproval)
+	checkSuperseded(t, o, older, newer)
+	if state := storedState(t, o, other.ID); state != StateAwaitingApproval {
+		t.Errorf("%s of the other environment is %s, want AwaitingApproval", other.ID, state)
+	}
+}
+
+// A decision on a superseded update is refused with a reason that names the newer update,
+// and recorded as refused.
+func TestADecisionOnASupersededUpdateIsRefused(t *testing.T) {
+	o, _ := updateOrchestrator(t)
+	older := planUpdate(t, o, 2, StateAwaitingApproval)
+	newer := planUpdate(t, o, 3, StateAwaitingApproval)
+	for _, decision := range []Decision{{User: "alice", Decision: "approve"},
+		{User: "bob", Decision: "reject", Comment: "not this one"}} {
+		_, err := o.Decide(context.Background(), older.ID, decision)
+		want := older.ID + " does not wait for approval: " + newer.ID + " superseded it"
+		if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s on %s: %v; want a conflict that says %q", decision.Decision,
+				older.ID, err, want)
+		}
+	}
+	checkNothingDecided(t, o, older.ID, 2)
+}
+
+// checkNothingDecided checks that a superseded work item has no decision and stays
+// Superseded, and that the audit log has the refusals.
+func checkNothingDecided(t *testing.T, o *Orchestrator, id string, refusals int) {
+	t.Helper()
+	if approvals, err := o.Approvals(id); err != nil || len(approvals) != 0 {
+		t.Errorf("approvals of %s = %+v, %v; want none", id, approvals, err)
+	}
+	refused, err := o.Audit.Query(audit.Filter{WorkItem: id,
+		Types: []string{"approval.refused"}})
+	if err != nil || len(refused) != refusals {
+		t.Errorf("approval.refused events of %s = %+v, %v; want %d", id, refused, err, refusals)
+	}
+	if state := storedState(t, o, id); state != StateSuperseded {
+		t.Errorf("%s is %s after the decisions, want Superseded", id, state)
 	}
 }

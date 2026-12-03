@@ -260,8 +260,11 @@ function afterDecisionNote(detail: WorkItemDetail): Note {
       return changesNote(detail);
     case "Superseded":
       return { title: "This work item was superseded.",
-        subtitle: `${supersededBy(detail)} ended Done later, and its verification checked the ` +
-          "whole environment. Nothing is left to decide." };
+        subtitle: supersededUpdate(detail)
+          ? `${supersededBy(detail)} brings a newer release of the platform code, with the ` +
+            "changes of this one. Nothing is left to decide."
+          : `${supersededBy(detail)} ended Done later, and its verification checked the ` +
+            "whole environment. Nothing is left to decide." };
     default:
       return { title: `State: ${stateLabel(state)}.`,
         subtitle: "No decision is possible in this state." };
@@ -507,6 +510,18 @@ function supersededBy(detail: WorkItemDetail): string {
   return detail.links.superseded_by === "" ? "Later work" : detail.links.superseded_by;
 }
 
+/** The states of a work item before its apply. */
+const UNAPPLIED_STATES = [...PLANNING_STATES, "AwaitingApproval", "ChangesRequested",
+  "Approved", "Scheduled"];
+
+/**
+ * Reports whether a superseded work item is an update of the platform code that a newer
+ * update replaced before its apply. The other superseded work item had failed.
+ */
+function supersededUpdate(detail: WorkItemDetail): boolean {
+  return UNAPPLIED_STATES.includes(detail.outcome.from);
+}
+
 /** The reason of the last failure of a work item, from its events, or "". */
 function failureReason(detail: WorkItemDetail): string {
   const failure = (detail.events ?? []).findLast((event) =>
@@ -516,15 +531,19 @@ function failureReason(detail: WorkItemDetail): string {
 }
 
 /**
- * A failed work item whose layers later work applied and verified. Its failure needs no
- * attention, and the page links the later work.
+ * A failed work item whose layers later work applied and verified: its failure needs no
+ * attention. Or an update of the platform code that a newer update replaced before its
+ * apply: nothing of it was applied. The page links the later work.
  */
 function supersededStep(detail: WorkItemDetail): NextStep {
   const by = detail.links.superseded_by;
+  const next = supersededUpdate(detail)
+    ? "Nothing of this work item was applied, and its pull request is closed. The newer " +
+      "work item brings its changes. Nothing more to do here."
+    : join(because("This work item failed before", failureReason(detail)),
+      "Its failure needs no attention. Nothing more to do.");
   return { kind: "info", title: `Superseded by ${by === "" ? "later work" : by}.`,
-    happened: sentence(detail.outcome.reason.replace(/\.+$/, "")),
-    next: join(because("This work item failed before", failureReason(detail)),
-      "Its failure needs no attention. Nothing more to do."),
+    happened: sentence(detail.outcome.reason.replace(/\.+$/, "")), next,
     ...(by === "" ? {} : { link: workLink(by) }) };
 }
 

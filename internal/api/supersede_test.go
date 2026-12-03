@@ -1,9 +1,12 @@
 package api
 
 import (
+	"context"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 )
 
@@ -66,5 +69,79 @@ func TestASupersededFailureLinksTheLaterWorkAndIsNotCountedAsAFailure(t *testing
 	}
 	if isOpen(orchestrator.StateSuperseded) {
 		t.Error("a superseded work item counts as open")
+	}
+}
+
+// plannedUpdate opens the pull request of a release and plans its work item, an update of
+// the platform code of layer 20-cluster of the local environment. The layer is planned at
+// apply time, so the plan needs no runner.
+func plannedUpdate(t *testing.T, orch *orchestrator.Orchestrator, release string) string {
+	t.Helper()
+	branch := forge.ReleaseBranchPrefix + release
+	if _, err := orch.Forge.Commit(forge.CommitRequest{Repo: orchestrator.PlatformRepo,
+		Branch: branch, Base: "main", Author: forge.ReleaseAuthor, Message: "Release " + release,
+		Files: map[string]string{"platform/RELEASE": release + "\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	pr, err := orch.Forge.OpenPull(forge.PullRequest{Repo: orchestrator.PlatformRepo,
+		Branch: branch, Title: "Update the platform code to release " + release,
+		Author: forge.ReleaseAuthor}, "now")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wi, err := orch.Create(orchestrator.NewWorkItem{Title: pr.Title,
+		Kind: orchestrator.KindPlatformUpdate, Env: "local", Layers: []string{"20-cluster"},
+		Trigger: "test", Actor: forge.ReleaseAuthor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := orch.DB.Exec(`UPDATE work_items SET pr_id = $1 WHERE id = $2`, pr.ID,
+		wi.ID); err != nil {
+		t.Fatal(err)
+	}
+	if wi, err = orch.PlanWorkItem(context.Background(), wi.ID); err != nil ||
+		wi.State != orchestrator.StateAwaitingApproval {
+		t.Fatalf("release %s: state %s, %v; want AwaitingApproval", release, wi.State, err)
+	}
+	return wi.ID
+}
+
+// catchUpOf returns the catch-up of carol, who last saw the dashboard before every work item.
+func catchUpOf(t *testing.T, orch *orchestrator.Orchestrator) map[string]any {
+	t.Helper()
+	items, err := orch.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Orch: orch, Audit: orch.Audit}
+	catchUp, err := s.catchUp(orchestrator.User{Name: "carol",
+		LastSeen: "2026-01-01T00:00:00.000Z"}, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return catchUp
+}
+
+// An update of the platform code that a newer one superseded waits for no decision: the
+// catch-up does not count it, and a decision on it answers 409 with the newer one.
+func TestASupersededUpdateWaitsForNoDecision(t *testing.T) {
+	handler, orch := withRunAgain(t)
+	older := plannedUpdate(t, orch, "v2")
+	newer := plannedUpdate(t, orch, "v3")
+	if catchUp := catchUpOf(t, orch); catchUp["waiting"] != 1 || catchUp["failed"] != 0 {
+		t.Errorf("catch-up = %+v; want one decision that waits, for %s", catchUp, newer)
+	}
+	detail := detailOf(t, handler, older)
+	if detail.WorkItem.State != orchestrator.StateSuperseded ||
+		detail.Links.SupersededBy != newer || detail.RunAgain.Possible {
+		t.Errorf("detail of %s = %+v, want Superseded by %s with no action", older, detail,
+			newer)
+	}
+	answer := send(handler, http.MethodPost, "/api/v1/work-items/"+older+"/decision", "alice",
+		`{"decision":"approve"}`)
+	if answer.Code != http.StatusConflict ||
+		!strings.Contains(answer.Body.String(), newer+" superseded it") {
+		t.Errorf("a decision on %s: %d %s, want 409 that names %s", older, answer.Code,
+			answer.Body, newer)
 	}
 }

@@ -679,7 +679,8 @@ func (o *Orchestrator) planLayers(ctx context.Context, wi WorkItem) (planned, er
 
 // PlanWorkItem plans every layer of the work item that can be planned now, assigns the tier
 // and moves the work item to AwaitingApproval. Layers that cannot be planned yet are planned
-// at apply time and must then stay inside the create-only envelope.
+// at apply time and must then stay inside the create-only envelope. A superseded work item is
+// not planned: PlanWorkItem returns it as it is.
 func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, error) {
 	wi, err := o.Get(id)
 	if err != nil {
@@ -687,6 +688,10 @@ func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, e
 	}
 	unlock := o.lockEnv(wi.Env)
 	defer unlock()
+	// A newer update of the platform code can supersede this one while it waits for the lock.
+	if wi, err = o.Get(id); err != nil || wi.State == StateSuperseded {
+		return wi, err
+	}
 	if err := o.pinCommit(&wi); err != nil {
 		return wi, o.fail(&wi, "forge", fmt.Errorf("find the commit to plan: %w", err))
 	}
@@ -697,8 +702,15 @@ func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, e
 		}
 		return wi, err
 	}
-	tier, rule, deferred, changes := planned.tier, planned.rule, planned.deferred, planned.changes
-	if changes || len(deferred) > 0 {
+	return o.endPlan(ctx, wi, planned)
+}
+
+// endPlan gives a planned work item its tier. It ends Done when its plans change nothing,
+// and waits for approval otherwise. Then an update of the platform code supersedes the
+// older updates of its environment.
+func (o *Orchestrator) endPlan(ctx context.Context, wi WorkItem, p planned) (WorkItem, error) {
+	tier, rule := p.tier, p.rule
+	if p.changes || len(p.deferred) > 0 {
 		tier, rule = o.review(ctx, wi, tier, rule)
 	}
 	wi.Tier, wi.TierRule = tier, rule
@@ -707,11 +719,18 @@ func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, e
 	}
 	o.emit(audit.Event{Type: "policy.evaluated", Actor: "policy", Env: wi.Env, WorkItem: wi.ID,
 		Summary: fmt.Sprintf("%s is tier %s by rule %s", wi.Title, tier, rule),
-		Data:    map[string]any{"tier": tier, "rule": rule, "deferred_layers": deferred}})
-	if !changes && len(deferred) == 0 {
-		return o.endUnchanged(wi)
+		Data:    map[string]any{"tier": tier, "rule": rule, "deferred_layers": p.deferred}})
+	var err error
+	if !p.changes && len(p.deferred) == 0 {
+		wi, err = o.endUnchanged(wi)
+	} else {
+		wi, err = o.requestApproval(ctx, wi, false)
 	}
-	return o.requestApproval(ctx, wi, false)
+	if err != nil {
+		return wi, err
+	}
+	_, err = o.supersedeOlderUpdates(wi)
+	return wi, err
 }
 
 // endUnchanged ends a work item whose plans change nothing. The pull request of a release

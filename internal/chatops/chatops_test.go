@@ -221,6 +221,50 @@ func TestTheRequestClosesWhenTheChangeIsDecidedElsewhere(t *testing.T) {
 	})
 }
 
+// supersede records that a newer work item superseded a work item, as the orchestrator does.
+func (w *world) supersede(id, by string) {
+	w.t.Helper()
+	if _, err := w.log.Append(audit.Event{Type: "workitem.superseded", Actor: "orchestrator",
+		WorkItem: id, Summary: id + " is superseded by " + by,
+		Data: map[string]any{"superseded_by": by}}); err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := w.orch.Transition(id, orchestrator.StateSuperseded, "orchestrator",
+		by+" updates the platform code to a newer release"); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// The requests of superseded changes name the newer one, also the request of a change that
+// got one of its two approvals before, and a click on one is refused with that name.
+func TestTheRequestOfASupersededChangeNamesTheNewerOne(t *testing.T) {
+	each(t, func(t *testing.T, w *world, c chat) {
+		ctx := context.Background()
+		w.workItem("WI-0001", "T3")
+		w.workItem("WI-0002", "T2")
+		w.announce(c, "WI-0001")
+		w.announce(c, "WI-0002")
+		w.link(c, "alice", "WI-0002")
+		if _, err := w.orch.Decide(ctx, "WI-0001", orchestrator.Decision{User: "bob",
+			Decision: "approve"}); err != nil {
+			t.Fatal(err)
+		}
+		w.supersede("WI-0001", "WI-0003")
+		w.supersede("WI-0002", "WI-0003")
+		w.service.Sweep(ctx)
+		closed := c.closed()
+		check(t, len(closed) == 2, "closed requests: %v", closed)
+		for _, request := range closed {
+			check(t, has(request, "Superseded by WI-0003") && !has(request, "Approved by") &&
+				!has(request, c.mark()), "the closed request: %s", request)
+		}
+		answer := w.click(c, "alice", "WI-0002", "approve")
+		check(t, has(answer, "WI-0002 does not wait for approval: WI-0003 superseded it"),
+			"a click on the superseded change: %s", answer)
+		check(t, len(w.decisions("WI-0002")) == 0, "a click on the superseded change decided")
+	})
+}
+
 func TestOtherNotificationsArePostedByTheAppWithNoDecision(t *testing.T) {
 	each(t, func(t *testing.T, w *world, c chat) {
 		before := len(c.closed())

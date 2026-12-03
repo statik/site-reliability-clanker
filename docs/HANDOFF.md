@@ -86,6 +86,15 @@ design.
   On a cloud it leaves out `00-bootstrap`, which the installer applies. With no such layer,
   or when the plans change nothing, the core merges the pull request without an approval.
   A conflict is also a finding of the detector `platform-update`, on the approval page.
+- When the work item of a newer release waits for approval, or ends `Done` because its plans
+  change nothing, each older update of the same environment that did not start its apply
+  becomes `Superseded` (#379): its pull request is closed, its plans are superseded, and
+  the audit log has `workitem.superseded`. The reason names the newer work item. An update
+  in `Applying` or `Verifying`, or one that runs again as another work item, is left alone.
+  A decision on the older one answers 409 with the name of the newer one, its request in
+  chat says "Superseded by WI-…", and the catch-up does not count it. The check runs in the
+  plan of the newer work item, under the lock of the environment, so no apply of the older
+  one can start at the same time. This ran in the Go tests and the dashboard tests only.
 - A change to a module now touches each layer whose stack uses the module, for every pull
   request. A hand-written change to `modules/aws/bucket` touches `00-bootstrap` and is
   refused on AWS.
@@ -112,7 +121,9 @@ Limits:
 - A rejected pull request is not opened again for its release. The next release brings its
   changes again, because `main` does not have them.
 - A newer release while an update pull request is open opens a second one that has the
-  changes of both. Reject the older one.
+  changes of both. When its work item waits for approval, or ends `Done`, the older update
+  becomes `Superseded` (see above). A newer release that merges without a plan supersedes
+  nothing: reject the older one.
 - The update is not rolled back automatically.
 - A hand-written pull request whose plans change nothing still ends `Done` with its pull
   request open, as before #258.
