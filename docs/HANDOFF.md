@@ -1335,10 +1335,18 @@ command line: in the wizard (Google Cloud on the step Where to run) or with
 
 ### The survey of a project
 
-`clanker gcp survey --project ID [--region NAME] [--check-model] [--json]` reads a project
-with the sign-in, and so does the step Survey of the wizard (`POST /api/gcp/survey`). The
-code is in `internal/gcpsurvey`. It only reads: it changes nothing, enables no API and
-creates nothing. The region is us-central1 when the person names none.
+`clanker gcp survey --project ID [--region NAME] [--check-model] [--json]` reads a project,
+and so does the step Survey of the wizard (`POST /api/gcp/survey`). The code is in
+`internal/gcpsurvey`. It only reads: it changes nothing, enables no API and creates
+nothing. The region is us-central1 when the person names none.
+
+- The command signs in as `clanker gcp import-image` does (`gcpTokens`):
+  `GOOGLE_OAUTH_ACCESS_TOKEN` when it is set, else the sign-in of `clanker gcp login`, else
+  the application-default credentials of gcloud (`gcloud auth application-default login`).
+  It works with the ADC file alone, with no OAuth client of S.R.C. A sign-in whose OAuth
+  client is gone gives way to the ADC file. The owner allowed gcloud's ADC for testing on
+  2026-12-03; the OAuth client of S.R.C. is to be decided later. The wizard uses the sign-in
+  of S.R.C. only.
 
 - It reads the enabled APIs first (Service Usage) and names the ones that the home stack
   needs and that are not enabled. A section whose API is not enabled says "not checked"
