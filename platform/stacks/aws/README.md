@@ -23,10 +23,10 @@ the contract. The next table lists them.
 |---|---|
 | `00-bootstrap` | S3 state bucket and S3 evidence bucket (versioned, encrypted, no public access, TLS only; with `ttl_hours` above 0 a destroy removes them with their objects). One permission boundary policy and three scope policies (`clanker-<env>-scope`, `clanker-<env>-scope-tags`, `clanker-<env>-scope-hosts`) that each agent role has. IAM roles `observer`, `planner`, `debugger`, `runbook` and `applier-<layer>` for layers 10 to 50 |
 | `10-network` | VPC, one public and one private subnet in each of `zone_count` zones, internet gateway, one NAT gateway, route tables. With `existing_network_id`: nothing. The layer reads each subnet and stops the plan if a subnet is not in the VPC |
-| `20-cluster` | EKS control plane, one managed node group (Amazon Linux 2023, arm64 on `t4g.medium` by default) with a launch template that requires IMDSv2, names the cluster security group and tags each instance and volume, the EKS Pod Identity agent add-on, the EFS CSI driver add-on with its pod identity role, IAM roles for the cluster and the nodes, EKS access entries for the agent roles and the operator, a rule that lets the address ranges of the VPC reach the private endpoint of the API server on port 443 (the runners of the control plane run in the VPC) |
+| `20-cluster` | EKS control plane, one managed node group (Amazon Linux 2023, arm64 on `t4g.medium` by default) with a launch template that requires IMDSv2 with a hop limit of 1, names the cluster security group and tags each instance and volume, the EKS Pod Identity agent add-on, the EFS CSI driver add-on with its pod identity role, IAM roles for the cluster and the nodes, EKS access entries for the agent roles and the operator, a rule that lets the address ranges of the VPC reach the private endpoint of the API server on port 443 (the runners of the control plane run in the VPC) |
 | `30-data` | RDS for PostgreSQL (`db.t4g.micro`, one zone, gp3, encrypted, private, admin password in Secrets Manager), EFS file system with one mount target in each private subnet, `StorageClass` `efs-rwx`, S3 backup bucket (removed with its objects when `00-bootstrap` has a TTL) |
 | `40-platform` | Calls `modules/shared/platform`. That module installs Envoy Gateway and the Gateway of the platform. The annotations from this root make the service controller of EKS create an internal Network Load Balancer for the Envoy `Service` (`clanker-envoy`), in the private subnets of `10-network`. `modules/aws/service-address` waits in the first apply until that `Service` has the DNS name of the load balancer, and reads it. A Job in the cluster makes the database and the role of the application in RDS. A `Role` gives the group `clanker-runbook` its rights in the application namespace, and a `RoleBinding` gives the group `clanker-debugger` the `ClusterRole` `view` there. With `dns_zone_id`: the alias record `*.<app_domain>` in that zone for the load balancer |
-| `50-app` | Calls `modules/shared/app`, which installs the chart of the application pack |
+| `50-app` | Calls `modules/shared/app`, which installs the chart of an application pack. For a host pack it calls `modules/aws/host-app`: the Run Command document `clanker-<env>-deploy-<pack>`, and `terraform_data.host_step["install"]`, which runs that document on the host with `clanker host run` (`docs/PACKS.md` E.5) |
 
 ### The load balancer
 
@@ -65,10 +65,11 @@ has no effect on this controller.
 
 An organization can refuse a create without its tags: a service control policy of one
 account refused `ec2:CreateVpc` and `rds:CreateDBInstance` without them (#284). So each
-layer with an AWS provider (`10-network` to `40-platform`) puts `required_tags` with the
+layer with an AWS provider (`10-network` to `50-app`) puts `required_tags` with the
 `clanker_*` tags into the `default_tags` of its provider, as `local.default_tags`. A
 `clanker_*` tag wins over a required tag with the same key. The provider sends the tags in
-each create and tag call. `50-app` has no AWS provider and makes no AWS resource.
+each create and tag call. `50-app` makes an AWS resource only for a host pack: its deploy
+document.
 
 Some resources do not get the default tags from the provider:
 
@@ -227,7 +228,22 @@ These calls are not scoped, and why that is acceptable:
 - The roles that `20-cluster` makes for EKS, the nodes and the EFS CSI driver have the boundary,
   not the scope. AWS and the controllers in the cluster use them, and the network interfaces,
   security group rules, load balancers and access points that they make carry no tag of the
-  environment. Their rights are the five AWS managed policies of the cluster module.
+  environment. Their rights are the five AWS managed policies of the cluster module. What
+  keeps them to the environment (#212):
+  - The launch template of the nodes has a hop limit of 1 for the instance metadata, so a pod
+    without the host network cannot take the credentials of the node role. The VPC CNI,
+    kube-proxy and the agent of EKS Pod Identity run on the host network. The controller of
+    the EFS CSI driver gets its own role through Pod Identity and reads the zone of its node
+    from the Kubernetes API when it has no metadata.
+  - The role of the EFS CSI driver trusts EKS Pod Identity only for the service account
+    `efs-csi-controller-sa` in `kube-system` of the cluster `clanker-<env>` (the session tags
+    `eks-cluster-name`, `kubernetes-namespace`, `kubernetes-service-account`).
+  - Not scoped yet: `AmazonEKS_CNI_Policy` and `AmazonEKSClusterPolicy` act on the network
+    interfaces, security groups and load balancers of the whole account,
+    `AmazonEC2ContainerRegistryPullOnly` pulls from every repository, and
+    `AmazonEFSCSIDriverPolicy` can delete an access point of the driver of another cluster.
+    AWS allows a scope by tags, but the calls of the VPC CNI and of the service controller
+    must be seen in a live run first: a `Deny` that misses one stops pod networking (#356).
 - The security group of the cluster: EKS makes it with the tag `aws:eks:cluster-name` and not
   with `clanker_env`. `20-cluster` adds one rule to it. A change to a group with
   `aws:eks:cluster-name` = `clanker-<env>` is allowed. No caller can set a tag that starts with

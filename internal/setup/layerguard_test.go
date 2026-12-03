@@ -39,16 +39,17 @@ func TestTheLayerGuardPassesTheRemovalOfTheEnvironment(t *testing.T) {
 		changeOf("aws_route53_record.apps", `["delete"]`,
 			`{"id":"Z1_*.src-prod-1.example.com_A","name":"*.src-prod-1.example.com"}`),
 		changeOf("aws_route53_record.escaped", `["delete"]`,
-			`{"id":"Z1_x_A","name":"\\052.SRC-prod-1.example.com"}`))
+			`{"id":"Z1_x_A","name":"\\052.SRC-prod-1.example.com"}`),
+		changeOf("aws_ssm_document.deploy", `["delete"]`, owned("clanker-prod-1-deploy-app")))
 	summary, err := GuardLayerPlan(plan, "prod-1", "30-data", "removal")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (PlanSummary{Title: "removal", Destroy: 15}); summary != want {
+	if want := (PlanSummary{Title: "removal", Destroy: 16}); summary != want {
 		t.Errorf("summary = %+v, want %+v", summary, want)
 	}
 	if got := summary.Describe("layer 30-data"); got != "The plan of layer 30-data (removal): "+
-		"0 to add, 0 to change, 15 to destroy." {
+		"0 to add, 0 to change, 16 to destroy." {
 		t.Errorf("the summary says %q", got)
 	}
 }
@@ -90,6 +91,11 @@ func TestTheLayerGuardRefusesWhatTheEnvironmentDidNotCreate(t *testing.T) {
 		{"a record of another team", []string{changeOf("aws_route53_record.apps",
 			`["update"]`, `{"id":"Z1_x","name":"www.example.com"}`)},
 			"it would update aws_route53_record.apps (www.example.com), whose name"},
+		{"a deploy document of another environment", []string{changeOf(
+			"aws_ssm_document.deploy", `["delete"]`,
+			`{"id":"team-deploy","tags_all":{"clanker_env":"prod-2"}}`)},
+			"it would delete aws_ssm_document.deploy (team-deploy), which carries " +
+				"clanker_env=prod-2"},
 		{"a type that the guard does not know", []string{changeOf("aws_kinesis_stream.s",
 			`["delete"]`, owned("stream"))},
 			"a resource of the type aws_kinesis_stream, for which the guard does not know"},

@@ -54,12 +54,16 @@ resource "aws_launch_template" "node" {
     }
   }
 
-  # IMDSv2 only. The EKS guide for launch templates asks for a hop limit of 2, so that a
-  # container that uses IMDSv2 reaches it.
+  # IMDSv2 only, with a hop limit of 1 (#212): a pod without the host network cannot reach
+  # the instance metadata, so it cannot take the credentials of the node role. The pods that
+  # need the node role run on the host network: the VPC CNI (aws-node), kube-proxy and the
+  # agent of EKS Pod Identity. The controller of the EFS CSI driver gets its own role through
+  # Pod Identity, and without IMDS it reads the zone and the region of its node from the
+  # Kubernetes API (CSI_NODE_NAME).
   metadata_options {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
-    http_put_response_hop_limit = 2
+    http_put_response_hop_limit = 1
   }
 
   dynamic "tag_specifications" {
@@ -115,7 +119,7 @@ resource "aws_eks_addon" "efs_csi_driver" {
 
   pod_identity_association {
     role_arn        = aws_iam_role.this["efs-csi"].arn
-    service_account = "efs-csi-controller-sa"
+    service_account = local.efs_csi_service_account
   }
 
   depends_on = [aws_eks_addon.pod_identity_agent]

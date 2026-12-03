@@ -208,6 +208,16 @@ and the port is `deploy.host.port`.
 | `deploy.host.data` | The data volume: the `path` that it holds, below `/var/lib/`, `/srv/` or `/opt/`, and the default `size_gb`, 20 to 2000 |
 | `deploy.host.files` | 1 to 8 configuration files: a `source` below `host/` of the pack, a `path` below `/etc/` on the host, and a `mode` such as `0600` (no setuid, setgid or sticky bit). A file can hold the placeholders `@@SERVER_ADDRESS@@`, `@@DATABASE_HOST@@`, `@@DATABASE_PORT@@`, `@@DATABASE_NAME@@`, `@@DATABASE_USER@@`, `@@DATABASE_SSLMODE@@`, `@@DATA_PATH@@`, and `@@RUNTIME_<NAME>@@` for the executable of a runtime; no other |
 | `deploy.host.hooks.after_start` | Optional. A script below `host/` that the host runs as root after each start of the units in a step |
+| `deploy.host.database_password_variable` | Optional. The variable of the environment of the units that holds the password of the database role of the pack, such as `APP_DATABASE_PASSWORD` (upper case, digits and `_`). The host reads the password from its parameter and writes it into an environment file of the units, mode 0600; no file of the pack and no plan holds it. Without it the units get no password |
+
+The step install on the host (`docs/PACKS.md` E.6) mounts the data volume at
+`deploy.host.data.path`, writes the configuration files and the environment file, and only
+then installs the packages: a package that starts its unit when it is installed starts with
+them. It waits until the first HTTP check of `checks` answers on `127.0.0.1` at
+`deploy.host.port`, and checks that each package of the record is installed with the
+version of the release or a Debian revision of it, such as `2026.11.1-1` for `2026.11.1`.
+On AWS the layers do not yet bring the inputs of a host pack to its host, so a host pack
+installs only without them.
 
 Each release of a host pack has a record with `packages` and optionally `runtimes`, and
 `schema_change`. A package has a `name`, an `arch` (`arm64` or `amd64`), an `https://` `url`

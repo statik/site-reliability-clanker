@@ -1,11 +1,32 @@
 locals {
-  network  = data.terraform_remote_state.network.outputs
-  cluster  = data.terraform_remote_state.cluster.outputs
-  platform = data.terraform_remote_state.platform.outputs
+  layer     = "50-app"
+  bootstrap = data.terraform_remote_state.bootstrap.outputs
+  network   = data.terraform_remote_state.network.outputs
+  cluster   = data.terraform_remote_state.cluster.outputs
+  data      = data.terraform_remote_state.data.outputs
+  platform  = data.terraform_remote_state.platform.outputs
+
+  # The provider puts these tags on each resource of this layer: today the deploy documents
+  # of the host packs. A clanker_* tag wins over a required tag with the same key.
+  default_tags = merge(var.required_tags, {
+    clanker_env   = var.env_name
+    clanker_layer = local.layer
+    clanker_ttl   = local.bootstrap.clanker_ttl
+  })
 
   eks_token_args = [
     "eks", "token", "--cluster", local.cluster.cluster_name, "--region", var.region,
   ]
+}
+
+data "terraform_remote_state" "bootstrap" {
+  backend = "s3"
+
+  config = {
+    bucket = var.state_location
+    key    = "${var.env_name}/00-bootstrap.tfstate"
+    region = var.region
+  }
 }
 
 data "terraform_remote_state" "network" {
@@ -28,6 +49,16 @@ data "terraform_remote_state" "cluster" {
   }
 }
 
+data "terraform_remote_state" "data" {
+  backend = "s3"
+
+  config = {
+    bucket = var.state_location
+    key    = "${var.env_name}/30-data.tfstate"
+    region = var.region
+  }
+}
+
 data "terraform_remote_state" "platform" {
   backend = "s3"
 
@@ -35,6 +66,16 @@ data "terraform_remote_state" "platform" {
     bucket = var.state_location
     key    = "${var.env_name}/40-platform.tfstate"
     region = var.region
+  }
+}
+
+# The module of each host pack writes its deploy document of Run Command
+# (platform/modules/aws/host-app). A layer with only Helm packs makes no AWS resource.
+provider "aws" {
+  region = var.region
+
+  default_tags {
+    tags = local.default_tags
   }
 }
 
@@ -65,4 +106,11 @@ locals {
     app_domain        = data.terraform_remote_state.platform.outputs.app_domain
   }
   admin_token = ""
+
+  # The PostgreSQL of the host packs: their database and role have the name of the pack.
+  host_database = {
+    host    = local.data.postgres_host
+    port    = local.data.postgres_port
+    sslmode = local.data.postgres_sslmode
+  }
 }
