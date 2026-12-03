@@ -261,6 +261,8 @@ export interface WorkItemDetail {
 export interface HealthSample {
   ts: string;
   env: string;
+  /** The name of the pack of the sample. */
+  app: string;
   ok: number;
   total: number;
   p95_ms: number;

@@ -23,7 +23,8 @@ function installed(change: Partial<InstalledPack>): InstalledPack {
   return { env: "local", name: "paperboat", position: 1, version: "1.0.0", sha256: "",
     origin: "built in", hostname: false, work_item: "WI-0001", added_at: "",
     title: "Paperboat", url: "http://localhost:8088", release: "1.4.0",
-    health: { ts: "", env: "local", ok: 995, total: 1000, p95_ms: 41.6, version: "1.4.0" },
+    health: { ts: "", env: "local", app: "paperboat", ok: 995, total: 1000, p95_ms: 41.6,
+      version: "1.4.0" },
     routes_by_host: false, ...change };
 }
 
