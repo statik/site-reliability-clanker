@@ -15,7 +15,9 @@
   "deploy": {
     "kind": "helm",
     "values": "values",
-    "secrets": ["shared-password"],
+    "inputs": [
+      {"key": "shared-password", "title": "Shared password", "kind": "generated"}
+    ],
     "route": {"service": "proxy-public", "port": 80, "timeout_seconds": 0},
     "timeout_seconds": 600
   },

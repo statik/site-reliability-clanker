@@ -16,6 +16,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
+	"github.com/statik/site-reliability-clanker/internal/packinputs"
 	"github.com/statik/site-reliability-clanker/internal/sim"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
@@ -252,6 +253,80 @@ func TestAnAdminReadsTheGeneratedInputsOfAnInstalledPack(t *testing.T) {
 	}
 	if text, _ := json.Marshal(events[0]); strings.Contains(string(text), "made-for") {
 		t.Errorf("the audit event holds the value: %s", text)
+	}
+}
+
+// An admin reads the shared password of JupyterHub, which the core derives from its signing
+// key as the hub gets it (#382). The list of the packs names it, and the catalog counts it.
+func TestAnAdminReadsTheSharedPasswordOfJupyterHub(t *testing.T) {
+	_, orch := withPacks(t)
+	if err := orch.AddInstalledPack(orchestrator.InstalledPack{Env: "local",
+		Name: "jupyterhub"}); err != nil {
+		t.Fatal(err)
+	}
+	key := []byte("a signing key of the test")
+	handler, err := (&Server{Forge: orch.Forge, Orch: orch, Audit: orch.Audit,
+		Generated: func(name, input string) (string, error) {
+			return packinputs.Generated(key, name, input)
+		}}).Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := send(handler, http.MethodPost,
+		"/api/v1/environments/local/packs/jupyterhub/credentials", "carol", "")
+	var body struct {
+		Credentials []credential `json:"credentials"`
+	}
+	if err := json.NewDecoder(answer.Body).Decode(&body); err != nil || answer.Code != 200 {
+		t.Fatalf("answer %d, %v", answer.Code, err)
+	}
+	want, err := packinputs.Generated(key, "jupyterhub", "shared-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Credentials) != 1 || body.Credentials[0].Key != "shared-password" ||
+		body.Credentials[0].Title != "Shared password" || body.Credentials[0].Value != want {
+		t.Errorf("%d credentials, want the derived shared password", len(body.Credentials))
+	}
+	events := eventsOf(t, orch, "pack.credentials_read")
+	if len(events) != 1 || events[0].Actor != "carol" ||
+		!strings.HasSuffix(events[0].Summary, " read the Shared password of JupyterHub") {
+		t.Fatalf("events = %+v", events)
+	}
+	if text, _ := json.Marshal(events[0]); strings.Contains(string(text), want) {
+		t.Error("the audit event holds the value")
+	}
+	checkJupyterHubListed(t, handler)
+}
+
+// checkJupyterHubListed checks that the list of the installed packs names the shared
+// password of JupyterHub without its value, and that the catalog counts it.
+func checkJupyterHubListed(t *testing.T, handler http.Handler) {
+	t.Helper()
+	answer := send(handler, http.MethodGet, "/api/v1/environments/local/packs", "dave", "")
+	var packs []installedEntry
+	if err := json.NewDecoder(answer.Body).Decode(&packs); err != nil || answer.Code != 200 {
+		t.Fatalf("answer %d, %v", answer.Code, err)
+	}
+	listed := false
+	for _, entry := range packs {
+		listed = listed || entry.Name == "jupyterhub" && slices.Equal(entry.Credentials,
+			[]credentialName{{Key: "shared-password", Title: "Shared password"}})
+	}
+	if !listed {
+		t.Errorf("the installed packs do not name the shared password: %+v", packs)
+	}
+	answer = send(handler, http.MethodGet, "/api/v1/packs?env=local", "dave", "")
+	var catalog struct {
+		Packs []catalogEntry `json:"packs"`
+	}
+	if err := json.NewDecoder(answer.Body).Decode(&catalog); err != nil || answer.Code != 200 {
+		t.Fatalf("answer %d, %v", answer.Code, err)
+	}
+	for _, entry := range catalog.Packs {
+		if entry.Name == "jupyterhub" && !slices.Contains(entry.Needs, "1 generated secret") {
+			t.Errorf("the needs of JupyterHub do not count its password: %v", entry.Needs)
+		}
 	}
 }
 

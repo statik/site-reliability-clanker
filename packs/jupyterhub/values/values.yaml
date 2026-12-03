@@ -1,12 +1,14 @@
 # Values of every target, at the paths of the Zero to JupyterHub chart. The chart is a chart
 # of another project: it gets no values of the platform, so these values connect it to the
 # objects that the platform makes for the pack by name (platform/CONTRACT.md section 4):
-# the Secret jupyterhub-db, the Secret jupyterhub-generated and the claim jupyterhub-shared.
+# the Secret jupyterhub-db, the Secret jupyterhub-inputs and the claim jupyterhub-shared.
 # The names of the objects of the chart stay hub, proxy and proxy-public.
 hub:
   config:
     JupyterHub:
-      # One password for every user, from the Secret jupyterhub-generated (see extraConfig).
+      # One password for every user: the generated input shared-password of the manifest,
+      # which the core derives from its signing key and 40-platform writes into the Secret
+      # jupyterhub-inputs (see extraConfig). An admin reads it in the dashboard.
       authenticator_class: shared-password
     Authenticator:
       # JupyterHub 5 lets nobody in without an allow rule. Any name with the password.
@@ -31,7 +33,7 @@ hub:
     PGSSLMODE:
       valueFrom: {secretKeyRef: {name: jupyterhub-db, key: PGSSLMODE}}
     SHARED_PASSWORD:
-      valueFrom: {secretKeyRef: {name: jupyterhub-generated, key: shared-password}}
+      valueFrom: {secretKeyRef: {name: jupyterhub-inputs, key: shared-password}}
     # Before a person signs in, the hub binds the XSRF token of the login form to the
     # address that it sees and the User-Agent. Behind the gateway that address is the one
     # of the Envoy pod that the proxy of the chart forwards for, and the gateway has two

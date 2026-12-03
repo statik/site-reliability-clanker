@@ -2,6 +2,9 @@ package packinputs_test
 
 import (
 	"encoding/base64"
+	"maps"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,4 +155,49 @@ func TestTheRevisionChangesOnlyWithAValueOrTheKey(t *testing.T) {
 	if other := packinputs.Revision([]byte("j"), map[string]string{"license-key": "one"}); other == first {
 		t.Errorf("another key gave the same revision %d", first)
 	}
+}
+
+// The derivation is part of every running install: a core of a later release must make the
+// same value from the same signing key, or the password that the dashboard shows is not the
+// one that the application reads. The value below is HKDF-SHA256 of the test key with the
+// info "clanker pack input jupyterhub/shared-password", computed outside Go.
+func TestTheDerivationOfAGeneratedValueStaysTheSame(t *testing.T) {
+	value, err := packinputs.Generated([]byte("signing-key"), "jupyterhub", "shared-password")
+	if want := "yRYK3OTiUCcscPtisOK4WyiP_IiPFVTi"; err != nil || value != want {
+		t.Errorf("Generated() = %q, %v, want the known value", value, err)
+	}
+}
+
+// The shared password of JupyterHub is a generated input: the core makes it with no setting,
+// so the pack never stops a start, and the same key gives the same revision at each start.
+func TestTheSharedPasswordOfJupyterHubIsGenerated(t *testing.T) {
+	app, err := pack.Load(os.DirFS(packtest.Root(t)), "packs/jupyterhub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(app.Deploy.Secrets) != 0 {
+		t.Errorf("the pack still has the random secrets %v of 50-app", app.Deploy.Secrets)
+	}
+	none := settings(nil)
+	if given, err := packinputs.Given(app, none); err != nil || len(given) != 0 {
+		t.Errorf("Given() = %d values, %v", len(given), err)
+	}
+	key := []byte("signing-key")
+	values, err := packinputs.Values(app, key, none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := packinputs.Generated(key, "jupyterhub", "shared-password")
+	if err != nil || len(values) != 1 || values["shared-password"] != want {
+		t.Errorf("Values() has the keys %v, want only the derived shared-password", keys(values))
+	}
+	again, err := packinputs.Values(app, key, none)
+	if err != nil || packinputs.Revision(key, again) != packinputs.Revision(key, values) {
+		t.Error("a second start gave another revision of the same inputs")
+	}
+}
+
+// keys returns the keys of the values, so that a failure prints no value.
+func keys(values map[string]string) []string {
+	return slices.Sorted(maps.Keys(values))
 }

@@ -105,7 +105,7 @@ func packNeeds(route applayer.Installed) []string {
 		needs = append(needs, fmt.Sprintf("the namespace %s-workloads for the pods that it "+
 			"starts", p.Name))
 	}
-	if n := len(p.Deploy.Secrets); n > 0 {
+	if n := len(p.Deploy.Secrets) + len(credentialNames(p)); n > 0 {
 		needs = append(needs, counted(n, "generated secret", "generated secrets"))
 	}
 	for _, alternatives := range p.Deploy.InputNeeds() {
