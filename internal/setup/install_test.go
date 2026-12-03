@@ -574,6 +574,7 @@ func TestAnUpgradeRemovesTheOlderImagesOfTheCore(t *testing.T) {
 	record := installRecord{Env: "fixture", Installed: true,
 		Images: []recordedImage{old(1), old(2), old(3)}, Applied: phaseVars{
 			RunnerDigest: "sha256:" + strings.Repeat("3", 64), CoreImage: old(3).ID}}
+	record.Runner.Release, record.Runner.Digest = "v0.3.0", record.Applied.RunnerDigest
 	if err := os.MkdirAll(s.dir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -605,7 +606,11 @@ func TestAnUpgradeRemovesTheOlderImagesOfTheCore(t *testing.T) {
 	if len(saved.Images) != 2 || saved.Images[0].ID != old(3).ID {
 		t.Errorf("recorded images = %+v, want %s and the new image", saved.Images, old(3).ID)
 	}
-	checkText(t, "the apply of phase 2", s.plans()[1], "-var=runner_image_tag=")
+	// The record of an earlier version names the tag of the runner image that runs only in
+	// its runner: phase 1 keeps that image, and phase 2 keeps the new one.
+	checkText(t, "the apply of phase 1", s.plans()[0], "-var=runner_image_tag=v0.3.0 ")
+	checkText(t, "the apply of phase 2", s.plans()[1], "-var=runner_image_tag="+
+		saved.Runner.Release+" ")
 }
 
 // The stack of a new release can change the launch template of the core, such as its user

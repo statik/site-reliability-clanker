@@ -183,6 +183,11 @@ The core can read them later with `cloudwatch:DescribeAlarms` on the names
   tagged image. One rule expires untagged images one day after their push: the images whose
   tag a newer release took.
 - ECR never expires an image that an image index references before the index.
+- The installer of a release before these policies does not know the type
+  `aws_ecr_lifecycle_policy`, so its guard refuses a plan that deletes them. Before a
+  downgrade to such a release, remove them from the state in a copy of this stack with the
+  state of the environment: `tofu state rm aws_ecr_lifecycle_policy.runner
+  aws_ecr_lifecycle_policy.application`. The policies then stay on the repositories.
 
 ### Who can read the settings
 

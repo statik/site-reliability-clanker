@@ -607,10 +607,22 @@ func (r *installRun) phaseOne(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	phase.RunnerTag = r.appliedRunnerTag(phase)
 	if err := r.stack.apply(ctx, "phase 1", phase); err != nil {
 		return err
 	}
 	return r.readOutputs(ctx)
+}
+
+// appliedRunnerTag returns the tag of the runner image that the last phase 2 applied, which
+// the lifecycle policy of its repository keeps. A record of an earlier version names none:
+// the runner of the record has it while its digest is the applied one.
+func (r *installRun) appliedRunnerTag(phase phaseVars) string {
+	if phase.RunnerTag == "" && phase.RunnerDigest != "" &&
+		phase.RunnerDigest == r.record.Runner.Digest {
+		return r.record.Runner.Release
+	}
+	return phase.RunnerTag
 }
 
 // keepCore returns the inputs of phase 1. When the record shows a core and the load
