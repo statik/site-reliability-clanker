@@ -8,6 +8,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 )
@@ -95,5 +96,29 @@ func TestEachAWSLayerPutsTheRequiredTagsOnWhatItCreates(t *testing.T) {
 	}
 	if withProvider < 4 {
 		t.Errorf("%d layers have an AWS provider, want 10-network to 40-platform", withProvider)
+	}
+}
+
+// The API server of the cluster has no public endpoint (#398): 20-cluster gives the module
+// the literal false.
+func TestTheAPIServerOfTheClusterIsPrivate(t *testing.T) {
+	found := false
+	for _, block := range awsLayerBlocks(t, "20-cluster") {
+		if block.Type != "module" || block.Labels[0] != "cluster" {
+			continue
+		}
+		found = true
+		attribute, given := block.Body.Attributes["endpoint_public_access"]
+		if !given {
+			t.Fatal("module cluster of 20-cluster gets no endpoint_public_access")
+		}
+		value, diags := attribute.Expr.Value(nil)
+		if diags.HasErrors() || !value.Type().Equals(cty.Bool) || value.True() {
+			t.Errorf("module cluster of 20-cluster gets endpoint_public_access at %s, want "+
+				"the literal false", attribute.SrcRange)
+		}
+	}
+	if !found {
+		t.Fatal("20-cluster has no module cluster")
 	}
 }

@@ -39,6 +39,7 @@ variables {
   node_size                = "t4g.medium"
   ami_type                 = "AL2023_ARM_64_STANDARD"
   subnet_ids               = ["subnet-0000000a", "subnet-0000000b"]
+  endpoint_public_access   = false
   role_path                = "/clanker-workload/"
   permissions_boundary_arn = "arn:aws:iam::000000000000:policy/test-boundary"
   access_entries           = {}

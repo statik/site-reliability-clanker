@@ -53,6 +53,44 @@ variable "required_tags" {
   default     = {}
 }
 
+variable "cluster_api_cidrs" {
+  description = <<-EOT
+    IPv4 address ranges outside the network that reach the API server on port 443: the
+    access ranges of the installation (access_cidrs of the home stack), from which people
+    reach the network. The ranges of the network always reach it. The home stack gives them
+    in CLANKER_AWS_LAYER_VARIABLES. Never write them into a file in the public repository.
+  EOT
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for cidr in var.cluster_api_cidrs :
+      can(cidrhost(cidr, 0)) && !strcontains(cidr, ":") && cidrsubnet(cidr, 0, 0) == cidr
+    ])
+    error_message = "Each item of cluster_api_cidrs must be an IPv4 address range with no host bits."
+  }
+}
+
+variable "cluster_api_security_group_ids" {
+  description = <<-EOT
+    Security groups whose members reach the API server on port 443: the core, the runners
+    and the router of the home stack. The home stack gives them in
+    CLANKER_AWS_LAYER_VARIABLES. Never write them into a file in the public repository.
+  EOT
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for group in var.cluster_api_security_group_ids : can(regex("^sg-[0-9a-f]+$", group))
+    ])
+    error_message = "Each item of cluster_api_security_group_ids must be the ID of a security group."
+  }
+}
+
 variable "operator_principal_arn" {
   description = <<-EOT
     ARN of the IAM role or IAM user of the operator, for example the role that the owner

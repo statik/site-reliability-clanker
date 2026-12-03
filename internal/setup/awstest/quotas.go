@@ -17,9 +17,35 @@ type LoadBalancer struct {
 	Tags map[string]string
 }
 
+// EKSEndpoint is an EKS cluster with its API server.
+type EKSEndpoint struct {
+	Name string
+	// Endpoint is the URL of the API server.
+	Endpoint string
+	VPC      string
+	// Public says that the API server has a public endpoint as well as the private one.
+	Public bool
+}
+
 var eksRoutes = []route{
 	{method: http.MethodGet, path: regexp.MustCompile(`^/clusters$`), service: "eks",
 		operation: "ListClusters"},
+	{method: http.MethodGet, path: regexp.MustCompile(`^/clusters/(?P<name>[^/]+)$`),
+		service: "eks", operation: "DescribeCluster"},
+}
+
+func (a *Account) describeEKSCluster(req *request) (any, error) {
+	name := req.Params.Get("name")
+	for _, cluster := range a.EKSEndpoints {
+		if cluster.Name == name {
+			return map[string]any{"cluster": map[string]any{"name": name,
+				"endpoint": cluster.Endpoint, "status": "ACTIVE",
+				"resourcesVpcConfig": map[string]any{"vpcId": cluster.VPC,
+					"endpointPublicAccess": cluster.Public, "endpointPrivateAccess": true}}}, nil
+		}
+	}
+	return nil, &Error{Status: http.StatusNotFound, Code: "ResourceNotFoundException",
+		Message: "No cluster found for name: " + name + "."}
 }
 
 func init() {
@@ -33,7 +59,8 @@ func init() {
 		"DescribeTargetGroups":  (*Account).describeTargetGroups,
 		"DescribeTags":          (*Account).describeBalancerTags,
 	})
-	register("eks", map[string]handler{"ListClusters": (*Account).listEKSClusters})
+	register("eks", map[string]handler{"ListClusters": (*Account).listEKSClusters,
+		"DescribeCluster": (*Account).describeEKSCluster})
 	register("monitoring", map[string]handler{
 		"GetMetricStatistics": (*Account).getMetricStatistics,
 	})

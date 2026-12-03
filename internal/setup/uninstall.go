@@ -68,13 +68,18 @@ func (r *installRun) stateExists() (bool, error) {
 	return err == nil, err
 }
 
-// removalPreflight checks the session and reads the outputs of the home stack from its
-// state, which knows more than the record when a run stopped.
+// removalPreflight checks the session and the path from this machine to the API server of
+// the cluster, which the removal needs while the cluster exists (#398), and reads the
+// outputs of the home stack from its state, which knows more than the record when a run
+// stopped. A machine without that path stops here, before the core stops.
 func (r *installRun) removalPreflight(ctx context.Context) error {
 	if err := r.session(ctx); err != nil {
 		return err
 	}
 	if err := r.chooseTofu(ctx); err != nil {
+		return err
+	}
+	if err := r.aws.CheckClusterReach(ctx, r.Dial, r.in.Env, r.out); err != nil {
 		return err
 	}
 	exists, err := r.stateExists()

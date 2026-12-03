@@ -242,8 +242,11 @@ func (a AWS) probeNetwork(ctx context.Context, dial Dialer, network string,
 }
 
 // lines returns the result as lines of a log.
-func (r Reach) lines() []string {
-	lines := []string{"The test from this machine to the network: " +
+func (r Reach) lines() []string { return r.linesAbout("the network") }
+
+// linesAbout returns the result of a test to target as lines of a log.
+func (r Reach) linesAbout(target string) []string {
+	lines := []string{"The test from this machine to " + target + ": " +
 		strings.TrimSuffix(r.Text, ".") + "."}
 	for _, tried := range r.Tried {
 		lines = append(lines, "  "+tried)

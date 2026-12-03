@@ -101,7 +101,9 @@ locals {
   # The core gives each one to the jobs of the layers as TF_VAR_<name>. The operator is the
   # role of the person who applies this stack, without the session. dns_zone_id and
   # app_domain are for the record *.<app_domain> of 40-platform, the host names of the packs:
-  # app_domain is the name of the dashboard.
+  # app_domain is the name of the dashboard. The two cluster_api_* inputs are for the
+  # private API server of 20-cluster: the paths of people into the network that the load
+  # balancer admits, and the groups of the core and of its runners.
   layer_variables = jsonencode({
     existing_network_id         = var.vpc_id
     existing_private_subnet_ids = var.private_subnet_ids
@@ -110,6 +112,9 @@ locals {
     operator_principal_arn      = data.aws_iam_session_context.operator.issuer_arn
     dns_zone_id                 = var.zone_id
     app_domain                  = lower(local.core_host)
+    cluster_api_cidrs           = var.access_cidrs
+    cluster_api_security_group_ids = compact([aws_security_group.core.id,
+    aws_security_group.runner.id, var.router_security_group_id])
   })
 
   idp_settings = {

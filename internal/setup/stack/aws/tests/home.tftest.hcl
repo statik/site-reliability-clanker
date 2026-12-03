@@ -367,6 +367,20 @@ run "load_balancer_without_a_router_admits_the_vpc_and_the_access_ranges" {
     ])
     error_message = "Each rule must say whether it admits the VPC or an access range."
   }
+
+  # 20-cluster leaves out the ranges of the VPC, which it admits already.
+  assert {
+    condition = (
+      jsondecode(nonsensitive(
+        aws_ssm_parameter.core["CLANKER_AWS_LAYER_VARIABLES"].value
+      )).cluster_api_cidrs == var.access_cidrs &&
+      jsondecode(nonsensitive(
+        aws_ssm_parameter.core["CLANKER_AWS_LAYER_VARIABLES"].value
+        )).cluster_api_security_group_ids == [aws_security_group.core.id,
+      aws_security_group.runner.id]
+    )
+    error_message = "The API server must admit the access ranges, and no router without one."
+  }
 }
 
 run "an_access_range_must_be_an_ipv4_range" {
@@ -501,8 +515,12 @@ run "the_layers_get_the_inputs_of_the_account" {
       operator_principal_arn = "arn:aws:iam::123456789012:role/admin/operator"
       dns_zone_id            = "ZZONETEST"
       app_domain             = "src-test.example.com"
+      cluster_api_cidrs      = []
+      cluster_api_security_group_ids = [
+        aws_security_group.core.id, aws_security_group.runner.id, var.router_security_group_id,
+      ]
     }
-    error_message = "The layer inputs must be the network, the registry, the tags, the operator, and the zone and the domain of the record of the packs."
+    error_message = "The layer inputs must be the network, the registry, the tags, the operator, the zone and the domain of the record of the packs, and the paths to the API server."
   }
 
   assert {
