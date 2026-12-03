@@ -145,8 +145,8 @@ func checkModel(ctx context.Context, client *http.Client, base string, p plan,
 	if response.StatusCode != http.StatusOK {
 		return Model{Model: model, Answers: No, Detail: modelError(response.StatusCode, answer)}
 	}
-	return Model{Model: model, Answers: Yes, Detail: "the model answered one token on the " +
-		"global endpoint"}
+	return Model{Model: model, Answers: Yes, Detail: "It answered one token on the global " +
+		"endpoint."}
 }
 
 // modelError says why a call of the model failed.
