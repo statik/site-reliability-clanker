@@ -121,17 +121,74 @@ platform makes it in the namespace of the application. So the Jobs run in the na
   shared volume of `30-data` on kind. It holds the content bundles, the key of the
   encrypted settings and, with a licence file, the licence.
 - The route has the host name `connect.<app_domain>` and no request timeout. Connect gets
-  that URL as `CONNECT_SERVER_ADDRESS` from the ConfigMap `connect-platform`.
-- Sign-in is with passwords, the default of the chart. While no user exists, anyone who
-  reaches the route can register, and the first user is the administrator. Make that user
-  right after the install.
+  that URL as `CONNECT_SERVER_ADDRESS` from the ConfigMap `connect-platform`. Its backend
+  is the Service `connect-route` of the extras chart, not the Service `connect` of the
+  chart (see "The first administrator").
+
+## The first administrator
+
+Sign-in is with passwords, the default of the chart. Posit's docs say:
+
+- While Connect has no user, it lets anyone make the first user, who becomes
+  administrator, also with self-registration off: `POST /__api__/v1/users` makes the first
+  user with no API key ("For password authentication, you can use this endpoint without an
+  API key to create the first user. The first user will be an administrator."). The
+  hardening checklist says to make that account before people can reach the server.
+- The bootstrap endpoint (`POST /__api__/v1/bootstrap` with a JWT signed by
+  `Bootstrap.SecretKey`) makes an administrator with an API key and no access to the
+  dashboard, and Posit says that this "will fail if Connect is configured with password
+  authentication without email sending": that administrator cannot confirm the accounts
+  that come later. This pack sends no email, so it does not use the bootstrap.
+- `GET /__api__/v1/server_settings/public` needs no user. Its field `self_registration`
+  is true only "when password authentication is enabled and self-registration is
+  configured, or when no users exist yet".
+
+So the pack makes the first user itself, before the route has a backend:
+
+1. The input `admin-password` of the manifest has the kind `generated`: the core makes its
+   value from the signing key of its broker (`internal/packinputs`), and `40-platform`
+   writes it into `connect-inputs` beside the licence. No plan, state, log or Helm release
+   holds it. Nobody gives it.
+2. The values turn self-registration off (`Password.SelfRegistration = false`), so
+   `self_registration` is true exactly while no user exists.
+3. The Job `connect-first-admin` of the extras chart is a pre-install and pre-upgrade
+   hook. It reaches Connect through the Service `connect` in the namespace. While
+   `self_registration` is true it makes the user `admin` (email `admin@example.com`) with
+   that password through `POST /__api__/v1/users`. Then it reads the public settings
+   again and fails unless a user exists. When a user exists it changes nothing.
+4. The route of the pack sends its requests to the Service `connect-route`, which is a
+   normal object of the extras chart: Helm makes it only after the hook succeeded. Until
+   then the route has no backend, and the gateway answers each request with 500.
+
+Without a valid licence Connect answers 402, the Job fails at once, the apply of `50-app`
+fails, and the route keeps no backend. The next apply of `50-app` runs the Job again: for
+example Run again of the failed work item after the licence is valid.
+
+A pod in the namespace `connect` can reach the Service `connect` before the Job ran. Only
+the pods of this pack run there: the server, its content Jobs and the data pod.
+
+A person reads the password in two ways:
+
+- `clanker password --pack connect` prints it, from `broker.key` of the data directory on
+  the local target (`--data DIR`), or with `--cloud aws --env NAME` from the state of the
+  home stack on this machine. It needs no sign-in to AWS and prints nothing else.
+- The dashboard, for an admin: the Applications panel of the Overview has "Show the
+  sign-in of Posit Connect", which loads the password into a password field with Show and
+  Copy (`POST /api/v1/environments/{env}/packs/connect/credentials`). The audit event
+  `pack.credentials_read` names who read it.
+
+The core makes the same value again from the signing key at each start; it stores no copy.
+When the person changes the password in Connect, the value of the core is the old one.
 
 ## Health and version
 
 | Check | Path | Why |
 |---|---|---|
 | `ping` | `/__ping__` | The probe of the chart and of the image. It answers 200 also without a valid licence |
-| `settings` (primary) | `/__api__/v1/server_settings/public` | Public, and it reads the database: it tells whether a first user can register. It answers 402 without a valid licence |
+| `settings` (primary) | `/__api__/v1/server_settings/public` | Public, and it reads the database: it tells whether a first user exists. It answers 402 without a valid licence |
+
+The checks go through the route, so both fail while the route has no backend, before the
+first administrator exists.
 
 The version is the tag of the image of the server, from the collector (`app_version`
 `image`). It does not depend on a request that needs a user or a licence.

@@ -15,6 +15,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/packinputs"
 	"github.com/statik/site-reliability-clanker/internal/packstore"
 	"github.com/statik/site-reliability-clanker/internal/setup"
 	"github.com/statik/site-reliability-clanker/internal/store"
@@ -233,7 +234,7 @@ func startWith(o *options, names []string) error {
 		if chosen.Name == "" {
 			return fmt.Errorf("the catalog has no application pack %s", name)
 		}
-		if _, err := packInputs(chosen, os.Getenv); err != nil {
+		if _, err := packinputs.Given(chosen, os.Getenv); err != nil {
 			return err
 		}
 		starting = append(starting, name)

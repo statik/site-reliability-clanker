@@ -16,6 +16,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/monitor"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
@@ -68,6 +69,9 @@ type Detector struct {
 	Packs func(env string) ([]pack.Pack, error)
 	// OnFinding receives each new finding. The agent takes it from there.
 	OnFinding func(ctx context.Context, f Finding)
+	// Trail reads the calls of the STS session of an apply grant from the trail of the
+	// cloud. Nil: the detector reads no trail, as on the local target.
+	Trail func(ctx context.Context, q TrailQuery) ([]permtable.Call, error)
 }
 
 // ForPack returns a detector of the same environments for another pack.

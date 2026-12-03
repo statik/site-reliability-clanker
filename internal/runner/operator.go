@@ -5,13 +5,70 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 )
 
 // The commands of the operator, `clanker bootstrap` and `clanker destroy`, run OpenTofu
-// with the credentials of the person who runs them. They use the methods in this file
-// together with ApplyDirect and Destroy.
+// with the credentials of the person who runs them. They use the methods in this file:
+// GuardedApply on AWS, ApplyDirect and Destroy on the local target.
+
+// GuardedApply plans the layer of the job into a file, a destroy plan when destroy is true,
+// and gives check the plan in the JSON of `tofu show -json`. When check accepts the plan,
+// it applies that file, so that OpenTofu changes only what check read, and returns the
+// outputs of the layer, none after a destroy. On AWS the commands of the operator apply and
+// destroy with it: they run with the credentials of the person, where no permission
+// boundary of S.R.C. applies. The JSON holds the values of the plan in clear, so it goes to
+// no log, and the plan file is removed at the end.
+func (r *Runner) GuardedApply(ctx context.Context, j Job, destroy bool,
+	check func(plan []byte) error) (map[string]any, error) {
+	p, done, err := r.prepare(r.withOperatorDataDir(j))
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	path, remove, err := r.planFile(j.Layer)
+	if err != nil {
+		return nil, err
+	}
+	defer remove()
+	if err := r.checkedPlan(ctx, p, path, destroy, check); err != nil {
+		return nil, err
+	}
+	if err := r.tofu(ctx, p, j.Log, nil, "apply", "-no-color", "-input=false", path); err != nil {
+		return nil, err
+	}
+	if destroy {
+		return nil, nil
+	}
+	return r.outputs(ctx, p)
+}
+
+// checkedPlan runs init, plans the layer of p into path, and returns what check says of the
+// plan in the JSON of `tofu show -json`.
+func (r *Runner) checkedPlan(ctx context.Context, p run, path string, destroy bool,
+	check func(plan []byte) error) error {
+	if err := r.init(ctx, p); err != nil {
+		return err
+	}
+	args := []string{"plan", "-no-color", "-input=false", "-out=" + path}
+	if destroy {
+		args = append(args, "-destroy")
+	}
+	if err := r.tofu(ctx, p, p.job.Log, nil, append(args, varArgs(p.job.Vars)...)...); err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("make the plan of %s/%s readable only by you: %w", p.job.Env,
+			p.job.Layer, err)
+	}
+	var shown bytes.Buffer
+	if err := r.tofu(ctx, p, nil, &shown, "show", "-json", path); err != nil {
+		return err
+	}
+	return check(shown.Bytes())
+}
 
 // destroyDataDir returns the directory for the working data of OpenTofu in a command of
 // the operator. It is below the directory of the runner, one for each environment and

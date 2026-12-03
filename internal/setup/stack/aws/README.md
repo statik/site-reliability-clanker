@@ -23,7 +23,7 @@ The stack uses an existing VPC and changes nothing in it.
 | Core (phase 2) | Launch template (the Nanos image, `t4g.small`, IMDSv2 required, no key pair, the instance profile, the required tags on the instance and its volume) and an auto scaling group of one. Its health check is the health check of the load balancer on `/livez`, port 7070: the liveness of the core, 200 also while it waits for the writer lock or its database |
 | Database | RDS for PostgreSQL 18 (the current minor version of RDS), `database_instance_class` (`db.t4g.micro` for a test environment, `db.t4g.small` for production), 20 GiB gp3 that RDS grows by itself up to 100 GiB, encrypted, private, in one zone or with a standby in a second zone (`database_multi_az`), automatic backups for `database_backup_days` (7 by default) with point-in-time restore, deletion protection. The destroy takes no final snapshot: the removal takes it before (see "Backups, snapshots and restore"). Its own parameter group (see "The parameters of the database") and four CloudWatch alarms. The URL has `sslmode=require` and a statement timeout of 5 minutes |
 | Settings | A customer KMS key (deletion window of 7 days) and SecureString parameters below `/src/<env>`. Keycloak's own parameters are below `/src/<env>/idp` |
-| Roles | The role of the core (the broker principal of `00-bootstrap`) with its instance profile. It may read why AWS denied a call of a failed job (`iam:GetRequestAuthorizationDetails`, `sts:DecodeAuthorizationMessage`), not the documents of the policies. Before an approval it asks the IAM simulator whether the applier role of a layer may make the calls of a plan (`iam:SimulatePrincipalPolicy` on the five applier roles of its environment only). With `bedrock_models` it may invoke the chosen inference profiles of Amazon Bedrock and the foundation models that they route to. The execution roles of the runner and of Keycloak. No task role |
+| Roles | The role of the core (the broker principal of `00-bootstrap`) with its instance profile. It may read why AWS denied a call of a failed job (`iam:GetRequestAuthorizationDetails`, `sts:DecodeAuthorizationMessage`), not the documents of the policies. Before an approval it asks the IAM simulator whether the applier role of a layer may make the calls of a plan (`iam:SimulatePrincipalPolicy` on the five applier roles of its environment only). After each apply it reads the calls of the session from the event history of CloudTrail (`cloudtrail:LookupEvents`, which has no resource type, so it reads the management events of the whole account). With `bedrock_models` it may invoke the chosen inference profiles of Amazon Bedrock and the foundation models that they route to. The execution roles of the runner and of Keycloak. No task role |
 | Registry | ECR repositories `clanker-<env>/runner` for the runner image and `clanker-<env>/<application_name>` for the images of the application (`image_registry` is `<registry>/clanker-<env>`) |
 | Runners | ECS cluster, log group (7 days) and, in phase 2, the Fargate task definition (ARM64, 1 vCPU, 2 GiB) with the runner image by its digest |
 | Keycloak | Log group (7 days), Fargate task definition (ARM64, 1 vCPU, 2 GiB) and a service of one task behind the load balancer. Keycloak 26.8.2, pinned by digest, in production mode with `--db=dev-file` |
@@ -292,6 +292,22 @@ it. The installer therefore keeps itself to what this environment created:
   `clanker_env = <env>`. Only the plan of the removal may replace or delete the database: a
   new database would be empty. The plan file holds the values in clear; it is readable only
   by its owner and removed after the apply.
+- **Plan guard of the layers (#210).** The apply of `00-bootstrap` (step 7 of
+  `clanker install`) and the destroy of each layer from `50-app` down to `00-bootstrap`
+  (`clanker uninstall`) also run with the person's session, so they go through the same
+  steps: a saved plan, `tofu show -json`, a summary, and the apply of that plan file only.
+  The guard refuses an import, and an update, a replacement or a deletion of a resource that
+  does not carry `clanker_env = <env>`. A resource type without a tag passes only when the
+  resource it belongs to is in the same plan and carries the tag: a policy attachment by
+  its role, a bucket setting by its bucket, a mount target by its file system, a route
+  table association by its route table, a volume attachment by its volume, an access
+  policy association by its cluster. A Route 53 record passes only when its name starts
+  with `*.src-<env>.`, the record of the host names of the packs (40-platform). The agents
+  write the states of layers 10 to 50, so no
+  such resource is taken on trust. Kubernetes and Helm resources pass: they are in the
+  cluster of the environment. A type that the guard does not know stops the run;
+  `TestEveryTypeOfTheLayersIsKnownToTheGuard` keeps the lists complete for
+  `platform/stacks/aws` and the modules that it uses.
 
 OpenTofu: step 1 chooses the program and names it and its version in the log. The home stack
 and the layers then run only that program. A release of S.R.C. runs the release of OpenTofu

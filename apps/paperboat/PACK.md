@@ -50,7 +50,7 @@ built.
 | `deploy.build` | Optional. The build program, inside the pack. It gets the registry as its last argument. The installer on AWS gives `--platform linux/arm64` before it. A pack with none has its images in a registry already |
 | `deploy.settings` | Optional. 1 to 16 variables of the layer that a change can set. Each has a `variable` (not the version variable and not a variable of the core), a `type` (`number`, a whole number from `min` to `max` within 0 to 1000000, or `bool` with no bounds), a `default` for a new environment, and the `value`: the dotted Helm path that it sets (names only, not below `platform`, and not inside the path of another setting) |
 | `deploy.secrets` | Optional. 1 to 8 key names. The layer makes a secret with a random value for each key |
-| `deploy.inputs` | Optional. 1 to 4 values that a person gives when the pack is installed, such as a licence. Each has a `key` (a name; the key in the Secret `<name>-inputs`), a `title` (one to three words for a form), a `kind` (`text`, one line that the person pastes, or `file`, a text file) and optionally a `group`. Each input needs a value, except that one input of a group is enough. See "Inputs" |
+| `deploy.inputs` | Optional. 1 to 4 values that a person gives when the pack is installed, such as a licence, or that the core makes. Each has a `key` (a name; the key in the Secret `<name>-inputs`), a `title` (one to three words for a form), a `kind` (`text`, one line that the person pastes; `file`, a text file; or `generated`, a password that the core makes) and optionally a `group`. Each input that a person gives needs a value, except that one input of a group is enough. A generated input has no group. See "Inputs" |
 | `deploy.route` | The route of the application on the gateway of the platform: the `service` and the `port` that get the requests; optionally 1 to 8 path prefixes in `paths` (with none, every path), `timeout_seconds` from 0 (no timeout) to 3600 (with none, the default of the gateway), `hostname` (a host name of its own) and `wildcard` (every name below that host name; needs `hostname`) |
 | `deploy.optional_groups` | Optional. Groups of `deploy.inputs` that can have no value at all. Each has the `group` and a `title` of one to three words for the choice without a value, such as `Evaluate` |
 | `deploy.timeout_seconds` | Optional. The Helm timeout of an apply, 60 to 1200 seconds. The default is 300. For `host`, the time limit of one step on the host, 60 to 3600 seconds |
@@ -136,6 +136,13 @@ no log of the core and no audit event holds a value (`platform/CONTRACT.md`,
 `40-platform`). The values files of the pack read the Secret by name. A new value reaches
 the Secret at the next apply of `40-platform`. `packs/connect` uses an input for its
 licence.
+
+An input of the kind `generated` has no setting: the core makes its value, 32 characters
+of base64 for URLs, from HKDF-SHA256 of the signing key of its broker with the name of the
+pack and the key of the input (`internal/packinputs`). It stores no copy and makes the same
+value at each start, and the value travels like the others. A person reads it with
+`clanker password --pack <name>`, or as an admin in the dashboard. `packs/connect` uses one
+for the password of its first administrator.
 
 **Release records.** A pack can have a record `<version>.json` beside the note of each
 release. When a pack has records, every release must have one, and each record must have

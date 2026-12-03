@@ -123,6 +123,8 @@ it("shows the resources and the price of a layer planned at apply time", () => {
   expect(text).toContain(
     "Layer 20-cluster: planned at apply time. Priced resources: about 28.09 USD a week");
   expect(text).toContain("Its plan must only create resources.");
+  expect(text).toContain("Its permissions are rehearsed only when it is planned, after the " +
+    "approval.");
   expect(text).toContain("module.cluster.aws_eks_node_group.default");
   expect(text).toContain("aws_eks_access_entry");
   expect(text).toContain("About 11.29 USD for 2 × t4g.medium");

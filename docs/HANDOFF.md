@@ -261,7 +261,11 @@ Limits:
   `/healthz`, and the check fails when it names another release than the run (#261).
   `clanker uninstall --cloud aws` runs seven steps and reports success only when nothing with
   the tag of the environment is left (#173, #203). A run after a failure goes on from the
-  failed step. Inputs and state are in `~/.clanker/aws/<env>/`.
+  failed step. Inputs and state are in `~/.clanker/aws/<env>/`. The apply of `00-bootstrap`
+  and the destroy of each layer go through a saved plan and the guard of the layers, as
+  the home stack does: a plan that imports, or that changes or deletes a resource without
+  `clanker_env=<env>` and not part of one with it, is refused before anything is applied
+  (#210). Tested with stand-ins of OpenTofu, not yet on AWS.
 - **Tag policy of the organization (#221).** The step Names and tags and step 2 of the
   installer read the effective tag policy of the account (`organizations
   DescribeEffectivePolicy` with `TAG_POLICY`, through the SDK; a member account may call
@@ -788,8 +792,10 @@ What it shows:
   resource type in a plan and are not rehearsed yet; the host steps of 50-app will have the
   address `terraform_data.host_step["<step>"]` to map on.
 - The local target, and a plan that changes nothing, have no rehearsal. Layers that are
-  planned at apply time are rehearsed when they are planned, after the approval: their
-  warnings are in the log of the plan job only.
+  planned at apply time (on a first deployment 20 to 50, where #248 and #300 failed) are
+  rehearsed only when they are planned, after the approval: the rehearsal is stored with
+  their plan and shows on the work item page and in the log of the plan job then, and it
+  does not stop the apply. The page says so for each such layer.
 
 The role of the core gets `iam:SimulatePrincipalPolicy` on the five applier roles of its own
 environment in the home stack (statement `RehearseTheAppliesOfThisEnvironment`); the next
@@ -797,6 +803,45 @@ run of the installer applies it. Until then each rehearsal ends with AccessDenie
 page shows as "not rehearsed in full".
 
 The rehearsal ran only against a fake IAM simulator in the tests, never against AWS.
+
+### What CloudTrail shows after an apply
+
+After each apply job on AWS, the core records a check in `trail_checks` that is due 15
+minutes after the end of the job (`orchestrator.TrailDelay`): CloudTrail delivers most events
+within 5 minutes, and some later. The detector reads the due checks each minute. For each,
+it calls `cloudtrail:LookupEvents` with the user name of the STS session of the grant
+(`WI-…-G-…`), from one minute before the job to one minute after it, page by page (50 events
+a page; the API answers two calls a second, so a throttled page waits 1 s, then twice as long
+each time). It looks in the region of the environment and in `us-east-1`, where CloudTrail
+records the calls of IAM. The event history has the management events of 90 days, not the
+data events, so the reads and writes of the state in S3 are not in it. That IAM events are
+in `us-east-1` only, and that the calls of a service with the rights of the session have
+the user name of the session, is what the CloudTrail documentation leads to expect; neither
+was seen live.
+
+Each event gives an IAM action: the event source without `.amazonaws.com` (`monitoring` is
+`cloudwatch`) and the event name. Some events of S3 have another name than their action, for
+example `PutBucketEncryption` for `s3:PutEncryptionConfiguration` and `HeadBucket` for
+`s3:ListBucket`; `permtable.ActionOf` maps those. A call that a service made with the rights of the session
+(a forward access session) is under the same user name, with `userIdentity.invokedBy`. An
+action that no `applier` entry of the layer lists, in the table at the commit of the apply
+or on `main`, becomes a finding of the detector `permission-trail` for a person, with the
+first event, its `invoked_by` and its error code. `sts:GetCallerIdentity` needs no permission
+and is left out. A table action that ends in `*` covers the actions that it matches. The
+finding of an action of a layer opens once (`permission-table-gap:<env>:<layer>:<action>`).
+It names the apply in its title and detail, and has no work item: the work item that handles
+it is the change that adds the action to the table. So it stays on the list of open findings.
+
+A lookup that fails, or that finds no call yet, runs again 15 minutes later, three times at
+most; then the check ends as `failed` with the event `trail.check_failed`. A check that ran
+writes `trail.checked` with the number of calls and the unlisted actions.
+
+The role of the core gets `cloudtrail:LookupEvents` in the home stack (statement
+`ReadTheCallsOfTheApplies`). The action has no resource type, so it cannot be limited to the
+sessions of the appliers: it reads the management events of the whole account. The next run
+of the installer applies it; until then each check fails with AccessDenied.
+
+This ran only against a fake CloudTrail in the tests, never against AWS.
 
 ### Before the first live apply
 
@@ -898,7 +943,7 @@ The packs:
 | `packs/keycloak` | Blank slate, upgrade 26.8.1 to 26.8.2, `--bad 26.8.3` ended `Failed` with `rollback.refused`; backup and restore drill; the admin console through the route in a browser (#196) |
 | `packs/jupyterhub` | Blank slate 5.5.4, upgrade to 5.5.5, `--bad 5.5.6` `RolledBack`; login, spawn and a kernel in a browser (#192) |
 | `packs/coder` | Blank slate 2.38.10, upgrade to 2.38.11, `--bad 2.38.12` `Failed`; backup; a workspace in `coder-workloads` with `coder ssh` through the relay; an incident with the database down (#200) |
-| `packs/connect` | No real licence (#316). With no licence the core refused to start. With a licence file that is a random marker: blank slate 2026.11.0 `Failed` on the canary (402 without a valid licence) after the server connected to its database, migrated it and read the file from `connect-inputs`; the marker was in no plan log, state, log, text of the core database, audit event or Helm release, and a plan of the module with a marker had it neither in `tofu show -json` nor in the plan file; the incident ran `restart-component`; `db-backup`; upgrade to 2026.11.1 `Failed` with `rollback.refused`. #325: the start script `start.sh` stops Connect on SIGTERM, so a pod stops in under a second and the script of the image deactivates a licence key (seen in Docker with a stand-in for `license-manager`); `data-backup`, `restore` and `restore-drill` of the database and the data directory together, through the data pod `connect-data-0`, ran with the rights of the runbook identity. `packs/connect/PACK.md` lists what needs a licence |
+| `packs/connect` | No real licence (#316). With no licence the core refused to start. With a licence file that is a random marker: blank slate 2026.11.0 `Failed` on the canary (402 without a valid licence) after the server connected to its database, migrated it and read the file from `connect-inputs`; the marker was in no plan log, state, log, text of the core database, audit event or Helm release, and a plan of the module with a marker had it neither in `tofu show -json` nor in the plan file; the incident ran `restart-component`; `db-backup`; upgrade to 2026.11.1 `Failed` with `rollback.refused`. #325: the start script `start.sh` stops Connect on SIGTERM, so a pod stops in under a second and the script of the image deactivates a licence key (seen in Docker with a stand-in for `license-manager`); `data-backup`, `restore` and `restore-drill` of the database and the data directory together, through the data pod `connect-data-0`, ran with the rights of the runbook identity. The first administrator `admin` gets a generated password (input kind `generated`, from the signing key) in a pre-install hook before the route has a backend: unlicensed, the hook failed on 402, the route answered 500 (`BackendNotFound`), the blank slate failed at the apply, and Run again installed the extras again (atomic); `clanker password --pack connect` printed the value of `connect-inputs`, which no log, state, Helm release or database held. `packs/connect/PACK.md` lists what needs a licence |
 
 To run a pack: `clanker destroy --env local`, then
 `CLANKER_AGENT_MODE=replay clanker up --pack packs/<name> --data <new directory>`, then
@@ -977,11 +1022,11 @@ Not done:
 - No pack other than Paperboat ran on a cloud. The AWS checks use fixture stacks.
 - Not run: two or three Keycloak replicas, the version warning of a drift plan, a Coder
   workspace across a restart of coderd.
-- Posit Connect with a valid licence: the canary, the upgrade, the first user, content as
-  a Job, the deactivation of a real key and a restore of published content wait for a
-  licence from the owner. On AWS the data directory of Connect (EFS) has no backup: a
-  backup policy costs money and waits for the owner's approval. It goes only into the local
-  `secrets.env` of the run (`packs/connect/PACK.md`).
+- Posit Connect with a valid licence: the canary, the upgrade, the first administrator
+  made by the hook, content as a Job, the deactivation of a real key and a restore of
+  published content wait for a licence from the owner, which goes only into the local
+  `secrets.env` of the run (`packs/connect/PACK.md`). On AWS the data directory of Connect
+  (EFS) has no backup: a backup policy costs money and waits for the owner's approval.
 - No form writes the input of a pack; a person sets `CLANKER_PACK_<NAME>_<KEY>`
   (`docs/PACKS.md` part D).
 
@@ -1020,12 +1065,18 @@ carries nothing about the person or the installation except the User-Agent
 failure at the level info and shows no notice. A `dev` build sends nothing. The wizard sends
 the same request once for each start.
 
+The rehearsal of the permissions (#273) puts texts with ARNs into the request for approval:
+the account ID, the region, the names of the roles and of the policies. They go to each
+notification channel as facts `Warning` (chat, email, webhooks), and with the plans to the
+model of the Explainer and of the Reviewer.
+
 ## Open issues worth knowing
 
 | Issue | What |
 |---|---|
 | #133 | The AWS run: plan, steps and decisions in its comments |
 | #162 | Retry the discovery document of the identity provider at start |
+| #356 | Scope the managed policies of the roles of `20-cluster` by tags, after a live run records the calls of the VPC CNI and the service controller. Since #212 no pod reaches the node role (hop limit 1), and the role of the EFS CSI driver trusts only its controller in the cluster of the environment. Neither has run on AWS: after the apply of `20-cluster` that rolls the nodes, make a new claim with the EFS storage class and check that it binds |
 | #206 | `TestTheNumberOfT3ApproversIsOneUnlessThePersonChoosesTwo` depends on map order (flaky in CI) |
 | #179 | `TestTheNotifierGivesARequestForApprovalToTheApp` writes after the database closed (flaky in CI) |
 | #148 | The pack design. Only Open OnDemand is left |

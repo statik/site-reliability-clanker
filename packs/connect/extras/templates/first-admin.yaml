@@ -1,0 +1,122 @@
+# Make the first user of Connect, the administrator admin, with the password that the core
+# makes (the input admin-password of the Secret <name>-inputs). While Connect has no user,
+# POST /__api__/v1/users makes the first user without an API key, for anyone who reaches
+# it, and that user becomes administrator. So the route has no backend until this Job
+# succeeded: the Service <name>-route (route.yaml) is a normal object of this chart, which
+# Helm makes only after the pre-install hook. The Job reaches Connect through the Service of
+# the chart in the namespace, not through the route.
+#
+# Without a valid licence Connect answers 402, and the Job fails: the apply fails, and the
+# route keeps no backend. It changes nothing when a first user exists.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Values.platform.name }}-first-admin
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 600
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: first-admin
+          image: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          env:
+            # The Service of the Connect chart, in the namespace of the application.
+            - name: CONNECT_URL
+              value: http://{{ .Values.platform.name }}.{{ .Release.Namespace }}.svc.cluster.local
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.platform.name }}-inputs
+                  key: admin-password
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              settings="${CONNECT_URL}/__api__/v1/server_settings/public"
+              users="${CONNECT_URL}/__api__/v1/users"
+
+              # first_user prints yes while Connect has no user and no when it has one.
+              # self_registration is true only while no user exists, because the values
+              # turn self-registration off.
+              first_user() {
+                tries=0
+                while :; do
+                  answer="$(curl -s -w ' %{http_code}' "${settings}" || true)"
+                  status="${answer##* }"
+                  case "${status}" in
+                  200) break ;;
+                  402)
+                    echo "Connect answers 402: it has no valid licence. The first" \
+                      "administrator is made when it has one; until then the route has" \
+                      "no backend" >&2
+                    return 1
+                    ;;
+                  esac
+                  tries=$((tries + 1))
+                  if [ "${tries}" -ge 60 ]; then
+                    echo "Connect did not answer ${settings}: status ${status}" >&2
+                    return 1
+                  fi
+                  sleep 5
+                done
+                case "$(printf '%s' "${answer% *}" | tr -d ' \n')" in
+                *'"self_registration":true'*) echo yes ;;
+                *'"self_registration":false'*) echo no ;;
+                *)
+                  echo "the public settings of Connect have no self_registration" >&2
+                  return 1
+                  ;;
+                esac
+              }
+
+              # An assignment stops the script when first_user fails (set -e).
+              state="$(first_user)"
+              if [ "${state}" = no ]; then
+                echo "Connect has a first user"
+                exit 0
+              fi
+
+              # The password goes to curl on its standard input, not on its command line.
+              # The value is base64 for URLs, so it needs no escape in JSON.
+              answer="$(printf '{"username":"admin","password":"%s","email":"admin@example.com","first_name":"Connect","last_name":"Administrator"}' \
+                "${ADMIN_PASSWORD}" |
+                curl -s -w ' %{http_code}' -X POST -H 'Content-Type: application/json' \
+                  --data-binary @- "${users}")"
+              status="${answer##* }"
+
+              # Whatever the answer, the route gets a backend only when a user exists.
+              state="$(first_user)"
+              if [ "${state}" != no ]; then
+                echo "POST ${users} answered ${status} and Connect has no user:" \
+                  "${answer% *}" >&2
+                exit 1
+              fi
+              case "${status}" in
+              200 | 201) echo "made the first administrator admin" ;;
+              *) echo "Connect has a first user (POST ${users} answered ${status})" ;;
+              esac

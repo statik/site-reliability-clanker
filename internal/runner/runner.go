@@ -567,9 +567,10 @@ func (r *Runner) outputs(ctx context.Context, p run) (map[string]any, error) {
 	return outputs, nil
 }
 
-// Destroy removes every resource of a layer. Only the CLI teardown calls it. The teardown
-// gives the stack directories of the sources, which all data directories share. Thus the
-// working data of OpenTofu, which records the backend, stays out of the stack directory.
+// Destroy removes every resource of a layer. Only the CLI teardown of the local target calls
+// it; on AWS the teardown destroys through GuardedApply. The teardown gives the stack
+// directories of the sources, which all data directories share. Thus the working data of
+// OpenTofu, which records the backend, stays out of the stack directory.
 func (r *Runner) Destroy(ctx context.Context, j Job) error {
 	p, done, err := r.prepare(r.withOperatorDataDir(j))
 	if err != nil {
@@ -585,8 +586,8 @@ func (r *Runner) Destroy(ctx context.Context, j Job) error {
 }
 
 // ApplyDirect plans and applies a layer in one step with the credentials of the operator,
-// and returns the outputs of the layer. Only `clanker bootstrap` calls it, for layer
-// 00-bootstrap.
+// and returns the outputs of the layer. Only `clanker bootstrap` of the local target calls
+// it, for layer 00-bootstrap. On AWS the operator applies through GuardedApply.
 func (r *Runner) ApplyDirect(ctx context.Context, j Job) (map[string]any, error) {
 	p, done, err := r.prepare(j)
 	if err != nil {

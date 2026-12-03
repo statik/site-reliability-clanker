@@ -168,8 +168,11 @@ resource "helm_release" "extras" {
 
   wait          = true
   wait_for_jobs = true
-  atomic        = false
-  timeout       = var.app.timeout_seconds
+  # A failed install leaves no release behind, so the next apply installs it again: without
+  # this, Helm refuses that name while a failed release has it. The extras chart migrates
+  # no database, so its rollback loses nothing.
+  atomic  = true
+  timeout = var.app.timeout_seconds
 
   values        = [yamlencode({ platform = local.platform_values })]
   set_sensitive = local.admin_token

@@ -27,7 +27,9 @@ func TestBootstrapOnAWSMovesTheStateIntoTheBucketAndWritesTheSetting(t *testing.
 	want := []string{
 		"00-bootstrap|local-backend|init -no-color -input=false -backend-config=path=" +
 			f.localState(),
-		"00-bootstrap|local-backend|apply -no-color -input=false -auto-approve " + vars,
+		"00-bootstrap|local-backend|plan -no-color -input=false -out=PLAN " + vars,
+		"00-bootstrap|local-backend|show -json PLAN",
+		"00-bootstrap|local-backend|apply -no-color -input=false PLAN",
 		"00-bootstrap|local-backend|output -json",
 		"00-bootstrap|own-backend|init -no-color -input=false -migrate-state -force-copy " + s3,
 		"00-bootstrap|own-backend|init -no-color -input=false " + s3,
@@ -220,7 +222,7 @@ func TestDestroyOnAWSDestroysTheLayersWithResourcesAfterCheckingEach(t *testing.
 		t.Errorf("%d layers were checked, the last at call %d and the first destroy at %d: "+
 			"want all 6 checked before any destroy", pulls, lastPull, firstDestroy)
 	}
-	if destroys := f.callsOf("30-data", "destroy"); !strings.HasSuffix(destroys[0],
+	if destroys := f.callsOf("30-data", destroyCall); !strings.HasSuffix(destroys[0],
 		"-var=env_name=test-env -var=region=us-east-1 "+
 			"-var=state_location=clanker-test-env-state-000000000000") {
 		t.Errorf("the destroy of 30-data has not the variables of the job: %q", destroys[0])
@@ -251,7 +253,7 @@ func destroyOrder(calls []string) ([]string, int, int, int) {
 		if strings.HasPrefix(parts[2], "state pull") {
 			pulls, lastPull = pulls+1, i
 		}
-		if strings.HasPrefix(parts[2], "destroy") {
+		if strings.HasPrefix(parts[2], destroyCall) {
 			destroyed = append(destroyed, parts[0])
 			if firstDestroy < 0 {
 				firstDestroy = i
@@ -270,7 +272,7 @@ func TestDestroyOnAWSDestroysNothingWhenALayerCannotBeRead(t *testing.T) {
 		t.Fatalf("error = %v, want one that names 20-cluster", err)
 	}
 	for _, call := range f.calls() {
-		if strings.Contains(call, "|destroy") || strings.Contains(call, "-migrate-state") {
+		if strings.Contains(call, "-destroy") || strings.Contains(call, "-migrate-state") {
 			t.Errorf("a failed check was followed by %q", call)
 		}
 	}
@@ -304,7 +306,7 @@ func TestDestroyOnAWSUsesALocalStateOfBootstrapWithoutABucket(t *testing.T) {
 	if len(moves) != 0 {
 		t.Errorf("the local state was replaced by a move: %q", moves)
 	}
-	if len(f.callsOf("00-bootstrap", "destroy")) != 1 || exists(t, f.localState()) {
+	if len(f.callsOf("00-bootstrap", destroyCall)) != 1 || exists(t, f.localState()) {
 		t.Errorf("00-bootstrap was not destroyed from its local state: %q", f.calls())
 	}
 }
@@ -348,7 +350,7 @@ func TestDestroyOnAWSChecksTheLayersWhenTheLocalStateHasTheBucket(t *testing.T) 
 	if err := destroyAWS(context.Background(), f.options(), io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.callsOf("10-network", "destroy")) != 1 {
+	if len(f.callsOf("10-network", destroyCall)) != 1 {
 		t.Errorf("10-network was not destroyed: %q", f.calls())
 	}
 	if len(f.callsOf("00-bootstrap", "init -no-color -input=false -migrate-state")) != 0 {

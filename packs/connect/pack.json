@@ -18,10 +18,11 @@
     "extras": "extras",
     "inputs": [
       {"key": "license-key", "title": "Licence key", "kind": "text", "group": "license"},
-      {"key": "license-file", "title": "Licence file", "kind": "file", "group": "license"}
+      {"key": "license-file", "title": "Licence file", "kind": "file", "group": "license"},
+      {"key": "admin-password", "title": "Admin password", "kind": "generated"}
     ],
     "route": {
-      "service": "connect",
+      "service": "connect-route",
       "port": 80,
       "hostname": true,
       "timeout_seconds": 0

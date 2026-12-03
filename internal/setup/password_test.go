@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -236,5 +237,48 @@ func TestPasswordEndpointSaysWhenTheEnvironmentHasNoInstallation(t *testing.T) {
 	if code != http.StatusInternalServerError ||
 		!strings.Contains(body["error"].(string), "no installation of the environment test-env") {
 		t.Errorf("status %d, body %v", code, body)
+	}
+}
+
+// signingState is a state file of the home stack with the parameters of the core, as
+// OpenTofu writes them: the signing key of the broker and another setting.
+func signingState(key string) string {
+	return `{"version": 4, "outputs": {}, "resources": [
+  {"mode": "managed", "type": "aws_ssm_parameter", "name": "idp", "instances": [
+    {"index_key": "CLANKER_SIGNING_KEY", "attributes": {"value": "not-this-one"}}]},
+  {"mode": "managed", "type": "aws_ssm_parameter", "name": "core", "instances": [
+    {"index_key": "CLANKER_PUBLIC_URL", "attributes": {"value": "https://core.example.com"}},
+    {"index_key": "CLANKER_SIGNING_KEY", "attributes": {"value": "` + key + `"}}]}]}`
+}
+
+func TestSigningKeyReadsTheParameterOfTheCoreFromTheStateOfTheHomeStack(t *testing.T) {
+	want := make([]byte, 64)
+	for index := range want {
+		want[index] = byte(index)
+	}
+	root := t.TempDir()
+	writeHome(t, root, signingState(base64.StdEncoding.EncodeToString(want)))
+	got, err := (&Installer{Root: root}).SigningKey("test-env")
+	if err != nil || string(got) != string(want) {
+		t.Errorf("SigningKey() = %x, %v", got, err)
+	}
+}
+
+func TestSigningKeyRefusesAStateWithoutAGoodKey(t *testing.T) {
+	short := base64.StdEncoding.EncodeToString([]byte("short"))
+	cases := map[string]struct{ state, want string }{
+		"no state":     {"", "has no state of the home stack"},
+		"no parameter": {testState, "has no parameter CLANKER_SIGNING_KEY yet"},
+		"a short key":  {signingState(short), "not an Ed25519 key"},
+		"not base64":   {signingState("not*base64"), "not an Ed25519 key"},
+		"not a state":  {"{", "not a state file"},
+	}
+	for name, tc := range cases {
+		root := t.TempDir()
+		writeHome(t, root, tc.state)
+		_, err := (&Installer{Root: root}).SigningKey("test-env")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error %v, want %q", name, err, tc.want)
+		}
 	}
 }

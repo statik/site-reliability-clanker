@@ -189,3 +189,95 @@ func TestThePostureAndTheOverviewHaveEachPack(t *testing.T) {
 		t.Errorf("versions %v, packs %+v", found, packs)
 	}
 }
+
+// withConnect returns the handler of withPacks with Posit Connect installed too, and a
+// maker of generated values that marks its value with the pack and the input.
+func withConnect(t *testing.T) (http.Handler, *orchestrator.Orchestrator) {
+	t.Helper()
+	_, orch := withPacks(t)
+	if err := orch.AddInstalledPack(orchestrator.InstalledPack{Env: "local",
+		Name: "connect"}); err != nil {
+		t.Fatal(err)
+	}
+	generated := func(name, input string) (string, error) {
+		return "made-for-" + name + "-" + input, nil
+	}
+	handler, err := (&Server{Forge: orch.Forge, Orch: orch, Audit: orch.Audit,
+		Generated: generated}).Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return handler, orch
+}
+
+// An admin reads the password of the first administrator of Connect. The audit log says who
+// read it, without the value.
+func TestAnAdminReadsTheGeneratedInputsOfAnInstalledPack(t *testing.T) {
+	handler, orch := withConnect(t)
+	answer := send(handler, http.MethodPost,
+		"/api/v1/environments/local/packs/connect/credentials", "carol", "")
+	var body struct {
+		Credentials []credential `json:"credentials"`
+	}
+	if err := json.NewDecoder(answer.Body).Decode(&body); err != nil || answer.Code != 200 {
+		t.Fatalf("answer %d, %v", answer.Code, err)
+	}
+	want := credential{Key: "admin-password", Title: "Admin password",
+		Value: "made-for-connect-admin-password"}
+	if len(body.Credentials) != 1 || body.Credentials[0] != want {
+		t.Errorf("credentials = %+v", body.Credentials)
+	}
+	events := eventsOf(t, orch, "pack.credentials_read")
+	if len(events) != 1 || events[0].Actor != "carol" || events[0].Env != "local" {
+		t.Fatalf("events = %+v", events)
+	}
+	if text, _ := json.Marshal(events[0]); strings.Contains(string(text), "made-for") {
+		t.Errorf("the audit event holds the value: %s", text)
+	}
+}
+
+// The list of the installed packs names the generated inputs of each pack, without a value,
+// so the dashboard offers their sign-in.
+func TestTheInstalledPacksNameTheirGeneratedInputsWithoutAValue(t *testing.T) {
+	handler, _ := withConnect(t)
+	answer := send(handler, http.MethodGet, "/api/v1/environments/local/packs", "dave", "")
+	var packs []installedEntry
+	if err := json.NewDecoder(answer.Body).Decode(&packs); err != nil || answer.Code != 200 {
+		t.Fatalf("answer %d, %v", answer.Code, err)
+	}
+	found := map[string][]credentialName{}
+	for _, entry := range packs {
+		found[entry.Name] = entry.Credentials
+	}
+	want := []credentialName{{Key: "admin-password", Title: "Admin password"}}
+	if len(found["paperboat"]) != 0 || len(found["connect"]) != 1 ||
+		found["connect"][0] != want[0] {
+		t.Errorf("credentials = %+v", found)
+	}
+}
+
+func TestOnlyAnAdminReadsTheGeneratedInputsOfAnInstalledPack(t *testing.T) {
+	handler, orch := withConnect(t)
+	path := "/api/v1/environments/local/packs/"
+	for name, c := range map[string]struct {
+		user, pack string
+		status     int
+	}{
+		"an approver":            {"alice", "connect", http.StatusForbidden},
+		"a viewer":               {"dave", "connect", http.StatusForbidden},
+		"a pack not installed":   {"carol", "coder", http.StatusNotFound},
+		"a pack not in the list": {"carol", "harbor", http.StatusNotFound},
+	} {
+		answer := send(handler, http.MethodPost, path+c.pack+"/credentials", c.user, "")
+		if answer.Code != c.status || strings.Contains(answer.Body.String(), "made-for") {
+			t.Errorf("%s: %d %s", name, answer.Code, answer.Body)
+		}
+	}
+	none := send(handler, http.MethodPost, path+"paperboat/credentials", "carol", "")
+	if none.Code != 200 || !strings.Contains(none.Body.String(), `"credentials":[]`) {
+		t.Errorf("a pack without generated inputs: %d %s", none.Code, none.Body)
+	}
+	if events := eventsOf(t, orch, "pack.credentials_read"); len(events) != 0 {
+		t.Errorf("events = %+v", events)
+	}
+}

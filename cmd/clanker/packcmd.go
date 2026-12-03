@@ -221,6 +221,12 @@ func inputsFact(app pack.Pack) string {
 		}
 		needs = append(needs, strings.Join(alternatives, " or "))
 	}
+	for _, input := range app.Deploy.Inputs {
+		if input.Kind == pack.InputGenerated {
+			needs = append(needs, fmt.Sprintf("%s (%s, made by the core, clanker password "+
+				"--pack %s)", input.Key, input.Title, app.Name))
+		}
+	}
 	if len(needs) == 0 {
 		return "none"
 	}

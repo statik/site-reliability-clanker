@@ -105,6 +105,9 @@ func TestLoadRefusesADeploymentOutsideItsBounds(t *testing.T) {
 			"must be one to three words"},
 		"an input kind that is not read": {in("deploy", "inputs", []any{
 			input("license", "password", "")}), `the input license has the kind "password"`},
+		"a generated input in a group": {in("deploy", "inputs", []any{
+			input("license-key", "text", "license"), input("password", "generated", "license")}),
+			`the generated input password has the group "license"`},
 		"an input group that is not a name": {in("deploy", "inputs", []any{
 			input("license", "text", "Licence")}), `the group "Licence" of the input license`},
 		"an input with a field that does not exist": {in("deploy", "inputs", []any{
@@ -235,7 +238,8 @@ func TestADeploymentLoadsAtItsBounds(t *testing.T) {
 
 func TestTheInputsOfAGroupAreAlternatives(t *testing.T) {
 	raw := manifest(t, in("deploy", "inputs", []any{input("license-key", "text", "license"),
-		input("admin-email", "text", ""), input("license-file", "file", "license")}))
+		input("admin-email", "text", ""), input("admin-password", "generated", ""),
+		input("license-file", "file", "license")}))
 	app, err := pack.Load(packFiles(raw), "p")
 	if err != nil {
 		t.Fatal(err)

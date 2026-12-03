@@ -323,6 +323,17 @@ export interface PackCatalog {
 }
 
 /** An installed pack of an environment, as `GET /environments/{env}/packs` lists it. */
+/** A generated input of a pack, without its value. */
+export interface PackCredentialName {
+  key: string;
+  title: string;
+}
+
+/** A generated input of a pack with its value, which only an admin reads. */
+export interface PackCredential extends PackCredentialName {
+  value: string;
+}
+
 export interface InstalledPack {
   env: string;
   name: string;
@@ -344,6 +355,9 @@ export interface InstalledPack {
   /** The newest health sample of the pack, or null. */
   health: HealthSample | null;
   routes_by_host: boolean;
+  /** The generated inputs of the pack, such as the password of its first administrator,
+   * without their values. An admin reads a value with packCredentialsPath. */
+  credentials: PackCredentialName[];
 }
 
 export interface EnvironmentSummary {

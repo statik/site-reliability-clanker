@@ -43,6 +43,10 @@ const (
 	InputText = "text"
 	// InputFile is a text file that a person uploads, such as a licence file.
 	InputFile = "file"
+	// InputGenerated is a password that the core makes for the pack, such as the password
+	// of a first administrator. Nobody gives it, and a person reads it with clanker
+	// password or in the dashboard.
+	InputGenerated = "generated"
 )
 
 // InputSettingPrefix starts the name of the setting of the core that holds the value of an
@@ -157,18 +161,19 @@ type Setting struct {
 	Value string `json:"value"`
 }
 
-// Input is a value that a person gives when the pack is installed. The core keeps it as a
-// secret of the environment, never in the repository, a plan or the state, and the layer
-// of the platform writes it into the Secret <name>-inputs under Key.
+// Input is a value that a person gives when the pack is installed, or that the core makes
+// (InputGenerated). The core keeps it as a secret of the environment, never in the
+// repository, a plan or the state, and the layer of the platform writes it into the Secret
+// <name>-inputs under Key.
 type Input struct {
 	// Key is the key of the value in the Secret <name>-inputs.
 	Key string `json:"key"`
 	// Title is the name that a form shows. One to three words.
 	Title string `json:"title"`
-	// Kind is InputText or InputFile.
+	// Kind is InputText, InputFile or InputGenerated.
 	Kind string `json:"kind"`
 	// Group joins inputs that are alternatives: a value for one input of the group is
-	// enough. An input with no group needs its own value.
+	// enough. An input with no group needs its own value. A generated input has no group.
 	Group string `json:"group,omitempty"`
 }
 
@@ -187,14 +192,15 @@ func (i Input) Setting(name string) string {
 	return InputSettingPrefix + upper
 }
 
-// InputNeeds returns the inputs that need a value, as lists of alternatives: one list for
-// each group, in the order of its first input, and one list for each input with no group.
-// A value for one input of each list is enough. An optional group needs no value.
+// InputNeeds returns the inputs that need a value from a person, as lists of alternatives:
+// one list for each group, in the order of its first input, and one list for each input
+// with no group. A value for one input of each list is enough. An optional group needs no
+// value. A generated input is not a need: the core makes its value.
 func (d Deploy) InputNeeds() [][]Input {
 	needs := [][]Input{}
 	groups := map[string]int{}
 	for _, input := range d.Inputs {
-		if d.optionalGroup(input.Group) {
+		if input.Kind == InputGenerated || d.optionalGroup(input.Group) {
 			continue
 		}
 		if index, grouped := groups[input.Group]; grouped {
@@ -340,13 +346,26 @@ func checkInput(input Input, keys []string) error {
 		return fmt.Errorf("the title %q of the input %s must be one to three words that "+
 			"match %s", input.Title, input.Key, titlePattern)
 	}
-	if input.Kind != InputText && input.Kind != InputFile {
-		return fmt.Errorf("the input %s has the kind %q; this version reads %q or %q",
-			input.Key, input.Kind, InputText, InputFile)
+	if err := checkInputKind(input); err != nil {
+		return err
 	}
 	if input.Group != "" && !namePattern.MatchString(input.Group) {
 		return fmt.Errorf("the group %q of the input %s must match %s", input.Group,
 			input.Key, namePattern)
+	}
+	return nil
+}
+
+// checkInputKind checks the kind of an input. A generated input has no group: the core
+// makes its value, so it is no alternative to another input.
+func checkInputKind(input Input) error {
+	if !slices.Contains([]string{InputText, InputFile, InputGenerated}, input.Kind) {
+		return fmt.Errorf("the input %s has the kind %q; this version reads %q, %q or %q",
+			input.Key, input.Kind, InputText, InputFile, InputGenerated)
+	}
+	if input.Kind == InputGenerated && input.Group != "" {
+		return fmt.Errorf("the generated input %s has the group %q: the core makes its "+
+			"value, so it is no alternative to another input", input.Key, input.Group)
 	}
 	return nil
 }

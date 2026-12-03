@@ -92,9 +92,9 @@ run "launch_template_carries_the_default_tags" {
   assert {
     condition = (
       aws_launch_template.node.metadata_options[0].http_tokens == "required"
-      && aws_launch_template.node.metadata_options[0].http_put_response_hop_limit == 2
+      && aws_launch_template.node.metadata_options[0].http_put_response_hop_limit == 1
     )
-    error_message = "The nodes must require IMDSv2 with a hop limit of 2."
+    error_message = "The nodes must require IMDSv2 with a hop limit of 1, so no pod reaches the node role."
   }
 
   assert {
@@ -127,6 +127,47 @@ run "launch_template_names_the_cluster_security_group" {
   assert {
     condition     = length(aws_launch_template.node.network_interfaces) == 0
     error_message = "The security group must not be on a network interface of the template."
+  }
+}
+
+# EKS Pod Identity tags the session with the cluster, the namespace and the service account
+# of the pod. The role of the EFS CSI driver trusts only its controller in this cluster; the
+# roles of EKS and of the nodes keep the trust of their service.
+run "only_the_efs_csi_controller_of_this_cluster_gets_its_role" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/cluster"
+  }
+
+  assert {
+    condition = (
+      toset([
+        for c in data.aws_iam_policy_document.service_trust["efs-csi"].statement[0].condition :
+        "${c.test} ${c.variable}=${join(",", c.values)}"
+        ]) == toset([
+        "StringEquals aws:RequestTag/eks-cluster-name=clanker-test-env",
+        "StringEquals aws:RequestTag/kubernetes-namespace=kube-system",
+        "StringEquals aws:RequestTag/kubernetes-service-account=efs-csi-controller-sa",
+      ])
+    )
+    error_message = "The role of the EFS CSI driver must trust only its controller in this cluster."
+  }
+
+  assert {
+    condition = toset([
+      for association in aws_eks_addon.efs_csi_driver.pod_identity_association :
+      association.service_account
+    ]) == toset(["efs-csi-controller-sa"])
+    error_message = "The add-on must give the role to the service account that the trust names."
+  }
+
+  assert {
+    condition = alltrue([
+      for role in ["cluster", "node"] :
+      length(data.aws_iam_policy_document.service_trust[role].statement[0].condition) == 0
+    ])
+    error_message = "The roles of EKS and of the nodes must keep the trust of their service."
   }
 }
 

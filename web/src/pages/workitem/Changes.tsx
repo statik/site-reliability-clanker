@@ -382,7 +382,8 @@ export function Changes({ plans, deferred, previews }: {
               <p>
                 This layer depends on outputs of an earlier layer, so it is planned at apply
                 time. Its plan must only create resources. If it would change, replace or
-                destroy anything, policy refuses it and the apply stops.
+                destroy anything, policy refuses it and the apply stops. Its permissions are
+                rehearsed only when it is planned, after the approval.
               </p>
               <PreviewBody preview={preview} />
             </AccordionItem>

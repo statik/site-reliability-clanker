@@ -288,8 +288,7 @@ func (t awsTarget) applyBootstrap(ctx context.Context, w workCopy, inBucket,
 		if held {
 			fmt.Fprintf(t.out, "The bucket %s holds the state of %s/%s. Applying the layer with it.\n",
 				t.bucket, t.o.env, bootstrapLayer)
-			_, err := t.r.ApplyDirect(ctx, inBucket)
-			return false, err
+			return false, t.guarded(ctx, inBucket, false)
 		}
 	}
 	fmt.Fprintf(t.out, "Applying layer %s of %s with %s. Its state stays in %s until the "+
@@ -298,7 +297,7 @@ func (t awsTarget) applyBootstrap(ctx context.Context, w workCopy, inBucket,
 	if err := w.setLocalBackend("aws", true); err != nil {
 		return false, err
 	}
-	if _, err := t.r.ApplyDirect(ctx, local); err != nil {
+	if err := t.guarded(ctx, local, false); err != nil {
 		return false, err
 	}
 	if err := w.setLocalBackend("aws", false); err != nil {
@@ -306,6 +305,23 @@ func (t awsTarget) applyBootstrap(ctx context.Context, w workCopy, inBucket,
 	}
 	fmt.Fprintf(t.out, "\nMoving the state of %s into the bucket %s.\n", bootstrapLayer, t.bucket)
 	return true, t.r.MoveState(ctx, inBucket)
+}
+
+// guarded applies the layer of the job, or destroys it for a removal, through a saved plan
+// that setup.GuardLayerPlan accepts. The session of the person applies it, where no
+// permission boundary of S.R.C. applies, so the guard keeps the command to the resources
+// of the environment. It prints what the plan does.
+func (t awsTarget) guarded(ctx context.Context, j runner.Job, removal bool) error {
+	title := "apply"
+	if removal {
+		title = "removal"
+	}
+	_, err := t.r.GuardedApply(ctx, j, removal, func(plan []byte) error {
+		summary, err := setup.GuardLayerPlan(plan, t.o.env, j.Layer, title)
+		fmt.Fprintln(t.out, summary.Describe("layer "+j.Layer))
+		return err
+	})
+	return err
 }
 
 // writeSetting prints the setting CLANKER_AWS_BOOTSTRAP and, with a KMS key, writes it
@@ -468,7 +484,7 @@ func (t awsTarget) destroyUpperLayer(ctx context.Context, found survey, steps cl
 			return err
 		}
 		fmt.Fprintf(t.out, "\nDestroying %s/%s\n", t.o.env, layer)
-		if err := t.r.Destroy(ctx, t.layerJob(layer, t.out)); err != nil {
+		if err := t.guarded(ctx, t.layerJob(layer, t.out), true); err != nil {
 			return err
 		}
 	}
@@ -500,7 +516,7 @@ func (t awsTarget) destroyBootstrap(ctx context.Context, w workCopy, found surve
 		}
 	}
 	fmt.Fprintf(t.out, "\nDestroying %s/%s\n", t.o.env, bootstrapLayer)
-	if err := t.r.Destroy(ctx, local); err != nil {
+	if err := t.guarded(ctx, local, true); err != nil {
 		return err
 	}
 	return t.removeLocalState()

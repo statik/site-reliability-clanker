@@ -42,6 +42,11 @@ export function environmentPacksPath(env: string, name?: string): string {
   return name === undefined ? packs : `${packs}/${encodeURIComponent(name)}`;
 }
 
+/** The path that answers the generated inputs of an installed pack with their values. */
+export function packCredentialsPath(env: string, name: string): string {
+  return `${environmentPacksPath(env, name)}/credentials`;
+}
+
 /** Builds a query string from the defined, non-empty parameters. */
 export function query(params: Record<string, string | number | undefined>): string {
   const search = new URLSearchParams();

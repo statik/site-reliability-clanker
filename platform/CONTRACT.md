@@ -205,7 +205,7 @@ application. `40-platform` makes that database.
 | `public_port` | `number` | Port of the public listener. Default `80` |
 | `collector_endpoint` | `string` | Address of the control plane for the data of the collector, for example `http://host:7070/otlp`. Default empty: no collector |
 | `collector_token` | `string`, sensitive | Token that the collector sends to the control plane. Default empty |
-| `pack_inputs` | `map(map(string))`, sensitive, ephemeral | The inputs that a person gave for each pack (`deploy.inputs`), by the name of the pack and the key of the input. Default `{}`. The control plane gives it in each job from its settings `CLANKER_PACK_<NAME>_<KEY>`. It is ephemeral: no plan file and no state holds it |
+| `pack_inputs` | `map(map(string))`, sensitive, ephemeral | The inputs of each pack (`deploy.inputs`), by the name of the pack and the key of the input. Default `{}`. The control plane gives it in each job from its settings `CLANKER_PACK_<NAME>_<KEY>`, and the value that it makes for each generated input. It is ephemeral: no plan file and no state holds it |
 | `pack_inputs_revision` | `map(number)` | For each pack with inputs, a keyed hash of the values from the control plane, 1 or more. Default `{}`. The layer writes the secret `<name>-inputs` again when it changes |
 | `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`). Default `clanker`. The runner gives its own path (section 2) |
 | `dns_zone_id` | `string` | AWS only. ID of the public Route 53 zone of the installation, in which the layer makes the record `*.<app_domain>`. Default empty: no record and no domain. The home stack gives it in `CLANKER_AWS_LAYER_VARIABLES` |
@@ -381,9 +381,11 @@ order:
    credential helper of the machine.
 3. `<name>-extras`, the chart `apps/<name>/extras`, when the pack has `deploy.extras`.
 
-Each release has `timeout = deploy.timeout_seconds` (default 300), `wait = true` and
-`atomic = false`: Helm never rolls back by itself, because a release can have migrated the
-database.
+Each release has `timeout = deploy.timeout_seconds` (default 300) and `wait = true`. The
+first two have `atomic = false`: Helm never rolls back by itself, because a release can
+have migrated the database. The extras release has `atomic = true`: a failed install, for
+example of a hook that fails, leaves no release behind, so the next apply installs it
+again. Helm refuses to install a name that a failed release still has.
 
 ## 4. Chart interface
 
@@ -421,7 +423,7 @@ it to these objects in the namespace of the pack, by name, with `env` and `envFr
 | Secret `<name>-db` | `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGSSLMODE`, `DATABASE_URL` (see `40-platform`) |
 | ConfigMap `<name>-platform` | `APP_URL` (`platform.url`), `APP_HOSTNAME` (`platform.hostname`), `APP_WILDCARD_HOST` (`*.<name>.<app_domain>` for a route with `wildcard`, else empty), `APP_VERSION`. The host names have no port |
 | Secret `<name>-generated` | One key for each entry of `deploy.secrets`, each with a random value of 32 letters and digits that the state of the layer keeps |
-| Secret `<name>-inputs` | One key for each input of `deploy.inputs` that a person gave, from `40-platform`. Only a pack with inputs has it. A chart reads a key that can be absent with `optional: true` |
+| Secret `<name>-inputs` | One key for each input of `deploy.inputs` that a person gave, and for each generated input, from `40-platform`. Only a pack with inputs has it. A chart reads a key that can be absent with `optional: true` |
 | PersistentVolumeClaim `<name>-shared` | `ReadWriteMany` |
 
 A pack can have a data pod: the pod `<name>-data-0` of a StatefulSet `<name>-data` of its

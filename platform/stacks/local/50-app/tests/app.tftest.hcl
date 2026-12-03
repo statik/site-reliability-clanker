@@ -364,9 +364,10 @@ run "a_pack_gets_its_values_in_order_its_secrets_and_its_extras" {
       helm_release.extras[0].name == "demo-extras"
       && helm_release.extras[0].chart == "tests/pack/extras"
       && helm_release.extras[0].timeout == 600
+      && helm_release.extras[0].atomic == true
       && yamldecode(helm_release.extras[0].values[0]).platform.name == "demo"
     )
-    error_message = "The extras chart must be the second release, with the values of the platform."
+    error_message = "The extras chart must be the second release, atomic, with the values of the platform."
   }
 }
 

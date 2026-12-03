@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
+	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/iamtoolbox"
@@ -37,7 +38,7 @@ import (
 // loopback interface. Parameter Store cannot give them.
 const (
 	// testEndpointEnv sends every call of the core to Parameter Store, STS, ECS, Bedrock,
-	// the IAM toolbox and IAM to the stand-in at this address, http or https.
+	// the IAM toolbox, IAM and CloudTrail to the stand-in at this address, http or https.
 	testEndpointEnv = "CLANKER_TEST_AWS_ENDPOINT"
 	// testCAEnv names a PEM file with the certificate of a stand-in that serves https. The
 	// core then trusts only that certificate.
@@ -49,7 +50,8 @@ const (
 // testServices are the services that a setting CLANKER_TEST_AWS_ENDPOINT_<SERVICE> sends to
 // another stand-in than the one of testEndpointEnv, for example ECS to the stand-in that runs
 // the runner tasks with Docker.
-var testServices = []string{"SSM", "STS", "ECS", "BEDROCK", "IAM_TOOLBOX", "IAM"}
+var testServices = []string{"SSM", "STS", "ECS", "BEDROCK", "IAM_TOOLBOX", "IAM",
+	"CLOUDTRAIL"}
 
 // awsAPIs make the clients of the AWS services that the core calls.
 type awsAPIs struct {
@@ -64,13 +66,16 @@ type awsAPIs struct {
 	decode  func(region string) awsdenial.STSAPI
 	// iam rehearses the calls of the apply of a plan with the IAM simulator.
 	iam func(region string) permtable.IAM
+	// cloudtrail reads the calls of an apply from the event history of CloudTrail.
+	cloudtrail func(region string) permtable.TrailAPI
 }
 
 // realAWS are the clients of AWS, with the credentials of the role of the instance.
 var realAWS = awsAPIs{parameters: awsparams.NewStore, sts: awstarget.NewSTS,
 	ecs: awsrunner.NewECS, metadata: awsrunner.NewMetadata, userData: newUserData,
 	bedrock: agent.NewBedrockRuntime,
-	toolbox: awsdenial.NewToolbox, decode: awsdenial.NewSTS, iam: newIAM}
+	toolbox: awsdenial.NewToolbox, decode: awsdenial.NewSTS, iam: newIAM,
+	cloudtrail: newCloudTrail}
 
 // chooseAWSAPIs returns the clients of AWS, or with --fake-aws the clients of the
 // stand-ins that the settings of the checks name. A setting of the checks without the flag,
@@ -202,6 +207,11 @@ func fakeAWSAPIs(endpoints map[string]string, keys aws.CredentialsProvider,
 		iam: func(region string) permtable.IAM {
 			return iam.New(iam.Options{Region: region, BaseEndpoint: aws.String(endpoints["IAM"]),
 				Credentials: keys, HTTPClient: client})
+		},
+		cloudtrail: func(region string) permtable.TrailAPI {
+			return cloudtrail.New(cloudtrail.Options{Region: region,
+				BaseEndpoint: aws.String(endpoints["CLOUDTRAIL"]), Credentials: keys,
+				HTTPClient: client})
 		},
 	}
 }

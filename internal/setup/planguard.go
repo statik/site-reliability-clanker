@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// PlanSummary counts what one plan of the home stack does, as OpenTofu counts it: a
-// replacement is one to add and one to destroy.
+// PlanSummary counts what one plan of a stack does, as OpenTofu counts it: a replacement is
+// one to add and one to destroy.
 type PlanSummary struct {
 	Title   string `json:"title"`
 	Add     int    `json:"add"`
@@ -16,9 +16,12 @@ type PlanSummary struct {
 	Destroy int    `json:"destroy"`
 }
 
-func (p PlanSummary) String() string {
-	return fmt.Sprintf("The plan of the home stack (%s): %d to add, %d to change, %d to "+
-		"destroy.", p.Title, p.Add, p.Change, p.Destroy)
+func (p PlanSummary) String() string { return p.Describe("the home stack") }
+
+// Describe says what the plan of stack does, for example of "layer 00-bootstrap".
+func (p PlanSummary) Describe(stack string) string {
+	return fmt.Sprintf("The plan of %s (%s): %d to add, %d to change, %d to destroy.", stack,
+		p.Title, p.Add, p.Change, p.Destroy)
 }
 
 // The resource types of the home stack, by where they keep the tag of the environment.
@@ -41,6 +44,39 @@ var (
 	untaggedTypes = []string{"aws_acm_certificate_validation", "aws_iam_role_policy",
 		"aws_kms_alias", "aws_route53_record", "random_password", "tls_private_key"}
 )
+
+// homeRules guard the home stack. Only the person applies it, from a state on this machine.
+var homeRules = planRules{tagged: taggedTypes, tagBlocks: tagBlockTypes,
+	trusted: untaggedTypes, keepsTheCore: true}
+
+// planRules say how the guard of a stack knows that a resource of a plan belongs to the
+// environment. The guard refuses to change a resource of a type that is in no list.
+type planRules struct {
+	// tagged carry the tag in tags_all, which holds the default tags of the provider.
+	tagged []string
+	// tagBlocks carry the tag in tag blocks: the provider gives them no default tags.
+	tagBlocks []string
+	// trusted carry no tag. A resource of one of them is in the state only because this
+	// environment created it: only the person writes the state, and the guard refuses
+	// every import.
+	trusted []string
+	// parts carry no tag. Each belongs to a resource of the same plan that carries it.
+	parts map[string]partOf
+	// named carry no tag and are of the environment by their name.
+	named map[string]namedBy
+	// outside have no object in the account, or are objects in the cluster of the
+	// environment, which the layer reaches by the name of that cluster.
+	outside func(kind string) bool
+	// keepsTheCore says that the stack holds the database of the control plane, which only
+	// the removal may replace or delete.
+	keepsTheCore bool
+}
+
+// partOf names the resource that a resource without a tag belongs to: the attribute of
+// the state that holds its ID, and its type.
+type partOf struct {
+	field, owner string
+}
 
 // plannedChange is one entry of resource_changes in `tofu show -json` of a plan.
 type plannedChange struct {
@@ -75,42 +111,52 @@ const removalTitle = "removal"
 // session applies the home stack, and no permission boundary of S.R.C. limits it, so the
 // plan is the last place that keeps the installer to what it created.
 func guardPlan(data []byte, env, title string) (PlanSummary, error) {
+	return checkPlan(data, env, "the home stack", title, homeRules)
+}
+
+// checkPlan counts a plan of stack and refuses it when it imports a resource, or when it
+// updates, replaces or deletes a resource that rules do not find to be of the environment.
+func checkPlan(data []byte, env, stack, title string, rules planRules) (PlanSummary, error) {
 	summary := PlanSummary{Title: title}
 	var plan struct {
 		Changes []plannedChange `json:"resource_changes"`
 	}
 	if err := json.Unmarshal(data, &plan); err != nil {
-		return summary, fmt.Errorf("read the plan of the home stack (%s): %w", title, err)
+		return summary, fmt.Errorf("read the plan of %s (%s): %w", stack, title, err)
+	}
+	owners, err := ownersOf(plan.Changes, rules)
+	if err != nil {
+		return summary, err
 	}
 	refused := []string{}
 	for _, change := range plan.Changes {
 		if change.Mode != "managed" {
 			continue
 		}
-		reason, err := countChange(&summary, change, env)
+		reason, err := countChange(&summary, change, env, rules, owners)
 		if err != nil {
 			return summary, err
 		}
 		if reason != "" {
 			refused = append(refused, reason)
 		}
-		if reason := databaseLoss(change, title); reason != "" {
+		if reason := databaseLoss(change, title, rules); reason != "" {
 			refused = append(refused, reason)
 		}
 	}
 	if len(refused) > 0 {
-		return summary, fmt.Errorf("the installer refused the plan of the home stack (%s), "+
-			"and nothing of it was applied: %s. The installer changes only resources that "+
-			"this environment created, which carry the tag %s=%s", title,
-			strings.Join(refused, "; "), planTagKey, env)
+		return summary, fmt.Errorf("the installer refused the plan of %s (%s), and nothing "+
+			"of it was applied: %s. The installer changes only resources that this "+
+			"environment created, which carry the tag %s=%s or belong to one that does",
+			stack, title, strings.Join(refused, "; "), planTagKey, env)
 	}
 	return summary, nil
 }
 
 // databaseLoss returns why the guard refuses a change of the database outside the removal,
 // or "": a replacement or a deletion would lose all state of the control plane.
-func databaseLoss(change plannedChange, title string) string {
-	if title == removalTitle || change.Type != "aws_db_instance" {
+func databaseLoss(change plannedChange, title string, rules planRules) string {
+	if !rules.keepsTheCore || title == removalTitle || change.Type != "aws_db_instance" {
 		return ""
 	}
 	verb := actionEffects[strings.Join(change.Change.Actions, ",")].verb
@@ -139,7 +185,8 @@ var actionEffects = map[string]actionEffect{
 }
 
 // countChange adds one change to the summary and returns why the guard refuses it, or "".
-func countChange(summary *PlanSummary, change plannedChange, env string) (string, error) {
+func countChange(summary *PlanSummary, change plannedChange, env string, rules planRules,
+	owners planOwners) (string, error) {
 	if len(change.Change.Importing) > 0 && string(change.Change.Importing) != "null" {
 		var importing struct {
 			ID string `json:"id"`
@@ -161,15 +208,33 @@ func countChange(summary *PlanSummary, change plannedChange, env string) (string
 	if effect.verb == "" {
 		return "", nil
 	}
-	return ownership(change, env, effect.verb)
+	return ownership(change, env, effect.verb, rules, owners)
 }
 
 // ownership returns why the guard refuses to change a resource that the state knows, or ""
-// when the resource carries the tag of the environment.
-func ownership(change plannedChange, env, verb string) (string, error) {
-	if slices.Contains(untaggedTypes, change.Type) {
+// when the resource is of the environment.
+func ownership(change plannedChange, env, verb string, rules planRules,
+	owners planOwners) (string, error) {
+	if rules.passes(change.Type) {
 		return "", nil
 	}
+	if part, isPart := rules.parts[change.Type]; isPart {
+		return owners.check(change, part, env, verb)
+	}
+	if by, isNamed := rules.named[change.Type]; isNamed {
+		return namedOwnership(change, by, env, verb)
+	}
+	return tagOwnership(change, env, verb, rules)
+}
+
+// passes says whether rules let every change of a resource of the type pass.
+func (rules planRules) passes(kind string) bool {
+	return slices.Contains(rules.trusted, kind) || (rules.outside != nil && rules.outside(kind))
+}
+
+// tagOwnership returns why the guard refuses to change a resource whose state does not
+// carry the tag of the environment, or "".
+func tagOwnership(change plannedChange, env, verb string, rules planRules) (string, error) {
 	var prior priorResource
 	if err := json.Unmarshal(change.Change.Before, &prior); err != nil {
 		return "", fmt.Errorf("read the state of %s in the plan: %w", change.Address, err)
@@ -178,7 +243,7 @@ func ownership(change plannedChange, env, verb string) (string, error) {
 	if prior.ID != "" {
 		name += " (" + prior.ID + ")"
 	}
-	value, found, known := prior.tag(change.Type)
+	value, found, known := prior.tag(change.Type, rules)
 	switch {
 	case !known:
 		return fmt.Sprintf("it would %s %s, a resource of the type %s, for which the guard "+
@@ -195,15 +260,15 @@ func ownership(change plannedChange, env, verb string) (string, error) {
 
 // tag returns the value of the tag of the environment in the state of a resource, whether
 // the resource has it, and whether the guard knows where a resource of the type keeps it.
-func (prior priorResource) tag(kind string) (value string, found, known bool) {
+func (prior priorResource) tag(kind string, rules planRules) (value string, found, known bool) {
 	switch {
-	case slices.Contains(taggedTypes, kind):
+	case slices.Contains(rules.tagged, kind):
 		value, found = prior.TagsAll[planTagKey]
 		if !found {
 			value, found = prior.Tags[planTagKey]
 		}
 		return value, found, true
-	case slices.Contains(tagBlockTypes, kind):
+	case slices.Contains(rules.tagBlocks, kind):
 		for _, tag := range prior.Tag {
 			if tag.Key == planTagKey {
 				return tag.Value, true, true
