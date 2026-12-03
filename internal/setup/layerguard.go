@@ -39,6 +39,13 @@ var (
 		"aws_s3_bucket_versioning": {field: "bucket", owner: "aws_s3_bucket"},
 		"aws_volume_attachment":    {field: "volume_id", owner: "aws_ebs_volume"},
 	}
+	// layerNamedTypes carry no tag and belong to no resource of the plan. Each is of the
+	// environment by an attribute that starts with a name of the environment, where %s
+	// stands for the environment. 40-platform names the record of the host names of the
+	// packs *.<app_domain>, and app_domain is src-<env>.<zone>.
+	layerNamedTypes = map[string]namedBy{
+		"aws_route53_record": {field: "name", prefix: "*.src-%s."},
+	}
 	// layerOutsideTypes have no object in the account. The resources of Kubernetes and Helm
 	// are in the cluster of the environment, which each layer reaches by its name
 	// clanker-<env>, so they are of the environment.
@@ -47,9 +54,47 @@ var (
 
 // layerRules guard the plans of the layers on AWS.
 var layerRules = planRules{tagged: layerTaggedTypes, parts: layerParts,
+	named: layerNamedTypes,
 	outside: func(kind string) bool {
 		return strings.HasPrefix(kind, "kubernetes_") || slices.Contains(layerOutsideTypes, kind)
 	}}
+
+// namedBy is the attribute of the state that names a resource, and the start of the name
+// of a resource of the environment, with %s for the environment.
+type namedBy struct {
+	field, prefix string
+}
+
+// namedOwnership returns why the guard refuses to change a resource whose name is not of
+// the environment, or "". Route 53 writes * as \052.
+func namedOwnership(change plannedChange, by namedBy, env, verb string) (string, error) {
+	name, err := stringAttribute(change, by.field)
+	if err != nil {
+		return "", err
+	}
+	want := fmt.Sprintf(by.prefix, strings.ToLower(env))
+	if strings.HasPrefix(strings.ToLower(strings.Replace(name, `\052`, "*", 1)), want) {
+		return "", nil
+	}
+	return fmt.Sprintf("it would %s %s (%s), whose %s does not start with %s", verb,
+		change.Address, name, by.field, want), nil
+}
+
+// stringAttribute returns an attribute of the state of a resource before the change, or ""
+// when the state has none.
+func stringAttribute(change plannedChange, field string) (string, error) {
+	var attributes map[string]json.RawMessage
+	if err := json.Unmarshal(change.Change.Before, &attributes); err != nil {
+		return "", fmt.Errorf("read the state of %s in the plan: %w", change.Address, err)
+	}
+	var value string
+	if raw, found := attributes[field]; found {
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", fmt.Errorf("read %s of %s in the plan: %w", field, change.Address, err)
+		}
+	}
+	return value, nil
+}
 
 // GuardLayerPlan reads a plan of a layer of an environment on AWS in the JSON of `tofu show
 // -json` and counts what it does. It refuses the plan when it imports a resource, or when it
@@ -97,16 +142,9 @@ func isNull(raw json.RawMessage) bool {
 // belongs to is in the plan and carries the tag of the environment.
 func (owners planOwners) check(change plannedChange, part partOf, env, verb string) (
 	string, error) {
-	var attributes map[string]json.RawMessage
-	if err := json.Unmarshal(change.Change.Before, &attributes); err != nil {
-		return "", fmt.Errorf("read the state of %s in the plan: %w", change.Address, err)
-	}
-	var id string
-	if raw, found := attributes[part.field]; found {
-		if err := json.Unmarshal(raw, &id); err != nil {
-			return "", fmt.Errorf("read %s of %s in the plan: %w", part.field, change.Address,
-				err)
-		}
+	id, err := stringAttribute(change, part.field)
+	if err != nil {
+		return "", err
 	}
 	owner, found := owners[part.owner][id]
 	if id == "" || !found {

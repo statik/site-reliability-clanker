@@ -35,16 +35,20 @@ func TestTheLayerGuardPassesTheRemovalOfTheEnvironment(t *testing.T) {
 		changeOf("kubernetes_namespace_v1.app", `["delete"]`, `{"id":"app"}`),
 		changeOf("helm_release.app", `["delete"]`, `{"id":"app"}`),
 		changeOf("random_password.db", `["delete"]`, `{"id":"none"}`),
-		changeOf("aws_vpc_security_group_ingress_rule.nodes", `["delete"]`, owned("sgr-1")))
+		changeOf("aws_vpc_security_group_ingress_rule.nodes", `["delete"]`, owned("sgr-1")),
+		changeOf("aws_route53_record.apps", `["delete"]`,
+			`{"id":"Z1_*.src-prod-1.example.com_A","name":"*.src-prod-1.example.com"}`),
+		changeOf("aws_route53_record.escaped", `["delete"]`,
+			`{"id":"Z1_x_A","name":"\\052.SRC-prod-1.example.com"}`))
 	summary, err := GuardLayerPlan(plan, "prod-1", "30-data", "removal")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (PlanSummary{Title: "removal", Destroy: 13}); summary != want {
+	if want := (PlanSummary{Title: "removal", Destroy: 15}); summary != want {
 		t.Errorf("summary = %+v, want %+v", summary, want)
 	}
 	if got := summary.Describe("layer 30-data"); got != "The plan of layer 30-data (removal): "+
-		"0 to add, 0 to change, 13 to destroy." {
+		"0 to add, 0 to change, 15 to destroy." {
 		t.Errorf("the summary says %q", got)
 	}
 }
@@ -79,6 +83,13 @@ func TestTheLayerGuardRefusesWhatTheEnvironmentDidNotCreate(t *testing.T) {
 		{"an import", []string{`{"address":"aws_vpc.this","mode":"managed","type":"aws_vpc",` +
 			`"change":{"actions":["no-op"],"before":null,"importing":{"id":"vpc-team"}}}`},
 			"it imports aws_vpc.this (vpc-team), a resource that this environment did not create"},
+		{"a record of another environment", []string{changeOf("aws_route53_record.apps",
+			`["delete"]`, `{"id":"Z1_x","name":"*.src-prod-10.example.com"}`)},
+			"it would delete aws_route53_record.apps (*.src-prod-10.example.com), whose name " +
+				"does not start with *.src-prod-1."},
+		{"a record of another team", []string{changeOf("aws_route53_record.apps",
+			`["update"]`, `{"id":"Z1_x","name":"www.example.com"}`)},
+			"it would update aws_route53_record.apps (www.example.com), whose name"},
 		{"a type that the guard does not know", []string{changeOf("aws_kinesis_stream.s",
 			`["delete"]`, owned("stream"))},
 			"a resource of the type aws_kinesis_stream, for which the guard does not know"},
@@ -142,6 +153,9 @@ func layerLists(kind string) int {
 		lists++
 	}
 	if _, isPart := layerParts[kind]; isPart {
+		lists++
+	}
+	if _, isNamed := layerNamedTypes[kind]; isNamed {
 		lists++
 	}
 	if layerRules.outside(kind) {

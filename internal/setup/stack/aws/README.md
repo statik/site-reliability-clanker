@@ -301,7 +301,9 @@ it. The installer therefore keeps itself to what this environment created:
   resource it belongs to is in the same plan and carries the tag: a policy attachment by
   its role, a bucket setting by its bucket, a mount target by its file system, a route
   table association by its route table, a volume attachment by its volume, an access
-  policy association by its cluster. The agents write the states of layers 10 to 50, so no
+  policy association by its cluster. A Route 53 record passes only when its name starts
+  with `*.src-<env>.`, the record of the host names of the packs (40-platform). The agents
+  write the states of layers 10 to 50, so no
   such resource is taken on trust. Kubernetes and Helm resources pass: they are in the
   cluster of the environment. A type that the guard does not know stops the run;
   `TestEveryTypeOfTheLayersIsKnownToTheGuard` keeps the lists complete for

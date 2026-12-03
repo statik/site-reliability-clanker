@@ -62,6 +62,8 @@ type planRules struct {
 	trusted []string
 	// parts carry no tag. Each belongs to a resource of the same plan that carries it.
 	parts map[string]partOf
+	// named carry no tag and are of the environment by their name.
+	named map[string]namedBy
 	// outside have no object in the account, or are objects in the cluster of the
 	// environment, which the layer reaches by the name of that cluster.
 	outside func(kind string) bool
@@ -218,6 +220,9 @@ func ownership(change plannedChange, env, verb string, rules planRules,
 	}
 	if part, isPart := rules.parts[change.Type]; isPart {
 		return owners.check(change, part, env, verb)
+	}
+	if by, isNamed := rules.named[change.Type]; isNamed {
+		return namedOwnership(change, by, env, verb)
 	}
 	return tagOwnership(change, env, verb, rules)
 }
