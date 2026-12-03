@@ -15,6 +15,7 @@ the contract. The next table lists them.
 | `20-cluster` | `node_ami_type` | `AL2023_ARM_64_STANDARD` (default, Graviton) or `AL2023_x86_64_STANDARD`. `node_size` must have the same architecture. Its default is `t4g.medium` |
 | `10-network` to `40-platform` | `required_tags` | Tags that the organization requires on what an account creates, for example through a service control policy that refuses a create without them. The installer finds them, and the core gives them to each layer. Do not write them into a file in this repository. See "The tags of the organization" |
 | `20-cluster` | `operator_principal_arn` | IAM role of the operator. It becomes a cluster admin, so the operator can remove the environment with their own credentials. Empty: no entry |
+| `00-bootstrap`, `40-platform` | `dns_zone_id`, `app_domain` | The public Route 53 zone of the installation and the domain of the host names of the packs, `src-<env>.<zone>` (the host name of the dashboard). `40-platform` makes the alias record `*.<app_domain>` for the load balancer of Envoy, and `00-bootstrap` lets `applier-40-platform` change that record only. The installer gives both to `00-bootstrap`, and the core gives both to `40-platform` from `CLANKER_AWS_LAYER_VARIABLES`. Empty: no record, and an environment holds one pack. Do not write them into a file in this repository |
 
 ## What each layer creates
 
@@ -24,7 +25,7 @@ the contract. The next table lists them.
 | `10-network` | VPC, one public and one private subnet in each of `zone_count` zones, internet gateway, one NAT gateway, route tables. With `existing_network_id`: nothing. The layer reads each subnet and stops the plan if a subnet is not in the VPC |
 | `20-cluster` | EKS control plane, one managed node group (Amazon Linux 2023, arm64 on `t4g.medium` by default) with a launch template that requires IMDSv2, names the cluster security group and tags each instance and volume, the EKS Pod Identity agent add-on, the EFS CSI driver add-on with its pod identity role, IAM roles for the cluster and the nodes, EKS access entries for the agent roles and the operator, a rule that lets the address ranges of the VPC reach the private endpoint of the API server on port 443 (the runners of the control plane run in the VPC) |
 | `30-data` | RDS for PostgreSQL (`db.t4g.micro`, one zone, gp3, encrypted, private, admin password in Secrets Manager), EFS file system with one mount target in each private subnet, `StorageClass` `efs-rwx`, S3 backup bucket (removed with its objects when `00-bootstrap` has a TTL) |
-| `40-platform` | Calls `modules/shared/platform`. That module installs Envoy Gateway and the Gateway of the platform. The annotations from this root make the service controller of EKS create an internal Network Load Balancer for the Envoy `Service` (`clanker-envoy`), in the private subnets of `10-network`. `modules/aws/service-address` waits in the first apply until that `Service` has the DNS name of the load balancer, and reads it. A Job in the cluster makes the database and the role of the application in RDS. A `Role` gives the group `clanker-runbook` its rights in the application namespace, and a `RoleBinding` gives the group `clanker-debugger` the `ClusterRole` `view` there |
+| `40-platform` | Calls `modules/shared/platform`. That module installs Envoy Gateway and the Gateway of the platform. The annotations from this root make the service controller of EKS create an internal Network Load Balancer for the Envoy `Service` (`clanker-envoy`), in the private subnets of `10-network`. `modules/aws/service-address` waits in the first apply until that `Service` has the DNS name of the load balancer, and reads it. A Job in the cluster makes the database and the role of the application in RDS. A `Role` gives the group `clanker-runbook` its rights in the application namespace, and a `RoleBinding` gives the group `clanker-debugger` the `ClusterRole` `view` there. With `dns_zone_id`: the alias record `*.<app_domain>` in that zone for the load balancer |
 | `50-app` | Calls `modules/shared/app`, which installs the chart of the application pack |
 
 ### The load balancer
@@ -161,6 +162,14 @@ to the agent roles, changes to the configuration of the state and evidence bucke
 deletion of evidence. It allows Systems Manager for the hosts that a layer makes, and it
 denies `ssm:StartSession` and `ssm:ResumeSession` to every role with the boundary: no agent
 role and no instance role opens a shell on a host.
+
+With `dns_zone_id`, the boundary allows Route 53 for one record only: a change of the zone
+whose every record name is `*.<app_domain>`, in the normalized form that AWS tests (`\052` for
+`*`), and the reads of that zone and of its changes. The boundary is also on the instance
+roles of the hosts, whose inline policies `40-platform` writes, so no role with it can change
+the names of the dashboard and of the IdP, or another record of the shared zone. The policy of
+`applier-40-platform` allows that change for an A record, and the planner reads the zone.
+Without `dns_zone_id`, no role with the boundary calls Route 53.
 
 The boundary also denies these reads to every agent role, so that a plan of code from a pull
 request cannot get a secret of the control plane:

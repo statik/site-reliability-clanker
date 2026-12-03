@@ -499,8 +499,10 @@ run "the_layers_get_the_inputs_of_the_account" {
         "example:team" = "platform", "example:owner" = "owner@example.com"
       }
       operator_principal_arn = "arn:aws:iam::123456789012:role/admin/operator"
+      dns_zone_id            = "ZZONETEST"
+      app_domain             = "src-test.example.com"
     }
-    error_message = "The layer inputs must be the network, the registry, the tags and the operator."
+    error_message = "The layer inputs must be the network, the registry, the tags, the operator, and the zone and the domain of the record of the packs."
   }
 
   assert {

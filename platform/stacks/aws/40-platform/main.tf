@@ -141,6 +141,9 @@ module "platform" {
   # balancer. Its DNS name does not exist before the apply: module.load_balancer waits for it.
   public_address = ""
 
+  # The packs after the first answer at <name>.<app_domain>, through the record of dns.tf.
+  app_domain = var.app_domain
+
   collector_endpoint = var.collector_endpoint
   collector_token    = var.collector_token
 

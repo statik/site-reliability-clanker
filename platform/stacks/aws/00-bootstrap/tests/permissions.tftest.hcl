@@ -23,6 +23,8 @@ variables {
   applier_layers      = ["10-network", "20-cluster", "30-data", "40-platform", "50-app"]
   state_bucket_arn    = "arn:aws:s3:::clanker-test-env-state-000000000000"
   evidence_bucket_arn = "arn:aws:s3:::clanker-test-env-evidence-000000000000"
+  dns_zone_id         = "Z00000000000TEST"
+  app_domain          = "src-test-env.example.test"
 }
 
 run "policies" {

@@ -30,6 +30,11 @@ const layerVariablesEnv = "CLANKER_AWS_LAYER_VARIABLES"
 var coreInputs = []string{"env_name", "state_location", "region", "admin_token",
 	"collector_endpoint", "collector_token", "pack_inputs", "pack_inputs_revision"}
 
+// publicInputs are the variables of the setting that the scrubber does not learn: app_domain
+// is the host name of the dashboard and the domain of the addresses of the packs, which the
+// links of a notification and the URL of a pack show.
+var publicInputs = []string{"app_domain"}
+
 var (
 	variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 	// declaredVariable finds the name of each variable block of a stack.
@@ -41,7 +46,8 @@ var (
 
 // layerVariables reads the setting and returns the variables of the jobs of the layers, as
 // TF_VAR_<name> to the value. Without the setting it returns none. It gives the scrubber
-// every value before any plan exists. A name that no layer declares, that a
+// every value but those of publicInputs before any plan exists. A name that no layer
+// declares, that a
 // terraform.tfvars file of a layer sets (the file wins over TF_VAR_), or that the core sets
 // itself stops the start.
 func layerVariables(source fs.FS, cloud string, getenv func(string) string) (
@@ -57,8 +63,10 @@ func layerVariables(source fs.FS, cloud string, getenv func(string) string) (
 	if err := checkLayerVariables(source, cloud, variables); err != nil {
 		return nil, fmt.Errorf("%s: %w", layerVariablesEnv, err)
 	}
-	for _, list := range values {
-		scrub.Add(list...)
+	for name, list := range values {
+		if !slices.Contains(publicInputs, name) {
+			scrub.Add(list...)
+		}
 	}
 	jobVariables := map[string]string{}
 	for name, value := range variables {

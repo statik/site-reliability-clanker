@@ -2025,6 +2025,44 @@ entries:
       allows each principal of the account through Secrets Manager.
 
   # ---------------------------------------------------------------------------------------
+  # 40-platform: the record of the applications of the packs, *.{app_domain}, an alias A
+  # record for the load balancer of Envoy in the zone of the installation (docs/PACKS.md
+  # C.3). Only with dns_zone_id and app_domain; `permaudit simulate` leaves these entries out
+  # without -zone-id and -app-domain. Route 53 tests the name in its normalized form, with *
+  # as \052. data.aws_lb_hosted_zone_id calls nothing: the provider has the zone of the load
+  # balancers of each region.
+  # ---------------------------------------------------------------------------------------
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_route53_record
+    phases: [create, read, update, delete]
+    actions: [route53:GetHostedZone, route53:ListResourceRecordSets]
+    arn: "arn:{partition}:route53:::hostedzone/{zone_id}"
+    source: [provider route53/record.go, provider route53/zone.go]
+    note: The provider reads the zone for its name and finds the record with
+      ListResourceRecordSets, in the refresh of a plan and after each change.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_route53_record
+    phases: [create, update, delete]
+    actions: [route53:ChangeResourceRecordSets]
+    arn: "arn:{partition}:route53:::hostedzone/{zone_id}"
+    context:
+      route53:ChangeResourceRecordSetsNormalizedRecordNames: ['\052.{app_domain}']
+      route53:ChangeResourceRecordSetsRecordTypes: [A]
+    source: [provider route53/record.go, "doc https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-rrset-conditions.html"]
+    note: A create sends CREATE, an update UPSERT and a delete DELETE, each of the one
+      record.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_route53_record
+    phases: [create, update, delete]
+    actions: [route53:GetChange]
+    arn: "arn:{partition}:route53:::change/*"
+    source: [provider route53/change_info.go, SAR route53 GetChange]
+    note: The provider waits until the change is INSYNC.
+
+  # ---------------------------------------------------------------------------------------
   # The hosts that a layer makes (docs/PACKS.md part E). The entries name the pack
   # connect-vm; each host pack makes the same calls with its own name. 40-platform makes the
   # machine and the fixed documents, 50-app runs the steps on the host. The provider puts
