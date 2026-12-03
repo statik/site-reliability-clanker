@@ -828,9 +828,11 @@ The rehearsal ran only against a fake IAM simulator in the tests, never against 
 - The removal ends the pods that an application started on the claim of a pack before
   `40-platform`, and after it waits until the load balancers of the Services and the EFS
   access points of released claims are gone (#191, `platform/stacks/aws/README.md`, "The
-  removal"). This ran on kind, not on EKS: the steps after `40-platform` found nothing to
-  do there, because kind has no load balancer and no CSI driver with the policy `Delete`.
-  The proof of the removal now also lists the load balancers and the target groups of the
+  removal"). This ran on kind, not on EKS: there the step after `40-platform` found nothing
+  left, because kind has no Service of type `LoadBalancer` and the volume of the one claim
+  with the policy `Delete` was gone before the step. The EKS client, the waits for the NLB
+  and the EFS access points, and the new lists of the proof ran only against stand-ins. The
+  proof of the removal now also lists the load balancers and the target groups of the
   cluster in the VPC.
 - An environment whose `40-platform` was applied before #191 has no module `claim` in its
   state. Its removal with `clanker uninstall` still ends the pods first, because the
@@ -927,15 +929,27 @@ wait for the next installer run and the platform update of the live installation
 A destroy with pods that an application started on the claim of its pack (#191,
 `platform/stacks/aws/README.md`, "The removal"). Ran on kind:
 
-- JupyterHub 5.5.4 with a user server (`jupyter-1`, no owner), a Job pod and a Deployment pod,
-  each on `jupyterhub-shared`. With the code before #191 the destroy of `40-platform` waited
-  on the claim for more than ten minutes and did not end. With the step before
-  `40-platform` turned off, it waited again. With the fix, the layers applied with the old
-  code were removed: the step deleted the Job, the Deployment and the pod of the user, the
-  claim went at once, and kind, the network and the registry were gone. With `40-platform`
-  applied with the fix, a plain `tofu destroy` of `50-app` and `40-platform` ran the module
-  `claim` before the claim (34 s), and the claim went in 0 s. A pod that a finalizer held
-  made `clanker claim release --timeout 20s` fail with its name, node and deletion time.
+- The layers of `main` from before #191, with JupyterHub 5.5.4, `workloads_namespaces =
+  ["jupyterhub"]`, a user server (`jupyter-1`, no owner), a Job pod and a Deployment pod on
+  `jupyterhub-shared`, and in `jupyterhub-workloads` a Deployment with a claim of its own
+  (storage class `standard`, policy `Delete`). With the code of `main` the destroy of
+  `40-platform` waited on the claim for more than ten minutes and did not end. With the
+  step before `40-platform` turned off, it waited again.
+- The same layers of `main`, removed in one run of `clanker destroy` of this branch: the
+  step deleted the Job, the Deployment and the pod of the user and waited for them, the
+  claim went in 1 s, the namespace `jupyterhub-workloads` with its workload and its claim in
+  43 s, the step after `40-platform` found no Service of type `LoadBalancer` and no released
+  volume, and kind, the network and the registry were gone.
+- `40-platform` applied with this branch: a plain `tofu destroy` of `50-app` and
+  `40-platform` ran the module `claim` before the claim (34 s), and the claim went in 0 s.
+  A scratch configuration showed that the removal of one key of `packs` with a saved plan
+  also runs the step before the claim.
+- A pod that a finalizer held made `clanker claim release --timeout 20s` fail with its
+  name, node and deletion time.
+- The login of JupyterHub through the gateway failed at random with "Login form invalid or
+  expired": the two Envoy pods reach the hub from two addresses, and the XSRF cookie of an
+  anonymous user is bound to the address. Through `kubectl port-forward` to `proxy-public`
+  it passed. Not fixed here.
 
 Not done:
 
