@@ -102,6 +102,9 @@ func (s *Server) getWorkItem(r *http.Request) (any, error) {
 	if err := s.addNextStep(detail, wi); err != nil {
 		return nil, err
 	}
+	if err := s.addIncident(detail, wi); err != nil {
+		return nil, err
+	}
 	grants, err := s.Broker.List(false)
 	if err != nil {
 		return nil, err
@@ -759,24 +762,31 @@ func (s *Server) postDebugSession(r *http.Request) (any, error) {
 		return nil, err
 	}
 	wi, err := s.Orch.Create(orchestrator.NewWorkItem{Title: "Debug session: " + body.Reason,
-		Kind: "debug-session", Env: body.Env, Trigger: "Requested by " + user.Display,
-		Actor: user.Name})
+		Kind: orchestrator.KindDebugSession, Env: body.Env,
+		Trigger: "Requested by " + user.Display, Actor: user.Name})
 	if err != nil {
 		return nil, badRequest("%v", err)
 	}
+	s.runDebugSession(wi, user, body.Reason)
+	return wi, nil
+}
+
+// runDebugSession runs the debug session of the work item in the background for the person
+// who asked for it, and ends the work item Done, or Failed with the reason.
+func (s *Server) runDebugSession(wi orchestrator.WorkItem, user orchestrator.User,
+	reason string) {
 	go s.background("debug session "+wi.ID, func(ctx context.Context) error {
-		_, err := s.Orch.DebugSession(ctx, wi, user.Name, body.Reason)
+		_, err := s.Orch.DebugSession(ctx, wi, user.Name, reason)
 		// The person asked for the session. A failure comes from the session itself.
-		state, actor, reason := orchestrator.StateDone, user.Name, "session ended"
+		state, actor, why := orchestrator.StateDone, user.Name, "session ended"
 		if err != nil {
-			state, actor, reason = orchestrator.StateFailed, "orchestrator", err.Error()
+			state, actor, why = orchestrator.StateFailed, "orchestrator", err.Error()
 		}
-		if _, stateErr := s.Orch.Transition(wi.ID, state, actor, reason); stateErr != nil {
+		if _, stateErr := s.Orch.Transition(wi.ID, state, actor, why); stateErr != nil {
 			return errors.Join(err, stateErr)
 		}
 		return err
 	})
-	return wi, nil
 }
 
 // approvalProgress returns the approvers whose approval covers the current plans of the

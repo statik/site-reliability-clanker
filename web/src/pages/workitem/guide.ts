@@ -257,6 +257,10 @@ function afterDecisionNote(detail: WorkItemDetail): Note {
 /** Says what happened to a work item that nobody can decide on now. */
 function closedNote(detail: WorkItemDetail): Note {
   const item = detail.work_item;
+  if (item.state === "NeedsHuman") {
+    return { title: "This incident does not need approval.",
+      subtitle: "A person decides its next step with the actions at the top of the page." };
+  }
   if ((item.layers ?? []).length === 0) {
     return { title: "This work item does not need approval.",
       subtitle: "It changes no layer of the environment, so there is nothing to decide." };
@@ -320,6 +324,8 @@ export interface NextStep {
   action?: NextAction;
   /** A second action that the page offers next to the first one. */
   alternative?: NextAction;
+  /** The page offers the actions of an incident that needs a human. */
+  incident?: boolean;
 }
 
 /** Says who or what made the last change of state of a work item, when, and why. */
@@ -348,9 +354,8 @@ function otherKindStep(detail: WorkItemDetail): Partial<NextStep> | null {
     return { next: "Open a new debug session.", action: "debug-session" };
   }
   if (kind === "incident") {
-    return { next: `The investigator could not end the incident. ${DEBUG_NEXT} Or start a ` +
-      "runbook on the Runbooks page.", link: { to: "/runbooks", label: "Open the runbooks" },
-    action: "debug-session" };
+    return { next: `The investigator could not end the incident. ${DEBUG_NEXT}`,
+      action: "debug-session" };
   }
   return null;
 }
@@ -415,6 +420,16 @@ function approvalStep(detail: WorkItemDetail): NextStep {
     next: "An approver or an admin decides in section 9." };
 }
 
+/** An incident that the investigator could not mitigate waits for a person to decide. */
+function needsHumanStep(detail: WorkItemDetail): NextStep {
+  return { kind: "warning", title: "This incident needs a human decision.",
+    happened: outcomeText(detail.outcome),
+    next: "Resolve it with a note when nothing more is needed. Or run a routine runbook, " +
+      "open a debug session to look closer, or ask the Author to propose a change. Each step " +
+      "is recorded here, and the incident waits until a person resolves it.",
+    incident: true };
+}
+
 /** Says what a work item does while it moves on by itself. */
 function movingTitle(item: WorkItemDetail["work_item"]): string {
   if (item.state === "Verifying") {
@@ -477,6 +492,8 @@ export function nextStep(detail: WorkItemDetail): NextStep {
         happened: outcomeText(detail.outcome), next: "", ...stoppedStep(detail) };
     case "ChangesRequested":
       return changesStep(detail);
+    case "NeedsHuman":
+      return needsHumanStep(detail);
     case "Done":
     case "RolledBack":
     case "Rejected":

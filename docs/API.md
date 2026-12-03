@@ -14,10 +14,14 @@ log and the snapshots as of that time.
 | Method and path | Purpose |
 |---|---|
 | `GET /me`, `POST /me/seen`, `GET /users` | Current user; mark the visit for the catch-up panel; demo users |
-| `GET /overview` | Environments with health and versions, counts, waiting items, catch-up, chain status |
-| `GET /work-items`, `GET /work-items/{id}` | List; detail with plans, approvals, jobs, grants, pull request, diff and events. The field `approvers_required` of the detail is the number of different approvers that the tier of the work item needs now: for tier T3 the number of `policy/approvals.json` in the `runbooks` repository. `valid_approvers` are the people whose approval covers the current commit and plans. `outcome` is the last change of state: `state`, `from`, `by` (for a failed work item, the one that failed it), `reason` and `at`. `links` has `retried_by`, the work item that runs this one again, and `rolled_back_by`. `run_again` says whether the work item can run again now: `possible`, with a `reason` and a `blocker` when it cannot, and the `roles` that may run it again. The field `retry_of` of a work item names the work item that it runs again, or is `""` |
+| `GET /overview` | Environments with health and versions, counts, waiting items, catch-up, chain status. `waiting` holds the work items that wait for a decision of a person: in `AwaitingApproval`, and incidents in `NeedsHuman`. The `waiting` count of the catch-up counts the same work items |
+| `GET /work-items`, `GET /work-items/{id}` | List; detail with plans, approvals, jobs, grants, pull request, diff and events. The field `approvers_required` of the detail is the number of different approvers that the tier of the work item needs now: for tier T3 the number of `policy/approvals.json` in the `runbooks` repository. `valid_approvers` are the people whose approval covers the current commit and plans. `outcome` is the last change of state: `state`, `from`, `by` (for a failed work item, the one that failed it), `reason` and `at`. `links` has `retried_by`, the work item that runs this one again, and `rolled_back_by`. `run_again` says whether the work item can run again now: `possible`, with a `reason` and a `blocker` when it cannot, and the `roles` that may run it again. The field `retry_of` of a work item names the work item that it runs again, or is `""`. The detail of an incident has `incident`: the fields of `run_again` (`possible` is true only in the state `NeedsHuman`), and `runbooks`, the definitions of the runbooks that can run for it now: tier T1 with a standing approval. The detail of another kind has no `incident` |
 | `POST /work-items/{id}/run-again` | Run a work item that failed or has changes requested again, as a new work item with the same kind, environment, title and layers, and the same pull request when it has one, brought up to date with main. The new work item is planned in the background and needs a new approval. No body. The answer is the new work item. A work item that changes no layer, that did not stop, that already runs again, whose pull request is not open, or that failed during its verification answers 400 or 409 with the reason; so does one while an open work item of its environment changes one of its layers. A blank slate needs an admin, another kind an approver or an admin |
 | `POST /work-items/{id}/decision` | Body `{"decision": "approve" \| "reject" \| "request_changes", "comment": "", "scheduled_for": ""}`. A work item in the state `Scheduled` accepts only `reject`, which cancels the apply. The field `maintenance_window` of a work item is the start of the maintenance window that it waits for, or `""` |
+| `POST /work-items/{id}/resolve` | Resolve an incident in `NeedsHuman`. Body `{"note": ""}`; the note is required and says why, for example "transient during a deployment". The incident moves to `Done` with the note as the reason and records `incident.resolved` with `note`. The answer is the incident. An empty note answers 400. An approver or an admin |
+| `POST /work-items/{id}/runbook` | Run a routine runbook for an incident in `NeedsHuman`, on the environment of the incident. Body `{"runbook": "", "params": {}}`. The checks of `POST /runbooks/{name}` apply: a request that does not fit the definition answers 400, a runbook with no standing approval 409. The runbook runs in the background as its own work item (kind `runbook:<name>`), and the incident records `incident.runbook_started` with `runbook`, `params` and `run`, the work item of the run. The answer is the incident at once; it stays in `NeedsHuman`. An approver or an admin |
+| `POST /work-items/{id}/debug-session` | Open a read-only debug session for an incident in `NeedsHuman`, as `POST /debug-sessions` does, on the environment of the incident. No body. The incident records `incident.debug_session_opened` with `session`, and stays in `NeedsHuman`. The answer is the work item of the session at once. An approver or an admin |
+| `POST /work-items/{id}/propose-change` | Ask the Author to propose a change for an incident in `NeedsHuman`. Body `{"note": ""}`; the note is optional and says what should change. The incident records `incident.change_requested` with `note`. The Author drafts a pull request in the background; the change is a new work item of kind `change` that is planned and needs approval like every change. The incident then records `incident.change_proposed` with `change` and `pr`, or `agent.failed` with the reason when the Author opened no pull request. The answer is the incident at once; it stays in `NeedsHuman`. An approver or an admin |
 | `GET /work-items/{id}/plans/{layer}` | Plan JSON for one layer, without state values |
 | `POST /work-items/{id}/verify-again` | Run the verification of a work item again, without a plan or an apply, after it failed in its verification: it failed while it was in `Verifying`, or the verifier failed it. No body. The answer is the work item in `Verifying`; the verification runs in the background. When it passes, the work item moves to `Done`. When it fails, the work item is `Failed` again with the new reason. It never starts a rollback. A work item in another state, or one that failed before its verification, answers 409 with the reason; so does one after a later work item applied one of its layers, and one while an open work item of its environment changes one of its layers. An approver or an admin. The detail of a work item has `verify_again` with the fields of `run_again`. Run again refuses a work item that failed during its verification |
 | `GET /jobs/{id}/log` | Log of a plan, apply, runbook or debug job |
@@ -97,9 +101,17 @@ database ended; …`, or with a connection that closes without an answer.
 ## Work item states
 
 `Detected`, `Drafting`, `Planned`, `AwaitingApproval`, `ChangesRequested`, `Approved`,
-`Scheduled`, `Applying`, `Verifying`, `Done`, `Failed`, `RolledBack`, `Rejected`.
+`Scheduled`, `Applying`, `Verifying`, `Done`, `Failed`, `RolledBack`, `Rejected`,
+`NeedsHuman`.
 
 A work item leaves `Failed` only with Verify again, which moves it to `Verifying`.
+
+An incident that the Investigator cannot mitigate with a routine runbook moves from
+`Drafting` to `NeedsHuman` and records `incident.escalated`. It waits there until a person
+resolves it, which moves it to `Done`. Running a runbook, opening a debug session or
+proposing a change for it leaves it in `NeedsHuman`. At start, the core moves each incident
+that is `Failed` and has an `incident.escalated` event, from before this state existed, to
+`NeedsHuman` (by `orchestrator`).
 
 ## Audit event
 
@@ -129,7 +141,7 @@ A work item leaves `Failed` only with Verify again, which moves it to `Verifying
 | Verification | `verify.requested` (Verify again, by the person who asked), `verify.passed`, `verify.failed`, `verify.error` (Verify again could not record its end), `rollback.authorized`, `rollback.failed`, `rollback.refused` |
 | Runbooks | `runbook.succeeded`, `runbook.failed` |
 | Detectors | `finding.opened`, `detector.failed` |
-| Incidents | `incident.opened`, `incident.diagnosed`, `incident.escalated`, `incident.resolved` |
+| Incidents | `incident.opened`, `incident.diagnosed`, `incident.escalated` (the incident moves to `NeedsHuman`), `incident.resolved` (by the Investigator after a mitigation, or by a person with `note`), `incident.runbook_started`, `incident.debug_session_opened`, `incident.change_requested`, `incident.change_proposed` |
 | Agent | `agent.drafted`, `agent.explained`, `agent.answered`, `agent.failed`, `agent.budget_reached` |
 | Notifications | `notify.sent`, `notify.failed`, `notify.skipped` |
 | Settings | `model.local_started`, `model.local_stopped` |

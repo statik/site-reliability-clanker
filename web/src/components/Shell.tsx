@@ -43,7 +43,7 @@ import { ErrorNote } from "@/components/common";
 import { IconTag, StatusTag } from "@/components/status";
 import { UnverifiedTag } from "@/components/Unverified";
 import { useApi, workItemEvent } from "@/hooks/useApi";
-import { waitingText } from "@/lib/count";
+import { waitingText, waitsForDecision } from "@/lib/count";
 import { useClockError } from "@/state/clock";
 import { useLive } from "@/state/live";
 import { useSession } from "@/state/session";
@@ -82,12 +82,13 @@ function isActive(pathname: string, to: string): boolean {
 }
 
 /**
- * Counts the work items that wait for a decision. It loads the same list as the Approvals
- * page, and loads it again when a live event changes a work item.
+ * Counts the work items that wait for a decision, incidents that need a human among them. It
+ * loads the same list as the Approvals page, and loads it again when a live event changes a
+ * work item.
  */
 function useWaitingCount(): number {
   const items = useApi<WorkItem[]>("/work-items", { live: workItemEvent });
-  return (items.data ?? []).filter((item) => item.state === "AwaitingApproval").length;
+  return (items.data ?? []).filter(waitsForDecision).length;
 }
 
 /** The count next to Approvals in the navigation. A screen reader reads it as a sentence. */

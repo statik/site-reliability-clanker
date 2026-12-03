@@ -232,6 +232,13 @@ describe("the count of Approvals in the navigation", () => {
     expect(approvalsLink().textContent).toContain("3 work items wait for a decision");
   });
 
+  it("counts an incident that needs a human as a decision that waits", async () => {
+    server.items = [item("WI-0001", "AwaitingApproval"), item("WI-0002", "NeedsHuman"),
+      item("WI-0003", "Failed")];
+    await showLoaded();
+    expect(approvalsLink().querySelector(".app-nav-count")?.textContent).toBe("2");
+  });
+
   it("follows a change of state without a reload of the page", async () => {
     server.items = [item("WI-0001", "AwaitingApproval")];
     await showLoaded();

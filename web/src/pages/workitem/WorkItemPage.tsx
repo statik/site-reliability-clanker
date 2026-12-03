@@ -27,6 +27,7 @@ import { Decide } from "@/pages/workitem/Decide";
 import { Evidence } from "@/pages/workitem/Evidence";
 import { Failure } from "@/pages/workitem/Failure";
 import { MOVING_STATES } from "@/pages/workitem/guide";
+import { IncidentSteps } from "@/pages/workitem/IncidentActions";
 import { NextStep } from "@/pages/workitem/NextStep";
 import { Records } from "@/pages/workitem/Records";
 import { StateProgress } from "@/pages/workitem/StateProgress";
@@ -233,6 +234,7 @@ function Detail({ detail, reload }: { detail: WorkItemDetail; reload: () => void
           {text.why !== "" && <p className="app-prose">{text.why}</p>}
         </Tile>
         <Diagnosis events={detail.events ?? []} />
+        {incident && <IncidentSteps events={detail.events ?? []} />}
         <Failure item={item} events={detail.events ?? []} />
       </Section>
       <Section title="2. Impact" aside={mark}><Impact item={item} /></Section>

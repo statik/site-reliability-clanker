@@ -369,8 +369,10 @@ func (d *Detector) CheckHealth(ctx context.Context, env string) error {
 	}
 	for _, wi := range items {
 		busy := wi.State == orchestrator.StateApplying || wi.State == orchestrator.StateVerifying
-		openIncident := wi.Kind == "incident" && wi.State != orchestrator.StateDone &&
-			wi.State != orchestrator.StateFailed
+		// An incident that needs a human is open: a person already decides about the
+		// environment, so no second incident opens until that person resolves it.
+		openIncident := wi.Kind == orchestrator.KindIncident &&
+			wi.State != orchestrator.StateDone && wi.State != orchestrator.StateFailed
 		if wi.Env == env && (busy || openIncident) {
 			return nil
 		}

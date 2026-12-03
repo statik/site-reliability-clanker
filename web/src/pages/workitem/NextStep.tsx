@@ -6,6 +6,7 @@ import type { Role, WorkItem, WorkItemDetail } from "@/api/types";
 import { AppLink, ErrorNote } from "@/components/common";
 import { stateLabel } from "@/components/status";
 import { DEBUG_ROLES, nextStep } from "@/pages/workitem/guide";
+import { IncidentActions } from "@/pages/workitem/IncidentActions";
 import type { NextAction } from "@/pages/workitem/guide";
 import { useSession } from "@/state/session";
 
@@ -103,6 +104,7 @@ export function NextStep({ detail, onChanged }: {
           kind="primary" onChanged={onChanged} />}
         {step.alternative !== undefined && <ActionButton action={step.alternative}
           detail={detail} kind="secondary" onChanged={onChanged} />}
+        {step.incident === true && <IncidentActions detail={detail} onChanged={onChanged} />}
       </Tile>
     </section>
   );

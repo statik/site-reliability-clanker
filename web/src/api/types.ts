@@ -241,6 +241,8 @@ export interface WorkItemDetail {
   run_again: ActionCheck;
   /** Whether the work item can be verified again, after it failed in its verification. */
   verify_again: ActionCheck;
+  /** Only for an incident: whether a person can act on it now, and the routine runbooks. */
+  incident?: IncidentOffer;
   deferred_layers: string[] | null;
   /** What the configuration of each layer in deferred_layers declares. */
   layer_previews: LayerPreview[] | null;
@@ -623,6 +625,18 @@ export interface Runbook {
   standing_approver: string;
   /** When the standing approval was signed, or "" when the core did not record it. */
   standing_signed_at: string;
+}
+
+/** The definition of a runbook, without its standing approval. */
+export type RunbookDefinition = Omit<Runbook, "standing_approver" | "standing_signed_at">;
+
+/**
+ * Whether a person can act on an incident now: resolve it, run a routine runbook, open a
+ * debug session or ask the Author to propose a change. `runbooks` are the runbooks of tier T1
+ * with a standing approval.
+ */
+export interface IncidentOffer extends ActionCheck {
+  runbooks: RunbookDefinition[] | null;
 }
 
 /** The answer of a signature or a revocation of a standing approval. */

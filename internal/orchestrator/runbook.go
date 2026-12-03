@@ -249,6 +249,9 @@ type RunbookRequest struct {
 	Actor   string
 	Trigger string
 	Title   string
+	// Incident is the incident that the run is for, or empty. The incident then records
+	// incident.runbook_started with the work item of the run.
+	Incident string
 }
 
 // RunRunbook runs a recorded, parameterised job under a standing approval. A runbook is tier
@@ -279,6 +282,12 @@ func (o *Orchestrator) RunRunbook(ctx context.Context, req RunbookRequest) (Work
 		Trigger: req.Trigger, Actor: req.Actor})
 	if err != nil {
 		return WorkItem{}, err
+	}
+	if req.Incident != "" {
+		o.emit(audit.Event{Type: "incident.runbook_started", Actor: req.Actor, Env: req.Env,
+			WorkItem: req.Incident, Summary: fmt.Sprintf("Runbook %s started as %s", req.Name,
+				wi.ID), Data: map[string]any{"runbook": req.Name, "params": req.Params,
+				"run": wi.ID}})
 	}
 	unlock := o.lockEnv(req.Env)
 	defer unlock()

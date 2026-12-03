@@ -22,10 +22,14 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
-// Work item states, from section 5.1 of the plan.
 // KindBlankSlate is the kind of the work item that deploys an environment for the
 // first time.
 const KindBlankSlate = "blank-slate"
+
+// KindDebugSession is the kind of the work item of a read-only debug session.
+const KindDebugSession = "debug-session"
+
+// Work item states, from section 5.1 of the plan.
 
 const (
 	StateDetected         = "Detected"
@@ -41,6 +45,9 @@ const (
 	StateFailed           = "Failed"
 	StateRolledBack       = "RolledBack"
 	StateRejected         = "Rejected"
+	// StateNeedsHuman is the state of an incident that the Investigator could not mitigate
+	// with a routine runbook. It waits until a person resolves it.
+	StateNeedsHuman = "NeedsHuman"
 )
 
 // Errors that the API maps to HTTP status codes.

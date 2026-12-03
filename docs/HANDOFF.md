@@ -569,6 +569,13 @@ Limits:
     `Failed`, then `Verifying`, then `Done`, or `Failed` with the new reason. It never starts
     a rollback. The dashboard shows it where it showed only "find the cause with a debug
     session", with Open a debug session next to it.
+- The same day the detector opened an incident while the new load balancer had no healthy
+  target, the Investigator escalated it, and the incident ended `Failed` with no action
+  (#314). An escalated incident now waits in `NeedsHuman`, is listed under Needs you and
+  counted with the approvals, and offers an approver or an admin Resolve with a note, Run a
+  routine runbook, Open a debug session and Propose a change (the Author). Only Resolve ends
+  it. At start the core moves an incident that is `Failed` with an `incident.escalated`
+  event to `NeedsHuman`. This ran in the Go tests and the dashboard tests only, not on AWS.
 - Liveness (#308) ran only in tests on this machine, not on AWS. `cmd/clanker` with a clock
   of the test: `/livez` stays 200 through 5 minutes of tries to connect every 5 seconds and 5
   reports of a holder of the lock 1 minute apart, answers 503 "the core made no progress for

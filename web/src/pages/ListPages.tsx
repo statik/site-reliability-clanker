@@ -9,6 +9,7 @@ import { SimpleTable } from "@/components/SimpleTable";
 import type { Column } from "@/components/SimpleTable";
 import { StateTag, stateLabel, TierTag } from "@/components/status";
 import { useApi, workItemEvent } from "@/hooks/useApi";
+import { waitsForDecision } from "@/lib/count";
 import { formatRelative, formatTime } from "@/lib/time";
 import { useServerNow } from "@/state/clock";
 
@@ -44,11 +45,12 @@ export function ApprovalsPage() {
   return (
     <>
       <PageHeader title="Approvals">
-        Work items that wait for a decision. Open one to read what changes, then decide.
+        Work items that wait for a decision: changes that wait for approval, and incidents
+        that need a human. Open one to read it, then decide.
       </PageHeader>
       <Loaded state={items} what="the work items">
         {(data) => {
-          const waiting = data.filter((item) => item.state === "AwaitingApproval");
+          const waiting = data.filter(waitsForDecision);
           if (waiting.length === 0) {
             return (
               <Empty icon={<TaskComplete size={32} />}>

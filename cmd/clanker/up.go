@@ -737,8 +737,9 @@ func schedulerLoop(ctx context.Context, c *components) {
 	}
 }
 
-// reconcile ends the work that the last stop of the control plane interrupted, and plans
-// again what was not yet in the apply.
+// reconcile ends the work that the last stop of the control plane interrupted, plans again
+// what was not yet in the apply, and moves the incidents that were escalated before the
+// state NeedsHuman existed to that state.
 func reconcile(ctx context.Context, c *components) error {
 	ended, err := c.orch.Reconcile(ctx)
 	if err != nil {
@@ -748,6 +749,13 @@ func reconcile(ctx context.Context, c *components) error {
 		slog.Warn("ended the work that the last stop interrupted", "jobs", ended.Jobs,
 			"grants", ended.Grants, "failed", strings.Join(ended.Failed, ","),
 			"planned_again", strings.Join(ended.Replan, ","))
+	}
+	moved, err := c.orch.MoveEscalatedIncidents()
+	if err != nil {
+		return err
+	}
+	if len(moved) > 0 {
+		slog.Info("escalated incidents now need a human", "incidents", strings.Join(moved, ","))
 	}
 	// The plans run one after the other, as they did before the stop.
 	go func() {
