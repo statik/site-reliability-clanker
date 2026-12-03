@@ -91,8 +91,9 @@ whether the evaluation started and how many days it has.
 | `settings` (primary) | `/__api__/v1/server_settings/public` | It reads the database. It answers 402 without a valid licence |
 
 The version is the version output of the layer (`app_version` `layer`). The step checks the
-installed version before the apply ends. The checks go through the route, so they fail
-until the route exists.
+installed version before the apply ends. The checks go through the route. Until the route
+exists, the check after an apply passes on the version output, which the step checked on
+the host, and the monitor takes no sample of the pack.
 
 ## Upgrade
 

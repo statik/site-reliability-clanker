@@ -1056,8 +1056,9 @@ Checked offline:
 Not run on AWS: the first live slice (E.16 step 5) needs an installer run for the rights
 of 00-bootstrap, a runner image with `clanker host run`, and an addition of
 `connect-vm` on an environment with `app_domain`. Until steps 6 to 9 the pack has no route,
-no first user, no licence step, no debug reads and no runbooks, and its checks fail
-through the gateway.
+no first user, no licence step, no debug reads and no runbooks. Until the route exists the
+check after an apply passes on the version output of the pack, which the step `install`
+checked on the host, and the monitor takes no sample of it.
 
 Not done:
 

@@ -1721,6 +1721,12 @@ In two stages:
    version file that the step `install` writes (the source `file`). The core reduces only
    Kubernetes data today (`internal/observation`), so this stage needs work in the core.
 
+**Built in step 4:** until the route exists, the URL output of a host pack is empty. The
+check after an apply then passes on the version output, which the step `install` wrote only
+after it checked the first check on the loopback address and the installed version, and the
+monitor takes no sample of the pack. A change of the whole environment does not fail on a
+host pack without a route.
+
 The logs are read in a debug session (E.10). The collector sends no log line (B.7).
 
 ### E.10 Debug sessions and runbooks
