@@ -81,6 +81,68 @@ func TestPackValidatePrintsTheVersionSource(t *testing.T) {
 	}
 }
 
+// hostPackFiles are the files of a pack of deploy.kind host (docs/PACKS.md part E).
+var hostPackFiles = map[string]string{
+	"pack.json": `{"schema": 2, "name": "ledger", "title": "Ledger", "version": "0.1.0",
+  "description": "A test application on a host.", "layer": "50-app",
+  "version_variable": "ledger_version", "url_output": "ledger_url",
+  "releases": {"repository": "ledger", "directory": "releases", "first": "4.2.1"},
+  "deploy": {"kind": "host",
+    "host": {"os": "ubuntu-24.04", "port": 3939, "instance_type": "r7g.large",
+      "data": {"path": "/var/lib/ledger", "size_gb": 100},
+      "files": [{"source": "host/ledger.conf", "path": "/etc/ledger/ledger.conf",
+        "mode": "0600"}],
+      "hooks": {"after_start": "host/after-start.sh"}},
+    "inputs": [{"key": "license-file", "title": "Licence file", "kind": "file",
+      "group": "license"}],
+    "optional_groups": [{"group": "license", "title": "Evaluate"}],
+    "route": {"hostname": true}, "timeout_seconds": 1800},
+  "components": [{"name": "server", "runtime": "systemd", "unit": "ledger.service"}],
+  "checks": [{"name": "ping", "kind": "http", "path": "/ping", "primary": true}],
+  "app_version": {"source": "layer"},
+  "diagnostics": [{"read": "logs", "component": "server", "lines": 60}],
+  "topology": {"edges": [["lb", "server"]]}}`,
+	"releases/4.2.1.md": "# Ledger 4.2.1\n",
+	"releases/4.2.1.json": `{"packages": [{"name": "ledger", "arch": "arm64",
+  "url": "https://packages.example.com/pool/ledger_4.2.1_arm64.deb",
+  "sha256": "712e07c1ff3ab7049fd8f32b931112145aca25d45bbdad225dcfc9933061c61c"}],
+  "schema_change": true}`,
+	"host/ledger.conf":    "Address = @@SERVER_ADDRESS@@\n",
+	"host/after-start.sh": "#!/usr/bin/env bash\n",
+}
+
+// A host pack is correct, and validate shows what goes onto the host, the optional licence,
+// and that it cannot be installed yet.
+func TestPackValidateDescribesAHostPack(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range hostPackFiles {
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := packCommand(t, "validate", dir)
+	if err != nil {
+		t.Fatalf("the host pack is not correct: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"ok    host: ubuntu-24.04 on r7g.large (arm64), port 3939, data volume of 100 GiB",
+		"the hook host/after-start.sh as root after each start",
+		"ok    optional inputs: license-file (Licence file, file, " +
+			"CLANKER_PACK_LEDGER_LICENSE_FILE), or Evaluate with no value",
+		"ok    install: not yet, the layers for hosts are not built",
+		"ok    version: layer, the version output of the layer",
+		"712e07c1ff3ab7049fd8f32b931112145aca25d45bbdad225dcfc9933061c61c, schema change",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output has no %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestPackValidateFailsForAPackThatIsNotCorrect(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.CopyFS(dir, os.DirFS(filepath.Join(packtest.SecondSource(t), "harbor"))); err != nil {

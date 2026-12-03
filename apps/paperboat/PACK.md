@@ -43,7 +43,7 @@ built.
 | `releases.repository` | The repository of the forge with the release notes. Not a repository of the core |
 | `releases.directory` | The directory of the notes, in the pack and in that repository. In the pack it can also hold a release record `<version>.json` beside each note (see "Release records") |
 | `releases.first` | The release that a new environment starts with |
-| `deploy.kind` | How the layer deploys the application. This version reads `helm` |
+| `deploy.kind` | How the layers deploy the application: `helm`, or `host`, a machine of its own on AWS (see "Host packs"). The layers for `host` are not built yet: `clanker pack validate` checks such a pack, and the core does not install it |
 | `deploy.chart` | The directory of the main chart, inside the pack, with a `Chart.yaml`. Optional when every release has a record that names a chart |
 | `deploy.values` | Optional. A directory with `values.yaml` and, for each cloud that needs other values, `values-<cloud>.yaml` (`local`, `aws`, `gcp`, `azure`). Files only, each 256 KiB or less |
 | `deploy.extras` | Optional. The directory of a second chart, with a `Chart.yaml`, that the layer installs after the main chart: for objects that a chart of another project does not have |
@@ -52,13 +52,14 @@ built.
 | `deploy.secrets` | Optional. 1 to 8 key names. The layer makes a secret with a random value for each key |
 | `deploy.inputs` | Optional. 1 to 4 values that a person gives when the pack is installed, such as a licence. Each has a `key` (a name; the key in the Secret `<name>-inputs`), a `title` (one to three words for a form), a `kind` (`text`, one line that the person pastes, or `file`, a text file) and optionally a `group`. Each input needs a value, except that one input of a group is enough. See "Inputs" |
 | `deploy.route` | The route of the application on the gateway of the platform: the `service` and the `port` that get the requests; optionally 1 to 8 path prefixes in `paths` (with none, every path), `timeout_seconds` from 0 (no timeout) to 3600 (with none, the default of the gateway), `hostname` (a host name of its own) and `wildcard` (every name below that host name; needs `hostname`) |
-| `deploy.timeout_seconds` | Optional. The Helm timeout of an apply, 60 to 1200 seconds. The default is 300 |
+| `deploy.optional_groups` | Optional. Groups of `deploy.inputs` that can have no value at all. Each has the `group` and a `title` of one to three words for the choice without a value, such as `Evaluate` |
+| `deploy.timeout_seconds` | Optional. The Helm timeout of an apply, 60 to 1200 seconds. The default is 300. For `host`, the time limit of one step on the host, 60 to 3600 seconds |
 | `deploy.workloads_namespace` | Optional. `true` asks the platform for a second namespace, `<name>-workloads`, for the pods that the application starts. The pack name then has at most 21 characters |
-| `components` | The parts of the application that run. Each has a `name`, the `runtime` `kubernetes`, the `workload` (the name of its deployment) and `required`. No code reads `required` yet |
+| `components` | The parts of the application that run. Each has a `name`, the `runtime` `kubernetes` with the `workload` (the name of its deployment), or for `host` the `runtime` `systemd` with the `unit` (a `.service` or `.timer`), and `required`. No code reads `required` yet |
 | `incident` | Optional. The `runbook` and the `component` that an incident proposes when no model gives a diagnosis. Without it, such an incident goes to a person |
 | `diagnostics` | The reads of a debug session, 1 to 8. A read is `{"read": "logs", "component": …, "lines": …}` with 1 to 200 lines, or `{"read": "events"}` |
 | `checks` | The HTTP checks, 1 to 8. Each has a `name`, the `kind` `http`, a `path` and optionally the `status` that passes (the default is 200; a value from 200 to 299). Exactly one has `"primary": true` |
-| `app_version.source` | Where the monitor reads the version that runs: `http-json` or `image` |
+| `app_version.source` | Where the monitor reads the version that runs: `http-json`, `image`, or `layer` (the version output of the layer; no running version is read) |
 | `app_version.path` | With `http-json` only. Answers with a JSON object that has the field `version` |
 | `app_version.component` | With `image` only. A component of the pack. The version is the image tag of each of its instances, as the collector reports it |
 | `topology.extra` | Optional. Nodes of the topology view that are not components |
@@ -183,6 +184,29 @@ a pack with records, a release whose record is not in the platform repository at
 published; add its record … in a pull request". The agent does not draft a change for
 it. When the record is on main, the next check opens the upgrade for the agent.
 
+
+## Host packs
+
+A pack of `deploy.kind` `host` runs on a machine of its own that the layers make on AWS
+(`docs/PACKS.md` part E). It has no chart, values, extras, build, settings, secrets or
+workloads namespace. Its route has no `service` and no `port`: the core makes the Service,
+and the port is `deploy.host.port`.
+
+| Field | Meaning |
+|---|---|
+| `deploy.host.os` | `ubuntu-24.04` |
+| `deploy.host.port` | The port that the application listens on, 1 to 65535, not 22 |
+| `deploy.host.instance_type` | The default type: `r7g.large`, `t4g.xlarge` or `m7g.xlarge` (arm64), `r7i.large`, `t3.xlarge` or `m7i.xlarge` (x86-64). Each has 16 GiB or more |
+| `deploy.host.data` | The data volume: the `path` that it holds, below `/var/lib/`, `/srv/` or `/opt/`, and the default `size_gb`, 20 to 2000 |
+| `deploy.host.files` | 1 to 8 configuration files: a `source` below `host/` of the pack, a `path` below `/etc/` on the host, and a `mode` such as `0600` (no setuid, setgid or sticky bit). A file can hold the placeholders `@@SERVER_ADDRESS@@`, `@@DATABASE_HOST@@`, `@@DATABASE_PORT@@`, `@@DATABASE_NAME@@`, `@@DATABASE_USER@@`, `@@DATABASE_SSLMODE@@`, `@@DATA_PATH@@`, and `@@RUNTIME_<NAME>@@` for the executable of a runtime; no other |
+| `deploy.host.hooks.after_start` | Optional. A script below `host/` that the host runs as root after each start of the units in a step |
+
+Each release of a host pack has a record with `packages` and optionally `runtimes`, and
+`schema_change`. A package has a `name`, an `arch` (`arm64` or `amd64`), an `https://` `url`
+with no query, and the `sha256` of the file. A record has a package for the architecture of
+the instance type. A runtime has the same fields and a `kind` (`deb`, or `uv-python`: the
+archive of `uv` and the Python `version` that it installs), a `version`, and the
+`executable` below `/opt/` or `/usr/`.
 
 ## A pack is not trusted
 
