@@ -172,6 +172,11 @@ module "platform" {
 # Envoy Gateway makes the Envoy Service some seconds after the release of the Gateway, and
 # the AWS service controller writes the DNS name of the NLB into its status later still. The
 # first apply waits here for that name, so that public_address is never empty.
+#
+# The output envoy_service depends on the release of the Gateway, so the wait starts after
+# that release. The module has no depends_on: with depends_on = [module.platform], each plan
+# that adds or removes a pack read the Service only in the apply, and the record of dns.tf
+# and public_address showed a change (#360).
 module "load_balancer" {
   source = "../../../modules/aws/service-address"
 
@@ -181,6 +186,4 @@ module "load_balancer" {
   region           = var.region
   service          = module.platform.envoy_service
   token_command    = var.eks_token_command
-
-  depends_on = [module.platform]
 }

@@ -31,8 +31,7 @@ variables {
   data_gb                    = 100
   vpc_id                     = "vpc-00000000"
   subnet_id                  = "subnet-0000000a"
-  postgres_security_group_id = "sg-0000000d"
-  postgres_port              = 5432
+  database_security_group_id = "sg-0000000d"
   database_password          = "test-password"
   permissions_boundary_arn   = "arn:aws:iam::000000000000:policy/clanker-test-env-boundary"
   workload_role_path         = "/clanker-workload/test-env/"
@@ -95,12 +94,8 @@ run "the_host_is_private_and_keeps_its_data" {
   }
 
   assert {
-    condition = (
-      aws_vpc_security_group_ingress_rule.postgres.security_group_id == "sg-0000000d" &&
-      aws_vpc_security_group_ingress_rule.postgres.from_port == 5432 &&
-      aws_vpc_security_group_ingress_rule.postgres.to_port == 5432
-    )
-    error_message = "The group of PostgreSQL must admit the host on the port of PostgreSQL."
+    condition     = contains(aws_instance.host.vpc_security_group_ids, "sg-0000000d")
+    error_message = "The host must be a member of the group of 30-data that PostgreSQL admits."
   }
 
   assert {

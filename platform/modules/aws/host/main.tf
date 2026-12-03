@@ -128,20 +128,12 @@ resource "aws_vpc_security_group_egress_rule" "out" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
-resource "aws_vpc_security_group_ingress_rule" "postgres" {
-  security_group_id            = var.postgres_security_group_id
-  description                  = "PostgreSQL from the host of ${var.name}"
-  referenced_security_group_id = aws_security_group.host.id
-  ip_protocol                  = "tcp"
-  from_port                    = var.postgres_port
-  to_port                      = var.postgres_port
-}
-
 resource "aws_instance" "host" {
-  ami                    = data.aws_ssm_parameter.image.insecure_value
-  instance_type          = var.instance_type
-  subnet_id              = var.subnet_id
-  vpc_security_group_ids = [aws_security_group.host.id]
+  ami           = data.aws_ssm_parameter.image.insecure_value
+  instance_type = var.instance_type
+  subnet_id     = var.subnet_id
+  # The group of the host, and the group of 30-data whose members reach PostgreSQL.
+  vpc_security_group_ids = [aws_security_group.host.id, var.database_security_group_id]
   iam_instance_profile   = aws_iam_instance_profile.host.name
 
   # No public address and no key pair: Run Command is the only way in.

@@ -38,7 +38,7 @@ output "backup_bucket" {
   value       = module.backup_bucket.name
 }
 
-output "postgres_security_group_id" {
-  description = "Security group of PostgreSQL. 40-platform adds a rule for the host of each host pack."
-  value       = module.postgres.security_group_id
+output "postgres_hosts_security_group_id" {
+  description = "Security group whose members reach PostgreSQL: 40-platform puts the host of each host pack into it."
+  value       = module.postgres.hosts_security_group_id
 }
