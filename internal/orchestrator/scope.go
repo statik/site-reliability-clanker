@@ -187,7 +187,8 @@ func (o *Orchestrator) packsOfChange(wi WorkItem, paths []string) ([]string, err
 
 // checkScope refuses a plan of a work item that changes an address outside its packs: in
 // the application layer the modules of its packs, and in 40-platform, for the addition or
-// the removal of a pack, the objects of that pack and the configuration of the collector.
+// the removal of a pack, the objects of that pack, the machine of a host pack and the
+// configuration of the collector.
 func checkScope(wi WorkItem, layer string, facts planfacts.Facts) error {
 	allowed := scopeAddresses(wi, layer)
 	if allowed == nil {
@@ -222,8 +223,8 @@ func scopeAddresses(wi WorkItem, layer string) []string {
 		for _, name := range wi.Packs {
 			key := `["` + name + `"]`
 			prefixes = append(prefixes, "module.platform.module.pack"+key+".",
-				"kubernetes_role_v1.runbook"+key, "kubernetes_role_binding_v1.runbook"+key,
-				"kubernetes_role_binding_v1.debugger"+key)
+				"module.host"+key+".", "kubernetes_role_v1.runbook"+key,
+				"kubernetes_role_binding_v1.runbook"+key, "kubernetes_role_binding_v1.debugger"+key)
 		}
 	default:
 		return nil

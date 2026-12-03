@@ -1,0 +1,39 @@
+{
+  "schema": 2,
+  "name": "ledger",
+  "title": "Ledger",
+  "version": "0.1.0",
+  "description": "A test application on a machine of its own.",
+  "layer": "50-app",
+  "version_variable": "ledger_version",
+  "url_output": "ledger_url",
+  "releases": {"repository": "ledger", "directory": "releases", "first": "4.2.1"},
+  "deploy": {
+    "kind": "host",
+    "host": {
+      "os": "ubuntu-24.04",
+      "port": 3939,
+      "instance_type": "r7g.large",
+      "data": {"path": "/var/lib/ledger", "size_gb": 100},
+      "files": [{"source": "host/ledger.conf", "path": "/etc/ledger/ledger.conf", "mode": "0600"}],
+      "hooks": {"after_start": "host/after-start.sh"},
+      "database_password_variable": "LEDGER_DATABASE_PASSWORD"
+    },
+    "inputs": [
+      {"key": "license-file", "title": "Licence file", "kind": "file", "group": "license"}
+    ],
+    "optional_groups": [{"group": "license", "title": "Evaluate"}],
+    "route": {"hostname": true},
+    "timeout_seconds": 1800
+  },
+  "components": [
+    {"name": "server", "runtime": "systemd", "unit": "ledger.service", "required": true}
+  ],
+  "checks": [
+    {"name": "ping", "kind": "http", "path": "/ping"},
+    {"name": "settings", "kind": "http", "path": "/settings", "primary": true}
+  ],
+  "app_version": {"source": "layer"},
+  "diagnostics": [{"read": "logs", "component": "server", "lines": 60}],
+  "topology": {"edges": [["lb", "server"], ["server", "postgres"]]}
+}

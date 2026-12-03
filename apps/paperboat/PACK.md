@@ -43,7 +43,7 @@ built.
 | `releases.repository` | The repository of the forge with the release notes. Not a repository of the core |
 | `releases.directory` | The directory of the notes, in the pack and in that repository. In the pack it can also hold a release record `<version>.json` beside each note (see "Release records") |
 | `releases.first` | The release that a new environment starts with |
-| `deploy.kind` | How the layers deploy the application: `helm`, or `host`, a machine of its own on AWS (see "Host packs"). The layers for `host` are not built yet: `clanker pack validate` checks such a pack, and the core does not install it |
+| `deploy.kind` | How the layers deploy the application: `helm`, or `host`, a machine of its own on AWS (see "Host packs"). The core installs a `host` pack on AWS only and refuses it on the other targets. Its route, its first user and its inputs on the host are not built yet |
 | `deploy.chart` | The directory of the main chart, inside the pack, with a `Chart.yaml`. Optional when every release has a record that names a chart |
 | `deploy.values` | Optional. A directory with `values.yaml` and, for each cloud that needs other values, `values-<cloud>.yaml` (`local`, `aws`, `gcp`, `azure`). Files only, each 256 KiB or less |
 | `deploy.extras` | Optional. The directory of a second chart, with a `Chart.yaml`, that the layer installs after the main chart: for objects that a chart of another project does not have |

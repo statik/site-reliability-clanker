@@ -34,6 +34,11 @@ type CatalogPack struct {
 // removal.
 const packAuthor = "clanker-packs"
 
+// errHostTarget means that a host pack cannot be added to an environment whose target
+// makes no machine for it.
+var errHostTarget = errors.New("the pack runs on a machine of its own, which only the " +
+	"layers of the target " + applayer.HostCloud + " make")
+
 // errNoDomain means that the target of the environment has no domain for host names.
 var errNoDomain = errors.New("this environment has no domain for the host names of " +
 	"applications, so it can have one pack")
@@ -167,6 +172,9 @@ func (o *Orchestrator) addable(env string, installed []applayer.Installed, name 
 	if err := pack.Fits(manifests, entry.Pack); err != nil {
 		return applayer.Installed{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
+	if err := o.checkTarget(env, entry.Pack); err != nil {
+		return applayer.Installed{}, err
+	}
 	if o.PackInputs != nil {
 		if err := o.PackInputs(entry.Pack); err != nil {
 			return applayer.Installed{}, fmt.Errorf("%w: %v; set it and start the control "+
@@ -181,6 +189,15 @@ func (o *Orchestrator) addable(env string, installed []applayer.Installed, name 
 		return applayer.Installed{}, fmt.Errorf("%w: %v", ErrInvalid, errNoDomain)
 	}
 	return applayer.Next(installed, entry.Pack), nil
+}
+
+// checkTarget refuses a host pack in an environment whose target makes no machine for it.
+func (o *Orchestrator) checkTarget(env string, p pack.Pack) error {
+	if cloud := o.Envs[env].Cloud; p.IsHost() && cloud != applayer.HostCloud {
+		return fmt.Errorf("%w: %v; %s is on the target %s", ErrInvalid, errHostTarget, env,
+			cloud)
+	}
+	return nil
 }
 
 // AddCheck says whether a pack of the catalog can be added to an environment now, and why
@@ -286,6 +303,10 @@ func (o *Orchestrator) layerFiles(env string, packs []applayer.Installed) (map[s
 // varsFiles adds the tfvars files of the layers of one target to files, from main.
 func (o *Orchestrator) varsFiles(files map[string]string, cloud string,
 	packs []applayer.Installed) error {
+	packs = applayer.ForCloud(cloud, packs)
+	if len(packs) == 0 {
+		return nil
+	}
 	stacks := "platform/stacks/" + cloud + "/"
 	layerVars := stacks + AppLayer + "/" + applayer.VarsFile
 	text, err := o.Forge.ReadFile(PlatformRepo, "main", layerVars)
