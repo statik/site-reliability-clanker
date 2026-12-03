@@ -177,3 +177,49 @@ run "a_short_time_limit_is_refused" {
 
   expect_failures = [var.deploy]
 }
+
+# The pack connect-vm of packs/ with the module: its release record and its configuration
+# file give a document with every placeholder filled.
+run "the_pack_connect_vm_gives_a_document" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/host-app"
+  }
+
+  variables {
+    name     = "connect-vm"
+    release  = "2026.11.1"
+    pack_dir = "../../../../packs/connect-vm"
+    deploy = {
+      port                       = 3939
+      data_path                  = "/var/lib/connect"
+      units                      = ["connect.service"]
+      ping_path                  = "/__ping__"
+      files                      = [{ source = "host/connect.gcfg", path = "/etc/connect/connect.gcfg", mode = "0600" }]
+      after_start                = "host/after-start.sh"
+      database_password_variable = "CONNECT_POSTGRES_PASSWORD"
+      timeout_seconds            = 1800
+    }
+  }
+
+  assert {
+    condition = length([
+      for line in jsondecode(aws_ssm_document.deploy.content).mainSteps[0].inputs.runCommand :
+      line if startswith(line, "package ") || startswith(line, "runtime ")
+    ]) == 6
+    error_message = "The document must have the package and the two runtimes for both architectures."
+  }
+
+  assert {
+    condition = length(setsubtract([
+      "URL = \"postgres://connect-vm@db.example.internal:5432/connect-vm?sslmode=require\"",
+      "Executable = \"/opt/R/4.6.2/bin/R\"", "Executable = \"/opt/quarto/bin/quarto\"",
+      "Address = \"\"", "DataDir = \"/var/lib/connect\"",
+      ], split("\n", base64decode(split(" ", one([
+        for line in jsondecode(aws_ssm_document.deploy.content).mainSteps[0].inputs.runCommand :
+        line if startswith(line, "file /etc/connect/connect.gcfg 0600 ")
+    ]))[3])))) == 0
+    error_message = "The configuration file of Connect must have the database, the runtimes, the empty address and the data path."
+  }
+}

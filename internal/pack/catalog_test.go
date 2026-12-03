@@ -21,7 +21,8 @@ func TestTheCatalogHasEachPackBelowTheRoots(t *testing.T) {
 	for _, p := range packs {
 		names = append(names, p.Name)
 	}
-	want := []string{"paperboat", "coder", "connect", "jupyterhub", "keycloak", "nginx"}
+	want := []string{"paperboat", "coder", "connect", "connect-vm", "jupyterhub", "keycloak",
+		"nginx"}
 	if !slices.Equal(names, want) {
 		t.Errorf("the catalog has %v, want %v", names, want)
 	}
