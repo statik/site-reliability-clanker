@@ -51,6 +51,14 @@ entries:
 var testVars = permtable.Vars{Partition: "aws", Account: "000000000000", Region: "us-east-1",
 	Env: "test-env"}
 
+// simulate runs the requests through the simulator for the roles of testVars.
+func simulate(client permtable.IAM, table permtable.Table,
+	requests []permtable.Request) []permtable.LiveVerdict {
+	simulation := permtable.Simulator{IAM: client,
+		RoleARN: func(role string) string { return permtable.RoleARN(testVars, role) }}
+	return simulation.Run(context.Background(), table, requests)
+}
+
 // tableRequests parses a table and resolves its requests for testVars.
 func tableRequests(t *testing.T, text string) (permtable.Table, []permtable.Request) {
 	t.Helper()
@@ -80,7 +88,7 @@ func TestSimulationReportsDenialsWithTheirStatements(t *testing.T) {
 		return permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true,
 			"apply-20-cluster")
 	}}
-	verdicts := permtable.Simulate(context.Background(), client, testVars, table, requests)
+	verdicts := simulate(client, table, requests)
 	var report strings.Builder
 	failures := WriteLiveReport(&report, table, verdicts)
 	text := report.String()

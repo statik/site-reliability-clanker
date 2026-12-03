@@ -74,9 +74,11 @@ func tableRequests(t *testing.T, text string) (permtable.Table, []permtable.Requ
 	return table, requests
 }
 
-func simulate(client permtable.Simulator, table permtable.Table,
+func simulate(client permtable.IAM, table permtable.Table,
 	requests []permtable.Request) []permtable.LiveVerdict {
-	return permtable.Simulate(context.Background(), client, testVars, table, requests)
+	simulation := permtable.Simulator{IAM: client,
+		RoleARN: func(role string) string { return permtable.RoleARN(testVars, role) }}
+	return simulation.Run(context.Background(), table, requests)
 }
 
 func TestSimulationBatchesAndPages(t *testing.T) {

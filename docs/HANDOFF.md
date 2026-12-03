@@ -707,6 +707,51 @@ them to each create and tag call of the audit, and adds `simulate` to the entry 
 `eks:CreateCluster`. The live audit has not run again since #284, and the exclusion of a
 policy (`PolicyExclusionList`) of that entry has not run live.
 
+### The rehearsal of a plan
+
+Before an approval on AWS, the core rehearses each plan that changes something (#273). It
+reads `platform/stacks/aws/permissions.yaml` from the forge at the commit of the plan and
+takes the entries of `applier` of the layer: the state calls, and for each changed resource
+type the entries of the phases of its action (create: create and read; update: update and
+read; destroy: delete; replace: all three). Each create and tag call gets the required tags
+of `required_tags` in `CLANKER_AWS_LAYER_VARIABLES`, and each call gets
+`aws:RequestedRegion` with the region of the environment. An entry with `simulate` gets its
+simulated form, so `eks:CreateCluster` and the add-on calls on the path ARNs of #300 go to
+the simulator as `*` without the scope policy and give no false refusal. The core then calls
+`iam:SimulatePrincipalPolicy` for the role `applier-<layer>` of the output `identities` of
+`00-bootstrap`, in batches (one role, resource, context and left-out policies each). A call
+that IAM throttles waits 1 s, then twice as long each time, six calls at most; the whole
+rehearsal stops after 3 minutes, because the plan holds the lock of the environment.
+
+What it shows:
+
+- The plan keeps the result (`rehearsal` of the plan in the API). The approval page shows
+  each refusal under "What changes" and over the decision buttons, as "This apply would be
+  refused: <action> on <resource> by <what refuses it>": the denying statement (line and
+  column of its policy), a service control policy of the organization, the permission
+  boundary, or no statement that allows it. A refusal whose result lacked a context key
+  says so. Approving stays possible.
+- The request for approval (`approval.requested`) has the texts in
+  `permission_warnings`; each notification shows them as facts `Warning`.
+- The log of the plan job and the event `plan.rehearsed` have the numbers and the texts.
+- A rehearsal that could not run, or not in full (no table at the commit, a table that is
+  not valid, a role that `00-bootstrap` does not name, a call that IAM refused or still
+  throttled), says so on the same page and in the same warnings. It never fails a plan.
+- Resource types of the plan with no entry of the applier are listed as not rehearsed.
+  The entries of the commands of the core (`clanker host run` and the others) have no
+  resource type in a plan and are not rehearsed yet; the host steps of 50-app will have the
+  address `terraform_data.host_step["<step>"]` to map on.
+- The local target, and a plan that changes nothing, have no rehearsal. Layers that are
+  planned at apply time are rehearsed when they are planned, after the approval: their
+  warnings are in the log of the plan job only.
+
+The role of the core gets `iam:SimulatePrincipalPolicy` on the five applier roles of its own
+environment in the home stack (statement `RehearseTheAppliesOfThisEnvironment`); the next
+run of the installer applies it. Until then each rehearsal ends with AccessDenied, which the
+page shows as "not rehearsed in full".
+
+The rehearsal ran only against a fake IAM simulator in the tests, never against AWS.
+
 ### Before the first live apply
 
 - #182 is open: the first fetch of a job needs only the job token, which `RunTask` carries.

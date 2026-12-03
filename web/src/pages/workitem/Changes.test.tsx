@@ -47,6 +47,41 @@ it("shows no refusal for a plan that the plan guard accepts", () => {
   expect(textOf([plan({})])).not.toContain("The plan guard refused");
 });
 
+const REFUSED = "This apply would be refused: ec2:CreateVpc on " +
+  "arn:aws:ec2:eu-west-1:111122223333:vpc/* by a service control policy of the organization";
+
+it("shows the calls that the IAM simulator refuses, and that approving stays possible", () => {
+  const network = plan({ add: 1, change: 0 });
+  network.layer = "10-network";
+  network.rehearsal = { role: "applier-10-network", calls: 4,
+    refusals: [{ action: "ec2:CreateVpc", resource: "arn:aws:ec2:eu-west-1:111122223333:vpc/*",
+      by: "a service control policy of the organization", text: REFUSED }] };
+  const text = textOf([network]);
+  expect(text).toContain("The IAM simulator refuses calls of this apply.");
+  expect(text).toContain(`Layer 10-network: ${REFUSED}`);
+  expect(text).toContain("You can still approve");
+  expect(text).not.toContain("not rehearsed in full");
+});
+
+it("says what the rehearsal could not check", () => {
+  const cluster = plan({});
+  cluster.layer = "20-cluster";
+  cluster.rehearsal = { role: "applier-20-cluster", calls: 2, unchecked: ["aws_eks_pod_identity"],
+    error: "IAM did not answer for 1 of the calls: Throttling: Rate exceeded" };
+  const text = textOf([cluster]);
+  expect(text).toContain("The permissions of this apply were not rehearsed in full.");
+  expect(text).toContain("Layer 20-cluster: The permission table has no entry for " +
+    "aws_eks_pod_identity");
+  expect(text).toContain("Not rehearsed in full: IAM did not answer for 1 of the calls");
+  expect(text).not.toContain("The IAM simulator refuses");
+});
+
+it("shows nothing of a rehearsal for a plan without one", () => {
+  const text = textOf([plan({})]);
+  expect(text).not.toContain("IAM simulator");
+  expect(text).not.toContain("rehearsed");
+});
+
 it("names a plan that records outputs and changes no resource", () => {
   const network = plan({ change: 0, outputs: ["network_id", "private_subnet_ids"] });
   network.layer = "10-network";
