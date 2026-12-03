@@ -1570,9 +1570,9 @@ function drawDone() {
       up ? null : button(checking ? "Checking…" : "Check again", "primary", checkAgain, checking),
       openDashboard(up ? "primary" : "secondary")),
     el("h2", {}, "Sign in to the dashboard"),
-    el("p", { class: "help" }, `The dashboard opens in ${view.in_app ? "your browser" : "a new tab"}. Sign in ` +
-      "there as one of these users of Keycloak. The wizard reads the passwords from the state of the home stack on " +
-      "this machine."),
+    el("p", { class: "help" }, `Open the dashboard: it opens in ${view.in_app ? "your browser" : "a new tab"} and ` +
+      "sends you to the sign-in page of Keycloak. Sign in there with one of these usernames and its password. The " +
+      "wizard reads the passwords from the state of the home stack on this machine."),
     passwordRows(result),
     notice(),
     el("h2", {}, "Change or remove"),
@@ -1666,8 +1666,8 @@ function passwordRows(result) {
     return el("div", { class: "notice notice-error", role: "alert" }, `The passwords did not load: ${failed}`,
       buttons(button("Try again", "secondary", () => { forgetPasswords(); draw(); })));
   }
-  return [passwordRow("admin", "Admin", result.admin_email),
-    passwordRow("approver", "Approver", result.approver_email)];
+  return [passwordRow("admin", "Admin username", result.admin_email),
+    passwordRow("approver", "Approver username", result.approver_email)];
 }
 
 // passwordRow shows a user of Keycloak with the password in a protected field, Show and Copy.

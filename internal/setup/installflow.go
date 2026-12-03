@@ -235,8 +235,9 @@ func (i *Installer) Install(ctx context.Context, in InstallInput, report Report)
 	}
 	result := r.result()
 	r.log("The control plane runs at %s.", result.DashboardURL)
-	r.log("Sign in as %s, or as the approver %s. To copy the password of the admin: %s",
-		result.AdminEmail, result.ApproverEmail, passwordCommand(r.in.Env, "admin"))
+	r.log("Open the dashboard: it sends you to the sign-in. Username %s, or %s for the "+
+		"approver. To copy the password of the admin: %s", result.AdminEmail,
+		result.ApproverEmail, passwordCommand(r.in.Env, "admin"))
 	r.log("It costs about %.2f USD each week until you remove it.", result.WeeklyUSD)
 	r.out.Flush()
 	return result, nil

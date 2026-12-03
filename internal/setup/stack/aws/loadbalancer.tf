@@ -125,6 +125,41 @@ resource "aws_lb_listener_rule" "core" {
   }
 }
 
+# The root of the Keycloak name is the welcome page of Keycloak. The stack makes no user of
+# the master realm, so that page asks to create an admin "with local access", which no
+# request through the load balancer has: Keycloak refuses it to any request with an
+# X-Forwarded-For header (#228). A person who opens the name goes to the dashboard instead,
+# which sends them to the sign-in. Only the exact path / shows the welcome page.
+resource "aws_lb_listener_rule" "keycloak_root" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 15
+
+  condition {
+    host_header {
+      values = [local.idp_host]
+    }
+  }
+
+  condition {
+    path_pattern {
+      values = ["/"]
+    }
+  }
+
+  action {
+    type = "redirect"
+
+    redirect {
+      host        = local.core_host
+      path        = "/"
+      query       = ""
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_302"
+    }
+  }
+}
+
 resource "aws_lb_listener_rule" "keycloak" {
   listener_arn = aws_lb_listener.https.arn
   priority     = 20

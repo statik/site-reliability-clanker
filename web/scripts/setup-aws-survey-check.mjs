@@ -580,7 +580,7 @@ await page.reload();
 await heading("Your control plane runs.");
 const done = await page.locator("main").textContent();
 for (const want of ["http://127.0.0.1:7182", "admin@src-clanker-idp.example.com", "approver@src-clanker-idp.example.com",
-  `${weekly} USD`]) {
+  `${weekly} USD`, "sends you to the sign-in page of Keycloak", "Admin username", "Approver username"]) {
   if (!done.includes(want)) problems.push(`the page after Create lacks "${want}"`);
 }
 checkPrivate("the page after Create", done);
