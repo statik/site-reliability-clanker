@@ -2041,6 +2041,14 @@ entries:
     note: The public parameter of Canonical with the image of Ubuntu 24.04. A public parameter
       has no account in its ARN.
   - layer: 40-platform
+    roles: [planner, applier]
+    resource: data.aws_subnet
+    phases: [data]
+    actions: [ec2:DescribeSubnets]
+    arn: "*"
+    source: [provider ec2/vpc_subnet_data_source.go]
+    note: The zone of the private subnet of a host, for its data volume.
+  - layer: 40-platform
     roles: [applier]
     resource: aws_instance
     phases: [create]

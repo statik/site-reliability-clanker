@@ -10,6 +10,12 @@ output "packs" {
   description = "The objects of each pack by its name: its namespace (the name of the pack, with the label clanker.dev/application=true), its namespace <name>-workloads or \"\", the Secret <name>-db with the credential of its database role, and its ReadWriteMany claim."
 }
 
+output "database_passwords" {
+  value       = { for name in var.packs : name => module.pack[name].database_password }
+  sensitive   = true
+  description = "The password of the database role of each pack, for the hosts of host packs on AWS (docs/PACKS.md E.6). The layer keeps it in its state already."
+}
+
 output "gateway_name" {
   value       = local.gateway_name
   description = "Name of the Gateway that the routes of the application attach to."
