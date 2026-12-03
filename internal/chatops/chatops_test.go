@@ -191,9 +191,8 @@ func TestTwoClicksAtTheSameMomentDecideOnce(t *testing.T) {
 
 func TestTheRequestClosesWhenTheChangeIsDecidedElsewhere(t *testing.T) {
 	each(t, func(t *testing.T, w *world, c chat) {
-		ctx, stop := context.WithCancel(context.Background())
-		defer stop()
-		go w.service.Run(ctx)
+		runLoop(t, w.service.Run)
+		ctx := context.Background()
 		w.workItem("WI-0001", "T2")
 		w.workItem("WI-0002", "T2")
 		w.announce(c, "WI-0001")
@@ -249,9 +248,7 @@ func TestTheNotifierGivesARequestForApprovalToTheApp(t *testing.T) {
 			Audience: "approvers", Urgency: "immediate"}}}
 		notifier := notify.New(w.db, w.log, fixedClock{}, w.url, []notify.Adapter{adapter},
 			func() (notify.Rules, error) { return rules, nil })
-		ctx, stop := context.WithCancel(context.Background())
-		defer stop()
-		go notifier.Run(ctx)
+		halt := runLoop(t, notifier.Run)
 		w.workItem("WI-0001", "T2")
 		// The notifier subscribes in its own goroutine. An event before that is lost, so the
 		// event is sent until the request is there.
@@ -264,7 +261,7 @@ func TestTheNotifierGivesARequestForApprovalToTheApp(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 			return c.offers("WI-0001")
 		})
-		stop()
+		halt()
 		w.link(c, "alice", "WI-0001")
 		if answer := w.click(c, "alice", "WI-0001", "approve"); !strings.Contains(answer, "is recorded") {
 			t.Fatalf("the click on the request of the notifier: %s", answer)

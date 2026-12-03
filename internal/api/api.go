@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/agent"
@@ -71,6 +72,9 @@ type Server struct {
 	Version string
 	// Releases knows whether a newer release of S.R.C. is out. Nil never says so.
 	Releases *release.Checker
+
+	// tasks are the tasks that requests started in the background.
+	tasks sync.WaitGroup
 }
 
 // ErrNotSignedIn means that a request carries no valid sign-in.
