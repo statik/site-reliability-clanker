@@ -32,6 +32,13 @@ entries:
       aws:RequestTag/clanker_env: ["{env}"]
       aws:TagKeys: [clanker_env]
     source: [test]
+  - layer: 10-network
+    roles: [applier]
+    resource: aws_vpc
+    phases: [create]
+    actions: [route53:ChangeResourceRecordSets]
+    arn: "arn:{partition}:route53:::hostedzone/{zone_id}"
+    source: [test]
 `
 
 const applierRole = "arn:aws:iam::111122223333:role/clanker/clanker-sandbox-applier-10-network"
@@ -64,6 +71,8 @@ func TestTheCoreRehearsesWithTheApplierRoleOfTheBootstrapAndTheRequiredTags(t *t
 	rehearsal, client := rehearseVPC(t, map[string]any{"identities": map[string]any{
 		"applier-10-network": applierRole}},
 		map[string]string{"TF_VAR_required_tags": `{"team":"test-team"}`})
+	// Without the zone and the domain of the record of the applications, the entry of the
+	// record is left out.
 	if rehearsal.Error != "" || rehearsal.Calls != 1 || len(client.Calls()) != 1 {
 		t.Fatalf("rehearsal %+v, %d calls; want one allowed call", rehearsal,
 			len(client.Calls()))
@@ -90,6 +99,18 @@ func contextOf(call *iam.SimulatePrincipalPolicyInput) map[string]string {
 		context[aws.ToString(entry.ContextKeyName)] = strings.Join(entry.ContextKeyValues, ",")
 	}
 	return context
+}
+
+func TestTheRehearsalNamesTheZoneOfTheRecordOfTheApplications(t *testing.T) {
+	rehearsal, client := rehearseVPC(t, map[string]any{"identities": map[string]any{
+		"applier-10-network": applierRole}},
+		map[string]string{"TF_VAR_dns_zone_id": "Z0TESTZONE", "TF_VAR_app_domain": "src.test"})
+	calls := client.Calls()
+	if rehearsal.Calls != 2 || len(calls) != 2 ||
+		calls[1].ResourceArns[0] != "arn:aws:route53:::hostedzone/Z0TESTZONE" {
+		t.Fatalf("rehearsal %+v, %d simulations; want the record in the zone", rehearsal,
+			len(calls))
+	}
 }
 
 func TestARehearsalWithoutTheRoleOrWithBadTagsSaysWhy(t *testing.T) {

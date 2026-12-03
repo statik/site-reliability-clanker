@@ -31,8 +31,9 @@ func newIAM(region string) permtable.IAM {
 // rehearseHook asks the IAM simulator, with the role of the core, whether the applier role
 // of a layer may make the calls of the apply of a plan. The role comes from the output
 // identities of layer 00-bootstrap. The calls get the required tags of the layers on each
-// create and tag call, and the region of the environment as aws:RequestedRegion. The local
-// target has no hook.
+// create and tag call, and the region of the environment as aws:RequestedRegion. The zone
+// and the domain of the record of the applications come from the variables of the layers;
+// without them the entries of the record are left out. The local target has no hook.
 func rehearseHook(db *sql.DB, o options) func(context.Context, orchestrator.EnvConfig, string,
 	permtable.Table, []permtable.Change) permtable.Rehearsal {
 	if o.cloud != "aws" {
@@ -69,7 +70,8 @@ func awsRehearser(db *sql.DB, o options, env orchestrator.EnvConfig, role string
 		Simulator: permtable.Simulator{IAM: o.aws.iam(env.Region),
 			RoleARN: func(string) string { return roleARN }},
 		Vars: permtable.Vars{Partition: parsed.Partition, Account: parsed.AccountID,
-			Region: env.Region, Env: env.Name},
+			Region: env.Region, Env: env.Name, ZoneID: env.Variables["TF_VAR_dns_zone_id"],
+			AppDomain: env.Variables["TF_VAR_app_domain"]},
 		RequiredTags: tags,
 		Context:      map[string]string{"aws:RequestedRegion": env.Region}}, nil
 }
