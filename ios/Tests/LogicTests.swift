@@ -346,7 +346,7 @@ struct EventLookTests {
     "model.local_stopped", "core.database_reconnected", "pack.loaded", "packs.changed",
     "runner.refused", "task.failed", "sim.scene_started", "sim.clock_advanced",
     "sim.release_published", "sim.advisory_published", "sim.manual_change",
-    "sim.fault_injected", "sim.images_published",
+    "sim.fault_injected", "sim.images_published", "sim.volume_samples",
   ]
 
   @Test(arguments: types.filter { $0 != "workitem.state_changed" })

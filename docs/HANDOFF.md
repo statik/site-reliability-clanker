@@ -610,10 +610,26 @@ Limits:
   work item of a platform update, an incident with a read-only debug session, and a snapshot
   of the database before an upgrade. On 2026-12-03 the database restarted, and the core rode
   it out: `/healthz` answered 503 "the database connection was lost; reconnecting", `/livez`
-  answered 200, and the core was not replaced. Not tested in AWS itself: IAM and the key
-  policy (only in the emulator), trust policies and session tags, Fargate start times, the
-  network between a task and the core, the tag rule of the organization for launches by Auto
-  Scaling and EKS, PostgreSQL 18 on `db.t4g.micro` in the region.
+  answered 200, and the core was not replaced.
+- Proven in that account:
+  - IAM: the applier and planner roles with their scope policies, the permissions boundary
+    and the tags of the organization. The plans and applies of the layers 10 to 50 ran
+    under them, after the fixes #238, #271, #284, #301 and #332.
+  - The runner jobs on Fargate: each plan and apply ran as a Fargate task with STS grants
+    for its job. So the trust policies and the session tags allow a tagged grant, and the
+    network between a task and the core works: each task fetched its job from the core.
+  - The tag rule of the organization for launches by Auto Scaling and EKS: the EKS node
+    group of `20-cluster` launched after #284 put the tags of the organization on launches,
+    and so did the auto scaling group of the core.
+  - PostgreSQL 18.3 on `db.t4g.micro` for the database of the core, with the parameter group
+    of #303, the restart above, and a restore drill whose audit chain of 272 events verified.
+  - PostgreSQL 17.10 for the database of the application, in `30-data`.
+- Not tested in AWS itself, and why:
+  - That the key policy refuses the planner: only the emulator checked it. The simulator of
+    the live audit does not evaluate resource policies.
+  - That a trust policy refuses a session without the session tags: the simulator of the
+    live audit does not evaluate trust policies.
+  - The start times of Fargate tasks: the runs did not record them.
 
 ### The AWS Emulator check
 

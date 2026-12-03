@@ -341,6 +341,7 @@ struct EventLook: Equatable, Sendable {
     "sim.scene_started": simulator, "sim.clock_advanced": simulator,
     "sim.release_published": simulator, "sim.advisory_published": simulator,
     "sim.manual_change": simulator, "sim.images_published": simulator,
+    "sim.volume_samples": simulator,
     "sim.fault_injected": EventLook(symbol: "bolt.fill", tone: .attention),
   ]
 }
