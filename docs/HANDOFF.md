@@ -825,6 +825,18 @@ The rehearsal ran only against a fake IAM simulator in the tests, never against 
   sessions end.
 - The NLB comes from the in-tree service controller of the AWS cloud provider, not from the
   AWS Load Balancer Controller.
+- The removal ends the pods that an application started on the claim of a pack before
+  `40-platform`, and after it waits until the load balancers of the Services and the EFS
+  access points of released claims are gone (#191, `platform/stacks/aws/README.md`, "The
+  removal"). This ran on kind, not on EKS: the steps after `40-platform` found nothing to
+  do there, because kind has no load balancer and no CSI driver with the policy `Delete`.
+  The proof of the removal now also lists the load balancers and the target groups of the
+  cluster in the VPC.
+- An environment whose `40-platform` was applied before #191 has no module `claim` in its
+  state. Its removal with `clanker uninstall` still ends the pods first, because the
+  installer runs that step itself. The removal of one pack through the core gets the step
+  only after an apply of `40-platform` with this code, such as the platform update of a
+  release or the addition of a pack.
 - The runner image of a release has no AWS command line (#285). Until the platform update
   of that release merges, the platform repository of an environment still has layers 30 to
   50 with `command = "aws"`, and a plan of those files fails in the new image. The work item
@@ -912,6 +924,19 @@ and `scripts/verify/aws-permissions-check.sh`, which also refuses a change with 
 record name. Not run on AWS: the record, the rights and an addition of JupyterHub or Coder
 wait for the next installer run and the platform update of the live installation.
 
+A destroy with pods that an application started on the claim of its pack (#191,
+`platform/stacks/aws/README.md`, "The removal"). Ran on kind:
+
+- JupyterHub 5.5.4 with a user server (`jupyter-1`, no owner), a Job pod and a Deployment pod,
+  each on `jupyterhub-shared`. With the code before #191 the destroy of `40-platform` waited
+  on the claim for more than ten minutes and did not end. With the step before
+  `40-platform` turned off, it waited again. With the fix, the layers applied with the old
+  code were removed: the step deleted the Job, the Deployment and the pod of the user, the
+  claim went at once, and kind, the network and the registry were gone. With `40-platform`
+  applied with the fix, a plain `tofu destroy` of `50-app` and `40-platform` ran the module
+  `claim` before the claim (34 s), and the claim went in 0 s. A pod that a finalizer held
+  made `clanker claim release --timeout 20s` fail with its name, node and deletion time.
+
 Not done:
 
 - The runbooks of a pack that is added after the first start do not reach the runbooks
@@ -975,7 +1000,6 @@ the same request once for each start.
 | #206 | `TestTheNumberOfT3ApproversIsOneUnlessThePersonChoosesTwo` depends on map order (flaky in CI) |
 | #179 | `TestTheNotifierGivesARequestForApprovalToTheApp` writes after the database closed (flaky in CI) |
 | #148 | The pack design. Only Open OnDemand is left |
-| #191 | A destroy waits on the shared claim while pods that the application started still mount it |
 | #194 | The eval check `no_invented_pods` misses pods of a deployment named after the pack |
 | #172 | The approval page looks for the action `delete`; the plan facts say `destroy` |
 | #51 | Scrub the input of the model roles before the JSON frame, and other findings of the Reviewer evals |
@@ -989,7 +1013,7 @@ owner. Several are settled by later decisions; the owner closes them.
 2. Fix #182 before the first live apply. Fix #162 if time allows.
 3. The owner runs the live AWS test. Help with the inputs, read the logs, and prove the
    removal. Do not create or change anything in an AWS account yourself.
-4. The small fixes: #206, #179, #172, #194, #191, #51.
+4. The small fixes: #206, #179, #172, #194, #51.
 5. Open OnDemand needs the runtime on hosts (`docs/PACKS.md` section B.14).
 6. To run the demo again from nothing: `make destroy`, `make clean-data`, `make demo`.
 

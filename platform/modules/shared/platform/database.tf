@@ -44,4 +44,6 @@ module "pack" {
     name      = kubernetes_service_account_v1.collector[0].metadata[0].name
     namespace = kubernetes_namespace_v1.observe[0].metadata[0].name
   }
+
+  claim_release = var.claim_release
 }

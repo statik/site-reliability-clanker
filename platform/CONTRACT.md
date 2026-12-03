@@ -64,7 +64,15 @@ own state starts local and `clanker bootstrap` migrates it.
   to `<env_name>/00-bootstrap.tfstate` in the bucket `clanker-<env_name>-state-<account>`
   with `tofu init -migrate-state -force-copy`. `clanker destroy --cloud aws` reads the state
   of every layer first, destroys the layers with resources from `50-app` down, then moves
-  the state of `00-bootstrap` back to a local file and destroys it.
+  the state of `00-bootstrap` back to a local file and destroys it. Around `40-platform` it
+  runs two steps in the cluster (#191), and so does `clanker destroy` on the local target:
+  before the layer, it deletes each pod that mounts a claim of the layer (label
+  `clanker_layer=40-platform`), with its controller, and waits until none does; after the
+  layer, it deletes each Service of type `LoadBalancer` and waits until each is gone, and it
+  waits until the CSI driver has deleted each volume with the reclaim policy `Delete` whose
+  claim is gone. Each wait stops after five minutes with the names of what is left. The
+  file system, its mount targets and the cluster go only after these steps, in `30-data`
+  and `20-cluster`.
 - On a cloud target the job carries the backend settings. The runner passes them to
   `tofu init` and, when the settings have a `bucket`, sets `TF_VAR_state_location` to it.
   A job on a cloud target without backend settings fails before `tofu` runs. On AWS the
@@ -269,6 +277,21 @@ addition or a removal changes the objects of that pack and the list of namespace
 collector. `moved.tf` moves the objects of a layer from before several packs, which were in
 `module.platform` itself, into the instance of the first pack; a move of an object that is
 not in the state does nothing (`docs/PACKS.md` C.9).
+
+An application can start pods of its own that mount the claim `<name>-shared`, such as the
+servers of the JupyterHub users or the content jobs of Posit Connect. They are in no Helm
+release, so the destroy of `50-app` leaves them, and while one runs the claim stays
+`Terminating` (finalizer `kubernetes.io/pvc-protection`). So each instance has the module
+`claim` when the root gives `claim_release` (local and aws): a `terraform_data` that names
+the claim, so OpenTofu destroys it first. Its destroy-time `local-exec` runs `clanker claim
+release`, which deletes each pod that mounts the claim with its Job, Deployment or other
+controller and waits until none does, or fails after five minutes with each pod that is
+left. The runner and the installer give their own program in `CLANKER_PROGRAM`. With `{}`
+the step reads the kubeconfig in `KUBE_CONFIG_PATH`; with `eks` it gets the token of the
+cluster from the AWS keys of the job, as `clanker eks token` does. This covers the removal
+of one pack through the core. A layer applied before this step has no such resource in its
+state; the destroy of the environment runs the same release before `40-platform` (section
+2).
 
 The database of each pack is the same on every target:
 

@@ -12,6 +12,9 @@ type LoadBalancer struct {
 	Name   string
 	// Type is application, network or gateway.
 	Type string
+	ARN  string
+	VPC  string
+	Tags map[string]string
 }
 
 var eksRoutes = []route{
@@ -27,6 +30,8 @@ func init() {
 	})
 	register("elasticloadbalancing", map[string]handler{
 		"DescribeLoadBalancers": (*Account).describeLoadBalancers,
+		"DescribeTargetGroups":  (*Account).describeTargetGroups,
+		"DescribeTags":          (*Account).describeBalancerTags,
 	})
 	register("eks", map[string]handler{"ListClusters": (*Account).listEKSClusters})
 	register("monitoring", map[string]handler{
@@ -70,11 +75,14 @@ func (a *Account) describeLoadBalancers(req *request) (any, error) {
 	type balancer struct {
 		Name string `xml:"LoadBalancerName"`
 		Type string `xml:"Type"`
+		ARN  string `xml:"LoadBalancerArn,omitempty"`
+		VPC  string `xml:"VpcId,omitempty"`
 	}
 	found := []balancer{}
 	for _, one := range a.LoadBalancers {
 		if inRegion(one.Region, req.Region) {
-			found = append(found, balancer{Name: one.Name, Type: one.Type})
+			found = append(found, balancer{Name: one.Name, Type: one.Type, ARN: one.ARN,
+				VPC: one.VPC})
 		}
 	}
 	items, next, err := page(found, req.Params.Get("Marker"), a.pageSize())

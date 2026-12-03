@@ -106,13 +106,17 @@ func (r *installRun) recordsLeft(ctx context.Context, env string) ([]string, err
 }
 
 // clusterLeftovers are the lists of what EKS, its VPC CNI and the service controller of
-// the cluster leave in the network outside the state of a layer: security groups and
-// network interfaces that they tag for the cluster, and the interfaces of the control plane,
-// which EKS names after the cluster.
+// the cluster leave in the network outside the state of a layer: security groups, network
+// interfaces, load balancers and target groups that they tag for the cluster, and the
+// interfaces of the control plane, which EKS names after the cluster.
 func clusterLeftovers(a AWS, network, cluster string) []leftoverList {
 	vpc := ec2Filter("vpc-id", network)
 	owned := ec2Filter("tag-key", "kubernetes.io/cluster/"+cluster)
 	return []leftoverList{
+		{"load balancers and target groups of the cluster", func(ctx context.Context) (
+			[]string, error) {
+			return a.clusterBalancers(ctx, network, cluster)
+		}},
 		{"security groups of the cluster", func(ctx context.Context) ([]string, error) {
 			return a.groupIDs(ctx, vpc, owned)
 		}},
@@ -168,7 +172,8 @@ func (r *installRun) prove(ctx context.Context) error {
 	r.log("Nothing is left: no resource with the tag %s=%s; no role or policy of the "+
 		"environment under the paths of S.R.C.; no log group, parameter, repository, key "+
 		"alias, image, snapshot, task definition, record or bucket with the name of the "+
-		"environment; and no security group or network interface of its cluster in %s.",
+		"environment; and no security group, network interface, load balancer or target "+
+		"group of its cluster in %s.",
 		planTagKey, r.in.Env, r.vars.Network)
 	return nil
 }

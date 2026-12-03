@@ -446,18 +446,39 @@ func (t awsTarget) checkUpperLayers(ctx context.Context, found survey) error {
 }
 
 // destroyUpperLayers destroys each layer above 00-bootstrap that has resources, the top
-// layer first.
+// layer first, with the steps in the cluster around 40-platform.
 func (t awsTarget) destroyUpperLayers(ctx context.Context, found survey) error {
+	steps := t.awsSteps(found)
 	for _, layer := range upperLayersTopDown() {
-		if found.resources[layer] == 0 {
-			continue
+		if err := t.destroyUpperLayer(ctx, found, steps, layer); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// destroyUpperLayer destroys one layer if it has resources. While the cluster exists, the
+// step after 40-platform also runs when a first run destroyed the layer, so that a second
+// run removes what the first one left in the cloud. In that second run a failure of the
+// step does not stop the destroy: the check at the end of the removal lists what is left.
+func (t awsTarget) destroyUpperLayer(ctx context.Context, found survey, steps clusterSteps,
+	layer string) error {
+	if found.resources[layer] > 0 {
+		if err := steps.before(ctx, layer); err != nil {
+			return err
 		}
 		fmt.Fprintf(t.out, "\nDestroying %s/%s\n", t.o.env, layer)
 		if err := t.r.Destroy(ctx, t.layerJob(layer, t.out)); err != nil {
 			return err
 		}
 	}
-	return nil
+	err := steps.after(ctx, layer)
+	if err != nil && found.resources[layer] == 0 {
+		fmt.Fprintf(t.out, "The step after %s did not end: %v. The destroy goes on; the "+
+			"check at the end of `clanker uninstall` lists what is left.\n", layer, err)
+		return nil
+	}
+	return err
 }
 
 // destroyBootstrap destroys layer 00-bootstrap from a local state. A state in the bucket

@@ -462,8 +462,10 @@ snapshots of upgrades. By hand:
    cannot be deleted.
 2. `clanker destroy --cloud aws --env <env_name> --profile <profile> --region <region>
    --broker-principal <core_role_arn>` removes the layers above `00-bootstrap` that have
-   resources, then `00-bootstrap`. Its agent roles trust the role of the core, so they go
-   before this stack.
+   resources, then `00-bootstrap`. Around `40-platform` it ends the pods that still mount
+   the claim of a pack and waits until the load balancers and the volumes that the cluster
+   made are gone (`platform/stacks/aws/README.md`, "The removal"). Its agent roles trust
+   the role of the core, so they go before this stack.
 3. Turn off the deletion protection of `clanker-<env>-core`, and take a manual snapshot
    first when the data should stay. `tofu destroy` here, with the same inputs (the
    installer plans the destroy and applies the plan after the guard). It terminates the
@@ -484,9 +486,9 @@ snapshots of upgrades. By hand:
    `clanker-<env>-*`; the log groups `/clanker/<env>/` and `/aws/eks/clanker-<env>/`; the
    parameters below `/src/<env>`; the repositories; the alias `alias/clanker-<env>-settings`
    (its key waits for deletion); the records `src-<env>*` in the zone; the buckets; and in the
-   VPC the security groups and network interfaces that EKS, its VPC CNI and the service
-   controller leave for the cluster `clanker-<env>`. `clanker uninstall` prints each part that
-   is left and exits with an error.
+   VPC the security groups, network interfaces, load balancers and target groups that EKS,
+   its VPC CNI and the service controller leave for the cluster `clanker-<env>`.
+   `clanker uninstall` prints each part that is left and exits with an error.
 
 ## What is validated and what is not
 
