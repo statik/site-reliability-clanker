@@ -27,9 +27,9 @@ now:
 - The AWS path is built: the home stack, the core image, bootstrap and destroy, the core in
   AWS mode, the Fargate runners, the EKS layers, the installer, the wizard, Amazon Bedrock
   and the setting for the number of T3 approvers. It ran against stand-ins on one
-  machine. Since 2026-11-30 the installer has also run in a real AWS account: the home
-  stack, `00-bootstrap`, `10-network` and part of `20-cluster`. See "The AWS installer and
-  the live run".
+  machine. Since 2026-11-30 it has also run in a real AWS account: the installer and its
+  upgrades, the home stack, `00-bootstrap`, and the layers `10-network` to `50-app` with
+  Paperboat verified. See "The AWS installer and the live run".
 - `scripts/verify/aws-emulator-check.sh` (#208) runs the AWS path against AWS Emulator, a
   local stand-in for the AWS APIs. It applies the home stack, `00-bootstrap`, `10-network`
   and `20-cluster`, and removes everything again.
@@ -593,20 +593,25 @@ Limits:
   the failed one did not apply, and passed its verification. The catch-up does not count it
   as a failure, and its page links the later work item. At start the core marks the failures
   of earlier runs the same way. This ran in the Go tests and the dashboard tests only.
-- Liveness (#308) ran only in tests on this machine, not on AWS. `cmd/clanker` with a clock
-  of the test: `/livez` stays 200 through 5 minutes of tries to connect every 5 seconds and 5
-  reports of a holder of the lock 1 minute apart, answers 503 "the core made no progress for
-  2m0s" 2 minutes after the last step, and follows the checks of the watch while a control
-  plane serves (fails without the steps or without the watch). The outage test of the core
-  above: `/livez` 200 before the outage, during it and during the wait for the lock.
-  `tofu test` of the home stack: the target group of the core checks `/livez` (fails with
-  `/healthz`). `internal/setup`: the health step passes once `/healthz` answers 200 behind a
-  healthy target, and fails with the reason of a core that stays not ready.
-- Ran in a real account since 2026-11-30: the installer, the home stack, `00-bootstrap`,
-  `10-network` and part of `20-cluster`. Not tested in AWS itself: IAM and the key policy (only in
-  the emulator), trust policies and session tags, Fargate start times, the network between a task and the core, the tag rule
-  of the organization for launches by Auto Scaling and EKS, PostgreSQL 18 on `db.t4g.micro`
-  in the region.
+- Liveness (#308) ran in tests on this machine, and on AWS through one restart of the
+  database (next item). `cmd/clanker` with a clock of the test: `/livez` stays 200 through 5
+  minutes of tries to connect every 5 seconds and 5 reports of a holder of the lock 1 minute
+  apart, answers 503 "the core made no progress for 2m0s" 2 minutes after the last step, and
+  follows the checks of the watch while a control plane serves (fails without the steps or
+  without the watch). The outage test of the core above: `/livez` 200 before the outage,
+  during it and during the wait for the lock. `tofu test` of the home stack: the target
+  group of the core checks `/livez` (fails with `/healthz`). `internal/setup`: the health
+  step passes once `/healthz` answers 200 behind a healthy target, and fails with the reason
+  of a core that stays not ready.
+- Ran in a real account since 2026-11-30: the installer and its upgrades, the home stack,
+  `00-bootstrap`, and the layers `10-network` to `50-app` with Paperboat verified. Also a
+  work item of a platform update, an incident with a read-only debug session, and a snapshot
+  of the database before an upgrade. On 2026-12-03 the database restarted, and the core rode
+  it out: `/healthz` answered 503 "the database connection was lost; reconnecting", `/livez`
+  answered 200, and the core was not replaced. Not tested in AWS itself: IAM and the key
+  policy (only in the emulator), trust policies and session tags, Fargate start times, the
+  network between a task and the core, the tag rule of the organization for launches by Auto
+  Scaling and EKS, PostgreSQL 18 on `db.t4g.micro` in the region.
 
 ### The AWS Emulator check
 
@@ -891,9 +896,7 @@ the same request once for each start.
 | #148 | The pack design. Only Open OnDemand is left |
 | #191 | A destroy waits on the shared claim while pods that the application started still mount it |
 | #194 | The eval check `no_invented_pods` misses pods of a deployment named after the pack |
-| #171 | The rollback text and the iOS progress do not know `rollback.refused` |
 | #172 | The approval page looks for the action `delete`; the plan facts say `destroy` |
-| #159 | The runbook identity cannot watch deployments |
 | #51 | Scrub the input of the model roles before the JSON frame, and other findings of the Reviewer evals |
 
 The issues with the label `needs-owner-review` (#6 to #26, #40, #45, #49, #148) wait for the
@@ -905,7 +908,7 @@ owner. Several are settled by later decisions; the owner closes them.
 2. Fix #182 before the first live apply. Fix #162 if time allows.
 3. The owner runs the live AWS test. Help with the inputs, read the logs, and prove the
    removal. Do not create or change anything in an AWS account yourself.
-4. The small fixes: #206, #179, #172, #171, #194, #159, #191, #51.
+4. The small fixes: #206, #179, #172, #194, #191, #51.
 5. Open OnDemand needs the runtime on hosts (`docs/PACKS.md` section B.14).
 6. To run the demo again from nothing: `make destroy`, `make clean-data`, `make demo`.
 
