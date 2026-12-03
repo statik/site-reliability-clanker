@@ -116,7 +116,8 @@ func TestCheckCountsABucketBindingOnlyForTheBucket(t *testing.T) {
 }
 
 func TestCheckCountsAnAccountBindingOnlyForTheAccount(t *testing.T) {
-	text := strings.Replace(baseTable, "{node_account}", "other@test-project.iam.gserviceaccount.com", 1)
+	text := strings.Replace(baseTable, "{node_account}",
+		"other@test-project.iam.gserviceaccount.com", 1)
 	report := runCheck(t, text, basePlan())
 	if len(problemsWith(report, "google_container_node_pool create): 2 refused")) != 1 {
 		t.Errorf("problems: %v", report.Problems)

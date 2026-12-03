@@ -40,16 +40,16 @@ func LoadRoles(path string) (RoleSnapshot, error) {
 }
 
 // snapshotHeader starts the file of the snapshot.
-const snapshotHeader = `# The permissions of the predefined roles that platform/modules/gcp/agent-identities binds.
-# ` + "`permaudit gcp-check`" + ` reads it to tell what each agent identity can do, offline: a role
-# binding grants each permission of its role. A predefined role that the module binds and that
-# this file lacks fails the check.
-#
-# Refresh it from the IAM API, which needs no billing:
-#
-#   clanker gcp audit roles --out FILE ROLE...
-#
-`
+const snapshotHeader = "" +
+	"# The permissions of the predefined roles that the module agent-identities binds.\n" +
+	"# `permaudit gcp-check` reads it to tell what each agent identity can do, offline:\n" +
+	"# a binding grants each permission of its role. A predefined role that the module\n" +
+	"# binds and that this file lacks fails the check.\n" +
+	"#\n" +
+	"# Refresh it from the IAM API, which needs no billing:\n" +
+	"#\n" +
+	"#   clanker gcp audit roles --project ID --out FILE\n" +
+	"#\n"
 
 // WriteRoles writes a snapshot in the form that LoadRoles reads, with the roles and their
 // permissions sorted.

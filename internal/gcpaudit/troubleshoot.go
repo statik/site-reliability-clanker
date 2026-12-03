@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	troubleshooter "google.golang.org/api/policytroubleshooter/v3"
+	pt "google.golang.org/api/policytroubleshooter/v3"
 
 	"github.com/statik/site-reliability-clanker/internal/gcppermtable"
 )
@@ -138,15 +138,14 @@ func (s Services) troubleshootOne(ctx context.Context, request TroubleshootReque
 	if resource == "" {
 		resource = ProjectName(request.Project)
 	}
-	tuple := &troubleshooter.GoogleCloudPolicytroubleshooterIamV3AccessTuple{
+	tuple := &pt.GoogleCloudPolicytroubleshooterIamV3AccessTuple{
 		Principal: request.Principal, Permission: access.Permission, FullResourceName: resource,
-		ConditionContext: &troubleshooter.GoogleCloudPolicytroubleshooterIamV3ConditionContext{
-			Request: &troubleshooter.GoogleCloudPolicytroubleshooterIamV3ConditionContextRequest{
+		ConditionContext: &pt.GoogleCloudPolicytroubleshooterIamV3ConditionContext{
+			Request: &pt.GoogleCloudPolicytroubleshooterIamV3ConditionContextRequest{
 				ReceiveTime: request.At.UTC().Format(time.RFC3339)}}}
-	call := &troubleshooter.GoogleCloudPolicytroubleshooterIamV3TroubleshootIamPolicyRequest{
+	call := &pt.GoogleCloudPolicytroubleshooterIamV3TroubleshootIamPolicyRequest{
 		AccessTuple: tuple}
-	answer, err := retry(ctx, s.Pause, func() (
-		*troubleshooter.GoogleCloudPolicytroubleshooterIamV3TroubleshootIamPolicyResponse, error) {
+	answer, err := retry(ctx, s.Pause, func() (*ptResponse, error) {
 		return s.Troubleshooter.Iam.Troubleshoot(call).Context(ctx).Do()
 	})
 	status := statusOf(err)
@@ -171,6 +170,14 @@ func (s Services) troubleshootOne(ctx context.Context, request TroubleshootReque
 	return Outcome{}, fmt.Errorf("troubleshoot %s on %s: %w", access.Permission, resource, err)
 }
 
+// The messages of Policy Troubleshooter that the audit reads.
+type (
+	ptResponse = pt.GoogleCloudPolicytroubleshooterIamV3TroubleshootIamPolicyResponse
+	ptDeny     = pt.GoogleCloudPolicytroubleshooterIamV3DenyPolicyExplanation
+	ptAllow    = pt.GoogleCloudPolicytroubleshooterIamV3AllowPolicyExplanation
+	ptBinding  = pt.GoogleCloudPolicytroubleshooterIamV3AllowBindingExplanation
+)
+
 // Answers of Policy Troubleshooter.
 const (
 	canAccess      = "CAN_ACCESS"
@@ -185,7 +192,7 @@ const (
 )
 
 // explain turns an answer that refuses or cannot decide into reasons.
-func explain(answer *troubleshooter.GoogleCloudPolicytroubleshooterIamV3TroubleshootIamPolicyResponse) []string {
+func explain(answer *ptResponse) []string {
 	if answer.OverallAccessState == canAccess {
 		return nil
 	}
@@ -210,7 +217,7 @@ func explain(answer *troubleshooter.GoogleCloudPolicytroubleshooterIamV3Troubles
 	return reasons
 }
 
-func denyReasons(deny *troubleshooter.GoogleCloudPolicytroubleshooterIamV3DenyPolicyExplanation) []string {
+func denyReasons(deny *ptDeny) []string {
 	var reasons []string
 	for _, resource := range deny.ExplainedResources {
 		for _, policy := range resource.ExplainedPolicies {
@@ -230,11 +237,12 @@ func denyReasons(deny *troubleshooter.GoogleCloudPolicytroubleshooterIamV3DenyPo
 	return reasons
 }
 
-func allowReasons(allow *troubleshooter.GoogleCloudPolicytroubleshooterIamV3AllowPolicyExplanation) []string {
+func allowReasons(allow *ptAllow) []string {
 	var reasons []string
 	for _, policy := range allow.ExplainedPolicies {
 		for _, binding := range policy.BindingExplanations {
-			if binding.CombinedMembership == nil || binding.CombinedMembership.Membership != matched {
+			membership := binding.CombinedMembership
+			if membership == nil || membership.Membership != matched {
 				continue
 			}
 			if reason := bindingReason(policy.FullResourceName, binding); reason != "" {
@@ -250,8 +258,7 @@ func allowReasons(allow *troubleshooter.GoogleCloudPolicytroubleshooterIamV3Allo
 }
 
 // bindingReason says why a binding of the principal does not grant the permission.
-func bindingReason(resource string,
-	binding *troubleshooter.GoogleCloudPolicytroubleshooterIamV3AllowBindingExplanation) string {
+func bindingReason(resource string, binding *ptBinding) string {
 	where := binding.Role + " on " + resource
 	switch {
 	case binding.RolePermission == notIncluded:
@@ -270,7 +277,7 @@ func bindingReason(resource string,
 	return ""
 }
 
-func expression(binding *troubleshooter.GoogleCloudPolicytroubleshooterIamV3AllowBindingExplanation) string {
+func expression(binding *ptBinding) string {
 	if binding.Condition == nil {
 		return "(no condition)"
 	}

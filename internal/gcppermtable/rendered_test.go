@@ -128,11 +128,13 @@ func TestReadRenderedTiesEachBindingToItsAccount(t *testing.T) {
 	for _, binding := range rendered.Bindings {
 		got[binding.Identity+" "+binding.Role] = binding
 	}
+	project, bucket := gcppermtable.LevelProject, gcppermtable.LevelBucket
 	want := map[string]struct{ level, target string }{
-		"planner roles/compute.viewer":                    {gcppermtable.LevelProject, "test-project"},
-		"planner roles/storage.objectViewer":              {gcppermtable.LevelBucket, "test-state"},
-		"applier-20-cluster roles/iam.serviceAccountUser": {gcppermtable.LevelServiceAccount, "node"},
-		"node roles/logging.logWriter":                    {gcppermtable.LevelProject, "test-project"},
+		"planner roles/compute.viewer":       {project, "test-project"},
+		"planner roles/storage.objectViewer": {bucket, "test-state"},
+		"applier-20-cluster roles/iam.serviceAccountUser": {gcppermtable.LevelServiceAccount,
+			"node"},
+		"node roles/logging.logWriter": {project, "test-project"},
 	}
 	for key, expected := range want {
 		binding, found := got[key]
@@ -233,7 +235,8 @@ func TestReadRenderedNeedsThePlanOfTheRun(t *testing.T) {
 		"bindings"); err == nil || !strings.Contains(err.Error(), "no plan") {
 		t.Fatalf("got %v", err)
 	}
-	if _, err := gcppermtable.ReadRendered(strings.NewReader("not json\n"), "bindings"); err == nil {
+	_, err := gcppermtable.ReadRendered(strings.NewReader("not json\n"), "bindings")
+	if err == nil {
 		t.Fatal("a line that is not JSON must fail")
 	}
 	if _, err := newPlan().read(t); err == nil {

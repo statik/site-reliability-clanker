@@ -1,11 +1,11 @@
-# The permissions of the predefined roles that platform/modules/gcp/agent-identities binds.
-# `permaudit gcp-check` reads it to tell what each agent identity can do, offline: a role
-# binding grants each permission of its role. A predefined role that the module binds and that
-# this file lacks fails the check.
+# The permissions of the predefined roles that the module agent-identities binds.
+# `permaudit gcp-check` reads it to tell what each agent identity can do, offline:
+# a binding grants each permission of its role. A predefined role that the module
+# binds and that this file lacks fails the check.
 #
 # Refresh it from the IAM API, which needs no billing:
 #
-#   clanker gcp audit roles --out FILE ROLE...
+#   clanker gcp audit roles --project ID --out FILE
 #
 source: "iam-dataset gcp/role_permissions.json at c673567d18b18faaa16619049f8b751d5b72e9fb (2026-11-14), not the IAM API"
 roles:

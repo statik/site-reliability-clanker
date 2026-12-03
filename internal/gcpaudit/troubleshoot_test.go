@@ -9,7 +9,7 @@ import (
 	"time"
 
 	iam "google.golang.org/api/iam/v1"
-	troubleshooter "google.golang.org/api/policytroubleshooter/v3"
+	pt "google.golang.org/api/policytroubleshooter/v3"
 
 	"github.com/statik/site-reliability-clanker/internal/gcpaudit"
 	"github.com/statik/site-reliability-clanker/internal/gcppermtable"
@@ -17,13 +17,14 @@ import (
 )
 
 type (
-	tuple    = troubleshooter.GoogleCloudPolicytroubleshooterIamV3AccessTuple
-	response = troubleshooter.GoogleCloudPolicytroubleshooterIamV3TroubleshootIamPolicyResponse
-	allow    = troubleshooter.GoogleCloudPolicytroubleshooterIamV3AllowPolicyExplanation
-	policy   = troubleshooter.GoogleCloudPolicytroubleshooterIamV3ExplainedAllowPolicy
-	binding  = troubleshooter.GoogleCloudPolicytroubleshooterIamV3AllowBindingExplanation
-	member   = troubleshooter.GoogleCloudPolicytroubleshooterIamV3AllowBindingExplanationAnnotatedAllowMembership
-	deny     = troubleshooter.GoogleCloudPolicytroubleshooterIamV3DenyPolicyExplanation
+	tuple    = pt.GoogleCloudPolicytroubleshooterIamV3AccessTuple
+	response = pt.GoogleCloudPolicytroubleshooterIamV3TroubleshootIamPolicyResponse
+	allow    = pt.GoogleCloudPolicytroubleshooterIamV3AllowPolicyExplanation
+	policy   = pt.GoogleCloudPolicytroubleshooterIamV3ExplainedAllowPolicy
+	binding  = pt.GoogleCloudPolicytroubleshooterIamV3AllowBindingExplanation
+	member   = pt.
+			GoogleCloudPolicytroubleshooterIamV3AllowBindingExplanationAnnotatedAllowMembership
+	deny = pt.GoogleCloudPolicytroubleshooterIamV3DenyPolicyExplanation
 )
 
 const applier = "clanker-applier-30-data@" + project + ".iam.gserviceaccount.com"
@@ -35,7 +36,8 @@ func refusals(asked *tuple) (*response, error) {
 	matchedBinding := func(role, permission, state string) *binding {
 		return &binding{Role: role, RolePermission: permission, AllowAccessState: state,
 			CombinedMembership: &member{Membership: "MEMBERSHIP_MATCHED"},
-			Condition: &troubleshooter.GoogleTypeExpr{Expression: `request.time < timestamp("1970-01-01T00:00:00Z")`}}
+			Condition: &pt.GoogleTypeExpr{
+				Expression: `request.time < timestamp("1970-01-01T00:00:00Z")`}}
 	}
 	answer := &response{AccessTuple: asked, OverallAccessState: "CANNOT_ACCESS"}
 	switch asked.Permission {
@@ -74,7 +76,8 @@ func TestTroubleshootExplainsEachRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"cloudsql.users.list":       "roles/cloudsql.viewer on //cloudresourcemanager.googleapis.com/projects/fixture-project lacks the permission",
+		"cloudsql.users.list": "roles/cloudsql.viewer on " + gcpaudit.ProjectName(project) +
+			" lacks the permission",
 		"cloudsql.instances.get":    "its condition is false",
 		"secretmanager.secrets.get": "a deny policy denies it",
 	}
