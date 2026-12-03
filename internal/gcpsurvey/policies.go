@@ -1,0 +1,237 @@
+package gcpsurvey
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"google.golang.org/api/orgpolicy/v2"
+)
+
+// rules is an effective policy in the form that the checks read.
+type rules struct {
+	set         bool
+	enforced    bool
+	allowAll    bool
+	denyAll     bool
+	allowed     []string
+	denied      []string
+	conditional bool
+}
+
+// rulesOf reads the rules of an effective policy.
+func rulesOf(policy *orgpolicy.GoogleCloudOrgpolicyV2Policy) rules {
+	var r rules
+	if policy == nil || policy.Spec == nil {
+		return r
+	}
+	for _, rule := range policy.Spec.Rules {
+		r.add(rule)
+	}
+	return r
+}
+
+// add takes one rule of the policy into the rules.
+func (r *rules) add(rule *orgpolicy.GoogleCloudOrgpolicyV2PolicySpecPolicyRule) {
+	r.set = true
+	r.enforced = r.enforced || rule.Enforce
+	r.allowAll = r.allowAll || rule.AllowAll
+	r.denyAll = r.denyAll || rule.DenyAll
+	r.conditional = r.conditional || rule.Condition != nil
+	if rule.Values != nil {
+		r.allowed = append(r.allowed, rule.Values.AllowedValues...)
+		r.denied = append(r.denied, rule.Values.DeniedValues...)
+	}
+}
+
+// effect says what the rules do, in words.
+func (r rules) effect() string {
+	if !r.set {
+		return "not set"
+	}
+	parts := []string{}
+	if kind := r.kind(); kind != "" {
+		parts = append(parts, kind)
+	}
+	if len(r.allowed) > 0 {
+		parts = append(parts, "allows "+strings.Join(r.allowed, ", "))
+	}
+	if len(r.denied) > 0 {
+		parts = append(parts, "denies "+strings.Join(r.denied, ", "))
+	}
+	if r.conditional {
+		parts = append(parts, "with conditions")
+	}
+	if len(parts) == 0 {
+		return "not enforced"
+	}
+	return strings.Join(parts, "; ")
+}
+
+// kind names a rule that is not a list of values, or returns "".
+func (r rules) kind() string {
+	switch {
+	case r.denyAll:
+		return "denies all"
+	case r.allowAll:
+		return "allows all"
+	case r.enforced:
+		return "enforced"
+	}
+	return ""
+}
+
+// plan is what the checks need to know of the plan.
+type plan struct {
+	project string
+	region  string
+}
+
+// constraint is a constraint that can touch the plan, and the check of its rules.
+type constraint struct {
+	name  string
+	check func(r rules, p plan) (string, string)
+}
+
+// constraints are the constraints that the survey reads, in the order of the report.
+var constraints = []constraint{
+	{"compute.trustedImageProjects", trustedImages},
+	{"compute.requireShieldedVm", shieldedVM},
+	{"gcp.resourceLocations", locations},
+	{"compute.vmExternalIpAccess", always(No, "the core and the runners have no external IP")},
+	{"compute.restrictVpcPeering", always(No, "Cloud SQL is reached through Private Service "+
+		"Connect, not through VPC peering")},
+	{"compute.restrictLoadBalancerCreationForTypes", loadBalancers},
+	{"gcp.restrictNonCmekServices", cmek},
+	{"iam.allowedPolicyMemberDomains", always(No, "the plan grants roles to service "+
+		"accounts of the project only")},
+	{"iam.disableServiceAccountKeyCreation", always(No, "the plan makes no service account "+
+		"key")},
+	{"run.allowedIngress", always(No, "the runners are Cloud Run jobs, which take no "+
+		"requests")},
+	{"run.allowedVPCEgress", runEgress},
+}
+
+// evaluate returns the line of the report for the effective rules of a constraint.
+func evaluate(c constraint, r rules, p plan) Policy {
+	policy := Policy{Constraint: c.name, Effect: r.effect()}
+	if !r.set {
+		policy.Blocks, policy.Why = No, "no rule"
+		return policy
+	}
+	policy.Blocks, policy.Why = c.check(r, p)
+	if r.conditional && policy.Blocks == No {
+		policy.Blocks = Check
+		policy.Why += "; the policy has conditions on tags, which the survey does not read"
+	}
+	return policy
+}
+
+func always(answer, why string) func(rules, plan) (string, string) {
+	return func(rules, plan) (string, string) { return answer, why }
+}
+
+// trustedImages checks that the project may use its own images: the installer imports the
+// image of the core into the project.
+func trustedImages(r rules, p plan) (string, string) {
+	self := "projects/" + p.project
+	switch {
+	case r.denyAll || contains(r.denied, self):
+		return Yes, "the project may not use its own images, and the installer imports the " +
+			"image of the core into it"
+	case r.allowAll || len(r.allowed) == 0 || contains(r.allowed, self):
+		return No, "the project may use its own images"
+	case slices.ContainsFunc(r.allowed, func(v string) bool {
+		return strings.HasPrefix(v, "under:")
+	}):
+		return Check, "the list trusts folders or organizations: check that it covers " + self
+	}
+	return Yes, "the list does not trust " + self + ", where the installer imports the " +
+		"image of the core"
+}
+
+// shieldedVM: the image of the core has not booted as a Shielded VM yet.
+func shieldedVM(r rules, _ plan) (string, string) {
+	if !r.enforced {
+		return No, "not enforced"
+	}
+	return Check, "every VM must be a Shielded VM, so the image of the core must boot with " +
+		"UEFI and Secure Boot, which is not tested yet"
+}
+
+// locations checks that the region of the plan is an allowed location.
+func locations(r rules, p plan) (string, string) {
+	own := []string{p.region, "in:" + p.region + "-locations"}
+	switch {
+	case r.denyAll || containsAny(r.denied, own):
+		return Yes, "the region " + p.region + " is not an allowed location"
+	case r.allowAll || len(r.allowed) == 0 || containsAny(r.allowed, own):
+		return No, "the region " + p.region + " is allowed"
+	case slices.ContainsFunc(r.allowed, func(v string) bool { return strings.HasPrefix(v, "in:") }):
+		return Check, "the allowed locations are groups: check that they include " + p.region
+	}
+	return Yes, "the region " + p.region + " is not in the allowed locations"
+}
+
+// internalHTTPS is the type of the regional internal Application Load Balancer of the plan.
+const internalHTTPS = "INTERNAL_HTTP_HTTPS"
+
+// loadBalancers checks that the plan may create a regional internal Application Load
+// Balancer.
+func loadBalancers(r rules, _ plan) (string, string) {
+	own := []string{internalHTTPS, "in:INTERNAL"}
+	switch {
+	case r.denyAll || containsAny(r.denied, own):
+		return Yes, "the plan needs a load balancer of the type " + internalHTTPS
+	case r.allowAll || len(r.allowed) == 0 || containsAny(r.allowed, own):
+		return No, "the type " + internalHTTPS + " is allowed"
+	}
+	return Yes, "the plan needs a load balancer of the type " + internalHTTPS
+}
+
+// planServices are the services in which the plan keeps data with Google-managed keys.
+var planServices = []string{"compute.googleapis.com", "sqladmin.googleapis.com",
+	"storage.googleapis.com", "secretmanager.googleapis.com",
+	"artifactregistry.googleapis.com", "run.googleapis.com"}
+
+// cmek checks that no service of the plan must use a customer-managed key. The values of
+// the constraint are the services that must.
+func cmek(r rules, _ plan) (string, string) {
+	if r.denyAll {
+		return Yes, "every service must use a customer-managed key, and the plan uses " +
+			"Google-managed keys"
+	}
+	needs := []string{}
+	for _, service := range planServices {
+		if contains(r.denied, service) {
+			needs = append(needs, service)
+		}
+	}
+	if len(needs) > 0 {
+		return Yes, fmt.Sprintf("%s must use a customer-managed key, and the plan uses "+
+			"Google-managed keys", strings.Join(needs, ", "))
+	}
+	return No, "no service of the plan needs a customer-managed key"
+}
+
+// runEgress checks that the runner jobs may send the traffic for private ranges through
+// the network.
+func runEgress(r rules, _ plan) (string, string) {
+	switch {
+	case r.denyAll:
+		return Yes, "the runner jobs need egress through the network"
+	case r.allowAll || len(r.allowed) == 0 || contains(r.allowed, "private-ranges-only"):
+		return No, "the runner jobs may send the traffic for private ranges through the network"
+	}
+	return Check, "the runner jobs must use one of the allowed settings: " +
+		strings.Join(r.allowed, ", ")
+}
+
+// contains reports whether values holds value, also with the prefix "is:".
+func contains(values []string, value string) bool {
+	return slices.Contains(values, value) || slices.Contains(values, "is:"+value)
+}
+
+func containsAny(values, wanted []string) bool {
+	return slices.ContainsFunc(wanted, func(v string) bool { return contains(values, v) })
+}

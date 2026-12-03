@@ -56,7 +56,7 @@ ran on the local target.
 | T3 approvers | `CLANKER_T3_APPROVERS` (1 or 2) is written into the forge at the first start. Without it, as in `fresh-run.sh`, two people approve T3 (#201) |
 | Packs | Paperboat, nginx, Keycloak, JupyterHub and Coder on kind with `scripts/verify/pack_check.py`. See "Application packs" |
 | Wizard, local target | `web/scripts/setup-wizard-check.mjs` passed on 2026-11-30 (#201): the first deployment waited as T3 with one approver |
-| Google Cloud sign-in | `web/scripts/setup-gcp-signin-check.mjs` passed on 2026-12-03 against the stand-in `scripts/verify/fakegoogle`, never against Google (#388). See "Google Cloud sign-in" |
+| Google Cloud sign-in and survey | `web/scripts/setup-gcp-signin-check.mjs` passed on 2026-12-03 against the stand-in `scripts/verify/fakegoogle`, never against Google (#388): the sign-in, the project and the read-only survey. See "Google Cloud sign-in" |
 | Notifications | Email to Mailpit and Slack, Teams and Discord payloads to the local webhook sink. Approval in chat ran against a stand-in for Slack only (`scripts/verify/chat_check.py`) |
 | Audit | A hash chain. `fresh-run.sh`, `pack_check.py` and the other checks of a run verify it |
 | Dashboard | Served by the control plane at http://127.0.0.1:7070. `pnpm lint`, `tsc --noEmit` and 249 tests pass (#201) |
@@ -1304,9 +1304,9 @@ command line: in the wizard (Google Cloud on the step Where to run) or with
   login keychain when it cannot open the keychain file that it gets. So the program reads
   each item back after it writes it, and the keychain check uses a file that it created.
 - `gcpauth.Stored` gives the Go SDKs an `oauth2.TokenSource`. It renews the access token,
-  and keeps a new refresh token when Google gives one. `gcpauth.Environment` gives one OpenTofu process
-  `GOOGLE_OAUTH_ACCESS_TOKEN` and removes the other Google sign-ins from its environment.
-  The token lasts about an hour, and OpenTofu cannot renew it.
+  and keeps a new refresh token when Google gives one. `gcpauth.Environment` gives one
+  OpenTofu process `GOOGLE_OAUTH_ACCESS_TOKEN` and removes the other Google sign-ins from
+  its environment. The token lasts about an hour, and OpenTofu cannot renew it.
 - `clanker gcp whoami` shows the email and the end of the access token, never a token.
   `clanker gcp logout` revokes the refresh token at Google and removes the sign-in. It
   removes the sign-in also when Google does not answer, and then says how to revoke it by
@@ -1332,6 +1332,47 @@ command line: in the wizard (Google Cloud on the step Where to run) or with
     project of the OAuth client;
   - a session policy of an organization that ends a refresh;
   - the keychain of a locked Mac.
+
+### The survey of a project
+
+`clanker gcp survey --project ID [--region NAME] [--check-model] [--json]` reads a project,
+and so does the step Survey of the wizard (`POST /api/gcp/survey`). The code is in
+`internal/gcpsurvey`. It only reads: it changes nothing, enables no API and creates
+nothing. The region is us-central1 when the person names none.
+
+- The command signs in as `clanker gcp import-image` does (`gcpTokens`):
+  `GOOGLE_OAUTH_ACCESS_TOKEN` when it is set, else the sign-in of `clanker gcp login`, else
+  the application-default credentials of gcloud (`gcloud auth application-default login`).
+  It works with the ADC file alone, with no OAuth client of S.R.C. A sign-in whose OAuth
+  client is gone gives way to the ADC file. The owner allowed gcloud's ADC for testing on
+  2026-12-03; the OAuth client of S.R.C. is to be decided later. The wizard uses the sign-in
+  of S.R.C. only.
+
+- It reads the enabled APIs first (Service Usage) and names the ones that the home stack
+  needs and that are not enabled. A section whose API is not enabled says "not checked"
+  and is not called.
+- Permissions: `projects.testIamPermissions` for 30 permissions of the home stack. When
+  Google refuses the names together, each one is tested alone, and a name that Google does
+  not accept is "unknown". When Google refuses every name, the section shows the refusal.
+- Deny guard: whether the person has `iam.denypolicies.create` on the project, and on the
+  organization from `getAncestry` when there is one. The guard of `agent-identities` is a
+  deny policy on the project.
+- Organization policies: `getEffectivePolicy` for the eleven constraints of #388. Each one
+  says yes, no or check for "blocks a part of the plan", with the reason.
+- Arm capacity: the C4A and T2A machine types of each zone of the region, and the quotas
+  `CPUS`, `T2A_CPUS` and `C4A_CPUS`.
+- With `--check-model` only: one Messages call of one token to `claude-opus-5-5` through
+  the global endpoint of Vertex AI (`rawPredict`), a fraction of a cent.
+- Each call names the chosen project as its quota project, so the person needs
+  `serviceusage.services.use` there (the role Service Usage Consumer; an owner or an editor
+  has it). A sign-in that Google refused ends the survey before its first call, and the
+  survey ends after 2 minutes. `projects.search` of the sign-in names no quota project.
+- `internal/gcptest` answers the survey on `Project.Survey`, and `gcptest.FixtureSurvey`
+  is the project of the tests and of the walk. `scripts/verify/fakegoogle` serves it
+  behind the sign-in stand-in.
+- Not tested against Google: the names of the 30 permissions (a name that Google does not
+  accept shows as "unknown"), `iam.denypolicies.create` on a project, a project with no
+  organization, the quota project of each API, and Claude on Vertex AI.
 
 ## Decisions of the owner
 

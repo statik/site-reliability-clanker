@@ -3,9 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +19,9 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 	"github.com/statik/site-reliability-clanker/internal/gcpauth/gcpauthtest"
+	"github.com/statik/site-reliability-clanker/internal/gcpimage"
+	"github.com/statik/site-reliability-clanker/internal/gcpsurvey"
+	"github.com/statik/site-reliability-clanker/internal/gcptest"
 )
 
 // gcpOutput is the output of a command, which a test reads while the command runs.
@@ -106,9 +115,165 @@ func TestGCPLoginWithoutABrowserPrintsTheAddress(t *testing.T) {
 func TestGCPRefusesUnknownCommandsAndFlags(t *testing.T) {
 	command, _, _ := gcpCommandFor(t)
 	for _, args := range [][]string{{}, {"survey-everything"}, {"whoami", "--no-browser"},
-		{"logout", "extra"}} {
+		{"logout", "extra"}, {"survey"}, {"survey", "--project", "beta-project", "extra"},
+		{"survey", "--project", "beta-project", "--region", "us central"}} {
 		if err := runGCP(context.Background(), args, command); err == nil {
 			t.Fatalf("%v was accepted", args)
 		}
+	}
+}
+
+// surveyCommand is `clanker gcp` with the fixture project of gcptest behind the stand-in.
+func surveyCommand(t *testing.T) (gcpCommand, *gcpOutput, *gcptest.Project) {
+	t.Helper()
+	command, out, _ := gcpCommandFor(t)
+	project := gcptest.Start(t, &gcptest.Project{ID: "beta-project",
+		Survey: gcptest.FixtureSurvey()})
+	command.google.Endpoints.APIs = project.URL()
+	return command, out, project
+}
+
+func TestGCPSurveyNeedsCredentials(t *testing.T) {
+	command, _, _ := surveyCommand(t)
+	err := runGCP(context.Background(), []string{"survey", "--project", "beta-project"}, command)
+	if err == nil || !strings.Contains(err.Error(), "no Google credentials") ||
+		!strings.Contains(err.Error(), "clanker gcp login") {
+		t.Fatalf("a survey without credentials gave %v", err)
+	}
+}
+
+func TestGCPSurveyPrintsTheReport(t *testing.T) {
+	command, out, project := surveyCommand(t)
+	ctx := context.Background()
+	if err := runGCP(ctx, []string{"login"}, command); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGCP(ctx, []string{"survey", "--project", "beta-project", "--check-model"},
+		command); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{"Survey of the project beta-project in us-central1",
+		"run.googleapis.com", "Cloud Run: run.jobs.create (missing)",
+		"Model claude-opus-5-5 on Vertex AI answers: yes"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the output has no %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, gcpauthtest.TokenPrefix) {
+		t.Fatalf("the output shows a token:\n%s", text)
+	}
+	for _, call := range project.Calls("") {
+		if !strings.HasPrefix(call.Token, gcpauthtest.TokenPrefix+"access-") {
+			t.Fatalf("%s carried the token %q", call.Method, call.Token)
+		}
+	}
+}
+
+func TestGCPSurveyPrintsJSON(t *testing.T) {
+	command, out, _ := surveyCommand(t)
+	ctx := context.Background()
+	if err := runGCP(ctx, []string{"login"}, command); err != nil {
+		t.Fatal(err)
+	}
+	signedIn := len(out.String())
+	if err := runGCP(ctx, []string{"survey", "--project", "beta-project", "--region",
+		"us-central1", "--json"}, command); err != nil {
+		t.Fatal(err)
+	}
+	var report gcpsurvey.Report
+	if err := json.Unmarshal([]byte(out.String()[signedIn:]), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Project != "beta-project" || report.DenyGuard.OnOrganization != gcpsurvey.No ||
+		report.Model.Answers != "" {
+		t.Fatalf("report %+v", report)
+	}
+}
+
+// writeADC writes application-default credentials of a user into the gcloud directory of
+// HOME, as `gcloud auth application-default login` does. Their refresh goes to a token
+// server of the test, which gives the access token "from-adc".
+func writeADC(t *testing.T) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil || r.PostForm.Get("refresh_token") != "adc-refresh" {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"from-adc","token_type":"Bearer",` +
+			`"expires_in":3600}`))
+	}))
+	t.Cleanup(server.Close)
+	dir := filepath.Join(os.Getenv("HOME"), ".config", "gcloud")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := fmt.Sprintf(`{"type":"authorized_user","client_id":"adc-client",`+
+		`"client_secret":"adc-secret","refresh_token":"adc-refresh","token_uri":%q}`,
+		server.URL+"/token")
+	err := os.WriteFile(filepath.Join(dir, "application_default_credentials.json"),
+		[]byte(data), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// surveyWith runs a survey of beta-project and returns the token of each call.
+func surveyWith(t *testing.T, command gcpCommand, project *gcptest.Project) []string {
+	t.Helper()
+	err := runGCP(context.Background(), []string{"survey", "--project", "beta-project"},
+		command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := []string{}
+	for _, call := range project.Calls("") {
+		if !slices.Contains(tokens, call.Token) {
+			tokens = append(tokens, call.Token)
+		}
+	}
+	return tokens
+}
+
+func TestGCPSurveyWorksWithTheADCFileAlone(t *testing.T) {
+	command, out, project := surveyCommand(t)
+	if err := os.Remove(command.google.ClientPath()); err != nil {
+		t.Fatal(err)
+	}
+	writeADC(t)
+	if tokens := surveyWith(t, command, project); !slices.Equal(tokens, []string{"from-adc"}) {
+		t.Fatalf("the calls carried %v", tokens)
+	}
+	if !strings.Contains(out.String(), "Survey of the project beta-project") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+func TestGCPSurveyUsesTheTokenOfThePersonFirst(t *testing.T) {
+	command, _, project := surveyCommand(t)
+	if err := runGCP(context.Background(), []string{"login"}, command); err != nil {
+		t.Fatal(err)
+	}
+	writeADC(t)
+	t.Setenv(gcpimage.AccessTokenEnv, "from-the-person")
+	if tokens := surveyWith(t, command, project); !slices.Equal(tokens,
+		[]string{"from-the-person"}) {
+		t.Fatalf("the calls carried %v", tokens)
+	}
+}
+
+func TestASignInWithoutItsClientGivesWayToADC(t *testing.T) {
+	command, _, project := surveyCommand(t)
+	if err := runGCP(context.Background(), []string{"login"}, command); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(command.google.ClientPath()); err != nil {
+		t.Fatal(err)
+	}
+	writeADC(t)
+	if tokens := surveyWith(t, command, project); !slices.Equal(tokens, []string{"from-adc"}) {
+		t.Fatalf("the calls carried %v", tokens)
 	}
 }

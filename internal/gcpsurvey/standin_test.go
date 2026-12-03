@@ -1,0 +1,244 @@
+package gcpsurvey
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"golang.org/x/oauth2"
+
+	"github.com/statik/site-reliability-clanker/internal/gcptest"
+)
+
+// readMethods are the methods that the survey may call. None of them changes anything.
+var readMethods = []string{"serviceusage.services.list",
+	"cloudresourcemanager.projects.testIamPermissions",
+	"cloudresourcemanager.organizations.testIamPermissions",
+	"cloudresourcemanager.projects.getAncestry",
+	"orgpolicy.projects.policies.getEffectivePolicy", "compute.regions.get",
+	"compute.machineTypes.list", "aiplatform.endpoints.rawPredict"}
+
+// standIn serves a project with the survey of change, or with the fixture when change is
+// nil, and returns the clients of the survey for it.
+func standIn(t *testing.T, change func(*gcptest.Survey)) (*gcptest.Project, Services) {
+	t.Helper()
+	survey := gcptest.FixtureSurvey()
+	if change != nil {
+		change(survey)
+	}
+	project := gcptest.Start(t, &gcptest.Project{ID: "alpha-project", Token: "test-token",
+		Survey: survey})
+	source := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "test-token"})
+	services, err := NewServices(context.Background(), source,
+		oauth2.NewClient(context.Background(), source), "alpha-project", project.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project, services
+}
+
+func survey(t *testing.T, services Services, model string) Report {
+	t.Helper()
+	report, err := Survey(context.Background(), services, Request{Project: "alpha-project",
+		Region: "us-central1", Model: model})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
+// onlyRead fails the test when the survey called a method that is not a read.
+func onlyRead(t *testing.T, project *gcptest.Project) {
+	t.Helper()
+	for _, call := range project.Calls("") {
+		if !slices.Contains(readMethods, call.Method) {
+			t.Errorf("the survey called %s", call.Method)
+		}
+	}
+}
+
+func TestASurveyReadsTheAPIsAndThePermissions(t *testing.T) {
+	project, services := standIn(t, nil)
+	report := survey(t, services, "")
+	if !slices.Equal(report.APIs.Missing, []string{"run.googleapis.com"}) {
+		t.Errorf("missing APIs %v, %s", report.APIs.Missing, report.APIs.Error)
+	}
+	lacking := []string{}
+	for _, permission := range report.Permissions.List {
+		if permission.Has != Yes {
+			lacking = append(lacking, permission.Name)
+		}
+	}
+	if !slices.Equal(lacking, []string{"run.jobs.create"}) ||
+		len(report.Permissions.List) != len(needed) {
+		t.Errorf("lacking %v of %d", lacking, len(report.Permissions.List))
+	}
+	onlyRead(t, project)
+}
+
+func TestASurveyReadsTheGuardAndThePoliciesAndChangesNothing(t *testing.T) {
+	project, services := standIn(t, nil)
+	report := survey(t, services, "")
+	want := DenyGuard{Organization: "organizations/1234", OnOrganization: No, OnProject: Yes}
+	if report.DenyGuard != want {
+		t.Errorf("deny guard %+v", report.DenyGuard)
+	}
+	blocks := []string{}
+	for _, policy := range report.Policies.List[:3] {
+		blocks = append(blocks, policy.Blocks)
+	}
+	if len(report.Policies.List) != len(constraints) ||
+		!slices.Equal(blocks, []string{Yes, Check, No}) {
+		t.Errorf("policies %+v", report.Policies)
+	}
+	if report.Model.Answers != "" || len(project.Calls("aiplatform.endpoints.rawPredict")) != 0 {
+		t.Errorf("the model was called without --check-model: %+v", report.Model)
+	}
+	onlyRead(t, project)
+}
+
+func TestTheArmZonesAndTheQuotasOfTheRegion(t *testing.T) {
+	_, services := standIn(t, nil)
+	capacity := survey(t, services, "").Capacity
+	want := []Zone{{Name: "us-central1-a", C4A: true, T2A: true},
+		{Name: "us-central1-b", C4A: true}, {Name: "us-central1-c"}}
+	if !slices.Equal(capacity.Zones, want) || capacity.Error != "" {
+		t.Errorf("zones %+v, %s", capacity.Zones, capacity.Error)
+	}
+	quotas := []Quota{{Metric: "CPUS", Limit: 24, Usage: 2}, {Metric: "T2A_CPUS", Limit: 8}}
+	if !slices.Equal(capacity.Quotas, quotas) {
+		t.Errorf("quotas %+v", capacity.Quotas)
+	}
+}
+
+func TestAPermissionNameThatGoogleRefusesIsUnknown(t *testing.T) {
+	refused := "certificatemanager.dnsauthorizations.create"
+	project, services := standIn(t, func(s *gcptest.Survey) { s.Invalid = []string{refused} })
+	report := survey(t, services, "")
+	for _, permission := range report.Permissions.List {
+		want := Yes
+		switch permission.Name {
+		case refused:
+			want = Unknown
+		case "run.jobs.create":
+			want = No
+		}
+		if permission.Has != want {
+			t.Errorf("%s: %s, want %s", permission.Name, permission.Has, want)
+		}
+	}
+	tests := project.Calls("cloudresourcemanager.projects.testIamPermissions")
+	if len(tests) != 1+len(needed)+1 {
+		t.Errorf("%d tests of permissions, want the batch, each one alone, and the guard",
+			len(tests))
+	}
+}
+
+func TestASectionWhoseAPIIsNotEnabledIsNotCalled(t *testing.T) {
+	project, services := standIn(t, func(s *gcptest.Survey) {
+		s.Enabled = slices.DeleteFunc(s.Enabled, func(api string) bool {
+			return api == "orgpolicy.googleapis.com" || api == "compute.googleapis.com" ||
+				api == "aiplatform.googleapis.com"
+		})
+	})
+	report := survey(t, services, DefaultModel)
+	for name, text := range map[string]string{"policies": report.Policies.Error,
+		"capacity": report.Capacity.Error, "model": report.Model.Detail} {
+		if !strings.Contains(text, "is not enabled in the project") {
+			t.Errorf("%s: %q", name, text)
+		}
+	}
+	for _, method := range []string{"orgpolicy.projects.policies.getEffectivePolicy",
+		"compute.regions.get", "aiplatform.endpoints.rawPredict"} {
+		if calls := project.Calls(method); len(calls) != 0 {
+			t.Errorf("%s was called %d times", method, len(calls))
+		}
+	}
+}
+
+func TestAProjectWithoutAnOrganization(t *testing.T) {
+	_, services := standIn(t, func(s *gcptest.Survey) { s.Organization = "" })
+	guard := survey(t, services, "").DenyGuard
+	if guard != (DenyGuard{OnProject: Yes}) {
+		t.Errorf("deny guard %+v", guard)
+	}
+}
+
+func TestAListOfAPIsThatFailsLeavesTheOtherSections(t *testing.T) {
+	project, services := standIn(t, nil)
+	project.Fail("serviceusage.services.list", gcptest.Error{Status: 403,
+		Reason: "forbidden", Message: "Permission denied"})
+	report := survey(t, services, "")
+	if !strings.Contains(report.APIs.Error, "HTTP 403") || report.Permissions.Error != "" ||
+		report.Policies.Error != "" || report.Capacity.Error != "" {
+		t.Errorf("report %+v", report)
+	}
+}
+
+func TestTheModelGetsOneCallOfOneToken(t *testing.T) {
+	project, services := standIn(t, nil)
+	model := survey(t, services, DefaultModel).Model
+	if model.Answers != Yes {
+		t.Fatalf("model %+v", model)
+	}
+	calls := project.Calls("aiplatform.endpoints.rawPredict")
+	if len(calls) != 1 {
+		t.Fatalf("%d calls of the model", len(calls))
+	}
+	var body struct {
+		Version   string `json:"anthropic_version"`
+		MaxTokens int    `json:"max_tokens"`
+	}
+	if err := json.Unmarshal(calls[0].Body, &body); err != nil || body.MaxTokens != 1 ||
+		body.Version != "vertex-2023-10-16" {
+		t.Fatalf("body %s, %v", calls[0].Body, err)
+	}
+	other := survey(t, services, "claude-other-model").Model
+	if other.Answers != No || !strings.Contains(other.Detail, "Model Garden") {
+		t.Fatalf("a model that is not there gave %+v", other)
+	}
+}
+
+func TestWithoutResourceManagerTheGuardIsUnknown(t *testing.T) {
+	project, services := standIn(t, func(s *gcptest.Survey) {
+		s.Enabled = slices.DeleteFunc(s.Enabled, func(api string) bool {
+			return api == resourceManagerAPI
+		})
+	})
+	report := survey(t, services, "")
+	guard := report.DenyGuard
+	if guard.OnProject != Unknown || guard.OnOrganization != Unknown ||
+		!strings.Contains(guard.Error, "is not enabled") ||
+		!strings.Contains(report.Permissions.Error, "is not enabled") {
+		t.Fatalf("report %+v", report)
+	}
+	if text := reportText(t, report); strings.Contains(text, "no organization") ||
+		!strings.Contains(text, "on the organization: unknown") {
+		t.Fatalf("the report says:\n%s", text)
+	}
+	if calls := project.Calls("cloudresourcemanager.projects.getAncestry"); len(calls) != 0 {
+		t.Fatalf("%d calls of getAncestry", len(calls))
+	}
+}
+
+func reportText(t *testing.T, report Report) string {
+	t.Helper()
+	var out strings.Builder
+	if err := Write(&out, report); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+func TestARequestThatGoogleRefusesIsNotAListOfUnknownNames(t *testing.T) {
+	project, services := standIn(t, nil)
+	project.Fail("cloudresourcemanager.projects.testIamPermissions", gcptest.Error{
+		Status: 400, Reason: "badRequest", Message: "Request contains an invalid argument."})
+	report := survey(t, services, "")
+	if !strings.Contains(report.Permissions.Error, "invalid argument") ||
+		len(report.Permissions.List) != 0 || report.DenyGuard.OnProject != Unknown {
+		t.Fatalf("report %+v %+v", report.Permissions, report.DenyGuard)
+	}
+}

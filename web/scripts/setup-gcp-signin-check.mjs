@@ -1,7 +1,7 @@
 // Walk through the setup wizard for Google Cloud in a real browser: the choice of Google Cloud, the check of the OAuth
 // client of S.R.C. (missing, then there after Check again), Sign in with Google on the page of the stand-in, which
 // comes back to the loopback address of the wizard, the email of the person and the projects that the person can see,
-// and the choice of a project. The wizard then starts again, as after a restart of the machine or of the app: the
+// the choice of a project, and the read-only survey of the project with the call of the model. The wizard then starts again, as after a restart of the machine or of the app: the
 // sign-in and the project stay. The walk runs against the stand-in for Google of scripts/verify/fakegoogle, never
 // against Google, and checks that no page, log, output or file of the setup shows a token of the stand-in.
 // Usage: node scripts/setup-gcp-signin-check.mjs <clanker binary> <fakegoogle binary> <empty work directory>
@@ -177,6 +177,26 @@ await press("Choose this project");
 await page.getByText("The project beta-project is chosen.").waitFor({ timeout: 15000 });
 await shoot("project");
 
+// The survey of the project in the default region, with the call of the model. The stand-in answers with the fixture
+// of scripts/verify/fakegoogle: one API not enabled, one permission missing, an organization that does not allow the
+// deny policy, policies that block, check and pass, and C4A machines in two zones.
+await press("Continue");
+await heading("Survey the project");
+if (await page.getByLabel(/^Region/).inputValue() !== "us-central1") problems.push("the survey does not offer us-central1");
+await page.getByRole("checkbox", { name: /Also call Claude on Vertex AI once/ }).check();
+await press("Survey the project");
+await page.getByRole("heading", { level: 2, name: "Organization policies" }).waitFor({ timeout: 30000 });
+const report = await mainText();
+for (const want of ["only read the project. It changed nothing and enabled nothing", "run.googleapis.com",
+  "run.jobs.create", "On the project: yes", "On the organization organizations/1234: no",
+  "compute.trustedImageProjects", "yes: the list does not trust projects/beta-project",
+  "check: every VM must be a Shielded VM", "us-central1-a", "CPUS 2 used of 24", "claude-opus-5-5 answers: yes"]) {
+  if (!report.includes(want)) problems.push(`the survey does not show "${want}"`);
+}
+if (report.includes("gcptest does not answer")) problems.push("the survey called a method that the stand-in lacks");
+await checkPage("the survey step");
+await shoot("survey");
+
 // A new start of the wizard keeps the sign-in and the project.
 await stopWizard();
 address = await startWizard();
@@ -219,6 +239,7 @@ if (problems.length > 0) {
 }
 console.log("RESULT: the wizard offered Google Cloud with the steps Sign in and Project and no Create, found the " +
   "missing OAuth client and found it after Check again, signed in with Google through the page of the stand-in and " +
-  "the loopback address, showed the email and the 3 projects, kept the chosen project, kept the sign-in and the " +
+  "the loopback address, showed the email and the 3 projects, kept the chosen project, surveyed it with the call " +
+  "of the model and showed the APIs, permissions, deny guard, policies, Arm zones and quota, kept the sign-in and the " +
   "project after a new start, and showed no token");
 process.exit(0);

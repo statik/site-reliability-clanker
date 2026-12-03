@@ -5,7 +5,9 @@
 //
 // Each service has its own path prefix: Compute Engine below /compute/v1/, Cloud Storage
 // below /storage/v1/ and its uploads below /upload/storage/v1/. A service whose real base
-// path is the root of its host gets a prefix of its own when it is added.
+// path is the root of its host gets a prefix of its own: the survey of a project reads Cloud
+// Resource Manager below /cloudresourcemanager/, Org Policy below /orgpolicy/, Service Usage
+// below /serviceusage/ and Vertex AI below /aiplatform/.
 //
 // A Project answers from its fields: Cloud Storage keeps the objects of its buckets, and
 // Compute Engine makes images from those objects in operations that end after Pending
@@ -50,6 +52,8 @@ type Project struct {
 	// OperationError, when its Reason is set, ends each new operation with that error, as
 	// Compute Engine ends an import of a disk that it cannot read.
 	OperationError Error
+	// Survey is what the read-only survey of the project reads, or nil for nothing.
+	Survey *Survey
 
 	mu         sync.Mutex
 	server     *httptest.Server
@@ -97,6 +101,14 @@ type failure struct {
 // Start serves the project on a loopback address for the time of the test.
 func Start(t testing.TB, p *Project) *Project {
 	t.Helper()
+	p.server = httptest.NewServer(p.Handler())
+	t.Cleanup(p.server.Close)
+	return p
+}
+
+// Handler prepares the project and returns the handler of its methods, for a stand-in that
+// is not a test, such as scripts/verify/fakegoogle.
+func (p *Project) Handler() http.Handler {
 	if p.ID == "" {
 		p.ID = DefaultID
 	}
@@ -105,10 +117,11 @@ func Start(t testing.TB, p *Project) *Project {
 		p.Images = map[string]*compute.Image{}
 	}
 	p.operations, p.uploads = map[string]*operation{}, map[string]*upload{}
-	p.server = httptest.NewServer(p.routes())
-	t.Cleanup(p.server.Close)
-	return p
+	return p.routes()
 }
+
+// URL is the address of a project that Start serves.
+func (p *Project) URL() string { return p.server.URL }
 
 func orEmpty(objects map[string][]byte) map[string][]byte {
 	if objects == nil {
@@ -196,6 +209,7 @@ func (p *Project) routes() http.Handler {
 		p.answer("compute.images.get", p.getImage))
 	mux.HandleFunc("POST /compute/v1/projects/{project}/global/operations/{operation}/wait",
 		p.answer("compute.globalOperations.wait", p.waitOperation))
+	p.surveyRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, Error{Status: http.StatusNotImplemented, Reason: "notImplemented",
 			Message: "gcptest does not answer " + r.Method + " " + r.URL.Path})

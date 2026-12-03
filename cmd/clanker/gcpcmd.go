@@ -117,14 +117,15 @@ func newGCPImporter(ctx context.Context) (imageImporter, error) {
 	return gcpimage.New(ctx, tokens)
 }
 
-// gcpTokens chooses the credentials of an import: the access token of
+// gcpTokens chooses the credentials of an import and of a survey: the access token of
 // GOOGLE_OAUTH_ACCESS_TOKEN when a person sets it, else the sign-in of `clanker gcp login`,
-// else the application-default credentials of gcloud (gcpimage.TokenSource).
+// else the application-default credentials of gcloud (gcpimage.TokenSource). A sign-in
+// whose OAuth client is not on this machine cannot renew, so it gives way to them too.
 func gcpTokens(ctx context.Context, getenv func(string) string, home string) (
 	oauth2.TokenSource, error) {
 	if getenv(gcpimage.AccessTokenEnv) == "" {
 		tokens, err := gcpauth.Stored(ctx, home)
-		if !errors.Is(err, gcpauth.ErrNotSignedIn) {
+		if !errors.Is(err, gcpauth.ErrNotSignedIn) && !errors.Is(err, gcpauth.ErrNoClient) {
 			return tokens, err
 		}
 	}

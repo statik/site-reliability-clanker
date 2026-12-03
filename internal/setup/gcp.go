@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/gcpauth"
+	"github.com/statik/site-reliability-clanker/internal/gcpsurvey"
 )
 
 // Google Cloud sign-in statuses.
@@ -184,4 +185,42 @@ func (s *Server) gcpClientCheck() Check {
 	}
 	check.OK, check.Detail = true, s.google.ClientPath()
 	return check
+}
+
+// postGCPSurvey reads the chosen project in a region and returns the report of the survey.
+// It changes nothing in the project. With check_model it calls a Claude model on Vertex AI
+// once, with one token.
+func (s *Server) postGCPSurvey(r *http.Request) (any, error) {
+	var body struct {
+		Region     string
+		CheckModel bool `json:"check_model"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	target, project := s.state.Target, s.state.GCPProject
+	s.mu.Unlock()
+	if target != TargetGCP || project == "" {
+		return nil, invalid("choose a Google Cloud project first")
+	}
+	request := gcpsurvey.Request{Project: project, Region: strings.TrimSpace(body.Region)}
+	if body.CheckModel {
+		request.Model = gcpsurvey.DefaultModel
+	}
+	if err := request.Check(); err != nil {
+		return nil, invalid("%v", err)
+	}
+	source, err := s.google.TokenSource(r.Context())
+	if err != nil {
+		return nil, gcpError(err)
+	}
+	report, err := gcpsurvey.Run(r.Context(), source, s.google.Endpoints.APIs, request)
+	if err != nil {
+		return nil, gcpError(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.GCPRegion = request.Region
+	return report, s.save()
 }
