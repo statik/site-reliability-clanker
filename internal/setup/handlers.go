@@ -85,6 +85,9 @@ func (s *Server) getState(r *http.Request) (any, error) {
 	keyHeld, signedIn, portal := s.key != "", s.signedIn(), s.portal.view()
 	s.mu.Unlock()
 	dashboard := s.dashboard(r.Context(), state, r.URL.Query().Get("fresh") == "1")
+	// A file that cannot be read gives no network here: the choice of the network reads it
+	// again and reports the error.
+	used, _ := s.usedPlace(state)
 	return map[string]any{
 		"version":           s.cfg.Version,
 		"packs":             s.cfg.Packs,
@@ -107,6 +110,7 @@ func (s *Server) getState(r *http.Request) (any, error) {
 		"signed_in":         signedIn,
 		"portal":            portal,
 		"final_snapshot":    finalSnapshotPrice(),
+		"used_place":        used,
 	}, nil
 }
 
