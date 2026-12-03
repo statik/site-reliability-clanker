@@ -333,7 +333,11 @@ func TestTheApprovalPageSaysWhenTheCoreWillNotRollBack(t *testing.T) {
 			o := recordsOrchestrator(t, "3.4.0", tc.records)
 			o.Hooks.Explain = tc.explain
 			wi := appliedChange(t, o, map[string]string{harborTfvars: harborVars("3.5.0", 2)})
-			o.explain(context.Background(), &wi)
+			plans, err := o.Plans(wi.ID, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.explain(context.Background(), &wi, plans)
 			if wi.Explanation.Rollback != tc.want {
 				t.Errorf("rollback %q; want %q", wi.Explanation.Rollback, tc.want)
 			}

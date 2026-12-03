@@ -70,6 +70,36 @@ func TestEvaluateGivesTheTierOfTheRealRules(t *testing.T) {
 	}
 }
 
+// The plans of package planfacts are real output of OpenTofu. A plan that destroys or
+// replaces is a change, never the tier T0 of a plan that changes nothing, and it is outside
+// the create-only envelope. The tier rules do not count a forget as a change, but it is
+// outside the envelope too; planfacts.Parse refuses such a plan before the policy runs.
+func TestEvaluateTreatsEachDestroyOfARealPlanAsAChange(t *testing.T) {
+	cases := map[string]struct {
+		tier, rule string
+	}{
+		"every-action": {"T2", "normal-change"},
+		"destroy-only": {"T2", "normal-change"},
+		"forget":       {"T0", "no-changes"},
+	}
+	rules := realRules(t)
+	for fixture, want := range cases {
+		raw, err := os.ReadFile("../planfacts/testdata/plans/" + fixture + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Evaluate(context.Background(), Input{Kind: "change", Layer: "50-app",
+			Env: "test-env", PlanJSON: raw, Modules: rules})
+		if err != nil {
+			t.Fatalf("%s: %v", fixture, err)
+		}
+		if got.Tier != want.tier || got.Rule != want.rule || got.CreateOnly {
+			t.Errorf("%s: tier %s, rule %s, create_only %v; want %s, %s, false", fixture,
+				got.Tier, got.Rule, got.CreateOnly, want.tier, want.rule)
+		}
+	}
+}
+
 func TestEvaluateGivesTheRefusalsOfThePlanGuard(t *testing.T) {
 	foreign := `{"address":"aws_vpc.shared","type":"aws_vpc","change":{"actions":["delete"],` +
 		`"before":{"tags":{"team":"other"},"tags_all":{"team":"other"}},"after":null}}`

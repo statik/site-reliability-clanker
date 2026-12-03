@@ -10,13 +10,14 @@ import (
 )
 
 // AWSDetails is what the step "Names and tags" shows: the zones of the account, what a dry
-// run of a launch says about the required tags, and the values of home.tfvars that are not
-// private.
+// run of a launch says about the required tags, the effective tag policy of the account,
+// and the values of home.tfvars that are not private.
 type AWSDetails struct {
 	Zones       []Zone      `json:"zones"`
 	ZonesError  string      `json:"zones_error,omitempty"`
 	Launch      LaunchCheck `json:"launch"`
 	LaunchError string      `json:"launch_error,omitempty"`
+	TagPolicy   TagPolicy   `json:"tag_policy"`
 	// SavedZone, SavedTagKeys and SavedModelKey come from home.tfvars. The values of the
 	// tags and the key stay in the file.
 	SavedZone     string   `json:"saved_zone"`
@@ -133,6 +134,7 @@ func (s *Server) getDetails(r *http.Request) (any, error) {
 	if details.Launch.RequiredTags == nil {
 		details.Launch.RequiredTags = []string{}
 	}
+	details.TagPolicy = account.TagPolicy(r.Context())
 	saved, exists, err := s.installer.Defaults(state.Env)
 	if err != nil {
 		return nil, err
@@ -181,7 +183,7 @@ func (s *Server) postDetails(r *http.Request) (any, error) {
 		return nil, invalid("the zone %s (%s) cannot hold the names: %s", zone.Name, zone.ID,
 			zone.Reason)
 	}
-	tags, err := s.checkTags(state.Env, body.Tags)
+	tags, err := s.checkTags(r.Context(), account, state.Env, body.Tags)
 	if err != nil {
 		return nil, err
 	}
@@ -250,14 +252,16 @@ func (s *Server) chosenNanos(nanos string, fromCheckout bool) (string, error) {
 	return nanos, nil
 }
 
-// checkTags checks the keys and the values of the required tags. An empty value keeps the
-// value of home.tfvars, which must then have one.
-func (s *Server) checkTags(env string, tags map[string]string) (map[string]string, error) {
+// checkTags checks the keys and the values of the required tags, also against the tag
+// policy of the organization. An empty value keeps the value of home.tfvars, which must then
+// have one, and which the policy checks too.
+func (s *Server) checkTags(ctx context.Context, account AWS, env string,
+	tags map[string]string) (map[string]string, error) {
 	saved, _, err := s.installer.Defaults(env)
 	if err != nil {
 		return nil, err
 	}
-	kept := map[string]string{}
+	kept, values := map[string]string{}, map[string]string{}
 	for key, value := range tags {
 		key = strings.TrimSpace(key)
 		if key == "" || len(key) > 128 {
@@ -266,7 +270,10 @@ func (s *Server) checkTags(env string, tags map[string]string) (map[string]strin
 		if value == "" && saved.Tags[key] == "" {
 			return nil, invalid("give a value for the tag %s", key)
 		}
-		kept[key] = value
+		kept[key], values[key] = value, cmp.Or(value, saved.Tags[key])
+	}
+	if refused, _ := account.TagPolicy(ctx).Check(values); len(refused) > 0 {
+		return nil, invalid("%s", strings.Join(refused, "; "))
 	}
 	return kept, nil
 }

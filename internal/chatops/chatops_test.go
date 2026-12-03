@@ -256,7 +256,8 @@ func TestTheNotifierGivesARequestForApprovalToTheApp(t *testing.T) {
 		w.eventually("the request is posted", func() bool {
 			if _, err := w.log.Append(audit.Event{Type: "approval.requested", Actor: "orchestrator",
 				WorkItem: "WI-0001", Summary: "Approval needed: Upgrade Paperboat",
-				Data: map[string]any{"tier": "T2", "sentence": "Upgrade Paperboat to 1.1.0."}}); err != nil {
+				Data: map[string]any{"tier": "T2", "sentence": "Upgrade Paperboat to 1.1.0.",
+					"destroys": []string{"destroy terraform_data.old in 50-app"}}}); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -283,6 +284,10 @@ func TestTheNotifierGivesARequestForApprovalToTheApp(t *testing.T) {
 		if !strings.Contains(content, "Upgrade Paperboat to 1.1.0.") ||
 			strings.Contains(content, "cannot approve from this message") {
 			t.Errorf("the request of the notifier: %s", content)
+		}
+		if !strings.Contains(content,
+			`["Destroys or replaces","1: destroy terraform_data.old in 50-app"]`) {
+			t.Errorf("the request does not name what the plans destroy: %s", content)
 		}
 	})
 }

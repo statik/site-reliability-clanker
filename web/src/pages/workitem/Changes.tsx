@@ -13,7 +13,13 @@ import {
   UnorderedList,
 } from "@carbon/react";
 import { Add, Edit, Renew, TrashCan, View } from "@carbon/icons-react";
-import type { LayerPreview, Plan, PreviewResource, ResourceChange } from "@/api/types";
+import type {
+  LayerPreview,
+  Plan,
+  PlanAction,
+  PreviewResource,
+  ResourceChange,
+} from "@/api/types";
 import { IconTag } from "@/components/status";
 import { ScrollRegion } from "@/components/common";
 
@@ -25,18 +31,36 @@ interface ActionLook {
   label: string;
 }
 
-const ACTIONS: Record<string, ActionLook> = {
+const ACTIONS: Record<PlanAction, ActionLook> = {
   create: { type: "green", icon: Add, label: "Create" },
   update: { type: "blue", icon: Edit, label: "Change" },
-  delete: { type: "red", icon: TrashCan, label: "Destroy" },
+  destroy: { type: "red", icon: TrashCan, label: "Destroy" },
   replace: { type: "magenta", icon: Renew, label: "Replace" },
-  read: { type: "gray", icon: View, label: "Read" },
 };
 
-function ActionTag({ action }: { action: string }) {
-  const look = ACTIONS[action] ?? { type: "gray" as const, icon: View, label: action };
+/** The look of an action. A name that this dashboard does not know shows as it is. */
+function lookOf(action: PlanAction): ActionLook {
+  const look: ActionLook | undefined = ACTIONS[action];
+  return look ?? { type: "gray", icon: View, label: action };
+}
+
+function ActionTag({ action }: { action: PlanAction }) {
+  const look = lookOf(action);
   return <IconTag type={look.type} icon={look.icon} size="sm">{look.label}</IconTag>;
 }
+
+/** Destroys and replacements lose the resource, with its data. */
+function isDestructive(action: PlanAction): boolean {
+  return action === "destroy" || action === "replace";
+}
+
+/** The text of a resource whose plan shows no attribute change. */
+const NO_DETAILS: Record<PlanAction, string> = {
+  create: "New resource",
+  update: "No attribute change shows in the plan",
+  destroy: "The plan destroys it",
+  replace: "The plan destroys it and creates it again",
+};
 
 function countsText(plan: Plan): string {
   const { add, change, destroy, replace } = plan.facts;
@@ -101,7 +125,7 @@ function ResourceList({ resources }: { resources: ResourceChange[] }) {
               </StructuredListCell>
               <StructuredListCell>
                 {(resource.details ?? []).length === 0
-                  ? "New resource" : (
+                  ? NO_DETAILS[resource.action] : (
                     <UnorderedList>
                       {(resource.details ?? []).map((detail) => (
                         <ListItem key={detail}>{detail}</ListItem>
@@ -117,10 +141,15 @@ function ResourceList({ resources }: { resources: ResourceChange[] }) {
   );
 }
 
+function destructiveTitle(count: number): string {
+  return count === 1 ? "1 resource is destroyed or replaced."
+    : `${count} resources are destroyed or replaced.`;
+}
+
 function DestructiveCallout({ plans }: { plans: Plan[] }) {
   const destructive = plans.flatMap((plan) =>
     (plan.facts.resources ?? [])
-      .filter((resource) => resource.action === "delete" || resource.action === "replace")
+      .filter((resource) => isDestructive(resource.action))
       .map((resource) => ({ layer: plan.layer, resource })));
   if (destructive.length === 0) {
     return (
@@ -131,12 +160,11 @@ function DestructiveCallout({ plans }: { plans: Plan[] }) {
   }
   return (
     <InlineNotification kind="warning" lowContrast hideCloseButton className="app-note"
-      title={`${destructive.length} resources are destroyed or replaced.`}>
+      title={destructiveTitle(destructive.length)}>
       <UnorderedList>
         {destructive.map(({ layer, resource }) => (
           <ListItem key={`${layer}/${resource.address}`}>
-            {resource.action === "delete" ? "Destroy" : "Replace"} {resource.address} in
-            layer {layer}
+            {lookOf(resource.action).label} {resource.address} in layer {layer}
           </ListItem>
         ))}
       </UnorderedList>
@@ -354,7 +382,8 @@ export function Changes({ plans, deferred, previews }: {
               <p>
                 This layer depends on outputs of an earlier layer, so it is planned at apply
                 time. Its plan must only create resources. If it would change, replace or
-                destroy anything, policy refuses it and the apply stops.
+                destroy anything, policy refuses it and the apply stops. Its permissions are
+                rehearsed only when it is planned, after the approval.
               </p>
               <PreviewBody preview={preview} />
             </AccordionItem>

@@ -1,9 +1,9 @@
 // Walk through the setup wizard for AWS in a real browser: the sign-in with a profile and the region of the command,
 // the sign-in with IAM Identity Center on the access portal with the code of the page, the survey of a
 // network that another account shares and that no router of this account serves, the test of the path from this
-// machine, an access range, Amazon Bedrock as the language model, the names and tags with a database for production in
-// two zones, the review with the preflight of the account (Create blocked by a small subnet, then Check again), a
-// Create that fails at the image of the core, Create again, a reload, the review of a second run of the same checkout,
+// machine, an access range, Amazon Bedrock as the language model, the names and tags with the tag policy of the
+// organization, which refuses a value, and a database for production in two zones, the review with the preflight of
+// the account (Create blocked by a small subnet, then Check again), a Create that fails at the image of the core, Create again, a reload, the review of a second run of the same checkout,
 // and Remove with the summaries of the plans of the home stack. During Create again the sign-in ends: the step waits,
 // the person signs in again on the portal, and the step goes on. The walk runs against the
 // stand-ins of scripts/fixtures/aws-account for tofu, docker, ops, make and pnpm, and against the fixture account of
@@ -283,8 +283,15 @@ const approveCode = async () => {
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
 const problems = [];
+// refusals is the number of answers 400 that the walk expects next: the browser logs each one as an error.
+let refusals = 0;
 page.on("console", (message) => {
-  if (message.type() === "error") problems.push(`console error: ${message.text()}`);
+  if (message.type() !== "error") return;
+  if (refusals > 0 && message.text().includes("status of 400")) {
+    refusals -= 1;
+    return;
+  }
+  problems.push(`console error: ${message.text()}`);
 });
 page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
 // The regions that the page asks the survey for.
@@ -451,6 +458,11 @@ if (!(await page.getByRole("radio", { name: /not delegated/ }).isDisabled())) {
 if ((await zones.and(page.getByRole("radio", { checked: true })).count()) !== 1) problems.push("no zone is chosen");
 const details = await page.locator("main").textContent();
 if (!details.includes("The rule names the tags example:owner")) problems.push("the page does not name the required tag");
+// The tag policy of the organization says what it allows for the tag, and where AWS refuses another value (#221).
+if (!details.includes("The tag policy of your organization allows *@example.com (* stands for any text). AWS refuses " +
+  "another value on ec2:instance, kms:ALL_SUPPORTED.")) {
+  problems.push("the step Names and tags does not show what the tag policy allows for example:owner");
+}
 if (sso.decoded === 0) problems.push("the refusal of the dry run was not decoded with STS");
 // The class of the database follows the purpose of the environment: a test environment by default.
 const purposes = page.getByRole("radiogroup", { name: "Environment for" });
@@ -474,6 +486,13 @@ if ((await page.getByLabel("Days of automatic backups").inputValue()) !== "7") {
   problems.push("a new environment does not keep its backups for 7 days by default");
 }
 await page.getByLabel("Days of automatic backups").fill("14");
+// A value that the tag policy refuses stops the step before anything is created, and the answer hides the value.
+await page.getByLabel("example:owner").fill("owner@example.org");
+refusals = 1;
+await press("Continue");
+const refusal = page.getByText(/does not allow the value of the tag example:owner/);
+await refusal.waitFor({ timeout: 30000 });
+if ((await refusal.textContent()).includes("owner@example.org")) problems.push("the refusal shows the value of the tag");
 await page.getByLabel("example:owner").fill(tagValue);
 await press("Continue");
 

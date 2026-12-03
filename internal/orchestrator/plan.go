@@ -730,14 +730,19 @@ func (o *Orchestrator) endUnchanged(wi WorkItem) (WorkItem, error) {
 
 // requestApproval writes the explanation of a planned work item and asks for the approvals
 // that its tier needs. again is true when a new plan replaced an approved plan. A work item
-// whose number of approvers cannot be read fails: nobody can approve it.
+// whose number of approvers or whose plans cannot be read fails: nobody can approve it, and
+// the request must name what the plans destroy.
 func (o *Orchestrator) requestApproval(ctx context.Context, wi WorkItem, again bool) (
 	WorkItem, error) {
 	need, err := o.ApproversRequired(wi.Tier)
 	if err != nil {
 		return wi, o.setState(&wi, StateFailed, "orchestrator", err.Error())
 	}
-	o.explain(ctx, &wi)
+	plans, err := o.Plans(wi.ID, false)
+	if err != nil {
+		return wi, o.setState(&wi, StateFailed, "orchestrator", err.Error())
+	}
+	o.explain(ctx, &wi, plans)
 	reason := fmt.Sprintf("tier %s needs %d approvers", wi.Tier, need)
 	summary := "Approval needed: " + wi.Title
 	if again {
@@ -749,12 +754,29 @@ func (o *Orchestrator) requestApproval(ctx context.Context, wi WorkItem, again b
 	}
 	data := map[string]any{"tier": wi.Tier, "rule": wi.TierRule,
 		"sentence": wi.Explanation.Sentence, "approvers_required": need, "title": wi.Title}
+	if lines := destructiveLines(plans); len(lines) > 0 {
+		data["destroys"] = lines
+	}
 	if warnings := o.permissionWarnings(wi.ID); len(warnings) > 0 {
 		data["permission_warnings"] = warnings
 	}
 	o.emit(audit.Event{Type: "approval.requested", Actor: "orchestrator", Env: wi.Env,
 		WorkItem: wi.ID, Summary: summary, Data: data})
 	return wi, nil
+}
+
+// destructiveLines returns one line for each resource that the plans destroy or replace, for
+// example "destroy aws_db_instance.main in 30-data". The request for approval carries them,
+// because the sentence of the request can come from a model.
+func destructiveLines(plans []Plan) []string {
+	lines := []string{}
+	for _, plan := range plans {
+		for _, change := range plan.Facts.Destructive() {
+			lines = append(lines, fmt.Sprintf("%s %s in %s", change.Action, change.Address,
+				plan.Layer))
+		}
+	}
+	return lines
 }
 
 // ReviewRule is the tier rule of a work item whose tier the adversarial review made higher.
@@ -796,11 +818,7 @@ func (o *Orchestrator) review(ctx context.Context, wi WorkItem, tier, rule strin
 	return final, finalRule
 }
 
-func (o *Orchestrator) explain(ctx context.Context, wi *WorkItem) {
-	plans, err := o.Plans(wi.ID, false)
-	if err != nil {
-		plans = nil
-	}
+func (o *Orchestrator) explain(ctx context.Context, wi *WorkItem, plans []Plan) {
 	explanation := TemplateExplanation(*wi, plans)
 	if o.Hooks.Explain != nil {
 		written, err := o.Hooks.Explain(ctx, *wi, plans)

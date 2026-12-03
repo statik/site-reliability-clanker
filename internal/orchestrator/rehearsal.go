@@ -65,7 +65,7 @@ func changesOf(facts planfacts.Facts) []permtable.Change {
 	changes := make([]permtable.Change, 0, len(facts.Resources))
 	for _, resource := range facts.Resources {
 		changes = append(changes, permtable.Change{Type: resource.Type,
-			Action: resource.Action})
+			Action: string(resource.Action)})
 	}
 	return changes
 }

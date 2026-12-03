@@ -179,6 +179,7 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 			m.Facts = append(m.Facts, [2]string{label, scrub.Text(value)})
 		}
 	}
+	add("Destroys or replaces", destroysText(e.Data["destroys"]))
 	add("Work item", e.WorkItem)
 	add("Environment", e.Env)
 	add("Layer", e.Layer)
@@ -205,6 +206,44 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 	}
 	add("Time", e.TS)
 	return m
+}
+
+// A message names at most maxDestroysShown destroyed or replaced resources, in at most
+// maxDestroysText characters: a field of Slack holds 2,000 characters, and the Discord
+// adapter cuts a field at 1,000. A teardown destroys many resources with long addresses; the
+// page of the work item lists them all.
+const (
+	maxDestroysShown = 10
+	maxDestroysText  = 900
+)
+
+// destroysText returns the number and the first names of the resources that the plans of a
+// request for approval destroy or replace, or "" when they destroy nothing. The value is the
+// field destroys of the event.
+func destroysText(value any) string {
+	lines := textList(value)
+	if len(lines) == 0 {
+		return ""
+	}
+	text := fmt.Sprintf("%d:", len(lines))
+	shown := 0
+	for _, line := range lines {
+		if shown == maxDestroysShown || len(text)+len(line)+2 > maxDestroysText {
+			break
+		}
+		if shown > 0 {
+			text += ";"
+		}
+		text += " " + line
+		shown++
+	}
+	switch more := len(lines) - shown; {
+	case shown == 0:
+		text += " the page of the work item lists them"
+	case more > 0:
+		text += fmt.Sprintf(" (%d more on the page of the work item)", more)
+	}
+	return text
 }
 
 // textList returns the strings of a list in the data of an event: a []string as the core
@@ -250,7 +289,8 @@ func (n *Notifier) deliver(ctx context.Context, route Route, seq int64, m Messag
 		}
 		adapter, ok := n.adapters[channel]
 		if !ok {
-			n.record(seq, channel, "", "skipped", 0, "the channel is not configured", m.Title)
+			n.record(seq, channel, "", "notify.skipped", 0, "the channel is not configured",
+				m.Title)
 			continue
 		}
 		target := strings.Join(adapter.Targets(route.Audience), ", ")
@@ -266,23 +306,25 @@ func (n *Notifier) deliver(ctx context.Context, route Route, seq int64, m Messag
 			}
 			time.Sleep(time.Duration(attempts) * 300 * time.Millisecond)
 		}
-		status, errText := "sent", ""
+		eventType, errText := "notify.sent", ""
 		if err != nil {
-			status, errText = "failed", scrub.Text(err.Error())
+			eventType, errText = "notify.failed", scrub.Text(err.Error())
 		}
-		n.record(seq, channel, target, status, attempts, errText, m.Title)
+		n.record(seq, channel, target, eventType, attempts, errText, m.Title)
 	}
 }
 
-func (n *Notifier) record(seq int64, channel, target, status string, attempts int, errText,
+// record writes a delivery with the status of its event type (notify.sent, notify.failed or
+// notify.skipped) and records the event.
+func (n *Notifier) record(seq int64, channel, target, eventType string, attempts int, errText,
 	subject string) {
+	status := strings.TrimPrefix(eventType, "notify.")
 	at := n.clock.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	if _, err := n.db.Exec(`INSERT INTO deliveries (event_seq, channel, target, status,
 		attempts, error, subject, at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, seq, channel, target, status,
 		attempts, errText, subject, at); err != nil {
 		store.Unwritable(n.db, "delivery table", err)
 	}
-	eventType := "notify." + status
 	n.log.MustAppend(audit.Event{Type: eventType, Actor: "notifier",
 		Summary: fmt.Sprintf("%s to %s: %s", channel, target, subject),
 		Data: map[string]any{"event_seq": seq, "channel": channel, "target": target,
@@ -290,8 +332,7 @@ func (n *Notifier) record(seq int64, channel, target, status string, attempts in
 }
 
 func (n *Notifier) audit(eventType string, e audit.Event, channel, target, errText string) {
-	n.record(e.Seq, channel, target, strings.TrimPrefix(eventType, "notify."), 0, errText,
-		e.Summary)
+	n.record(e.Seq, channel, target, eventType, 0, errText, e.Summary)
 }
 
 // FlushDigest sends one digest message for each route that collected events.
