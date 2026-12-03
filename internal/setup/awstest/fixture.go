@@ -20,11 +20,16 @@ const (
 	// fixtureRouterGroup is the security group of the Tailscale router of the network.
 	fixtureRouterGroup = "sg-0f1c7e02"
 	fixtureRegion      = "us-west-2"
+	// fixtureTagPolicy is the effective tag policy of the account: the value of the tag
+	// example:owner ends in @example.com on a launch and on a KMS key.
+	fixtureTagPolicy = `{"tags":{"example:owner":{"tag_key":"example:owner",` +
+		`"tag_value":["*@example.com"],"enforced_for":["ec2:instance","kms:ALL_SUPPORTED"]}}}`
 )
 
 // Fixture returns the account of the stand-ins of web/scripts/fixtures/aws-account: one
 // network in us-west-2 that a Tailscale subnet router serves. A dry run of a launch needs
-// the tag example:owner. It reads the variables of the stand-ins at each call, as they do:
+// the tag example:owner, and the tag policy allows values that end in @example.com for it.
+// It reads the variables of the stand-ins at each call, as they do:
 //
 //   - SRC_FIXTURE_SHARED=1: another account owns the network and shares its subnets. This
 //     account sees no route table and no router of it, owns no security group in it, and
@@ -45,7 +50,7 @@ const (
 //     delegated zone of the account has. Without it the account asks DNS for them.
 func Fixture() *Account {
 	a := &Account{Regions: []string{fixtureRegion, "us-east-1"},
-		RequiredTags:   []string{"example:owner"},
+		RequiredTags: []string{"example:owner"}, TagPolicy: fixtureTagPolicy,
 		EncodedRefusal: "ENCODED-FIXTURE-MESSAGE-" + strings.Repeat("0", 900)}
 	a.OnCall = func(call Call) error {
 		state := os.Getenv("SRC_FIXTURE_STATE")

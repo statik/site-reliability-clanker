@@ -100,6 +100,11 @@ Usage:
                                     print the token of an EKS cluster as an ExecCredential,
                                     signed with the AWS credentials of the environment: the
                                     exec plugin of the layers on AWS and of kubeconfigs
+  clanker host run --region NAME --env NAME --pack NAME --step NAME --timeout SECONDS
+                                    run a step of the deploy document of a host pack on its
+                                    host with Run Command, print its output and fail when it
+                                    fails: the local-exec command of 50-app on AWS.
+                                    --document-version N pins the version of the document
   clanker pack validate DIR         check the application pack in a directory
   clanker pack import URL --tag TAG copy a version of a pack from a git repository to the
                                     data directory; --dir NAME is its directory there
@@ -527,6 +532,10 @@ func run() error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return runEKS(ctx, args[1:], os.Stdout)
+	case "host":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runHost(ctx, args[1:], os.Stdout, newHostAPIs)
 	case "password":
 		return runPassword(args[1:], os.Stdout)
 	case "git-credential":

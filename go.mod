@@ -10,6 +10,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/autoscaling v1.82.3
 	github.com/aws/aws-sdk-go-v2/service/bedrock v1.75.3
 	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.64.0
+	github.com/aws/aws-sdk-go-v2/service/cloudtrail v1.65.15
 	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.77.1
 	github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs v1.92.5
 	github.com/aws/aws-sdk-go-v2/service/ebs v1.43.9
@@ -21,6 +22,8 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/iam v1.69.0
 	github.com/aws/aws-sdk-go-v2/service/iamtoolbox v1.5.2
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.3
+	github.com/aws/aws-sdk-go-v2/service/organizations v1.63.3
+	github.com/aws/aws-sdk-go-v2/service/rds v1.135.1
 	github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.42.3
 	github.com/aws/aws-sdk-go-v2/service/route53 v1.73.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
@@ -60,7 +63,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.16 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.15 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.15 // indirect
-	github.com/aws/aws-sdk-go-v2/service/rds v1.135.1 // indirect
 	github.com/aws/aws-sdk-go-v2/service/signin v1.14.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cloudflare/circl v1.6.3 // indirect

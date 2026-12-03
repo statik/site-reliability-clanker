@@ -621,7 +621,7 @@ func buildWatchers(ctx context.Context, c *components, o options, on target,
 		DailyBudgetUSD: 5, DailyBudgetTokens: agent.DefaultDailyTokens, App: first}
 	c.detector = &detect.Detector{DB: c.db, Audit: c.log, Orch: c.orch, Forge: c.forge,
 		Monitor: c.monitor, Clock: c.clock, OnFinding: c.agent.HandleFinding, App: first,
-		Packs: c.monitor.Packs}
+		Packs: c.monitor.Packs, Trail: trailHook(o, c.orch.Envs[o.env].Region, c.clock.Offset)}
 	c.sim = &sim.Simulator{DB: c.db, Clock: c.clock, Audit: c.log, Forge: c.forge,
 		Detector: c.detector, Orch: c.orch, Monitor: c.monitor, Notifier: c.notifier,
 		AdminToken: demoAdminToken, ManualChange: on.manualChange,
@@ -841,6 +841,9 @@ func startWork(ctx context.Context, c *components, o options) error {
 	}
 	go c.monitor.Run(ctx, []string{o.env}, 10*time.Second)
 	go c.detector.Run(ctx, []string{o.env}, 20*time.Second)
+	if c.detector.Trail != nil {
+		go c.detector.RunTrails(ctx, time.Minute)
+	}
 	updatePlatformCode(ctx, c, o)
 	return firstRun(ctx, c, o)
 }

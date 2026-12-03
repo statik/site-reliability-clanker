@@ -1177,12 +1177,31 @@ function launchText(details) {
   return `A dry run of a launch was refused: ${launch.reason}. Add the tags that your organization requires.`;
 }
 
-function tagRow(tag, index, saved) {
+// policyRule is the rule of the tag policy of the organization for a key. The policy names a key in any case.
+const policyRule = (policy, key) => (policy?.rules ?? []).find((rule) => rule.key.toLowerCase() === key.toLowerCase());
+
+// policyText says what the tag policy of the organization allows for a key, and where AWS refuses the rest.
+function policyText(rule, key) {
+  const values = rule.any_value ? "any value" : rule.values.length === 0 ? "no value"
+    : rule.values.join(", ") + (rule.values.some((value) => value.includes("*")) ? " (* stands for any text)" : "");
+  const enforced = rule.enforced_for.length > 0
+    ? ` AWS refuses another value on ${rule.enforced_for.join(", ")}.` : " AWS accepts another value and reports it.";
+  const keyCase = rule.key === key ? "" : ` The policy writes the key ${rule.key}.`;
+  return `The tag policy of your organization allows ${values}.${enforced}${keyCase}`;
+}
+
+function tagRow(tag, index, saved, policy) {
+  const rule = policyRule(policy, tag.key);
+  const choices = (rule?.values ?? []).filter((value) => !value.includes("*"));
   return el("div", { class: "tag-row" },
     el("label", { class: "field" }, tag.key,
       el("input", { type: "text", value: tag.value, autocomplete: "off", spellcheck: "false",
+        list: choices.length > 0 ? `tag-values-${index}` : null,
         placeholder: saved.includes(tag.key) ? "keep the value of home.tfvars" : "value",
-        oninput: (event) => { form.tags[index].value = event.target.value; } })),
+        oninput: (event) => { form.tags[index].value = event.target.value; } }),
+      choices.length > 0
+        ? el("datalist", { id: `tag-values-${index}` }, choices.map((value) => el("option", { value }))) : null,
+      rule ? el("span", { class: "help" }, policyText(rule, tag.key)) : null),
     button("Remove the tag", "secondary", () => { form.tags.splice(index, 1); draw(); }));
 }
 
@@ -1211,7 +1230,8 @@ function drawDetails() {
     el("div", { class: "choices choices-list", role: "radiogroup", "aria-label": "Zone" }, details.zones.map(zoneChoice)),
     el("h2", {}, "Tags that your organization requires"),
     el("p", { class: "help" }, launchText(details), " The values stay on this machine and in your account: no log shows them."),
-    form.tags.map((tag, index) => tagRow(tag, index, details.saved_tag_keys)),
+    details.tag_policy.known ? null : el("div", { class: "notice notice-warning" }, details.tag_policy.note, "."),
+    form.tags.map((tag, index) => tagRow(tag, index, details.saved_tag_keys, details.tag_policy)),
     el("div", { class: "tag-row" },
       el("label", { class: "field" }, "Another tag",
         el("input", { type: "text", value: form.newTag, autocomplete: "off", spellcheck: "false", placeholder: "key",

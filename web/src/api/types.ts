@@ -80,11 +80,18 @@ export interface ActionCheck {
   roles: Role[];
 }
 
+/**
+ * What a plan does to one resource: the names of planfacts.Action in the core. The core
+ * leaves out a read of a data source and a resource that does not change. OpenTofu's
+ * ["delete"] is "destroy", and both orders of a replacement are "replace".
+ */
+export type PlanAction = "create" | "update" | "replace" | "destroy";
+
 export interface ResourceChange {
   address: string;
   type: string;
   name: string;
-  action: string;
+  action: PlanAction;
   details: string[] | null;
 }
 

@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	cttypes "github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/iam/types"
 
+	"github.com/statik/site-reliability-clanker/internal/detect"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/permtable"
 	"github.com/statik/site-reliability-clanker/internal/permtable/permtabletest"
@@ -27,6 +31,13 @@ entries:
     context:
       aws:RequestTag/clanker_env: ["{env}"]
       aws:TagKeys: [clanker_env]
+    source: [test]
+  - layer: 10-network
+    roles: [applier]
+    resource: aws_vpc
+    phases: [create]
+    actions: [route53:ChangeResourceRecordSets]
+    arn: "arn:{partition}:route53:::hostedzone/{zone_id}"
     source: [test]
 `
 
@@ -60,6 +71,8 @@ func TestTheCoreRehearsesWithTheApplierRoleOfTheBootstrapAndTheRequiredTags(t *t
 	rehearsal, client := rehearseVPC(t, map[string]any{"identities": map[string]any{
 		"applier-10-network": applierRole}},
 		map[string]string{"TF_VAR_required_tags": `{"team":"test-team"}`})
+	// Without the zone and the domain of the record of the applications, the entry of the
+	// record is left out.
 	if rehearsal.Error != "" || rehearsal.Calls != 1 || len(client.Calls()) != 1 {
 		t.Fatalf("rehearsal %+v, %d calls; want one allowed call", rehearsal,
 			len(client.Calls()))
@@ -88,6 +101,18 @@ func contextOf(call *iam.SimulatePrincipalPolicyInput) map[string]string {
 	return context
 }
 
+func TestTheRehearsalNamesTheZoneOfTheRecordOfTheApplications(t *testing.T) {
+	rehearsal, client := rehearseVPC(t, map[string]any{"identities": map[string]any{
+		"applier-10-network": applierRole}},
+		map[string]string{"TF_VAR_dns_zone_id": "Z0TESTZONE", "TF_VAR_app_domain": "src.test"})
+	calls := client.Calls()
+	if rehearsal.Calls != 2 || len(calls) != 2 ||
+		calls[1].ResourceArns[0] != "arn:aws:route53:::hostedzone/Z0TESTZONE" {
+		t.Fatalf("rehearsal %+v, %d simulations; want the record in the zone", rehearsal,
+			len(calls))
+	}
+}
+
 func TestARehearsalWithoutTheRoleOrWithBadTagsSaysWhy(t *testing.T) {
 	cases := map[string]struct {
 		outputs   map[string]any
@@ -113,5 +138,63 @@ func TestARehearsalWithoutTheRoleOrWithBadTagsSaysWhy(t *testing.T) {
 func TestTheLocalTargetHasNoRehearsal(t *testing.T) {
 	if rehearseHook(nil, options{cloud: "local"}) != nil {
 		t.Fatal("the local target rehearses permissions")
+	}
+}
+
+func TestTheTrailOfAnApplyIsReadInTheRegionAndInTheRegionOfIAM(t *testing.T) {
+	trails := map[string]*permtabletest.CloudTrail{
+		"eu-west-1": {Events: []cttypes.Event{
+			permtabletest.Event("ec2.amazonaws.com", "CreateVpc", "", "")}},
+		"us-east-1": {Events: []cttypes.Event{
+			permtabletest.Event("iam.amazonaws.com", "CreateRole", "", "")}},
+	}
+	o := options{cloud: "aws", aws: awsAPIs{cloudtrail: func(region string) permtable.TrailAPI {
+		return trails[region]
+	}}}
+	from := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	// The clock of the core is two hours ahead of the wall time of CloudTrail.
+	ahead := func() time.Duration { return 2 * time.Hour }
+	calls, err := trailHook(o, "eu-west-1", ahead)(context.Background(), detect.TrailQuery{
+		Env: "sandbox", WorkItem: "WI-0007", Grant: "G-1", From: from,
+		To: from.Add(time.Hour)})
+	if err != nil || len(calls) != 2 || calls[0].Action != "ec2:CreateVpc" ||
+		calls[1].Action != "iam:CreateRole" {
+		t.Fatalf("calls %+v, %v; want the network and the role", calls, err)
+	}
+	for region, trail := range trails {
+		wantSessionLookup(t, region, trail, from.Add(-2*time.Hour))
+	}
+}
+
+// wantSessionLookup checks that the trail of a region got one lookup of the session of
+// grant G-1 of WI-0007, from the wall time start.
+func wantSessionLookup(t *testing.T, region string, trail *permtabletest.CloudTrail,
+	start time.Time) {
+	t.Helper()
+	inputs := trail.Inputs()
+	if len(inputs) != 1 ||
+		aws.ToString(inputs[0].LookupAttributes[0].AttributeValue) != "WI-0007-G-1" ||
+		!aws.ToTime(inputs[0].StartTime).Equal(start) {
+		t.Errorf("%s: lookups %+v; want one for the session WI-0007-G-1 from %s", region,
+			inputs, start)
+	}
+}
+
+func TestAFailedLookupNamesItsRegionAndTheLocalTargetReadsNoTrail(t *testing.T) {
+	failing := &permtabletest.CloudTrail{Fail: errors.New("AccessDeniedException")}
+	o := options{cloud: "aws", aws: awsAPIs{cloudtrail: func(region string) permtable.TrailAPI {
+		if region == "us-east-1" {
+			return failing
+		}
+		return &permtabletest.CloudTrail{}
+	}}}
+	none := func() time.Duration { return 0 }
+	if _, err := trailHook(o, "eu-west-1", none)(context.Background(), detect.TrailQuery{
+		WorkItem: "WI-0007", Grant: "G-1"}); err == nil ||
+		!strings.Contains(err.Error(), "us-east-1") {
+		t.Errorf("error %v; want the region of the failed lookup", err)
+	}
+	if trailHook(options{cloud: "local"}, "", none) != nil {
+		t.Error("the local target reads a trail")
 	}
 }

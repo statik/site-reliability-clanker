@@ -20,6 +20,11 @@ import (
 // documentation.
 const taskArnPrefix = "arn:aws:ecs:us-east-1:111122223333:task/"
 
+// taskAddress is the private address of each task in its network interface. The core gives
+// a job only to a first fetch from the address of its task. On Docker Desktop a container
+// reaches a server on this machine from 127.0.0.1.
+const taskAddress = "127.0.0.1"
+
 // task is one runner task: a container of the runner image.
 type task struct {
 	arn       string
@@ -197,7 +202,10 @@ func (e *ecsTasks) describe(t *task) map[string]any {
 		container["exitCode"] = *t.exitCode
 	}
 	described := map[string]any{"taskArn": t.arn, "lastStatus": t.status,
-		"launchType": "FARGATE", "containers": []any{container}}
+		"launchType": "FARGATE", "containers": []any{container},
+		"attachments": []any{map[string]any{"type": "ElasticNetworkInterface",
+			"status": "ATTACHED", "details": []keyValue{
+				{Name: "privateIPv4Address", Value: taskAddress}}}}}
 	if t.stopCode != "" {
 		described["stopCode"], described["stoppedReason"] = t.stopCode, t.reason
 	}

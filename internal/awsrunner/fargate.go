@@ -5,9 +5,14 @@ package awsrunner
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -33,6 +38,10 @@ const (
 	// hiddenToken stands for the job token in the text that ECS returns.
 	hiddenToken = "[job token]"
 	stopped     = "STOPPED"
+	// networkInterface and privateIPv4 name the attachment of the network interface of a
+	// task and its detail with the private address.
+	networkInterface = "ElasticNetworkInterface"
+	privateIPv4      = "privateIPv4Address"
 )
 
 // ECS is the part of Amazon ECS that the launcher uses.
@@ -53,7 +62,8 @@ func NewECS(region string) ECS {
 }
 
 // Fargate starts each runner as a task on Fargate, in private subnets and with no public IP
-// address. It is the launcher of the AWS target.
+// address. It is the launcher of the AWS target. It keeps the task of each job while the
+// job runs, so use one *Fargate for all jobs.
 type Fargate struct {
 	ECS    ECS
 	Config Config
@@ -63,32 +73,106 @@ type Fargate struct {
 	CoreURL string
 	// Poll is the time between two looks at a running task. Zero means 10 seconds.
 	Poll time.Duration
+
+	mu sync.Mutex
+	// tasks holds the ARN of each running task by the hash of its job token.
+	tasks map[string]string
 }
 
-var _ dispatch.Launcher = Fargate{}
+var (
+	_ dispatch.Launcher = (*Fargate)(nil)
+	_ dispatch.Locator  = (*Fargate)(nil)
+)
 
 // Launch runs one runner task and returns when it stopped. It returns nil when the runner
 // container ended with exit code 0. When ctx ends first, Launch asks ECS to stop the task.
 //
 // The token goes only into the environment of the task. No error and no log line holds
 // it.
-func (f Fargate) Launch(ctx context.Context, token string) error {
-	hide := func(text string) string {
+func (f *Fargate) Launch(ctx context.Context, token string) error {
+	hide := hider(token)
+	arn, err := f.run(ctx, token, hide)
+	if err != nil {
+		return err
+	}
+	f.remember(token, arn)
+	defer f.forget(token)
+	slog.Info("a runner task started", "cluster", f.Config.Cluster, "task", arn)
+	return f.wait(ctx, arn, hide)
+}
+
+// Locate returns the private IPv4 address of the task that Launch started with token, as
+// ECS describes it now. The task reaches the core from that address.
+func (f *Fargate) Locate(ctx context.Context, token string) (netip.Addr, error) {
+	f.mu.Lock()
+	arn, known := f.tasks[tokenKey(token)]
+	f.mu.Unlock()
+	if !known {
+		return netip.Addr{}, errors.New("the control plane runs no runner task with this token")
+	}
+	task, err := f.describe(ctx, arn, hider(token))
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	return privateAddress(task, arn)
+}
+
+func (f *Fargate) remember(token, arn string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tasks == nil {
+		f.tasks = map[string]string{}
+	}
+	f.tasks[tokenKey(token)] = arn
+}
+
+func (f *Fargate) forget(token string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.tasks, tokenKey(token))
+}
+
+// tokenKey is what the launcher keeps of a job token: its hash.
+func tokenKey(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// hider returns a function that replaces the token in a text.
+func hider(token string) func(string) string {
+	return func(text string) string {
 		if token == "" {
 			return text
 		}
 		return strings.ReplaceAll(text, token, hiddenToken)
 	}
-	arn, err := f.run(ctx, token, hide)
-	if err != nil {
-		return err
+}
+
+// privateAddress returns the private IPv4 address of the network interface of a task, which
+// Fargate gives each task of the network mode awsvpc.
+func privateAddress(task types.Task, arn string) (netip.Addr, error) {
+	for _, attachment := range task.Attachments {
+		if aws.ToString(attachment.Type) != networkInterface {
+			continue
+		}
+		for _, detail := range attachment.Details {
+			if aws.ToString(detail.Name) != privateIPv4 {
+				continue
+			}
+			address, err := netip.ParseAddr(aws.ToString(detail.Value))
+			if err != nil || !address.Is4() {
+				return netip.Addr{}, fmt.Errorf("ECS gives %q as the private IPv4 address of "+
+					"the runner task %s", aws.ToString(detail.Value), arn)
+			}
+			return address, nil
+		}
 	}
-	slog.Info("a runner task started", "cluster", f.Config.Cluster, "task", arn)
-	return f.wait(ctx, arn, hide)
+	return netip.Addr{}, fmt.Errorf("ECS gives no private IPv4 address of the runner task %s "+
+		"(status %s)", arn, aws.ToString(task.LastStatus))
 }
 
 // run starts the task and returns its ARN.
-func (f Fargate) run(ctx context.Context, token string, hide func(string) string) (
+func (f *Fargate) run(ctx context.Context, token string, hide func(string) string) (
 	string, error) {
 	out, err := f.ECS.RunTask(ctx, f.runInput(token))
 	if err != nil {
@@ -104,7 +188,7 @@ func (f Fargate) run(ctx context.Context, token string, hide func(string) string
 	return aws.ToString(out.Tasks[0].TaskArn), nil
 }
 
-func (f Fargate) runInput(token string) *ecs.RunTaskInput {
+func (f *Fargate) runInput(token string) *ecs.RunTaskInput {
 	return &ecs.RunTaskInput{
 		Cluster:        aws.String(f.Config.Cluster),
 		TaskDefinition: aws.String(f.Config.TaskDefinition),
@@ -131,7 +215,7 @@ func (f Fargate) runInput(token string) *ecs.RunTaskInput {
 
 // wait looks at the task until it stopped, and returns its outcome. When ctx ends, or ECS
 // cannot describe the task several times in a row, it stops the task.
-func (f Fargate) wait(ctx context.Context, arn string, hide func(string) string) error {
+func (f *Fargate) wait(ctx context.Context, arn string, hide func(string) string) error {
 	tick := time.NewTicker(f.interval())
 	defer tick.Stop()
 	misses := 0
@@ -162,14 +246,14 @@ func (f Fargate) wait(ctx context.Context, arn string, hide func(string) string)
 }
 
 // interval returns the time between two looks at a running task.
-func (f Fargate) interval() time.Duration {
+func (f *Fargate) interval() time.Duration {
 	if f.Poll <= 0 {
 		return defaultPoll
 	}
 	return f.Poll
 }
 
-func (f Fargate) describe(ctx context.Context, arn string, hide func(string) string) (
+func (f *Fargate) describe(ctx context.Context, arn string, hide func(string) string) (
 	types.Task, error) {
 	out, err := f.ECS.DescribeTasks(ctx, &ecs.DescribeTasksInput{
 		Cluster: aws.String(f.Config.Cluster), Tasks: []string{arn}})
@@ -187,7 +271,7 @@ func (f Fargate) describe(ctx context.Context, arn string, hide func(string) str
 }
 
 // outcome returns nil when the runner container of a stopped task ended with exit code 0.
-func (f Fargate) outcome(task types.Task, arn string, hide func(string) string) error {
+func (f *Fargate) outcome(task types.Task, arn string, hide func(string) string) error {
 	name := f.Config.Container
 	var container *types.Container
 	for index := range task.Containers {
@@ -212,7 +296,7 @@ func (f Fargate) outcome(task types.Task, arn string, hide func(string) string) 
 
 // stop asks ECS to stop the task of a job that ends, and returns cause. The context of the
 // job can be over already, so the request has a context of its own.
-func (f Fargate) stop(ctx context.Context, arn string, hide func(string) string,
+func (f *Fargate) stop(ctx context.Context, arn string, hide func(string) string,
 	cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 	defer cancel()

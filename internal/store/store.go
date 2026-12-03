@@ -81,6 +81,17 @@ CREATE TABLE IF NOT EXISTS findings (
   key TEXT NOT NULL UNIQUE, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '{}',
   state TEXT NOT NULL, work_item TEXT NOT NULL DEFAULT '', at TEXT NOT NULL);
 
+-- The applies on AWS whose calls the core reads from CloudTrail: the detector reads the
+-- session of the grant once due_at passed, and records each action that the permission table
+-- does not list as a finding. state is waiting, done or failed.
+CREATE TABLE IF NOT EXISTS trail_checks (
+  job BIGINT PRIMARY KEY, work_item TEXT NOT NULL, env TEXT NOT NULL, layer TEXT NOT NULL,
+  grant_id TEXT NOT NULL, commit_sha TEXT NOT NULL, started_at TEXT NOT NULL,
+  ended_at TEXT NOT NULL, due_at TEXT NOT NULL, state TEXT NOT NULL,
+  attempts BIGINT NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+  calls BIGINT NOT NULL DEFAULT 0, unlisted TEXT NOT NULL DEFAULT '[]');
+CREATE INDEX IF NOT EXISTS trail_checks_due ON trail_checks(state, due_at);
+
 CREATE TABLE IF NOT EXISTS snapshots (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, ts TEXT NOT NULL, env TEXT NOT NULL,
   reason TEXT NOT NULL, data TEXT NOT NULL);

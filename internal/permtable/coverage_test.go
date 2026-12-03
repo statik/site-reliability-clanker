@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/statik/site-reliability-clanker/internal/permtable"
@@ -80,4 +81,38 @@ func TestEachAWSResourceTypeOfALayerIsInTheTable(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The rehearsal of a plan covers each AWS resource type of a layer: the table has an entry
+// of the applier for the create, the update and the destroy of each one, so that the
+// approval page does not say that a type was not rehearsed.
+func TestTheRehearsalCoversEachAWSResourceTypeOfALayer(t *testing.T) {
+	table, err := permtable.LoadTable(repositoryTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, layer := range permtable.Layers {
+		found := map[string]bool{}
+		awsTypes(t, filepath.Join("..", "..", "platform", "stacks", "aws", layer), found,
+			map[string]bool{})
+		for _, action := range []string{"create", "update", "destroy"} {
+			if unchecked := uncheckedTypes(table, layer, action, found); len(unchecked) > 0 {
+				t.Errorf("%s: no entry of the applier to %s %v", layer, action, unchecked)
+			}
+		}
+	}
+}
+
+// uncheckedTypes returns the resource types among found that the rehearsal of an action of
+// the layer cannot check.
+func uncheckedTypes(table permtable.Table, layer, action string,
+	found map[string]bool) []string {
+	var changes []permtable.Change
+	for _, kind := range slices.Sorted(maps.Keys(found)) {
+		if !strings.HasPrefix(kind, "data.") {
+			changes = append(changes, permtable.Change{Type: kind, Action: action})
+		}
+	}
+	_, unchecked := table.ApplyEntries(layer, changes)
+	return unchecked
 }

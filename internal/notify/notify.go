@@ -179,6 +179,7 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 			m.Facts = append(m.Facts, [2]string{label, scrub.Text(value)})
 		}
 	}
+	add("Destroys or replaces", destroysText(e.Data["destroys"]))
 	add("Work item", e.WorkItem)
 	add("Environment", e.Env)
 	add("Layer", e.Layer)
@@ -205,6 +206,44 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 	}
 	add("Time", e.TS)
 	return m
+}
+
+// A message names at most maxDestroysShown destroyed or replaced resources, in at most
+// maxDestroysText characters: a field of Slack holds 2,000 characters, and the Discord
+// adapter cuts a field at 1,000. A teardown destroys many resources with long addresses; the
+// page of the work item lists them all.
+const (
+	maxDestroysShown = 10
+	maxDestroysText  = 900
+)
+
+// destroysText returns the number and the first names of the resources that the plans of a
+// request for approval destroy or replace, or "" when they destroy nothing. The value is the
+// field destroys of the event.
+func destroysText(value any) string {
+	lines := textList(value)
+	if len(lines) == 0 {
+		return ""
+	}
+	text := fmt.Sprintf("%d:", len(lines))
+	shown := 0
+	for _, line := range lines {
+		if shown == maxDestroysShown || len(text)+len(line)+2 > maxDestroysText {
+			break
+		}
+		if shown > 0 {
+			text += ";"
+		}
+		text += " " + line
+		shown++
+	}
+	switch more := len(lines) - shown; {
+	case shown == 0:
+		text += " the page of the work item lists them"
+	case more > 0:
+		text += fmt.Sprintf(" (%d more on the page of the work item)", more)
+	}
+	return text
 }
 
 // textList returns the strings of a list in the data of an event: a []string as the core

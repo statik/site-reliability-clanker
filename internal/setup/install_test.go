@@ -651,6 +651,45 @@ func TestInstallNeedsTheTagsThatTheOrganizationRequires(t *testing.T) {
 	}
 }
 
+// A value that the tag policy of the organization refuses stops the run before the home
+// stack creates anything. Neither the error nor the log shows the value.
+func TestInstallRefusesATagThatTheTagPolicyRefuses(t *testing.T) {
+	s := newInstallStage(t)
+	s.account.Update(func(a *awstest.Account) {
+		a.TagPolicy = `{"tags":{"example:owner":{"tag_value":["*@example.org"],` +
+			`"enforced_for":["kms:ALL_SUPPORTED"]}}}`
+	})
+	_, err := s.install(s.input())
+	if err == nil || !strings.Contains(err.Error(), "the value of the tag example:owner") ||
+		!strings.Contains(err.Error(), "*@example.org") ||
+		!strings.Contains(err.Error(), "AWS refuses it on kms:ALL_SUPPORTED") {
+		t.Fatalf("err = %v, want the refusal of the tag policy", err)
+	}
+	if applies := s.calls("tofu"); len(applies) != 0 {
+		t.Errorf("tofu ran: %q", applies)
+	}
+	if text := err.Error() + strings.Join(s.lines, "\n"); strings.Contains(text,
+		fixtureTagValue) {
+		t.Errorf("the error or the log shows the value of the tag:\n%s", text)
+	}
+}
+
+// A run in an account whose tag policy allows the tags says so, and goes on.
+func TestInstallChecksTheTagsWithTheTagPolicy(t *testing.T) {
+	s := newInstallStage(t)
+	s.account.Update(func(a *awstest.Account) {
+		a.TagPolicy = `{"tags":{"example:owner":{"tag_value":["*@example.com"],` +
+			`"enforced_for":["kms:ALL_SUPPORTED"]}}}`
+	})
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatal(err)
+	}
+	log := strings.Join(s.lines, "\n")
+	if !strings.Contains(log, "The tag policy of the organization allows the required tags.") {
+		t.Errorf("the log does not say that the tag policy allows the tags:\n%s", log)
+	}
+}
+
 // A step that AWS denied ends with the reason of the denial, which names the statement and
 // the tags, and hides the values of the required tags.
 func TestAFailedStepExplainsWhyAWSDeniedAccess(t *testing.T) {

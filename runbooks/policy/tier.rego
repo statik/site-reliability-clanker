@@ -149,11 +149,14 @@ decision := {"tier": "T2", "rule": "output-change", "reasons": [text]} if {
 }
 
 # A plan is inside the create-only envelope when it only creates resources. The layers of a
-# blank-slate deployment that cannot be planned before approval must stay inside it.
+# blank-slate deployment that cannot be planned before approval must stay inside it. A read
+# of a data source and a resource that does not change are inside it. Any other list of
+# actions is outside: a replacement in either order, and a list that this file does not know,
+# such as ["forget"].
 default create_only := false
 
 create_only if {
-	every rc in changes {
-		rc.change.actions == ["create"]
+	every rc in object.get(input.plan, "resource_changes", []) {
+		rc.change.actions in {["create"], ["read"], ["no-op"]}
 	}
 }

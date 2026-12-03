@@ -124,6 +124,31 @@ test_create_only_envelope if {
 
 	replace := {"resource_changes": [change("a", ["delete", "create"])]}
 	not tier.create_only with input as {"kind": "blank-slate", "layer": "30-data", "plan": replace}
+
+	create_first := {"resource_changes": [change("a", ["create"]), change("b", ["create", "delete"])]}
+	not tier.create_only with input as {"kind": "blank-slate", "layer": "30-data", "plan": create_first}
+
+	destroys := {"resource_changes": [change("a", ["create"]), change("b", ["delete"])]}
+	not tier.create_only with input as {"kind": "blank-slate", "layer": "30-data", "plan": destroys}
+
+	forgets := {"resource_changes": [change("a", ["create"]), change("b", ["forget"])]}
+	not tier.create_only with input as {"kind": "blank-slate", "layer": "30-data", "plan": forgets}
+
+	tier.create_only with input as {"kind": "blank-slate", "layer": "10-network", "plan": output_only("create")}
+}
+
+test_replacing_a_stateful_resource_create_first_is_t3 if {
+	plan := {"resource_changes": [change("aws_db_instance", ["create", "delete"])]}
+	d := tier.decision with input as {"kind": "change", "layer": "30-data", "plan": plan}
+	d.tier == "T3"
+	d.rule == "stateful-destroy"
+}
+
+test_a_plan_that_only_destroys_is_a_change if {
+	plan := {"resource_changes": [change("helm_release", ["delete"]), change("helm_release", ["no-op"])]}
+	d := tier.decision with input as {"kind": "change", "layer": "50-app", "plan": plan}
+	d.tier == "T2"
+	d.rule == "normal-change"
 }
 
 # A plan of a stack with no resource, as `tofu show -json` prints it: OpenTofu leaves
