@@ -600,10 +600,12 @@ entries:
   - layer: 30-data
     roles: [applier]
     resource: google_secret_manager_secret_version
-    phases: [create, delete]
-    permissions: [secretmanager.versions.add, secretmanager.versions.destroy]
+    phases: [create, update, delete]
+    permissions: [secretmanager.versions.add, secretmanager.versions.enable,
+      secretmanager.versions.disable, secretmanager.versions.destroy]
     on: "//secretmanager.googleapis.com/projects/{project}/secrets/{env}-postgres-admin-password"
     source: [provider secretmanager/resource_secret_manager_secret_version.go]
+    note: Every change but enabled replaces the version; enabled calls enable or disable.
   - layer: 30-data
     roles: [planner, applier]
     resource: google_secret_manager_secret_version
