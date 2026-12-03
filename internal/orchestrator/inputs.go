@@ -102,11 +102,13 @@ func (o *Orchestrator) afterLayer(ctx context.Context, wi WorkItem, layer string
 // restart-component of Posit Connect, which reads its licence only when it starts. A run
 // under a standing approval runs now, so the application layer and the verification meet
 // the restarted application. A run without one waits for a decision, and the work item goes
-// on before it.
+// on before it. A pack without an incident runbook gets no restart. Nor does a host pack:
+// 40-platform does not bring its inputs to its host, and the step licence of the
+// application layer applies them and starts the application again (docs/PACKS.md E.12).
 func (o *Orchestrator) restartForInputs(ctx context.Context, wi WorkItem) {
 	for _, name := range wi.Packs {
 		p := o.Catalog[name].Pack
-		if p.Incident.Runbook == "" {
+		if p.IsHost() || p.Incident == nil || p.Incident.Runbook == "" {
 			continue
 		}
 		req := RunbookRequest{Env: wi.Env, Pack: name, Name: p.Incident.Runbook,

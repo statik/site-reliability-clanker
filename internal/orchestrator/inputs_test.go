@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
 	"github.com/statik/site-reliability-clanker/internal/planfacts"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
@@ -195,6 +196,25 @@ func TestTheAppliedNewInputsAskForTheRestartOfTheirPack(t *testing.T) {
 	if run.Title != "Restart api of Paperboat to read its new inputs" ||
 		run.State != StateAwaitingApproval {
 		t.Errorf("run = %+v", run)
+	}
+}
+
+// A host pack gets no restart after 40-platform: that layer does not bring its inputs to its
+// host. A pack without an incident runbook gets none either.
+func TestNewInputsRestartNoHostPackAndNoPackWithoutARunbook(t *testing.T) {
+	o := inputsOrchestrator(t, nil, nil)
+	// The example pack has the runbook restart-component, which its run of new inputs asks
+	// for as a Helm pack; as a host pack it gets none.
+	host := o.Catalog["paperboat"]
+	host.Pack.Deploy.Kind = pack.DeployHost
+	o.Catalog["paperboat"] = host
+	quiet := packtest.Host(t)
+	quiet.Name, quiet.Deploy.Kind = "quiet", pack.DeployHelm
+	o.Catalog[quiet.Name] = CatalogPack{Pack: quiet, Origin: "built in"}
+	o.restartForInputs(context.Background(), WorkItem{ID: "WI-0042", Env: "local",
+		Kind: KindPackInputs, Packs: []string{"paperboat", "quiet"}})
+	if items, err := o.List(); err != nil || len(items) != 0 {
+		t.Errorf("a restart of a host pack or of a pack without a runbook: %+v, %v", items, err)
 	}
 }
 
