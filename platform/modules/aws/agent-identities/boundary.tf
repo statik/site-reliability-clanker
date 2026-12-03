@@ -18,6 +18,7 @@ data "aws_iam_policy_document" "boundary" {
       "autoscaling:*",
       "cloudwatch:*",
       "ec2:*",
+      "ec2messages:*",
       "ecr:*",
       "eks:*",
       "eks-auth:*",
@@ -29,9 +30,21 @@ data "aws_iam_policy_document" "boundary" {
       "rds:*",
       "s3:*",
       "secretsmanager:*",
+      "ssm:*",
+      "ssmmessages:*",
       "sts:GetCallerIdentity",
       "tag:Get*",
     ]
+    resources = ["*"]
+  }
+
+  # Hosts that a layer makes are reached with Run Command and documents of the core
+  # (docs/PACKS.md E.10). No role with this boundary opens a shell on a host. The instance
+  # role of a host has the boundary too and needs no session of its own.
+  statement {
+    sid       = "NoSessionsOnHosts"
+    effect    = "Deny"
+    actions   = ["ssm:ResumeSession", "ssm:StartSession"]
     resources = ["*"]
   }
 
@@ -149,9 +162,9 @@ data "aws_iam_policy_document" "boundary" {
 
   # Parameter Store checks GetParametersByPath against the requested path only, so a
   # recursive read of / or of any parent of core_parameter_path would still return the
-  # settings. No layer reads parameters by path, so the call is denied on every path.
-  # No layer reads a parameter at all, so the Allow statement above has no ssm action;
-  # this statement and the one before keep the settings closed if a later change adds one.
+  # settings. No layer reads parameters by path, so the call is denied on every path. The
+  # layers read and write only the parameters of their hosts (scope-hosts), and this
+  # statement and the one before keep the settings of the control plane closed.
   statement {
     sid       = "NoParameterReadsByPath"
     effect    = "Deny"

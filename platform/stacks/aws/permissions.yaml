@@ -8,8 +8,12 @@
 # layer          The layer whose plan or apply makes the call.
 # roles          planner (the plan of the layer), applier (applier-<layer>, its apply), or both.
 #                A plan refreshes resources and reads data sources; an apply of the saved plan
-#                makes the changes and reads each resource back.
-# resource       The OpenTofu resource or data source type, or "s3 backend" for the state.
+#                makes the changes and reads each resource back. debugger and runbook are the
+#                calls of a debug session and of a runbook on a host that the layer makes.
+# resource       The OpenTofu resource or data source type, "s3 backend" for the state, or a
+#                command of the core: `clanker host run` and `clanker host snapshot` (steps of
+#                50-app in a local-exec provisioner), `clanker host read` (a debug session)
+#                and `clanker host runbook` (the commands of a runbook).
 # phases         When the calls happen: state, data, create, read, update or delete.
 # actions        IAM actions, each on the resource of `arn`.
 # arn            The resource that IAM tests: the resource type that the Service Authorization
@@ -2019,3 +2023,818 @@ entries:
     source: ["doc https://docs.aws.amazon.com/kms/latest/developerguide/services-secrets-manager.html"]
     note: The secret of RDS uses the AWS managed key aws/secretsmanager, whose key policy
       allows each principal of the account through Secrets Manager.
+
+  # ---------------------------------------------------------------------------------------
+  # The hosts that a layer makes (docs/PACKS.md part E). The entries name the pack
+  # connect-vm; each host pack makes the same calls with its own name. 40-platform makes the
+  # machine and the fixed documents, 50-app runs the steps on the host. The provider puts
+  # the default tags on the instance and its root volume in the RunInstances request.
+  # ---------------------------------------------------------------------------------------
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: data.aws_ssm_parameter
+    phases: [data]
+    actions: [ssm:GetParameter]
+    arn: "arn:{partition}:ssm:{region}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id"
+    source: [provider ssm/parameter_data_source.go, SAR ssm GetParameter,
+      "doc https://documentation.ubuntu.com/aws/aws-how-to/instances/find-ubuntu-images/"]
+    note: The public parameter of Canonical with the image of Ubuntu 24.04. A public parameter
+      has no account in its ARN.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_instance
+    phases: [create]
+    actions: [ec2:RunInstances]
+    arn: "arn:{partition}:ec2:{region}:{account}:instance/*"
+    context: *create_named
+    source: [provider ec2/ec2_instance.go, SAR ec2 RunInstances]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_instance
+    phases: [create]
+    actions: [ec2:RunInstances]
+    arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
+    context: *create_named
+    source: [provider ec2/ec2_instance.go, SAR ec2 RunInstances]
+    note: The root volume. The provider sends the default tags for it in the same request.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_instance
+    phases: [create]
+    actions: [ec2:RunInstances]
+    arn: "arn:{partition}:ec2:{region}:{account}:network-interface/*"
+    context: *create_named
+    source: [SAR ec2 RunInstances]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_instance
+    phases: [create]
+    actions: [ec2:RunInstances]
+    arn: "arn:{partition}:ec2:{region}:{account}:subnet/*"
+    context: *create_named
+    absent: [aws:ResourceTag/clanker_env]
+    source: [SAR ec2 RunInstances]
+    note: A private subnet of the network of the account, which carries no tag of the
+      environment.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_instance
+    phases: [create]
+    actions: [ec2:RunInstances]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group/*"
+    context:
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: *named_tags
+    source: [SAR ec2 RunInstances]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_instance
+    phases: [create]
+    actions: [ec2:RunInstances]
+    arn: "arn:{partition}:ec2:{region}::image/*"
+    context: *create_named
+    absent: [aws:ResourceTag/clanker_env]
+    source: [SAR ec2 RunInstances]
+    note: The image of Canonical.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_instance
+    phases: [create]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}:{account}:instance/*"
+    context:
+      ec2:CreateAction: [RunInstances]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: *named_tags
+    source: [SAR ec2 RunInstances]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_instance
+    phases: [create]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
+    context:
+      ec2:CreateAction: [RunInstances]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: *named_tags
+    source: [SAR ec2 RunInstances]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_instance
+    phases: [create]
+    actions: [iam:PassRole]
+    arn: "arn:{partition}:iam::{account}:role/clanker-workload/{env}/clanker-{env}-connect-vm-host"
+    context:
+      aws:ResourceTag/clanker_env: ["{env}"]
+      iam:PassedToService: [ec2.amazonaws.com]
+    source: ["doc https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2.html"]
+    note: RunInstances with an instance profile passes its role to EC2.
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_instance
+    phases: [read]
+    actions: [ec2:DescribeInstances, ec2:DescribeInstanceAttribute, ec2:DescribeInstanceTypes,
+      ec2:DescribeImages, ec2:DescribeVolumes, ec2:DescribeTags,
+      ec2:DescribeIamInstanceProfileAssociations, ec2:DescribeInstanceCreditSpecifications,
+      ec2:DescribeLaunchTemplateVersions, ec2:DescribeVpcs]
+    arn: "*"
+    source: [provider ec2/ec2_instance.go, provider ec2/find.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_instance
+    phases: [update, delete]
+    actions: [ec2:ModifyInstanceAttribute, ec2:ModifyInstanceMetadataOptions,
+      ec2:ModifyInstanceMaintenanceOptions, ec2:StopInstances, ec2:StartInstances,
+      ec2:TerminateInstances]
+    arn: "arn:{partition}:ec2:{region}:{account}:instance/*"
+    context: *env
+    source: [provider ec2/ec2_instance.go]
+    note: A change of the type stops and starts the instance (docs/PACKS.md E.12, rule 8).
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_instance
+    phases: [update]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}:{account}:instance/*"
+    context: *retag
+    source: [provider ec2/ec2_instance.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_instance
+    phases: [update]
+    actions: [ec2:DeleteTags]
+    arn: "arn:{partition}:ec2:{region}:{account}:instance/*"
+    context: *untag
+    absent: [aws:RequestTag/clanker_env]
+    source: [provider ec2/ec2_instance.go]
+
+  # The data volume, which survives a new instance and makes a final snapshot.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_ebs_volume
+    phases: [create]
+    actions: [ec2:CreateVolume]
+    arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
+    context: *create_named
+    source: [provider ec2/ebs_volume.go, SAR ec2 CreateVolume]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_ebs_volume
+    phases: [create]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
+    context:
+      ec2:CreateAction: [CreateVolume]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: *named_tags
+    source: [SAR ec2 CreateVolume]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_ebs_volume
+    phases: [read]
+    actions: [ec2:DescribeVolumes, ec2:DescribeVolumesModifications]
+    arn: "*"
+    source: [provider ec2/ebs_volume.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_ebs_volume
+    phases: [update, delete]
+    actions: [ec2:ModifyVolume, ec2:DeleteVolume, ec2:CreateSnapshot]
+    arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
+    context: *env
+    source: [provider ec2/ebs_volume.go]
+    note: CreateSnapshot is the final snapshot before the delete.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_ebs_volume
+    phases: [delete]
+    actions: [ec2:CreateSnapshot]
+    arn: "arn:{partition}:ec2:{region}::snapshot/*"
+    context: *create_named
+    source: [provider ec2/ebs_volume.go, SAR ec2 CreateSnapshot]
+    note: The final snapshot carries the tags of the volume.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_ebs_volume
+    phases: [delete]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}::snapshot/*"
+    context:
+      ec2:CreateAction: [CreateSnapshot]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: *named_tags
+    source: [SAR ec2 CreateSnapshot]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_ebs_volume
+    phases: [update]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
+    context: *retag
+    source: [provider ec2/ebs_volume.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_volume_attachment
+    phases: [create, delete]
+    actions: [ec2:AttachVolume, ec2:DetachVolume]
+    arn: "arn:{partition}:ec2:{region}:{account}:instance/*"
+    context: *env
+    source: [provider ec2/ebs_volume_attachment.go, SAR ec2 AttachVolume]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_volume_attachment
+    phases: [create, delete]
+    actions: [ec2:AttachVolume, ec2:DetachVolume]
+    arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
+    context: *env
+    source: [provider ec2/ebs_volume_attachment.go, SAR ec2 AttachVolume]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_volume_attachment
+    phases: [read]
+    actions: [ec2:DescribeVolumes, ec2:DescribeInstances]
+    arn: "*"
+    source: [provider ec2/ebs_volume_attachment.go]
+
+  # The security group of a host, its outbound rule, and the rule on the group of PostgreSQL.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_security_group
+    phases: [create]
+    actions: [ec2:CreateSecurityGroup]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group/*"
+    context: *create_named
+    source: [provider ec2/vpc_security_group.go, SAR ec2 CreateSecurityGroup]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_security_group
+    phases: [create]
+    actions: [ec2:CreateSecurityGroup]
+    arn: "arn:{partition}:ec2:{region}:{account}:vpc/*"
+    context: *create_named
+    absent: [aws:ResourceTag/clanker_env]
+    source: [SAR ec2 CreateSecurityGroup]
+    note: The VPC of the account, which carries no tag of the environment.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_security_group
+    phases: [create]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group/*"
+    context:
+      ec2:CreateAction: [CreateSecurityGroup]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: *named_tags
+    source: [SAR ec2 CreateSecurityGroup]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_security_group
+    phases: [create, delete]
+    actions: [ec2:RevokeSecurityGroupEgress, ec2:DeleteSecurityGroup]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group/*"
+    context: *env
+    source: [provider ec2/vpc_security_group.go]
+    note: The provider revokes the default egress rule right after the create.
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_security_group
+    phases: [read, delete]
+    actions: [ec2:DescribeSecurityGroups, ec2:DescribeNetworkInterfaces]
+    arn: "*"
+    source: [provider ec2/vpc_security_group.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_vpc_security_group_egress_rule
+    phases: [create, update, delete]
+    actions: [ec2:AuthorizeSecurityGroupEgress, ec2:ModifySecurityGroupRules,
+      ec2:RevokeSecurityGroupEgress]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group/*"
+    context:
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:TagKeys: *tags
+    source: [provider ec2/vpc_security_group_egress_rule.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_vpc_security_group_egress_rule
+    phases: [create, update]
+    actions: [ec2:AuthorizeSecurityGroupEgress, ec2:ModifySecurityGroupRules]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group-rule/*"
+    context: *create
+    source: [SAR ec2 AuthorizeSecurityGroupEgress]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_vpc_security_group_egress_rule
+    phases: [create]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group-rule/*"
+    context:
+      ec2:CreateAction: [AuthorizeSecurityGroupEgress]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: *tags
+    source: [SAR ec2 AuthorizeSecurityGroupEgress]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_vpc_security_group_egress_rule
+    phases: [read]
+    actions: [ec2:DescribeSecurityGroupRules]
+    arn: "*"
+    source: [provider ec2/vpc_security_group_egress_rule.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_vpc_security_group_ingress_rule
+    phases: [create, update, delete]
+    actions: [ec2:AuthorizeSecurityGroupIngress, ec2:ModifySecurityGroupRules,
+      ec2:RevokeSecurityGroupIngress]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group/*"
+    context:
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:TagKeys: *tags
+    source: [provider ec2/vpc_security_group_ingress_rule.go]
+    note: The rule on the group of PostgreSQL of 30-data, from the group of the host.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_vpc_security_group_ingress_rule
+    phases: [create, update]
+    actions: [ec2:AuthorizeSecurityGroupIngress, ec2:ModifySecurityGroupRules]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group-rule/*"
+    context: *create
+    source: [SAR ec2 AuthorizeSecurityGroupIngress]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_vpc_security_group_ingress_rule
+    phases: [create]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group-rule/*"
+    context:
+      ec2:CreateAction: [AuthorizeSecurityGroupIngress]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: *tags
+    source: [SAR ec2 AuthorizeSecurityGroupIngress]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_vpc_security_group_ingress_rule
+    phases: [read]
+    actions: [ec2:DescribeSecurityGroupRules]
+    arn: "*"
+    source: [provider ec2/vpc_security_group_ingress_rule.go]
+
+  # The instance role of a host, its policy and its instance profile.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_iam_role
+    phases: [create]
+    actions: [iam:CreateRole]
+    arn: "arn:{partition}:iam::{account}:role/clanker-workload/{env}/clanker-{env}-connect-vm-host"
+    context:
+      iam:PermissionsBoundary: ["arn:{partition}:iam::{account}:policy/clanker-{env}-boundary"]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:TagKeys: *tags
+    source: [provider iam/role.go, SAR iam CreateRole]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_iam_role
+    phases: [create]
+    actions: [iam:TagRole]
+    arn: "arn:{partition}:iam::{account}:role/clanker-workload/{env}/clanker-{env}-connect-vm-host"
+    context:
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: *tags
+    source: [SAR iam CreateRole, "seen live #238"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_iam_role
+    phases: [read]
+    actions: [iam:GetRole, iam:ListRolePolicies, iam:ListAttachedRolePolicies]
+    arn: "arn:{partition}:iam::{account}:role/clanker-workload/{env}/clanker-{env}-connect-vm-host"
+    context: *workload_role
+    source: [provider iam/role.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_iam_role
+    phases: [update, delete]
+    actions: [iam:UpdateAssumeRolePolicy, iam:ListInstanceProfilesForRole, iam:DeleteRole]
+    arn: "arn:{partition}:iam::{account}:role/clanker-workload/{env}/clanker-{env}-connect-vm-host"
+    context: *workload_role
+    source: [provider iam/role.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_iam_role
+    phases: [update]
+    actions: [iam:TagRole]
+    arn: "arn:{partition}:iam::{account}:role/clanker-workload/{env}/clanker-{env}-connect-vm-host"
+    context: *retag
+    source: [provider iam/role.go]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_iam_role_policy
+    phases: [read]
+    actions: [iam:GetRolePolicy]
+    arn: "arn:{partition}:iam::{account}:role/clanker-workload/{env}/clanker-{env}-connect-vm-host"
+    context: *workload_role
+    source: [provider iam/role_policy.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_iam_role_policy
+    phases: [create, update, delete]
+    actions: [iam:PutRolePolicy, iam:DeleteRolePolicy]
+    arn: "arn:{partition}:iam::{account}:role/clanker-workload/{env}/clanker-{env}-connect-vm-host"
+    context: *workload_role
+    source: [provider iam/role_policy.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_iam_instance_profile
+    phases: [create]
+    actions: [iam:CreateInstanceProfile]
+    arn: "arn:{partition}:iam::{account}:instance-profile/clanker-workload/{env}/clanker-{env}-connect-vm-host"
+    context: *create
+    source: [provider iam/instance_profile.go, SAR iam CreateInstanceProfile]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_iam_instance_profile
+    phases: [create]
+    actions: [iam:TagInstanceProfile]
+    arn: "arn:{partition}:iam::{account}:instance-profile/clanker-workload/{env}/clanker-{env}-connect-vm-host"
+    context: *tag_on_create
+    source: [SAR iam CreateInstanceProfile]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_iam_instance_profile
+    phases: [read]
+    actions: [iam:GetInstanceProfile, iam:ListInstanceProfileTags]
+    arn: "arn:{partition}:iam::{account}:instance-profile/clanker-workload/{env}/clanker-{env}-connect-vm-host"
+    context: *env
+    source: [provider iam/instance_profile.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_iam_instance_profile
+    phases: [create, update, delete]
+    actions: [iam:AddRoleToInstanceProfile, iam:RemoveRoleFromInstanceProfile,
+      iam:DeleteInstanceProfile]
+    arn: "arn:{partition}:iam::{account}:instance-profile/clanker-workload/{env}/clanker-{env}-connect-vm-host"
+    context: *env
+    source: [provider iam/instance_profile.go]
+
+  # The fixed documents of a host: read, unit, backup and drill.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_ssm_document
+    phases: [create]
+    actions: [ssm:CreateDocument, ssm:AddTagsToResource]
+    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-kit-connect-vm-read"
+    context: *create
+    source: [provider ssm/document.go, SAR ssm CreateDocument]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_ssm_document
+    phases: [read]
+    actions: [ssm:DescribeDocument, ssm:GetDocument, ssm:DescribeDocumentPermission,
+      ssm:ListTagsForResource]
+    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-kit-connect-vm-read"
+    source: [provider ssm/document.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_ssm_document
+    phases: [update, delete]
+    actions: [ssm:UpdateDocument, ssm:UpdateDocumentDefaultVersion, ssm:AddTagsToResource,
+      ssm:RemoveTagsFromResource, ssm:DeleteDocument]
+    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-kit-connect-vm-read"
+    source: [provider ssm/document.go]
+
+  # The database password of a host, a SecureString with the default key of Systems Manager.
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_ssm_parameter
+    phases: [create, update]
+    actions: [ssm:PutParameter, ssm:AddTagsToResource]
+    arn: "arn:{partition}:ssm:{region}:{account}:parameter/clanker-host/{env}/connect-vm/database-password"
+    context: *create
+    source: [provider ssm/parameter.go, SAR ssm PutParameter]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_ssm_parameter
+    phases: [read]
+    actions: [ssm:GetParameter, ssm:ListTagsForResource]
+    arn: "arn:{partition}:ssm:{region}:{account}:parameter/clanker-host/{env}/connect-vm/database-password"
+    source: [provider ssm/parameter.go]
+    note: The read decrypts the value, also with value_wo. The password is in the state of
+      40-platform already.
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_ssm_parameter
+    phases: [read]
+    actions: [ssm:DescribeParameters]
+    arn: "*"
+    source: [provider ssm/parameter.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_ssm_parameter
+    phases: [update, delete]
+    actions: [ssm:RemoveTagsFromResource, ssm:DeleteParameter]
+    arn: "arn:{partition}:ssm:{region}:{account}:parameter/clanker-host/{env}/connect-vm/database-password"
+    source: [provider ssm/parameter.go]
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_ssm_parameter
+    phases: [create, update]
+    actions: [kms:Encrypt]
+    arn: "arn:{partition}:kms:{region}:{account}:key/*"
+    context:
+      aws:ViaAWSService: ["true"]
+      kms:ViaService: ["ssm.{region}.amazonaws.com"]
+      kms:CallerAccount: ["{account}"]
+    expect: resource-policy
+    source: ["doc https://docs.aws.amazon.com/systems-manager/latest/userguide/secure-string-parameter-kms-encryption.html"]
+    note: aws/ssm, the AWS managed key of Systems Manager.
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: aws_ssm_parameter
+    phases: [read]
+    actions: [kms:Decrypt]
+    arn: "arn:{partition}:kms:{region}:{account}:key/*"
+    context:
+      aws:ViaAWSService: ["true"]
+      kms:ViaService: ["ssm.{region}.amazonaws.com"]
+      kms:CallerAccount: ["{account}"]
+    expect: resource-policy
+    source: ["doc https://docs.aws.amazon.com/systems-manager/latest/userguide/secure-string-parameter-kms-encryption.html"]
+
+  # The reads of a debug session and the runbooks of a host pack: the fixed documents of
+  # 40-platform, a snapshot of the data volume, and the volume of a restore drill.
+  - layer: 40-platform
+    roles: [debugger, runbook]
+    resource: clanker host read
+    phases: [update]
+    actions: [ssm:SendCommand]
+    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-kit-connect-vm-read"
+    source: [SAR ssm SendCommand]
+  - layer: 40-platform
+    roles: [debugger, runbook]
+    resource: clanker host read
+    phases: [update]
+    actions: [ssm:SendCommand]
+    arn: "arn:{partition}:ec2:{region}:{account}:instance/*"
+    context: *env
+    source: [SAR ssm SendCommand]
+  - layer: 40-platform
+    roles: [debugger, runbook]
+    resource: clanker host read
+    phases: [update]
+    actions: [ssm:GetCommandInvocation, ssm:ListCommandInvocations,
+      ssm:DescribeInstanceInformation]
+    arn: "*"
+    source: [SAR ssm GetCommandInvocation]
+  - layer: 40-platform
+    roles: [runbook]
+    resource: clanker host runbook
+    phases: [update]
+    actions: [ssm:SendCommand]
+    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-kit-connect-vm-unit"
+    source: [SAR ssm SendCommand]
+    note: The same for the documents backup and drill.
+  - layer: 40-platform
+    roles: [runbook]
+    resource: clanker host runbook
+    phases: [update]
+    actions: [ec2:CreateSnapshot]
+    arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
+    context: *env
+    source: [SAR ec2 CreateSnapshot]
+  - layer: 40-platform
+    roles: [runbook]
+    resource: clanker host runbook
+    phases: [update]
+    actions: [ec2:CreateSnapshot]
+    arn: "arn:{partition}:ec2:{region}::snapshot/*"
+    context:
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:TagKeys: [clanker_env, clanker_layer, clanker_ttl, clanker_pack, clanker_reason]
+    source: [SAR ec2 CreateSnapshot]
+  - layer: 40-platform
+    roles: [runbook]
+    resource: clanker host runbook
+    phases: [update]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}::snapshot/*"
+    context:
+      ec2:CreateAction: [CreateSnapshot]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: [clanker_env, clanker_layer, clanker_ttl, clanker_pack, clanker_reason]
+    source: [SAR ec2 CreateSnapshot]
+  - layer: 40-platform
+    roles: [runbook]
+    resource: clanker host runbook
+    phases: [update]
+    actions: [ec2:CreateVolume]
+    arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
+    context:
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:RequestTag/clanker_purpose: [drill]
+      aws:TagKeys: [clanker_env, clanker_layer, clanker_ttl, clanker_pack, clanker_purpose]
+    source: [SAR ec2 CreateVolume]
+    note: The volume of a restore drill, from the newest snapshot.
+  - layer: 40-platform
+    roles: [runbook]
+    resource: clanker host runbook
+    phases: [update]
+    actions: [ec2:CreateVolume]
+    arn: "arn:{partition}:ec2:{region}::snapshot/*"
+    context:
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:RequestTag/clanker_purpose: [drill]
+      aws:TagKeys: [clanker_env, clanker_layer, clanker_ttl, clanker_pack, clanker_purpose]
+    source: [SAR ec2 CreateVolume]
+  - layer: 40-platform
+    roles: [runbook]
+    resource: clanker host runbook
+    phases: [update]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
+    context:
+      ec2:CreateAction: [CreateVolume]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: [clanker_env, clanker_layer, clanker_ttl, clanker_pack, clanker_purpose]
+    source: [SAR ec2 CreateVolume]
+  - layer: 40-platform
+    roles: [runbook]
+    resource: clanker host runbook
+    phases: [update]
+    actions: [ec2:AttachVolume, ec2:DetachVolume]
+    arn: "arn:{partition}:ec2:{region}:{account}:instance/*"
+    context: *env
+    source: [SAR ec2 AttachVolume]
+  - layer: 40-platform
+    roles: [runbook]
+    resource: clanker host runbook
+    phases: [update]
+    actions: [ec2:AttachVolume, ec2:DetachVolume, ec2:DeleteVolume]
+    arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
+    context:
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_purpose: [drill]
+    source: [SAR ec2 AttachVolume]
+  - layer: 40-platform
+    roles: [runbook]
+    resource: clanker host runbook
+    phases: [update]
+    actions: [ec2:DescribeInstances, ec2:DescribeSnapshots, ec2:DescribeVolumes]
+    arn: "*"
+    source: [SAR ec2 DescribeSnapshots]
+
+  # 50-app: the deploy document of a host pack, the steps, the snapshot before an upgrade, and
+  # the rule that opens the port of the host to the cluster nodes.
+  - layer: 50-app
+    roles: [applier]
+    resource: aws_ssm_document
+    phases: [create]
+    actions: [ssm:CreateDocument, ssm:AddTagsToResource]
+    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-deploy-connect-vm"
+    context: *create
+    source: [provider ssm/document.go, SAR ssm CreateDocument]
+  - layer: 50-app
+    roles: [planner, applier]
+    resource: aws_ssm_document
+    phases: [read]
+    actions: [ssm:DescribeDocument, ssm:GetDocument, ssm:DescribeDocumentPermission,
+      ssm:ListTagsForResource]
+    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-deploy-connect-vm"
+    source: [provider ssm/document.go]
+  - layer: 50-app
+    roles: [applier]
+    resource: aws_ssm_document
+    phases: [update, delete]
+    actions: [ssm:UpdateDocument, ssm:UpdateDocumentDefaultVersion, ssm:AddTagsToResource,
+      ssm:RemoveTagsFromResource, ssm:DeleteDocument]
+    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-deploy-connect-vm"
+    source: [provider ssm/document.go]
+  - layer: 50-app
+    roles: [applier]
+    resource: clanker host run
+    phases: [create, update, delete]
+    actions: [ssm:SendCommand]
+    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-deploy-connect-vm"
+    source: [SAR ssm SendCommand]
+    note: The steps of docs/PACKS.md E.5, from a local-exec provisioner.
+  - layer: 50-app
+    roles: [applier]
+    resource: clanker host run
+    phases: [create, update, delete]
+    actions: [ssm:SendCommand]
+    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-kit-connect-vm-unit"
+    source: [SAR ssm SendCommand]
+  - layer: 50-app
+    roles: [applier]
+    resource: clanker host run
+    phases: [create, update, delete]
+    actions: [ssm:SendCommand]
+    arn: "arn:{partition}:ec2:{region}:{account}:instance/*"
+    context: *env
+    source: [SAR ssm SendCommand]
+  - layer: 50-app
+    roles: [applier]
+    resource: clanker host run
+    phases: [create, update, delete]
+    actions: [ssm:GetCommandInvocation, ssm:ListCommandInvocations,
+      ssm:DescribeInstanceInformation]
+    arn: "*"
+    source: [SAR ssm GetCommandInvocation]
+  - layer: 50-app
+    roles: [applier]
+    resource: clanker host snapshot
+    phases: [update]
+    actions: [ec2:CreateSnapshot]
+    arn: "arn:{partition}:ec2:{region}:{account}:volume/*"
+    context: *env
+    source: [SAR ec2 CreateSnapshot]
+  - layer: 50-app
+    roles: [applier]
+    resource: clanker host snapshot
+    phases: [update]
+    actions: [ec2:CreateSnapshot]
+    arn: "arn:{partition}:ec2:{region}::snapshot/*"
+    context:
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:TagKeys: [clanker_env, clanker_layer, clanker_ttl, clanker_pack, clanker_reason]
+    source: [SAR ec2 CreateSnapshot]
+    note: The snapshot before an upgrade (docs/PACKS.md E.7). It is not in the state.
+  - layer: 50-app
+    roles: [applier]
+    resource: clanker host snapshot
+    phases: [update]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}::snapshot/*"
+    context:
+      ec2:CreateAction: [CreateSnapshot]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: [clanker_env, clanker_layer, clanker_ttl, clanker_pack, clanker_reason]
+    source: [SAR ec2 CreateSnapshot]
+  - layer: 50-app
+    roles: [applier]
+    resource: clanker host snapshot
+    phases: [update]
+    actions: [ec2:DeleteSnapshot]
+    arn: "arn:{partition}:ec2:{region}::snapshot/*"
+    context: *env
+    source: [SAR ec2 DeleteSnapshot]
+    note: The snapshots of the pack older than 30 days, except the newest three.
+  - layer: 50-app
+    roles: [applier]
+    resource: clanker host snapshot
+    phases: [update]
+    actions: [ec2:DescribeSnapshots, ec2:DescribeVolumes, ec2:DescribeInstances]
+    arn: "*"
+    source: [SAR ec2 DescribeSnapshots]
+  - layer: 50-app
+    roles: [applier]
+    resource: aws_vpc_security_group_ingress_rule
+    phases: [create, update, delete]
+    actions: [ec2:AuthorizeSecurityGroupIngress, ec2:ModifySecurityGroupRules,
+      ec2:RevokeSecurityGroupIngress]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group/*"
+    context:
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:TagKeys: *tags
+    source: [provider ec2/vpc_security_group_ingress_rule.go]
+    note: The port of a host, from the group of the cluster nodes, after the first user.
+  - layer: 50-app
+    roles: [applier]
+    resource: aws_vpc_security_group_ingress_rule
+    phases: [create, update]
+    actions: [ec2:AuthorizeSecurityGroupIngress, ec2:ModifySecurityGroupRules]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group-rule/*"
+    context: *create
+    source: [SAR ec2 AuthorizeSecurityGroupIngress]
+  - layer: 50-app
+    roles: [applier]
+    resource: aws_vpc_security_group_ingress_rule
+    phases: [create]
+    actions: [ec2:CreateTags]
+    arn: "arn:{partition}:ec2:{region}:{account}:security-group-rule/*"
+    context:
+      ec2:CreateAction: [AuthorizeSecurityGroupIngress]
+      aws:RequestTag/clanker_env: ["{env}"]
+      aws:ResourceTag/clanker_env: ["{env}"]
+      aws:TagKeys: *tags
+    source: [SAR ec2 AuthorizeSecurityGroupIngress]
+  - layer: 50-app
+    roles: [planner, applier]
+    resource: aws_vpc_security_group_ingress_rule
+    phases: [read]
+    actions: [ec2:DescribeSecurityGroupRules]
+    arn: "*"
+    source: [provider ec2/vpc_security_group_ingress_rule.go]

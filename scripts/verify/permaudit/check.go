@@ -272,11 +272,11 @@ type verdictGroup struct {
 	verdicts []Verdict
 }
 
-// groupVerdicts orders the verdicts by layer, then the planner before the applier.
+// groupVerdicts orders the verdicts by layer, then by the roles of RolesOfLayer.
 func groupVerdicts(table Table, verdicts []Verdict) []verdictGroup {
 	var groups []verdictGroup
 	for _, layer := range Layers {
-		for _, role := range []string{"planner", "applier-" + layer} {
+		for _, role := range RolesOfLayer(layer) {
 			group := verdictGroup{layer: layer, role: role}
 			for _, verdict := range verdicts {
 				if table.Entries[verdict.Request.Entry].Layer == layer &&
