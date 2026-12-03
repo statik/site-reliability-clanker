@@ -62,6 +62,8 @@ type Endpoints struct {
 	Issuer string
 	// ResourceManager is the base address of the Cloud Resource Manager API.
 	ResourceManager string
+	// APIs is the address of a stand-in for the other Google APIs, or "" for Google.
+	APIs string
 }
 
 // GoogleEndpoints are the endpoints of Google.
@@ -76,7 +78,7 @@ func GoogleEndpoints() Endpoints {
 func StandIn(base string) Endpoints {
 	base = strings.TrimSuffix(base, "/")
 	return Endpoints{Auth: base + "/o/oauth2/auth", Token: base + "/token",
-		Revoke: base + "/revoke", Issuer: base, ResourceManager: base}
+		Revoke: base + "/revoke", Issuer: base, ResourceManager: base, APIs: base}
 }
 
 // Google is the sign-in to Google Cloud of this machine.

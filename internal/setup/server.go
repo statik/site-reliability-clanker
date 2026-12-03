@@ -163,8 +163,10 @@ type State struct {
 	// it printed at the end.
 	Installed bool           `json:"installed"`
 	Result    *InstallResult `json:"result,omitempty"`
-	// GCPProject is the Google Cloud project that the person chose for the environment.
+	// GCPProject is the Google Cloud project that the person chose for the environment, and
+	// GCPRegion the region of its last survey.
 	GCPProject string `json:"gcp_project,omitempty"`
+	GCPRegion  string `json:"gcp_region,omitempty"`
 }
 
 // Server is the wizard. One person uses it, on the loopback address.
@@ -339,6 +341,7 @@ func (s *Server) Handler(listenHost string) (http.Handler, error) {
 	api("POST /api/gcp/signin", s.postGCPSignIn)
 	api("GET /api/gcp/projects", s.getGCPProjects)
 	api("POST /api/gcp/project", s.postGCPProject)
+	api("POST /api/gcp/survey", s.postGCPSurvey)
 	api("POST /api/review", s.postReview)
 	api("POST /api/deploy", s.postDeploy)
 	_, port, err := net.SplitHostPort(listenHost)

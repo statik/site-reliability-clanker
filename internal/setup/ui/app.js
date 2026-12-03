@@ -18,6 +18,7 @@ const STEPS = [
   { id: "signin", title: "Sign in", only: "aws" },
   { id: "gcp-signin", title: "Sign in", only: "gcp" },
   { id: "project", title: "Project", only: "gcp" },
+  { id: "survey", title: "Survey", only: "gcp" },
   { id: "where", title: "Network", only: "aws" },
   // On AWS the model comes after the network: Amazon Bedrock answers in the region of it.
   { id: "key", title: "Language model", only: "aws" },
@@ -41,7 +42,8 @@ const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, packs: 
   checks: null, found: null, surveying: false, place: "", reach: {}, access: null, newAccess: "",
   details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", databaseClass: "",
   backupDays: 7, multiAZ: false, multiAZChosen: false, confirm: "", finalSnapshot: true, downgrade: false,
-  gcpProjects: null, gcpProject: "", gcpProjectsError: "" };
+  gcpProjects: null, gcpProject: "", gcpProjectsError: "", gcpRegion: "", gcpCheckModel: false, gcpReport: null,
+  gcpSurveying: false };
 
 async function call(method, path, body) {
   const response = await fetch(path, {
@@ -990,11 +992,147 @@ function drawProject() {
         "access to a project, or sign in with another account.")
       : projectField(),
     notice(),
-    chosen ? el("p", { class: "help" }, "The wizard keeps the project ", el("code", {}, chosen), ". It does not " +
-      "create the control plane in Google Cloud yet.") : null,
     buttons(
       button("Back", "secondary", () => go("gcp-signin")),
-      button("Choose this project", "primary", saveGcpProject, !form.gcpProject || form.gcpProject === chosen)),
+      button("Choose this project", chosen ? "secondary" : "primary", saveGcpProject,
+        !form.gcpProject || form.gcpProject === chosen),
+      chosen ? button("Continue", "primary", () => { form.gcpReport = null; go("survey"); }) : null),
+  ];
+}
+
+// ---------------------------------------------------------------- 4c. survey of the Google Cloud project
+
+async function runGcpSurvey() {
+  form.gcpSurveying = true;
+  message = null;
+  draw();
+  try {
+    form.gcpReport = await call("POST", "/api/gcp/survey", { region: form.gcpRegion.trim(),
+      check_model: form.gcpCheckModel });
+    await refresh();
+  } catch (error) {
+    form.gcpSurveying = false;
+    if (error.status === 409) {
+      go("gcp-signin");
+      message = { kind: "error", text: error.message };
+      draw();
+      return;
+    }
+    fail(error);
+    return;
+  }
+  form.gcpSurveying = false;
+  draw();
+}
+
+const notChecked = (error) => (error ? el("p", { class: "bad" }, error) : null);
+
+function apisSection(apis) {
+  return [
+    el("h2", {}, "APIs"),
+    notChecked(apis.error),
+    apis.error ? null : apis.missing.length === 0
+      ? el("p", { class: "ok" }, `All ${apis.needed.length} APIs that the home stack needs are enabled.`)
+      : el("p", {}, `Not enabled (${apis.missing.length} of ${apis.needed.length}): `,
+        ...apis.missing.map((api, index) => [index > 0 ? ", " : "", el("code", {}, api)])),
+  ];
+}
+
+function permissionsSection(permissions) {
+  const missing = permissions.list.filter((permission) => permission.has !== "yes");
+  return [
+    el("h2", {}, "Your permissions"),
+    notChecked(permissions.error),
+    permissions.error ? null : missing.length === 0
+      ? el("p", { class: "ok" }, `You have all ${permissions.list.length} permissions that the home stack needs.`)
+      : el("table", {},
+        el("thead", {}, el("tr", {}, el("th", {}, "Area"), el("th", {}, "Permission"), el("th", {}, "You have it"))),
+        el("tbody", {}, missing.map((permission) => el("tr", {}, el("td", {}, permission.area),
+          el("td", {}, el("code", {}, permission.name)),
+          el("td", { class: "bad" }, permission.has === "no" ? "no" : "unknown: Google did not accept the name"))))),
+  ];
+}
+
+function denySection(guard) {
+  return [
+    el("h2", {}, "Deny guard"),
+    el("p", {}, "Can you create IAM deny policies (", el("code", {}, "iam.denypolicies.create"), ")? The guard " +
+      "keeps the agent identities from changing IAM."),
+    el("ul", {},
+      el("li", {}, `On the project: ${guard.on_project}`),
+      guard.organization ? el("li", {}, `On the organization ${guard.organization}: ${guard.on_organization}`)
+        : guard.on_organization ? null : el("li", {}, "The project has no organization.")),
+    notChecked(guard.error),
+  ];
+}
+
+function policiesSection(policies) {
+  return [
+    el("h2", {}, "Organization policies"),
+    notChecked(policies.error),
+    policies.error ? null : el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Constraint"), el("th", {}, "Effective policy"),
+        el("th", {}, "Blocks the plan"))),
+      el("tbody", {}, policies.list.map((policy) => el("tr", {},
+        el("td", {}, el("code", {}, policy.constraint)), el("td", {}, policy.effect),
+        el("td", { class: policy.blocks === "no" ? "ok" : "bad" }, `${policy.blocks}: ${policy.why}`))))),
+  ];
+}
+
+function capacitySection(region, capacity) {
+  return [
+    el("h2", {}, `Arm machines in ${region}`),
+    capacity.zones.length === 0 ? null : el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Zone"), el("th", {}, "C4A"), el("th", {}, "T2A"))),
+      el("tbody", {}, capacity.zones.map((zone) => el("tr", {}, el("td", {}, zone.name),
+        el("td", { class: zone.c4a ? "ok" : "bad" }, zone.c4a ? "yes" : "no"),
+        el("td", { class: zone.t2a ? "ok" : "bad" }, zone.t2a ? "yes" : "no"))))),
+    capacity.quotas.length === 0 ? null : el("p", {}, "Quotas of the region: ", capacity.quotas
+      .map((quota) => `${quota.metric} ${quota.usage} used of ${quota.limit}`).join(", "), "."),
+    notChecked(capacity.error),
+  ];
+}
+
+function modelSection(model) {
+  return [
+    el("h2", {}, "Claude on Vertex AI"),
+    el("p", { class: model.answers === "yes" ? "ok" : model.answers === "no" ? "bad" : "" },
+      model.answers ? `${model.model} answers: ${model.answers}. ${model.detail}` : `${model.model}: ${model.detail}`),
+  ];
+}
+
+function reportBlock(report) {
+  return [
+    el("p", { class: "lead" }, `The survey of ${report.project} in ${report.region} only read the project. ` +
+      "It changed nothing and enabled nothing."),
+    ...apisSection(report.apis), ...permissionsSection(report.permissions), ...denySection(report.deny_guard),
+    ...policiesSection(report.policies), ...capacitySection(report.region, report.capacity),
+    ...modelSection(report.model),
+  ];
+}
+
+function drawSurvey() {
+  form.gcpRegion = form.gcpRegion || view.state.gcp_region || "us-central1";
+  return [
+    el("h1", {}, "Survey the project"),
+    el("p", { class: "lead" }, "The wizard reads ", el("code", {}, view.state.gcp_project ?? ""), " with your " +
+      "sign-in: your permissions, the organization policies, the enabled APIs and the Arm machines of the region. " +
+      "It changes nothing in the project."),
+    el("label", { class: "field" }, "Region",
+      el("input", { type: "text", value: form.gcpRegion, autocomplete: "off", spellcheck: "false",
+        oninput: (event) => { form.gcpRegion = event.target.value; } })),
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.gcpCheckModel,
+        onchange: (event) => { form.gcpCheckModel = event.target.checked; } }),
+      " Also call Claude on Vertex AI once, with one token. It costs a fraction of a cent."),
+    form.gcpSurveying ? el("p", {}, el("span", { class: "spinner" }), "Reading the project…") : null,
+    notice(),
+    form.gcpReport ? reportBlock(form.gcpReport) : null,
+    form.gcpReport ? el("p", { class: "help" }, "The wizard does not create the control plane in Google Cloud " +
+      "yet.") : null,
+    buttons(
+      button("Back", "secondary", () => go("project")),
+      button(form.gcpReport ? "Survey again" : "Survey the project", "primary", runGcpSurvey, form.gcpSurveying)),
   ];
 }
 
@@ -2089,7 +2227,7 @@ async function resume() {
 }
 
 const DRAW = { target: drawTarget, checks: drawChecks, key: drawKey, signin: drawSignIn, "gcp-signin": drawGcpSignIn,
-  project: drawProject, where: drawWhere,
+  project: drawProject, survey: drawSurvey, where: drawWhere,
   details: drawDetails, review: drawReview, create: drawCreate, handover: drawHandover, done: drawDone,
   remove: drawRemove };
 
