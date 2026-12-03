@@ -404,6 +404,10 @@ Service `paperboat-web` (port `8080`) is the route service.
   also drops these; then a line in the hosts file of the machine is the fallback.
 - The local target has no cloud identities. The broker issues Kubernetes service account
   tokens for the `identities` in `00-bootstrap`.
+- The storage class `shared-rwx` has no provisioner. `30-data` makes four `hostPath`
+  volumes for it, `clanker-shared` and `clanker-shared-2` to `-4`, so an environment of the
+  local target holds four packs, each with its claim `<name>-shared`. A volume keeps its
+  files after the removal of its pack and is not bound again.
 
 ## 6. Conformance
 
