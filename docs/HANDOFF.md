@@ -956,6 +956,7 @@ the same request once for each start.
 | #182 | Bind the first fetch of a job to the runner task. A gate before an apply on AWS |
 | #134 | The planner could read the secrets of the core. Done except #182 |
 | #162 | Retry the discovery document of the identity provider at start |
+| #356 | Scope the managed policies of the roles of `20-cluster` by tags, after a live run records the calls of the VPC CNI and the service controller. Since #212 no pod reaches the node role (hop limit 1), and the role of the EFS CSI driver trusts only its controller in the cluster of the environment |
 | #206 | `TestTheNumberOfT3ApproversIsOneUnlessThePersonChoosesTwo` depends on map order (flaky in CI) |
 | #179 | `TestTheNotifierGivesARequestForApprovalToTheApp` writes after the database closed (flaky in CI) |
 | #148 | The pack design. Only Open OnDemand is left |

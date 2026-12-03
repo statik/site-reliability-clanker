@@ -1,14 +1,29 @@
 data "aws_partition" "current" {}
 
+# The roles of EKS, the nodes and the EFS CSI driver. They carry the permission boundary of
+# the environment and the AWS managed policies below, which act on every resource of the
+# account. The trust of the role of the EFS CSI driver is kept to this environment; see
+# "The scope of the agent roles" in platform/stacks/aws/README.md (#212, #356).
 locals {
   managed_policy_prefix = "arn:${data.aws_partition.current.partition}:iam::aws:policy"
 
+  # The controller of the EFS CSI driver: the add-on installs it in kube-system.
+  efs_csi_namespace       = "kube-system"
+  efs_csi_service_account = "efs-csi-controller-sa"
+
   service_trust = {
-    cluster = { service = "eks.amazonaws.com", actions = ["sts:AssumeRole"] }
-    node    = { service = "ec2.amazonaws.com", actions = ["sts:AssumeRole"] }
+    cluster = { service = "eks.amazonaws.com", actions = ["sts:AssumeRole"], session = {} }
+    node    = { service = "ec2.amazonaws.com", actions = ["sts:AssumeRole"], session = {} }
+    # EKS Pod Identity tags each session with the cluster, the namespace and the service
+    # account of the pod. Only the controller of the driver in this cluster gets the role.
     efs-csi = {
       service = "pods.eks.amazonaws.com"
       actions = ["sts:AssumeRole", "sts:TagSession"]
+      session = {
+        eks-cluster-name           = var.name
+        kubernetes-namespace       = local.efs_csi_namespace
+        kubernetes-service-account = local.efs_csi_service_account
+      }
     }
   }
 
@@ -34,6 +49,16 @@ data "aws_iam_policy_document" "service_trust" {
     principals {
       type        = "Service"
       identifiers = [each.value.service]
+    }
+
+    dynamic "condition" {
+      for_each = each.value.session
+
+      content {
+        test     = "StringEquals"
+        variable = "aws:RequestTag/${condition.key}"
+        values   = [condition.value]
+      }
     }
   }
 }
