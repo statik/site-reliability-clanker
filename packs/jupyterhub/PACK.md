@@ -46,7 +46,7 @@ installed JupyterHub to the derived password:
 3. After the approval, `40-platform` creates `jupyterhub-inputs` (1 to add). `50-app`
    removes `jupyterhub-generated` from the release `jupyterhub-platform`, destroys the
    random value, and upgrades the release `jupyterhub`: the hub has a new pod template, so
-   a new hub pod starts with the derived password. The proxy keeps running.
+   a new hub pod starts with the derived password.
 4. The old random password no longer signs in. Give the people who use the hub the value
    from the dashboard.
 

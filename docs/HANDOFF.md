@@ -1087,6 +1087,10 @@ A destroy with pods that an application started on the claim of its pack (#191,
     (`40-platform` 22 to add with `jupyterhub-inputs`, `50-app` 2 to add and no random
     value). The value of the API was the value of `jupyterhub-inputs` and of
     `clanker password --pack jupyterhub --data DIR`, and it signed in.
+  - Break check: a core of the branch with the new rule of the update turned off planned
+    only `50-app`. The hub pod stayed in `CreateContainerConfigError` with `secret
+    "jupyterhub-inputs" not found`, and `jupyterhub-generated` was already gone, so the hub
+    did not run.
   - Not run on AWS: the update of the live installation, where JupyterHub runs with the
     random password. Until its platform update applies, the dashboard shows the new value
     while the hub accepts only the old one, so approve the update first.
