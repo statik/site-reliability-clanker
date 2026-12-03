@@ -523,9 +523,9 @@ func (r *installRun) checkRoom(ctx context.Context, zone Zone) error {
 	return nil
 }
 
-// checkTags checks the required tags with a dry run of a launch. A rule that names a tag
-// that the input lacks stops the run. A refusal for another reason does not: the dry run
-// uses a public image, which a rule of the organization can refuse by itself.
+// checkTags checks the required tags before anything is created: each one has a value, the
+// tag policy of the organization allows it, and a dry run of a launch with them names no
+// tag that the input lacks.
 func (r *installRun) checkTags(ctx context.Context) error {
 	for key, value := range r.vars.Tags {
 		if strings.TrimSpace(key) == "" || value == "" {
@@ -534,6 +534,42 @@ func (r *installRun) checkTags(ctx context.Context) error {
 	}
 	r.log("The required tags: %s. Their values are not shown.",
 		strings.Join(slices.Sorted(maps.Keys(r.vars.Tags)), ", "))
+	if err := r.checkTagPolicy(ctx); err != nil {
+		return err
+	}
+	return r.checkLaunchTags(ctx)
+}
+
+// checkTagPolicy stops the run when the effective tag policy of the organization refuses a
+// key or a value of the required tags on a resource type: AWS would refuse the resource in
+// the middle of the home stack. A policy that cannot be read does not stop the run; the dry
+// run of a launch checks the tags alone.
+func (r *installRun) checkTagPolicy(ctx context.Context) error {
+	policy := r.aws.TagPolicy(ctx)
+	if !policy.Known {
+		r.log("%s.", policy.Note)
+		return nil
+	}
+	refused, reported := policy.Check(r.vars.Tags)
+	for _, line := range reported {
+		r.log("%s. AWS does not enforce it: it accepts the tag and reports the resources "+
+			"as noncompliant.", line)
+	}
+	if len(refused) > 0 {
+		return fmt.Errorf("%s. Change the tags on Names and tags", strings.Join(refused, "; "))
+	}
+	if len(policy.Rules) == 0 {
+		r.log("No tag policy of the organization applies to this account.")
+		return nil
+	}
+	r.log("The tag policy of the organization allows the required tags.")
+	return nil
+}
+
+// checkLaunchTags checks the required tags with a dry run of a launch. A rule that names a
+// tag that the input lacks stops the run. A refusal for another reason does not: the dry
+// run uses a public image, which a rule of the organization can refuse by itself.
+func (r *installRun) checkLaunchTags(ctx context.Context) error {
 	check, err := r.aws.CheckLaunch(ctx, r.account, r.vars.Subnets[0], r.vars.Tags)
 	r.logReasons(check.Denial)
 	switch {
