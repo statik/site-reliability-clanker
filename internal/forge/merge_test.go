@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/go-git/go-git/v5/plumbing/filemode"
 )
 
 func TestMergeLines(t *testing.T) {
@@ -158,5 +160,32 @@ func TestMergeFilesByPath(t *testing.T) {
 	if _, kept := merged["b"]; len(merged) != 2 || merged["a"] != regular(2) ||
 		merged["new"] != regular(5) || kept {
 		t.Fatalf("merged = %v, want the version of ours of each path", merged)
+	}
+}
+
+func TestMergeModeMergesTheExecutableBitApartFromTheContent(t *testing.T) {
+	const (
+		plain = filemode.Regular
+		run   = filemode.Executable
+		link  = filemode.Symlink
+	)
+	cases := []struct {
+		name             string
+		base, o, t, want filemode.FileMode
+		clean            bool
+	}{
+		{"nobody changed it", plain, plain, plain, plain, true},
+		{"only ours", run, plain, run, plain, true},
+		{"only theirs", plain, plain, run, run, true},
+		{"both the same way", plain, run, run, run, true},
+		{"both made a link", plain, link, link, link, true},
+		{"ours made a link", plain, link, run, 0, false},
+		{"the base was a link", link, plain, run, 0, false},
+	}
+	for _, c := range cases {
+		got, clean := mergeMode(c.base, c.o, c.t)
+		if clean != c.clean || (clean && got != c.want) {
+			t.Errorf("%s: mergeMode = %v, %t; want %v, %t", c.name, got, clean, c.want, c.clean)
+		}
 	}
 }

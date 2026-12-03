@@ -1242,9 +1242,13 @@ platform/stacks/<cloud>/50-app/terraform.tfvars the lines of the core and of eac
   the start. When an addition or a removal merges, the core also commits that tree, for the
   release that runs, on `upstream`, and makes that commit a parent of `main` with a commit
   that keeps the files of `main`. So the next release merges the changes of its templates
-  into the files of every pack from that commit, without a conflict. A release whose merge
-  with `main` changes nothing and has no conflict opens no pull request, so a start after an
-  addition opens none.
+  into the files of every pack from that commit, without a conflict. A file of a pack that
+  `main` holds as a release gave it takes the content of the new release, also when the
+  addition wrote it without its executable bit (#395). A release whose merge with `main`
+  changes nothing and has no conflict opens no pull request, so a start after an addition
+  opens none. When the pull request of the release that runs is still open at the
+  addition, the next start opens a new one: the record keeps the older copies on `main`,
+  and the new pull request brings the copies of the release.
 
 ### C.9 Migration of an environment with one pack
 

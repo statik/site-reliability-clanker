@@ -83,6 +83,20 @@ design.
   `platform-update/<release>-<commit>`, the merge of `main` with the release. The changes on
   `main` stay. A file that both sides changed keeps the version of `main`; the title, the
   description and the trigger of the work item name it.
+- The mode and the content of a file merge apart, as in git (#395). The addition of a pack
+  writes the files of the pack without the executable bit, and that is no conflict when a
+  release changes the content of such a file. The file keeps the mode of `main`.
+- The merge counts a file of `main` as unchanged when its content is the copy that a release
+  on `upstream` gave the same path (#395). No person edited such a file, but it can differ
+  from the common commit: an earlier update kept the copy of `main` of a file that
+  conflicted, or the record of the release tree after an addition kept the files of `main`
+  while the update of that release was open. The update gives the file the copy of the new
+  release, with no conflict. So a start after an addition opens a new update when the
+  update of the release that runs is still open. A file that a person or a work item sets
+  back to the exact copy of an older release also gets the copy of the newer release, and
+  the pull request shows that change. A forge that kept an old copy of a pack file in an
+  earlier update gets the new copy in the next update whose release tree differs from
+  `upstream`. This ran in the Go tests only.
 - The work item has the kind `platform-update`. It plans only the layers that the pull
   request changes and that have state: outputs, or an apply that ran, also one that failed.
   On a cloud it leaves out `00-bootstrap`, which the installer applies. With no such layer,

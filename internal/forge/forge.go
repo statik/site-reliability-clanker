@@ -442,45 +442,38 @@ func mergeCommits(s *sqlStorage, ours, theirs *object.Commit) (map[string]file, 
 // result. A path that both sides changed in ways that do not combine keeps the version of
 // ours, and is in the sorted list of conflicts.
 func mergeTrees(s *sqlStorage, ours, theirs *object.Commit) (map[string]file, []string, error) {
+	sides, err := threeWay(ours, theirs)
+	if err != nil {
+		return nil, nil, err
+	}
+	return mergeFiles(sides.base, sides.ours, sides.theirs, s.mergeFile)
+}
+
+// mergeSides are the files of the two sides of a merge and of their common commit.
+type mergeSides struct{ base, ours, theirs map[string]file }
+
+// threeWay returns the files of ours, of theirs and of their common commit.
+func threeWay(ours, theirs *object.Commit) (mergeSides, error) {
 	bases, err := ours.MergeBase(theirs)
 	if err != nil {
-		return nil, nil, fmt.Errorf("find the common commit of %s and %s: %w", ours.Hash,
+		return mergeSides{}, fmt.Errorf("find the common commit of %s and %s: %w", ours.Hash,
 			theirs.Hash, err)
 	}
 	if len(bases) == 0 {
-		return nil, nil, fmt.Errorf("%s and %s have no common commit", ours.Hash, theirs.Hash)
+		return mergeSides{}, fmt.Errorf("%s and %s have no common commit", ours.Hash,
+			theirs.Hash)
 	}
-	baseFiles, err := filesAt(bases[0])
-	if err != nil {
-		return nil, nil, err
+	var sides mergeSides
+	if sides.base, err = filesAt(bases[0]); err != nil {
+		return mergeSides{}, err
 	}
-	ourFiles, err := filesAt(ours)
-	if err != nil {
-		return nil, nil, err
+	if sides.ours, err = filesAt(ours); err != nil {
+		return mergeSides{}, err
 	}
-	theirFiles, err := filesAt(theirs)
-	if err != nil {
-		return nil, nil, err
+	if sides.theirs, err = filesAt(theirs); err != nil {
+		return mergeSides{}, err
 	}
-	return mergeFiles(baseFiles, ourFiles, theirFiles, func(b, o, t file) (file, bool, error) {
-		if o.Mode != t.Mode || !o.Mode.IsFile() {
-			return file{}, false, nil
-		}
-		texts := make([]string, 0, 3)
-		for _, side := range []file{b, o, t} {
-			content, err := s.readBlob(side.Hash)
-			if err != nil {
-				return file{}, false, err
-			}
-			texts = append(texts, string(content))
-		}
-		merged, clean := mergeLines(texts[0], texts[1], texts[2])
-		if !clean {
-			return file{}, false, nil
-		}
-		hash, err := s.writeBlob([]byte(merged))
-		return file{Mode: o.Mode, Hash: hash}, err == nil, err
-	})
+	return sides, nil
 }
 
 // Merge merges branch into main with a merge commit and returns the new head of main.

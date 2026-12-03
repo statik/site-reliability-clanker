@@ -241,7 +241,7 @@ func (f *Forge) mergeRelease(s *sqlStorage, repository *git.Repository,
 	if err != nil {
 		return Proposal{}, false, err
 	}
-	merged, conflicts, err := mergeTrees(s, main, imported)
+	merged, conflicts, err := mergeReleaseTrees(s, main, imported)
 	if err != nil {
 		return Proposal{}, false, fmt.Errorf("merge release %s with main of %s: %w",
 			p.Release, s.repo, err)
@@ -266,6 +266,78 @@ func (f *Forge) mergeRelease(s *sqlStorage, repository *git.Repository,
 	p.Main, p.Head = main.Hash.String(), head.String()
 	p.Conflicts, p.Paths = conflicts, changedFiles(before, merged)
 	return p, true, nil
+}
+
+// mergeReleaseTrees merges the commit of a release into main as mergeTrees does, with one
+// difference: a file of main whose content is a copy that a release on upstream gave the
+// same path is not a change of main (releaseCopies). The release's version replaces it, also
+// when the common commit has other content.
+func mergeReleaseTrees(s *sqlStorage, main, imported *object.Commit) (map[string]file,
+	[]string, error) {
+	sides, err := threeWay(main, imported)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := releaseCopies(imported, sides); err != nil {
+		return nil, nil, err
+	}
+	return mergeFiles(sides.base, sides.ours, sides.theirs, s.mergeFile)
+}
+
+// releaseCopies finds each file of main whose content differs from the common commit but is
+// the content of the same path in a release on upstream, from imported back to the first
+// commit, and makes the version of main the base of that file. No person edited such a
+// file: main holds an older release's copy, for example because a merge of a release kept
+// the copy of main of a file that conflicted, or because RecordRelease kept the files of
+// main while the update of that release was open. A file whose content equals the common
+// commit is left to the merge, which keeps the mode of main when only main changed it. The
+// cost is that a file that a person or a work item sets back to the exact copy of an older
+// release gets the newer release's copy in the next update.
+func releaseCopies(imported *object.Commit, sides mergeSides) error {
+	pending := map[string]plumbing.Hash{}
+	for path, ours := range sides.ours {
+		if base, ok := sides.base[path]; ok && ours.Hash != base.Hash {
+			pending[path] = ours.Hash
+		}
+	}
+	for commit := imported; len(pending) > 0; {
+		if err := matchRelease(commit, sides, pending); err != nil {
+			return err
+		}
+		if commit.NumParents() == 0 {
+			return nil
+		}
+		parent, err := commit.Parent(0)
+		if err != nil {
+			return fmt.Errorf("read the history of %s: %w", UpstreamBranch, err)
+		}
+		commit = parent
+	}
+	return nil
+}
+
+// matchRelease makes the version of main the base of each pending file whose content the
+// release commit has at the same path, and takes that file out of pending. The release has
+// no copy of a path that it does not have, also when a directory of the path was a file in
+// that release: the storage then finds no tree object.
+func matchRelease(commit *object.Commit, sides mergeSides, pending map[string]plumbing.Hash) error {
+	tree, err := commit.Tree()
+	if err != nil {
+		return fmt.Errorf("read the tree of release commit %s: %w", commit.Hash, err)
+	}
+	for path, hash := range pending {
+		entry, err := tree.FindEntry(path)
+		switch {
+		case errors.Is(err, object.ErrEntryNotFound), errors.Is(err, object.ErrDirectoryNotFound),
+			errors.Is(err, plumbing.ErrObjectNotFound):
+		case err != nil:
+			return fmt.Errorf("find %s in release commit %s: %w", path, commit.Hash, err)
+		case entry.Hash == hash:
+			sides.base[path] = sides.ours[path]
+			delete(pending, path)
+		}
+	}
+	return nil
 }
 
 // changedFiles lists the paths whose file differs between two sets of files, sorted.

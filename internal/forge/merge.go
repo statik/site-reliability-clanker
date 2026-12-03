@@ -83,6 +83,55 @@ func mergeFiles(base, ours, theirs map[string]file,
 	return merged, conflicts, nil
 }
 
+// mergeFile merges one file that both sides changed. As in git, the mode and the content
+// merge apart: a side that changed only the executable bit and a side that changed only the
+// content combine. Content that both sides changed merges by line.
+func (s *sqlStorage) mergeFile(b, o, t file) (file, bool, error) {
+	mode, clean := mergeMode(b.Mode, o.Mode, t.Mode)
+	switch {
+	case !clean:
+		return file{}, false, nil
+	case o.Hash == t.Hash, t.Hash == b.Hash:
+		return file{Mode: mode, Hash: o.Hash}, true, nil
+	case o.Hash == b.Hash:
+		return file{Mode: mode, Hash: t.Hash}, true, nil
+	case !mode.IsFile():
+		return file{}, false, nil
+	}
+	texts := make([]string, 0, 3)
+	for _, side := range []file{b, o, t} {
+		content, err := s.readBlob(side.Hash)
+		if err != nil {
+			return file{}, false, err
+		}
+		texts = append(texts, string(content))
+	}
+	merged, clean := mergeLines(texts[0], texts[1], texts[2])
+	if !clean {
+		return file{}, false, nil
+	}
+	hash, err := s.writeBlob([]byte(merged))
+	return file{Mode: mode, Hash: hash}, err == nil, err
+}
+
+// mergeMode merges the mode of a file that both sides changed. Only the executable bit
+// merges: a change between a file and a link or a module is a conflict.
+func mergeMode(b, o, t filemode.FileMode) (filemode.FileMode, bool) {
+	plain := func(m filemode.FileMode) bool {
+		return m == filemode.Regular || m == filemode.Executable
+	}
+	switch {
+	case o == t:
+		return o, true
+	case !plain(b) || !plain(o) || !plain(t):
+		return o, false
+	case o == b:
+		return t, true
+	default:
+		return o, true
+	}
+}
+
 // lineLimit bounds the work of the line merge. A larger file that both sides changed is a
 // conflict.
 const lineLimit = 20_000_000
