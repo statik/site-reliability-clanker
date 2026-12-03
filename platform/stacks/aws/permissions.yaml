@@ -2401,46 +2401,6 @@ entries:
     actions: [ec2:DescribeSecurityGroupRules]
     arn: "*"
     source: [provider ec2/vpc_security_group_egress_rule.go]
-  - layer: 40-platform
-    roles: [applier]
-    resource: aws_vpc_security_group_ingress_rule
-    phases: [create, update, delete]
-    actions: [ec2:AuthorizeSecurityGroupIngress, ec2:ModifySecurityGroupRules,
-      ec2:RevokeSecurityGroupIngress]
-    arn: "arn:{partition}:ec2:{region}:{account}:security-group/*"
-    context:
-      aws:ResourceTag/clanker_env: ["{env}"]
-      aws:RequestTag/clanker_env: ["{env}"]
-      aws:TagKeys: *tags
-    source: [provider ec2/vpc_security_group_ingress_rule.go]
-    note: The rule on the group of PostgreSQL of 30-data, from the group of the host.
-  - layer: 40-platform
-    roles: [applier]
-    resource: aws_vpc_security_group_ingress_rule
-    phases: [create, update]
-    actions: [ec2:AuthorizeSecurityGroupIngress, ec2:ModifySecurityGroupRules]
-    arn: "arn:{partition}:ec2:{region}:{account}:security-group-rule/*"
-    context: *create
-    source: [SAR ec2 AuthorizeSecurityGroupIngress]
-  - layer: 40-platform
-    roles: [applier]
-    resource: aws_vpc_security_group_ingress_rule
-    phases: [create]
-    actions: [ec2:CreateTags]
-    arn: "arn:{partition}:ec2:{region}:{account}:security-group-rule/*"
-    context:
-      ec2:CreateAction: [AuthorizeSecurityGroupIngress]
-      aws:RequestTag/clanker_env: ["{env}"]
-      aws:ResourceTag/clanker_env: ["{env}"]
-      aws:TagKeys: *tags
-    source: [SAR ec2 AuthorizeSecurityGroupIngress]
-  - layer: 40-platform
-    roles: [planner, applier]
-    resource: aws_vpc_security_group_ingress_rule
-    phases: [read]
-    actions: [ec2:DescribeSecurityGroupRules]
-    arn: "*"
-    source: [provider ec2/vpc_security_group_ingress_rule.go]
 
   # The instance role of a host, its policy and its instance profile.
   - layer: 40-platform
