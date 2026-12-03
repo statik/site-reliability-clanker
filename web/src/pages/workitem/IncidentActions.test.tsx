@@ -155,6 +155,14 @@ describe("the actions of an incident that needs a human", () => {
     expect(labels()).toEqual(["Resolve", "Open a debug session", "Propose a change"]);
   });
 
+  it("runs the first runbook when the list was empty at first", async () => {
+    showStep(incident("NeedsHuman", { runbooks: [] }));
+    showStep(incident());
+    await click("Run the runbook");
+    expect(client.post).toHaveBeenCalledExactlyOnceWith("/work-items/WI-0001/runbook",
+      { runbook: "restart-component", params: { component: "api" } });
+  });
+
   it("turns every action off for a viewer and says why", () => {
     session.role = "viewer";
     showStep(incident());

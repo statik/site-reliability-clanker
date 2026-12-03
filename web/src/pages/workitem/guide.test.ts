@@ -484,7 +484,8 @@ describe("nextStep", () => {
     expect(decisionGate(testDetail({ state: "Superseded" }, {
       links: { retried_by: "", rolled_back_by: "", superseded_by: "WI-0009" } }), "admin").note)
       .toEqual({ title: "This work item was superseded.",
-        subtitle: "WI-0009 applied and verified its layers later, so nothing is left to decide." });
+        subtitle: "WI-0009 ended Done later, and its verification checked the whole " +
+          "environment. Nothing is left to decide." });
   });
 
   it("offers a debug session for an incident that failed, and no dead link", () => {

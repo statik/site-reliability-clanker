@@ -305,8 +305,8 @@ type Links struct {
 	RetriedBy string `json:"retried_by"`
 	// RolledBackBy is the first work item that rolls this one back.
 	RolledBackBy string `json:"rolled_back_by"`
-	// SupersededBy is the later work item that applied and verified the layers of this
-	// failed one, so that its failure needs no attention.
+	// SupersededBy is the later work item that superseded this failed one (see
+	// StateSuperseded), so that its failure needs no attention.
 	SupersededBy string `json:"superseded_by"`
 }
 

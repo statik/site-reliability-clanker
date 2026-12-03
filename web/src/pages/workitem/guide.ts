@@ -250,8 +250,8 @@ function afterDecisionNote(detail: WorkItemDetail): Note {
       return changesNote(detail);
     case "Superseded":
       return { title: "This work item was superseded.",
-        subtitle: `${supersededBy(detail)} applied and verified its layers later, so nothing ` +
-          "is left to decide." };
+        subtitle: `${supersededBy(detail)} ended Done later, and its verification checked the ` +
+          "whole environment. Nothing is left to decide." };
     default:
       return { title: `State: ${stateLabel(state)}.`,
         subtitle: "No decision is possible in this state." };

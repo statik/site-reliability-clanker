@@ -63,7 +63,7 @@ export interface Outcome {
 export interface WorkItemLinks {
   retried_by: string;
   rolled_back_by: string;
-  /** The later work item that applied and verified the layers of this failed one. */
+  /** The later work item whose verification superseded this failed one, or "". */
   superseded_by: string;
 }
 

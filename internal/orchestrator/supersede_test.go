@@ -169,3 +169,38 @@ func TestTheStartSupersedesTheFailuresOfEarlierRuns(t *testing.T) {
 		t.Errorf("a second start marked %v, %v; want nothing", again, err)
 	}
 }
+
+// Through the pipeline: a deployment whose apply failed runs again, and the run again that
+// ends Done after its verification supersedes it.
+func TestARunAgainThatEndsDoneSupersedesTheFailedWorkItem(t *testing.T) {
+	o, _ := cloudOrchestrator(t, sandbox, &sessionIssuer{}, "00-bootstrap")
+	o.Runners = &applyFailsOnce{}
+	t.Cleanup(o.WaitForApplies)
+	addPeople(t, o)
+	first, err := planNew(t, o, sandbox.Name, []string{"10-network"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveFully(t, o, first.ID)
+	o.WaitForApplies()
+	if state := storedState(t, o, first.ID); state != StateFailed {
+		t.Fatalf("the first apply ended %s, want Failed", state)
+	}
+	again, err := o.RunAgain(first.ID, carol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.PlanWorkItem(context.Background(), again.ID); err != nil {
+		t.Fatal(err)
+	}
+	approveFully(t, o, again.ID)
+	o.WaitForApplies()
+	want := first.ID + " Superseded, " + again.ID + " Done"
+	if got := states(t, o, first.ID, again.ID); got != want {
+		t.Fatalf("states %s, want %s", got, want)
+	}
+	links, err := o.Links(first.ID)
+	if err != nil || links.SupersededBy != again.ID || links.RetriedBy != again.ID {
+		t.Errorf("links = %+v, %v; want %s", links, err, again.ID)
+	}
+}
