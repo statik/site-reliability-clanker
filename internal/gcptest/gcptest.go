@@ -46,6 +46,8 @@ type Project struct {
 	Objects map[string][]byte
 	// Images are the images of Compute Engine by name.
 	Images map[string]*compute.Image
+	// Instances are the instances of Compute Engine in each zone of their Zone.
+	Instances []*compute.Instance
 	// Pending is how many waits for a new operation answer RUNNING before the operation is
 	// DONE.
 	Pending int
@@ -210,6 +212,7 @@ func (p *Project) routes() http.Handler {
 	mux.HandleFunc("POST /compute/v1/projects/{project}/global/operations/{operation}/wait",
 		p.answer("compute.globalOperations.wait", p.waitOperation))
 	p.surveyRoutes(mux)
+	p.instanceRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, Error{Status: http.StatusNotImplemented, Reason: "notImplemented",
 			Message: "gcptest does not answer " + r.Method + " " + r.URL.Path})

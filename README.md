@@ -77,6 +77,32 @@ and `pnpm`, and runs the `tofu` on your `PATH`. The release v0.4.0 is older than
 exist. What the flow creates, and how it is removed, is in
 `internal/setup/stack/aws/README.md`.
 
+### Google Cloud: the tunnel of the app
+
+On Google Cloud, a person with no private path into the network can reach the dashboard
+through an IAP TCP tunnel to the relay port of the core. The core forwards the port to the
+internal load balancer on 443. TLS stays end to end, and public DNS does not change. The
+wizard cannot create a control plane on Google Cloud yet. When it can, the home stack must
+have:
+
+- a firewall rule for ingress from `35.235.240.0/20` to TCP 8443, whose only target is the
+  core's service account;
+- `CLANKER_RELAY_ADDR=0.0.0.0:8443` and `CLANKER_RELAY_TARGET=<load balancer address>:443` in
+  the environment of the core.
+
+Each person who uses the tunnel needs `roles/iap.tunnelResourceAccessor` on the project with
+the IAM condition `destination.port == 8443`, and `compute.instances.list` (for example
+`roles/compute.viewer`). Then:
+
+```
+./bin/clanker tunnel --cloud gcp --project ID --zone ZONE --group CORE_GROUP \
+  --dashboard src-ENV.example.com --keycloak src-ENV-idp.example.com
+```
+
+The command prints the address of a proxy on 127.0.0.1. The proxy tunnels only to those two
+names on port 443. `docs/HANDOFF.md`, "The tunnel of the desktop app on Google Cloud", has
+the details and what is not verified yet.
+
 ## Run the local demo
 
 You need Docker (running), `tofu`, `kubectl`, `helm`, `kind`, Go, Node 22 and `pnpm`.

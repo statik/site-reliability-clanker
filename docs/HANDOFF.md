@@ -1496,6 +1496,95 @@ nothing. The region is us-central1 when the person names none.
   accept shows as "unknown"), `iam.denypolicies.create` on a project, a project with no
   organization, the quota project of each API, and Claude on Vertex AI.
 
+## The tunnel of the desktop app on Google Cloud
+
+The owner decided this on 2026-12-03 (#388, "Local tunnel option, owner decisions"). A
+person who has no private path into the network reaches the control plane through a
+tunnel that the desktop app opens. Public DNS, the certificate, the issuer and the redirect
+URIs do not change. Only the app's window can open the dashboard in this mode; a normal
+browser cannot. It was built and tested offline. The home stack (slice 3) does not create
+the firewall rule or the settings yet.
+
+The path is: the web view of the app → a CONNECT proxy on 127.0.0.1 → an IAP TCP tunnel
+to the relay port of the core VM → the relay → the internal load balancer on 443. IAP TCP
+forwarding reaches only a port of an instance, never a load balancer, so the core relays
+raw TCP. TLS goes end to end, with the real certificate.
+
+- `internal/iaptunnel` is the IAP client. It speaks the relay protocol of
+  `wss://tunnel.cloudproxy.app/v4` (subprotocol `relay.tunnel.cloudproxy.app`): connect,
+  reconnect with resend, DATA and ACK frames, and close code 4004 for a new token. It is
+  ported from the Apache-2.0 sources of the Google Cloud CLI 575.0.0, with attribution in
+  the files, on `github.com/coder/websocket` v1.8.15 (ISC). `iaptunneltest` is a fake relay
+  for the tests.
+- `internal/tcprelay` is the relay port of the core, and it is a core package. With
+  `CLANKER_RELAY_ADDR` (such as `0.0.0.0:8443`) and `CLANKER_RELAY_TARGET` (the address of
+  the internal load balancer, such as `10.0.0.5:443`), `clanker up` forwards each
+  connection to that one address and nothing else. With neither setting it is off. With
+  only one, it logs which one is missing and stays off. Limits: 64 connections at once (one
+  beyond that is closed and logged), 10 seconds to reach the target, and 5 minutes without a
+  byte either way. The event stream of the dashboard sends a heartbeat every 20 seconds. It
+  logs one line per connection, with the bytes each way. It starts before the cloud branch
+  of `clanker up`, so the core on Google Cloud serves it while it stands by. The core reads
+  the two settings from its environment or from `secrets.env`. The core on Google Cloud reads
+  no other settings yet, so slice 3 must put the two settings in the environment of the
+  core, or start the relay after the core reads its settings.
+- `clanker tunnel --cloud gcp --project ID --zone ZONE --group NAME --dashboard HOST
+  --keycloak HOST [--relay-port 8443]`:
+  - It signs in as `clanker gcp survey` does: `GOOGLE_OAUTH_ACCESS_TOKEN`, else the sign-in
+    of `clanker gcp login`, else gcloud's ADC.
+  - It finds the running instance of the core with `instances.list` in the zone: the
+    instance named NAME, or an instance whose `created-by` metadata names the managed
+    instance group NAME. If there are several, it takes the newest.
+  - It opens one stream to check the path, then serves `internal/tunnelproxy` on a random
+    port of 127.0.0.1. It prints that address on a line that starts with
+    `The proxy of the tunnel listens on http://`; the app reads this line.
+  - The proxy accepts only CONNECT, and only to the two names on port 443. It compares names
+    without case and without a trailing dot. It refuses everything else with 403 or 405
+    before it opens anything. Each CONNECT is a new IAP stream.
+  - When IAP refuses a stream with a close code (such as 4047 for an instance that is
+    gone), the command looks the core up again. If the core has a new name, the stream goes
+    to the new instance.
+
+What the home stack will need (slice 3):
+
+- A firewall rule: ingress from `35.235.240.0/20` (the range of IAP TCP forwarding) to TCP
+  8443, with the core's service account as the only target
+  (`target_service_accounts`). No other source and no other port.
+- The two settings in the environment of the core:
+  `CLANKER_RELAY_ADDR=0.0.0.0:8443` and `CLANKER_RELAY_TARGET=<load balancer address>:443`.
+
+What a person needs:
+
+- `roles/iap.tunnelResourceAccessor` (IAP-secured Tunnel User) on the project, with the IAM
+  condition `destination.port == 8443`. The condition stays valid when a new core gets a
+  new name.
+- `compute.instances.list` in the project, for example from `roles/compute.viewer`.
+
+Tests:
+
+- `internal/iaptunnel` has 16 tests against the fake relay. They cover the handshake, data
+  both ways, ACKs, drops with reconnect, 4004, a wrong token, refusals and a 32 MiB echo.
+- `internal/tcprelay` covers the settings, forwarding to the one target only, half-close,
+  the connection limit, the idle timeout, a target that does not answer and the stop.
+- `internal/tunnelproxy` covers the allow-list, early bytes, refusals before any dial,
+  502 with the reason, and the stop.
+- `cmd/clanker/tunnel_test.go` has the end-to-end test. A client behind the CONNECT
+  proxy fetches both names through the fake IAP relay, a core's relay port and an HTTPS
+  server with the certificate of the two names, and checks the TLS name. The test also
+  checks that another host gets 403 and makes no IAP handshake, and that a replaced core is
+  found again. Another test starts `clanker up --cloud gcp` with the two settings and
+  checks that the relay port answers.
+- With the allow-list broken, the end-to-end test and the proxy tests failed.
+
+Not verified against Google:
+
+- The real relay service: its frame sizes (the client reads messages up to 1 MiB), its
+  ACK timing, its close codes and its handshake.
+- The `created-by` metadata on instances of a managed instance group.
+- The firewall rule, the role with its port condition, and that `compute.instances.list`
+  is the only Compute permission needed.
+- The path from the core VM to the internal load balancer.
+
 ## Decisions of the owner
 
 These are from 2026-11-25 to 2026-12-02. The earlier decisions are in section 12 of
