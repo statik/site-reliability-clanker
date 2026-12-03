@@ -1902,11 +1902,13 @@ The rules:
    licence that is not that trial when it is added again.
 3. **The end.** The collector of the host (E.9, stage 2) gives the days that remain. The
    core shows them on the Overview, and opens a finding 14, 7 and 1 days before the end.
-   At the end Connect answers 402 again, and the pack is "Needs a licence": give a licence,
-   or remove the pack. The core proposes no restart, no reinstall and no new machine.
-4. **A new licence.** "Give a licence" again opens the same work item: a file replaces the
-   old file; a key, with no file, is activated. On Kubernetes the work item of a new value
-   applies `40-platform` (D.4).
+   At the end Connect answers 402 again: give a licence, or remove the pack. The core
+   proposes no restart, no reinstall and no new machine. Until the collector exists the core
+   does not see the end of a trial: the Overview keeps showing the licence that was given,
+   with "Give a new licence".
+4. **A new licence.** "Give a new licence" on the Overview opens the same work item as the
+   first licence: a file replaces the old file; a key, with no file, is activated. On
+   Kubernetes the work item of a new value applies `40-platform` (D.4).
 5. **Restarts and upgrades** keep the licence: the file is on the data volume, and the
    activation of a key is on the machine. No step deactivates a key when the unit stops.
 6. **Removal.** A step at destroy deactivates a key before the instance ends. A licence
@@ -1920,7 +1922,8 @@ in its database the revision of the values (a keyed hash with the signing key of
 broker) and the keys of the inputs, which `50-app` gets in `TF_VAR_host_inputs_revision`.
 The output `host_inputs_revision` of `50-app` is the revision that its last apply brought;
 the work item of new inputs opens when they differ, at each start, after "Give a licence",
-and when a work item on `40-platform` or `50-app` ends. The newest status of the licence
+and when a work item on `50-app` ends; a work item of new inputs opens a new one only when
+it applied `50-app`, so one whose plan changed nothing does not open itself again. The newest status of the licence
 manager comes from the log of each apply of `50-app`. The removal of a host pack removes
 its parameters and the record, so that a trial licence never reaches the machine of a later
 addition.

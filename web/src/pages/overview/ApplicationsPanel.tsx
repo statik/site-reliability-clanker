@@ -128,7 +128,7 @@ export function ApplicationsPanel({ env, packs }: { env: string; packs: Installe
   const [error, setError] = useState<string | null>(null);
   const [removed, setRemoved] = useState<WorkItem | null>(null);
   const sorted = packs.toSorted((a, b) => a.position - b.position);
-  const unlicensed = sorted.filter((pack) => pack.licence?.needed === true);
+  const licensed = sorted.filter((pack) => pack.licence !== null);
   const signIns = sorted.filter((pack) => pack.credentials.length > 0 &&
     pack.licence?.needed !== true);
   const decides = changesPacks(user);
@@ -177,7 +177,7 @@ export function ApplicationsPanel({ env, packs }: { env: string; packs: Installe
       {decides && sorted.length > 0 && refusal !== "" && (
         <p className="app-secondary">{refusal}</p>
       )}
-      {unlicensed.map((pack) => (
+      {licensed.map((pack) => (
         <PackLicencePanel key={pack.name} env={env} pack={pack}
           canGive={decides && asOf === null} />
       ))}

@@ -121,6 +121,18 @@ describe("a host pack that needs a licence", () => {
     expect(host.textContent).not.toContain("needs a licence");
   });
 
+  it("keeps a new licence possible once one is on the machine, for the end of a trial",
+    () => {
+      show([connectVM({ licence: licence({ needed: false, given: ["license-file"],
+        given_by: "alice", given_at: "2026-12-03T11:00:00Z" }) })], "approver");
+      expect(host.textContent).toContain("The licence of Posit Connect VM");
+      expect(host.textContent).toContain(
+        "alice gave license-file at 2026-12-03T11:00:00Z. It is on the machine.");
+      expect(buttonNamed("Give a new licence")).toBeDefined();
+      const row = host.querySelector(".cds--structured-list-tbody .cds--structured-list-row");
+      expect(row?.textContent).not.toContain("Needs a licence");
+    });
+
   it("lets an approver give a licence key, and links the work item that brings it",
     async () => {
       post.mockResolvedValue({ pack: "connect-vm", given: ["license-key"],

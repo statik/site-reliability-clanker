@@ -3,7 +3,7 @@ import type { ChangeEvent } from "react";
 import { Button, FileUploaderButton, InlineNotification, Modal, TextInput } from "@carbon/react";
 import { Certificate } from "@carbon/icons-react";
 import { apiPost, errorMessage } from "@/api/client";
-import type { GivenInputs, InstalledPack, PackLicenceInput } from "@/api/types";
+import type { GivenInputs, InstalledPack, PackLicence, PackLicenceInput } from "@/api/types";
 import { packInputsPath } from "@/api/urls";
 import { ErrorNote, WorkItemLink } from "@/components/common";
 import { LinkedText } from "@/components/LinkedText";
@@ -135,10 +135,18 @@ function GiveLicence({ env, pack, inputs, onClose }: {
   );
 }
 
+/** Who gave the licence of a pack and when. */
+function givenText(licence: PackLicence): string {
+  return `${licence.given_by ?? "A person"} gave ${licence.given.join(" and ")} at ` +
+    `${licence.given_at ?? "an earlier time"}.`;
+}
+
 /**
- * A host pack that runs without a licence on its host (docs/PACKS.md E.12): what the pack
- * says about its licence, the status of the licence manager from the newest step on the
- * host, and "Give a licence" for an approver or an admin.
+ * The licence of a host pack (docs/PACKS.md E.12). Without a licence on its host: what the
+ * pack says about its licence and "Give a licence". With one: who gave it, and "Give a new
+ * licence", for a bought licence after a trial or a renewal; the core cannot see a trial end.
+ * Both show the status of the licence manager from the newest step on the host. Only an
+ * approver or an admin gives a licence.
  */
 export function PackLicencePanel({ env, pack, canGive }: {
   env: string;
@@ -147,21 +155,33 @@ export function PackLicencePanel({ env, pack, canGive }: {
 }) {
   const [giving, setGiving] = useState(false);
   const licence = pack.licence;
-  if (licence === null || !licence.needed) {
+  if (licence === null) {
     return null;
   }
   return (
     <div className="app-stack-tight">
-      <h4 className="app-heading">{pack.title} needs a licence</h4>
-      <p>
-        It runs, and answers 402 until it has a licence. <LinkedText text={pack.description} />
-      </p>
-      {licence.given.length > 0 && (
-        <p className="app-secondary">
-          {licence.given_by ?? "A person"} gave {licence.given.join(" and ")} at{" "}
-          {licence.given_at ?? "an earlier time"}. The work item of the new inputs brings it to
-          the machine after its approvals.
-        </p>
+      {licence.needed ? (
+        <>
+          <h4 className="app-heading">{pack.title} needs a licence</h4>
+          <p>
+            It runs, and answers 402 until it has a licence.{" "}
+            <LinkedText text={pack.description} />
+          </p>
+          {licence.given.length > 0 && (
+            <p className="app-secondary">
+              {givenText(licence)} The work item of the new inputs brings it to the machine
+              after its approvals.
+            </p>
+          )}
+        </>
+      ) : (
+        <>
+          <h4 className="app-heading">The licence of {pack.title}</h4>
+          <p className="app-secondary">
+            {givenText(licence)} It is on the machine. At the end of a trial licence, give
+            the licence that you bought.
+          </p>
+        </>
       )}
       {licence.status.length > 0 && (
         <div className="app-stack-tight">
@@ -174,9 +194,9 @@ export function PackLicencePanel({ env, pack, canGive }: {
       )}
       {canGive && (
         <div className="app-row">
-          <Button size="sm" kind="primary" renderIcon={Certificate}
-            onClick={() => setGiving(true)}>
-            Give a licence
+          <Button size="sm" kind={licence.needed ? "primary" : "tertiary"}
+            renderIcon={Certificate} onClick={() => setGiving(true)}>
+            {licence.needed ? "Give a licence" : "Give a new licence"}
           </Button>
         </div>
       )}

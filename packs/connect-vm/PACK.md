@@ -46,7 +46,9 @@ licence:
 - Run one copy, on one computer.
 - Never make a new machine to use a trial again, and stop at the end of the trial.
 
-At the end of a trial Connect answers 402 again: give a licence, or remove the pack.
+At the end of a trial Connect answers 402 again: give the licence that you bought with "Give
+a new licence" on the Overview, or remove the pack. The core does not see the end of a
+trial yet; the dashboard keeps showing the licence that was given.
 
 ## The steps on the machine
 
