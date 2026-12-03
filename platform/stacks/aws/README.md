@@ -264,7 +264,7 @@ CI checks that the policies of this README allow each entry
 and tag call, so that a policy that refuses a tag key other than `clanker_*` fails the
 check. A change to a layer that makes a new call adds
 it to the table: a new AWS resource or data source type without an entry fails a Go test of
-`scripts/verify/permaudit`. A change to a policy that drops a needed call fails the check.
+`internal/permtable`. A change to a policy that drops a needed call fails the check.
 `docs/HANDOFF.md`, "The AWS permission audit", tells how to check the roles of a live
 environment with `iam:SimulatePrincipalPolicy`.
 

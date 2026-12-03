@@ -110,7 +110,7 @@ test:
 
 # The core of the control plane must run as a unikernel, which cannot start a program.
 CORE_PACKAGES := agent api applayer audit awsdenial awsrunner awstarget chatops detect dispatch forge \
-	jobspec layerpreview monitor notify observation ollama orchestrator otlp pack planfacts \
+	jobspec layerpreview monitor notify observation ollama orchestrator otlp pack permtable planfacts \
 	policy price release runbook scrub signin store
 
 lint-core:

@@ -1,8 +1,9 @@
-package main
+package permtable
 
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -77,7 +78,7 @@ func exclusions(arns []string) []types.PolicyIdentifier {
 
 func contextKey(context map[string][]string) string {
 	var parts []string
-	for _, key := range sortedKeys(context) {
+	for _, key := range slices.Sorted(maps.Keys(context)) {
 		parts = append(parts, key+"="+strings.Join(context[key], ","))
 	}
 	return strings.Join(parts, ";")
@@ -93,7 +94,7 @@ var (
 
 func contextEntries(context map[string][]string) []types.ContextEntry {
 	entries := make([]types.ContextEntry, 0, len(context))
-	for _, key := range sortedKeys(context) {
+	for _, key := range slices.Sorted(maps.Keys(context)) {
 		values := context[key]
 		kind := types.ContextKeyTypeEnumString
 		switch lower := strings.ToLower(key); {
@@ -108,8 +109,21 @@ func contextEntries(context map[string][]string) []types.ContextEntry {
 	return entries
 }
 
-// SimulationError is the outcome of a request whose simulation failed.
-const SimulationError Outcome = "ERROR"
+// Outcome is the verdict of a check for one request.
+type Outcome string
+
+const (
+	// Pass: the call is allowed as the table expects.
+	Pass Outcome = "pass"
+	// Fail: the policies refuse a call that the table needs.
+	Fail Outcome = "FAIL"
+	// KnownGap: the policies refuse the call, and the entry names the gap.
+	KnownGap Outcome = "GAP"
+	// StaleGap: the entry names a gap, but the policies allow the call now.
+	StaleGap Outcome = "STALE"
+	// SimulationError is the outcome of a request whose simulation failed.
+	SimulationError Outcome = "ERROR"
+)
 
 // LiveVerdict is the answer of the simulator for one request. Err is set when the simulation
 // of its batch failed.
@@ -183,9 +197,9 @@ func resultFor(results []types.EvaluationResult, action string) (types.Evaluatio
 	return types.EvaluationResult{}, false
 }
 
-// boundaryDecision tells whether the simulator reported a decision of the permission
+// BoundaryDecision tells whether the simulator reported a decision of the permission
 // boundary, and whether the boundary allows the call.
-func boundaryDecision(result types.EvaluationResult) (reported, allowed bool) {
+func BoundaryDecision(result types.EvaluationResult) (reported, allowed bool) {
 	detail := result.PermissionsBoundaryDecisionDetail
 	if detail == nil {
 		return false, false
@@ -193,9 +207,9 @@ func boundaryDecision(result types.EvaluationResult) (reported, allowed bool) {
 	return true, detail.AllowedByPermissionsBoundary
 }
 
-// organizationsDecision tells whether the simulator reported a decision of the service
+// OrganizationsDecision tells whether the simulator reported a decision of the service
 // control policies, and whether they allow the call.
-func organizationsDecision(result types.EvaluationResult) (reported, allowed bool) {
+func OrganizationsDecision(result types.EvaluationResult) (reported, allowed bool) {
 	detail := result.OrganizationsDecisionDetail
 	if detail == nil {
 		return false, false
@@ -210,8 +224,8 @@ func passesLive(entry Entry, result types.EvaluationResult) bool {
 	if entry.Expect != ExpectResourcePolicy {
 		return result.EvalDecision == types.PolicyEvaluationDecisionTypeAllowed
 	}
-	boundaryReported, boundaryAllows := boundaryDecision(result)
-	orgReported, orgAllows := organizationsDecision(result)
+	boundaryReported, boundaryAllows := BoundaryDecision(result)
+	orgReported, orgAllows := OrganizationsDecision(result)
 	return result.EvalDecision != types.PolicyEvaluationDecisionTypeExplicitDeny &&
 		boundaryReported && boundaryAllows && (!orgReported || orgAllows)
 }
