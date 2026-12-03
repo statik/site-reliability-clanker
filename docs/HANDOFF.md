@@ -998,7 +998,7 @@ The runtime on hosts (`docs/PACKS.md` part E), steps 1 to 4 of E.16:
 | 1 | The rights of the agent roles for hosts, the third scope policy | #332 |
 | 2 | The manifest of `deploy.kind` `host` | #335 |
 | 3 | The machine of a host pack in `40-platform` | #337 |
-| 4 | `clanker host run`; the deploy document and the step `install` in `50-app`; the files of a host pack on AWS; `packs/connect-vm` | #349, #362, #366, and the pull request of the pack |
+| 4 | `clanker host run`; the deploy document and the step `install` in `50-app`; the files of a host pack on AWS; `packs/connect-vm` | #349, #362, #366, #372 |
 
 Checked offline:
 
