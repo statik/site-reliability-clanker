@@ -305,10 +305,30 @@ type Links struct {
 	RetriedBy string `json:"retried_by"`
 	// RolledBackBy is the first work item that rolls this one back.
 	RolledBackBy string `json:"rolled_back_by"`
+	// SupersededBy is the later work item that superseded this failed one (see
+	// StateSuperseded), so that its failure needs no attention.
+	SupersededBy string `json:"superseded_by"`
 }
 
 // Links returns the work items that follow a work item.
 func (o *Orchestrator) Links(id string) (Links, error) {
+	links, err := o.followers(id)
+	if err != nil {
+		return Links{}, err
+	}
+	superseded, err := o.Audit.Query(audit.Filter{WorkItem: id,
+		Types: []string{"workitem.superseded"}, Descending: true, Limit: 1})
+	if err != nil {
+		return Links{}, err
+	}
+	if len(superseded) > 0 {
+		links.SupersededBy, _ = superseded[0].Data["superseded_by"].(string)
+	}
+	return links, nil
+}
+
+// followers returns the work items that run a work item again or roll it back.
+func (o *Orchestrator) followers(id string) (Links, error) {
 	rows, err := o.DB.Query(`SELECT id, retry_of FROM work_items
 		WHERE retry_of = $1 OR rollback_of = $1 ORDER BY created_at, id`, id)
 	if err != nil {
@@ -339,6 +359,8 @@ type Outcome struct {
 	By     string `json:"by"`
 	Reason string `json:"reason"`
 	At     string `json:"at"`
+	// seq is the place of the change in the audit log, or 0 when there was none.
+	seq int64
 }
 
 // Outcome returns the last change of state of a work item, from the audit log. A work item
@@ -356,5 +378,6 @@ func (o *Orchestrator) Outcome(wi WorkItem) (Outcome, error) {
 	from, _ := last.Data["from"].(string)
 	to, _ := last.Data["to"].(string)
 	reason, _ := last.Data["reason"].(string)
-	return Outcome{State: to, From: from, By: last.Actor, Reason: reason, At: last.TS}, nil
+	return Outcome{State: to, From: from, By: last.Actor, Reason: reason, At: last.TS,
+		seq: last.Seq}, nil
 }

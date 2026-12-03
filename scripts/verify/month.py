@@ -7,7 +7,7 @@ import urllib.request
 
 # CLANKER_URL names a control plane on another address, for a run beside the demo.
 BASE = os.environ.get("CLANKER_URL", "http://127.0.0.1:7070") + "/api/v1"
-TERMINAL = {"Done", "Failed", "RolledBack", "Rejected"}
+TERMINAL = {"Done", "Failed", "RolledBack", "Rejected", "Superseded"}
 
 def call(method, path, body=None, user="carol"):
     req = urllib.request.Request(BASE + path, method=method, headers={"X-Clanker-User": user, "Content-Type": "application/json"},

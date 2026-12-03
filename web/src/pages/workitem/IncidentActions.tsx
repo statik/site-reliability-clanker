@@ -66,10 +66,13 @@ function Resolve({ id, refusal, act, busy }: ActionProps) {
 function RunRunbook({ id, refusal, act, busy, runbooks }: ActionProps & {
   runbooks: RunbookDefinition[];
 }) {
-  const [name, setName] = useState(runbooks[0]?.name ?? "");
-  const chosen = runbooks.find((runbook) => runbook.name === name);
-  const [params, setParams] = useState(() => firstValues(chosen));
-  if (runbooks.length === 0) {
+  // The choice of the person, while its runbook is still in the list. The list can change
+  // while the page is open, when somebody signs or revokes a standing approval.
+  const [picked, setPicked] = useState<{ name: string; params: Record<string, string> }>();
+  const chosen = runbooks.find((runbook) => runbook.name === picked?.name) ?? runbooks[0];
+  const name = chosen?.name ?? "";
+  const params = picked?.name === name ? picked.params : firstValues(chosen);
+  if (chosen === undefined) {
     return (
       <p className="app-secondary">
         No routine runbook can run now: none has a standing approval. An approver or an admin
@@ -77,9 +80,9 @@ function RunRunbook({ id, refusal, act, busy, runbooks }: ActionProps & {
       </p>
     );
   }
-  const pick = (picked: string) => {
-    setName(picked);
-    setParams(firstValues(runbooks.find((runbook) => runbook.name === picked)));
+  const pick = (other: string) => {
+    setPicked({ name: other,
+      params: firstValues(runbooks.find((runbook) => runbook.name === other)) });
   };
   return (
     <div className="app-stack-tight">
@@ -94,7 +97,8 @@ function RunRunbook({ id, refusal, act, busy, runbooks }: ActionProps & {
         <Select key={input} id={`${id}-runbook-${input}`}
           labelText={`${input}: ${field.description}`} value={params[input] ?? ""}
           disabled={refusal !== ""}
-          onChange={(event) => setParams({ ...params, [input]: event.target.value })}>
+          onChange={(event) => setPicked({ name,
+            params: { ...params, [input]: event.target.value } })}>
           {(field.values ?? []).map((value) => (
             <SelectItem key={value} value={value} text={value} />
           ))}

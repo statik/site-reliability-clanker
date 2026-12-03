@@ -48,6 +48,10 @@ const (
 	// StateNeedsHuman is the state of an incident that the Investigator could not mitigate
 	// with a routine runbook. It waits until a person resolves it.
 	StateNeedsHuman = "NeedsHuman"
+	// StateSuperseded is the state of a failed work item that later work covers: a later
+	// work item applied the layers that it did not apply, and at least one of its layers, and
+	// then passed its verification of the whole environment. Its failure needs no attention.
+	StateSuperseded = "Superseded"
 )
 
 // Errors that the API maps to HTTP status codes.

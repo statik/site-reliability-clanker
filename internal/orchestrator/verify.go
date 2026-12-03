@@ -66,7 +66,8 @@ func (o *Orchestrator) runVerification(ctx context.Context, wi WorkItem) VerifyR
 	return result
 }
 
-// verified moves a work item whose verification passed to Done and runs the hook Applied.
+// verified moves a work item whose verification passed to Done, runs the hook Applied, and
+// marks the earlier failures of its environment that it supersedes.
 func (o *Orchestrator) verified(ctx context.Context, wi *WorkItem) error {
 	if err := o.setState(wi, StateDone, "orchestrator", "verified"); err != nil {
 		return err
@@ -74,7 +75,12 @@ func (o *Orchestrator) verified(ctx context.Context, wi *WorkItem) error {
 	if o.Hooks.Applied != nil {
 		o.Hooks.Applied(ctx, *wi)
 	}
-	return nil
+	verified, err := o.verifiedAfterApply(*wi)
+	if err != nil || !verified {
+		return err
+	}
+	_, err = o.supersede(*wi)
+	return err
 }
 
 // revertFiles returns the file content that restores the tree of base for every path that

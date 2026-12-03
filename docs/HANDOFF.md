@@ -576,6 +576,12 @@ Limits:
   routine runbook, Open a debug session and Propose a change (the Author). Only Resolve ends
   it. At start the core moves an incident that is `Failed` with an `incident.escalated`
   event to `NeedsHuman`. This ran in the Go tests and the dashboard tests only, not on AWS.
+- The failed blank slate of #305 stayed `Failed` after a later update of `40-platform` ended
+  `Done` (#314). A failed work item now becomes `Superseded` when a later work item of its
+  environment ends `Done` after it applied at least one of its layers and every layer that
+  the failed one did not apply, and passed its verification. The catch-up does not count it
+  as a failure, and its page links the later work item. At start the core marks the failures
+  of earlier runs the same way. This ran in the Go tests and the dashboard tests only.
 - Liveness (#308) ran only in tests on this machine, not on AWS. `cmd/clanker` with a clock
   of the test: `/livez` stays 200 through 5 minutes of tries to connect every 5 seconds and 5
   reports of a holder of the lock 1 minute apart, answers 503 "the core made no progress for

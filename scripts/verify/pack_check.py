@@ -34,7 +34,7 @@ from typing import Any
 ROOT = os.environ.get("CLANKER_URL", "http://127.0.0.1:7070")
 BASE = ROOT + "/api/v1"
 ENV = "local"
-TERMINAL = frozenset({"Done", "Failed", "RolledBack", "Rejected"})
+TERMINAL = frozenset({"Done", "Failed", "RolledBack", "Rejected", "Superseded"})
 RESTART = "restart-component"
 RESTART_INPUT = "component"
 RUNNING = "running version is "

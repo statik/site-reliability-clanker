@@ -248,6 +248,10 @@ function afterDecisionNote(detail: WorkItemDetail): Note {
       return rejectedNote(detail);
     case "ChangesRequested":
       return changesNote(detail);
+    case "Superseded":
+      return { title: "This work item was superseded.",
+        subtitle: `${supersededBy(detail)} ended Done later, and its verification checked the ` +
+          "whole environment. Nothing is left to decide." };
     default:
       return { title: `State: ${stateLabel(state)}.`,
         subtitle: "No decision is possible in this state." };
@@ -420,6 +424,32 @@ function approvalStep(detail: WorkItemDetail): NextStep {
     next: "An approver or an admin decides in section 9." };
 }
 
+/** The later work item that superseded this one, or "later work" when it is not known. */
+function supersededBy(detail: WorkItemDetail): string {
+  return detail.links.superseded_by === "" ? "Later work" : detail.links.superseded_by;
+}
+
+/** The reason of the last failure of a work item, from its events, or "". */
+function failureReason(detail: WorkItemDetail): string {
+  const failure = (detail.events ?? []).findLast((event) =>
+    event.type === "workitem.state_changed" && event.data?.["to"] === "Failed");
+  const reason = failure?.data?.["reason"];
+  return typeof reason === "string" ? reason : "";
+}
+
+/**
+ * A failed work item whose layers later work applied and verified. Its failure needs no
+ * attention, and the page links the later work.
+ */
+function supersededStep(detail: WorkItemDetail): NextStep {
+  const by = detail.links.superseded_by;
+  return { kind: "info", title: `Superseded by ${by === "" ? "later work" : by}.`,
+    happened: sentence(detail.outcome.reason.replace(/\.+$/, "")),
+    next: join(because("This work item failed before", failureReason(detail)),
+      "Its failure needs no attention. Nothing more to do."),
+    ...(by === "" ? {} : { link: workLink(by) }) };
+}
+
 /** An incident that the investigator could not mitigate waits for a person to decide. */
 function needsHumanStep(detail: WorkItemDetail): NextStep {
   return { kind: "warning", title: "This incident needs a human decision.",
@@ -494,6 +524,8 @@ export function nextStep(detail: WorkItemDetail): NextStep {
       return changesStep(detail);
     case "NeedsHuman":
       return needsHumanStep(detail);
+    case "Superseded":
+      return supersededStep(detail);
     case "Done":
     case "RolledBack":
     case "Rejected":
