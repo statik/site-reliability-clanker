@@ -62,3 +62,16 @@ variable "collector" {
   description = "Service account of the collector, which gets the role view in the namespace of the application. Null: no collector."
   default     = null
 }
+
+variable "claim_release" {
+  type = object({
+    eks = optional(object({
+      cluster = string
+      region  = string
+      server  = string
+      ca_data = string
+    }))
+  })
+  description = "How the step before the destroy of the claim reaches the cluster: the EKS cluster, or with no eks the kubeconfig in KUBE_CONFIG_PATH. Null: no such step."
+  default     = null
+}

@@ -136,6 +136,9 @@ jobs:
       - name: Check that the policies of the agent roles allow what the layers need
         if: matrix.cloud == 'aws'
         run: scripts/verify/aws-permissions-check.sh
+      - name: Check that a plan that adds or removes a pack keeps the load balancer address
+        if: matrix.cloud == 'aws'
+        run: scripts/verify/aws-pack-plan-check.sh
 
   home-stack:
     name: Home stack format, validate and test

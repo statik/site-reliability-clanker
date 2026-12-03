@@ -46,6 +46,20 @@ locals {
   }
 }
 
+# Before the destroy of the claim of a pack, `clanker claim release` ends the pods that
+# still mount it. It signs for the cluster with the AWS keys of the job, as the token command
+# of the providers does.
+locals {
+  claim_release = {
+    eks = {
+      cluster = local.cluster.cluster_name
+      region  = var.region
+      server  = local.cluster.cluster_endpoint
+      ca_data = local.cluster.cluster_certificate_authority_data
+    }
+  }
+}
+
 data "terraform_remote_state" "bootstrap" {
   backend = "s3"
 
@@ -151,11 +165,18 @@ module "platform" {
   pack_inputs_revision = var.pack_inputs_revision
 
   service_annotations = local.service_annotations
+
+  claim_release = local.claim_release
 }
 
 # Envoy Gateway makes the Envoy Service some seconds after the release of the Gateway, and
 # the AWS service controller writes the DNS name of the NLB into its status later still. The
 # first apply waits here for that name, so that public_address is never empty.
+#
+# The output envoy_service depends on the release of the Gateway, so the wait starts after
+# that release. The module has no depends_on: with depends_on = [module.platform], each plan
+# that adds or removes a pack read the Service only in the apply, and the record of dns.tf
+# and public_address showed a change (#360).
 module "load_balancer" {
   source = "../../../modules/aws/service-address"
 
@@ -165,6 +186,4 @@ module "load_balancer" {
   region           = var.region
   service          = module.platform.envoy_service
   token_command    = var.eks_token_command
-
-  depends_on = [module.platform]
 }

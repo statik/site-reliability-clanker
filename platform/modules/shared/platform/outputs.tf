@@ -44,6 +44,10 @@ output "app_domain" {
 output "envoy_service" {
   value       = "${local.envoy_namespace}/${local.envoy_service_name}"
   description = "Namespace and name of the Service of Envoy."
+
+  # Envoy Gateway makes the Service from the Gateway of this release. A caller that waits for
+  # the Service, such as the wait of 40-platform on AWS, must start after the release.
+  depends_on = [helm_release.gateway]
 }
 
 output "collector_namespace" {

@@ -76,6 +76,11 @@ run "load_balancer_is_an_internal_nlb_in_the_private_subnets" {
 run "public_address_is_the_dns_name_of_the_load_balancer" {
   command = apply
 
+  # The destroy-time step of the claim runs `clanker claim release` against a cluster.
+  override_module {
+    target = module.platform.module.pack.module.claim
+  }
+
   override_module {
     target  = module.load_balancer
     outputs = { address = "internal-test.elb.example.com" }
@@ -191,4 +196,21 @@ run "a_tag_key_with_an_equals_sign_is_refused" {
   }
 
   expect_failures = [var.required_tags]
+}
+
+# The step before the destroy of the claim of a pack reaches the EKS cluster of 20-cluster.
+run "the_claim_step_reaches_the_cluster_of_20_cluster" {
+  command = plan
+
+  assert {
+    condition = local.claim_release == {
+      eks = {
+        cluster = "clanker-test-env"
+        region  = "us-east-1"
+        server  = "https://cluster.example.com"
+        ca_data = "dGVzdC1jYQ=="
+      }
+    }
+    error_message = "The claim step must name the EKS cluster, its region, its endpoint and its CA."
+  }
 }

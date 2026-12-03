@@ -60,6 +60,18 @@ resource "kubernetes_persistent_volume_claim_v1" "shared" {
   }
 }
 
+# Before the claim goes, the pods that the application started and that still mount it
+# end (claim/main.tf). The module gets the name of the claim from the claim, so OpenTofu
+# destroys it first.
+module "claim" {
+  source = "./claim"
+  count  = var.claim_release == null ? 0 : 1
+
+  namespace = kubernetes_namespace_v1.app.metadata[0].name
+  claim     = kubernetes_persistent_volume_claim_v1.shared.metadata[0].name
+  eks       = try(var.claim_release.eks, null)
+}
+
 resource "kubernetes_role_binding_v1" "collector_view" {
   count = var.collector == null ? 0 : 1
 
