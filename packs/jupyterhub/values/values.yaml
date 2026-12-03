@@ -32,6 +32,17 @@ hub:
       valueFrom: {secretKeyRef: {name: jupyterhub-db, key: PGSSLMODE}}
     SHARED_PASSWORD:
       valueFrom: {secretKeyRef: {name: jupyterhub-generated, key: shared-password}}
+    # Before a person signs in, the hub binds the XSRF token of the login form to the
+    # address that it sees and the User-Agent. Behind the gateway that address is the one
+    # of the Envoy pod that the proxy of the chart forwards for, and the gateway has two
+    # Envoy pods: a form from one and a sign-in through the other failed with "Login form
+    # invalid or expired" (#373). The hub uses a network of this list in place of an
+    # address in it, so each Envoy pod counts as the same address. The list holds the
+    # private networks, also as IPv4-mapped IPv6, the form that the hub sees through the
+    # proxy (::ffff:10.244.0.16).
+    JUPYTERHUB_XSRF_ANONYMOUS_IP_CIDRS: "10.0.0.0/8;172.16.0.0/12;192.168.0.0/16;\
+      100.64.0.0/10;::ffff:10.0.0.0/104;::ffff:172.16.0.0/108;::ffff:192.168.0.0/112;\
+      ::ffff:100.64.0.0/106"
   extraConfig:
     shared-password: |
       import os
