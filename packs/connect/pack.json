@@ -1,0 +1,51 @@
+{
+  "schema": 2,
+  "name": "connect",
+  "title": "Posit Connect",
+  "version": "0.1.0",
+  "description": "Posit Connect from its published chart and images: the server, and the content that it runs as Kubernetes jobs beside it. It needs a licence, which a person gives at install.",
+  "layer": "50-app",
+  "version_variable": "connect_version",
+  "url_output": "app_url",
+  "releases": {
+    "repository": "connect",
+    "directory": "releases",
+    "first": "2026.11.0"
+  },
+  "deploy": {
+    "kind": "helm",
+    "values": "values",
+    "inputs": [
+      {"key": "license-key", "title": "Licence key", "kind": "text", "group": "license"},
+      {"key": "license-file", "title": "Licence file", "kind": "file", "group": "license"}
+    ],
+    "route": {
+      "service": "connect",
+      "port": 80,
+      "hostname": true,
+      "timeout_seconds": 0
+    },
+    "timeout_seconds": 900
+  },
+  "runbooks": "runbooks",
+  "components": [
+    {"name": "server", "runtime": "kubernetes", "workload": "connect", "required": true}
+  ],
+  "incident": {"runbook": "restart-component", "component": "server"},
+  "diagnostics": [
+    {"read": "logs", "component": "server", "lines": 120},
+    {"read": "events"}
+  ],
+  "checks": [
+    {"name": "ping", "kind": "http", "path": "/__ping__"},
+    {"name": "settings", "kind": "http", "path": "/__api__/v1/server_settings/public", "primary": true}
+  ],
+  "app_version": {"source": "image", "component": "server"},
+  "topology": {
+    "extra": ["content"],
+    "edges": [
+      ["lb", "server"], ["server", "postgres"], ["server", "secrets"],
+      ["server", "sharedfs"], ["server", "content"], ["content", "sharedfs"]
+    ]
+  }
+}

@@ -105,6 +105,15 @@ func (s Spec) LogValue() slog.Value {
 	type withoutCredentials Spec
 	printed := withoutCredentials(s)
 	printed.KubeConfig, printed.AWS = "", nil
+	// A variable can hold a secret, such as a token or the licence of a pack: only its name
+	// is printed.
+	printed.Variables = nil
+	if len(s.Variables) > 0 {
+		printed.Variables = map[string]string{}
+		for name := range s.Variables {
+			printed.Variables[name] = "[hidden]"
+		}
+	}
 	return slog.AnyValue(printed)
 }
 

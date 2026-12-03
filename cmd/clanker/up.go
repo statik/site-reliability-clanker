@@ -415,7 +415,7 @@ func machineModel(o options) *ollama.Control {
 // this machine, or nil.
 func build(ctx context.Context, o options, gate *startGate, model *ollama.Control) (
 	_ *components, err error) {
-	approvals, err := approvalsSetting(o.t3Approvers, os.Getenv)
+	approvals, err := startSettings(o)
 	if err != nil {
 		return nil, err
 	}
@@ -443,6 +443,18 @@ func build(ctx context.Context, o options, gate *startGate, model *ollama.Contro
 		return nil, err
 	}
 	return c, nil
+}
+
+// startSettings checks the settings that stop a start before anything starts: the number of
+// approvers, and the inputs of the pack, such as a licence, without which its application
+// does not run.
+func startSettings(o options) (approvalSeed, error) {
+	approvals, err := approvalsSetting(o.t3Approvers, os.Getenv)
+	if err != nil {
+		return approvalSeed{}, err
+	}
+	_, err = packInputs(o.app, os.Getenv)
+	return approvals, err
 }
 
 // releaseOnError ends the session of the writer lock when *err is not nil: a start that
@@ -503,7 +515,10 @@ func buildPipeline(ctx context.Context, c *components, o options, on *target,
 		c.orch.JobVariables = map[string]string{"TF_VAR_admin_token": demoAdminToken}
 		scrub.Add(demoAdminToken)
 	}
-	return addCollectorVariables(c.orch, o.cloud, o.addr, o.env, os.Getenv)
+	if err := addCollectorVariables(c.orch, o.cloud, o.addr, o.env, os.Getenv); err != nil {
+		return err
+	}
+	return addPackInputs(c.orch, o.app, secret.signingKey, os.Getenv)
 }
 
 // buildWatchers seeds the forge and makes the parts that watch and report: the monitor,

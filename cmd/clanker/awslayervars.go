@@ -28,7 +28,7 @@ const layerVariablesEnv = "CLANKER_AWS_LAYER_VARIABLES"
 // coreInputs are the variables that the core gives the layers itself. The setting cannot
 // give them.
 var coreInputs = []string{"env_name", "state_location", "region", "admin_token",
-	"collector_endpoint", "collector_token"}
+	"collector_endpoint", "collector_token", "pack_inputs", "pack_inputs_revision"}
 
 var (
 	variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)

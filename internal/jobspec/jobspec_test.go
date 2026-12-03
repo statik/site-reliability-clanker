@@ -47,3 +47,17 @@ func TestAnAWSSessionTravelsAsJSONAndPrintsWithoutItsSecrets(t *testing.T) {
 		t.Fatalf("a job without a session has the JSON %s, error %v", wire, err)
 	}
 }
+
+func TestALoggedSpecNamesItsVariablesWithoutTheirValues(t *testing.T) {
+	spec := Spec{Kind: KindApply, Variables: map[string]string{
+		"TF_VAR_pack_inputs": `{"app":{"license-file":"marker-value-of-a-test"}}`}}
+	var logged bytes.Buffer
+	slog.New(slog.NewJSONHandler(&logged, nil)).Info("job", "spec", spec)
+	if strings.Contains(logged.String(), "marker-value-of-a-test") ||
+		!strings.Contains(logged.String(), "TF_VAR_pack_inputs") {
+		t.Errorf("the log is %s", logged.String())
+	}
+	if spec.Variables["TF_VAR_pack_inputs"] == "[hidden]" {
+		t.Error("the log changed the variables of the spec")
+	}
+}
