@@ -200,6 +200,8 @@ application. `40-platform` makes that database.
 | `pack_inputs` | `map(map(string))`, sensitive, ephemeral | The inputs of each pack (`deploy.inputs`), by the name of the pack and the key of the input. Default `{}`. The control plane gives it in each job from its settings `CLANKER_PACK_<NAME>_<KEY>`, and the value that it makes for each generated input. It is ephemeral: no plan file and no state holds it |
 | `pack_inputs_revision` | `map(number)` | For each pack with inputs, a keyed hash of the values from the control plane, 1 or more. Default `{}`. The layer writes the secret `<name>-inputs` again when it changes |
 | `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`). Default `clanker`. The runner gives its own path (section 2) |
+| `dns_zone_id` | `string` | AWS only. ID of the public Route 53 zone of the installation, in which the layer makes the record `*.<app_domain>`. Default empty: no record and no domain. The home stack gives it in `CLANKER_AWS_LAYER_VARIABLES` |
+| `app_domain` | `string` | AWS only. Domain of the host names of the packs, `src-<env>.<zone>`: the host name of the dashboard, whose own record is the installer's. Set with `dns_zone_id`, or neither. The home stack gives it in `CLANKER_AWS_LAYER_VARIABLES`, and the core does not scrub it |
 
 | Output | Type | Meaning | Local |
 |---|---|---|---|
@@ -208,7 +210,7 @@ application. `40-platform` makes that database.
 | `gateway_namespace` | `string` | Namespace of the Gateway | `clanker-gateway` |
 | `public_address` | `string` | Host name or IP address that serves the application | `localhost:8088` |
 | `public_port` | `number` | Port of the public listener: the input `public_port` | `8088` |
-| `app_domain` | `string` | Domain of the host names of the applications. A route with `hostname` gets `<name>.<app_domain>`. Empty: no application has a host name. The clouds have none yet: a private DNS zone and a certificate for each cloud come later, after the owner approves the cost | `127-0-0-1.sslip.io` |
+| `app_domain` | `string` | Domain of the host names of the applications. A route with `hostname` gets `<name>.<app_domain>`. Empty: no application has a host name, and the environment holds one pack. AWS: the input `app_domain`, with the record `*.<app_domain>` for the internal load balancer of Envoy; the addresses answer inside the network only, over plain HTTP. Google Cloud and Azure have none yet | `127-0-0-1.sslip.io` |
 | `targets` | `map(map(string))` | Where each pack runs, by the name of the pack. The key `application` has the namespace of its components. The key `data` has the namespace of its data services, or it is empty when they are not in the cluster. The key `workloads` has the namespace `<name>-workloads`, or it is empty when the pack is not in `workloads_namespaces`. The control plane reads the namespaces of a debug session and of the rights of its identities from this output, not from the application pack | `data` is the output `data_namespace` of `30-data` |
 | `collector_namespace` | `string` | Namespace of the OpenTelemetry Collector that sends the state of the workloads in the namespace of each pack to the control plane. Empty when `collector_endpoint` is empty | `clanker-observe` when the control plane sets `collector_endpoint` |
 
@@ -251,6 +253,15 @@ The entry point is the same on every target, the local target too:
   too, so one URL works from the host and from a pod. CoreDNS reloads the file about a
   minute after the apply. The destroy of the layer takes the key out; the destroy of
   `20-cluster` then deletes the cluster.
+- On AWS, with `dns_zone_id` and `app_domain`, the layer makes one alias A record
+  `*.<app_domain>` in that zone for the internal load balancer of Envoy (`dns.tf`). It
+  answers every name below `app_domain`, at any depth, with the private addresses of the
+  load balancer, for a pod and for a person in the network; the cluster DNS needs no rewrite.
+  The record of `app_domain` itself is the dashboard, which the home stack makes. The
+  destroy of the layer, or an apply without `dns_zone_id`, deletes the record.
+  `applier-40-platform` may change this record and no other: `00-bootstrap` gets the same
+  two inputs from the installer and names the record in the boundary of the agent roles and
+  in the policy of `applier-40-platform`.
 
 The objects of each pack are in the module `modules/shared/platform/pack`, one instance
 for each name of `packs` (`module.platform.module.pack["<name>"]`), so the plan of an

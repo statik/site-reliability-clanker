@@ -292,6 +292,7 @@ struct EventLook: Equatable, Sendable {
     "plan.created": EventLook(symbol: "list.bullet.clipboard", tone: .neutral),
     "plan.failed": failed, "plan.refused": refused,
     "plan.within_envelope": EventLook(symbol: "checkmark.shield", tone: .good),
+    "plan.rehearsed": EventLook(symbol: "checklist", tone: .neutral),
     "policy.evaluated": EventLook(symbol: "checkmark.shield", tone: .neutral),
     "review.completed": EventLook(symbol: "doc.text.magnifyingglass", tone: .neutral),
     "preview.failed": failed,
@@ -341,6 +342,7 @@ struct EventLook: Equatable, Sendable {
     "sim.scene_started": simulator, "sim.clock_advanced": simulator,
     "sim.release_published": simulator, "sim.advisory_published": simulator,
     "sim.manual_change": simulator, "sim.images_published": simulator,
+    "sim.volume_samples": simulator,
     "sim.fault_injected": EventLook(symbol: "bolt.fill", tone: .attention),
   ]
 }

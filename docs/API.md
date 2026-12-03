@@ -90,6 +90,7 @@ gets the status 503 and a line of text that says why:
 | `the control plane starts` | From the start of the program until the control plane is ready, also after it took the writer lock again |
 | `waiting for the writer lock; held by a session since <start>, last active <time>` | Another core holds the writer lock of the database |
 | `the database connection was lost; reconnecting` | The session that holds the writer lock ended, such as at a restart or a failover of the database, and the core cannot take the lock again yet |
+| `waiting for the identity provider <issuer>; try <n> failed` | The sign-in is on, and the identity provider did not answer its discovery document. The core tries again after 2 s, then after a pause that doubles up to 30 s, for up to 10 minutes; each try has a limit of 20 s. Then the start fails with the error of the last try |
 
 The core runs every statement on the session that holds its writer lock, so it neither
 writes nor reads while it does not hold the lock: reads also get 503. When that session
@@ -152,19 +153,21 @@ moves each incident that is `Failed`, from before this rule, to `NeedsHuman` (by
 
 | Group | Types |
 |---|---|
-| Work items | `workitem.created` (with `retry_of` for a run again), `workitem.state_changed`, `workitem.run_again` (on the old work item, with `run_again_as`), `workitem.superseded` (on the failed work item, with `superseded_by` and `layers`) |
+| Work items | `workitem.created` (with `retry_of` for a run again), `workitem.state_changed`, `workitem.run_again` (on the old work item, with `run_again_as`), `workitem.superseded` (on the failed work item, with `superseded_by` and `layers`), `workitem.resumed` (the control plane stopped while the work item was planned; it is planned again, with `state`) |
 | Pull requests | `pr.opened`, `pr.updated`, `pr.merged` (with `planned: false` for the pull request of a release that merged without a plan) |
 | Platform code | `platform.update_proposed` (the pull request of a release: `release`, `pr`, `branch`, `paths`, `layers`, `unplanned_layers`, `bootstrap`, `conflicts`), `platform.update_conflicts` (the files that main and the release both changed; the pull request keeps the version of main), `platform.update_failed` (the start could not bring the platform code of its release; also a finding of the detector `platform-update`) |
-| Plans and policy | `plan.created`, `plan.failed`, `plan.refused`, `plan.within_envelope`, `plan.rehearsed` (on AWS: `role`, `calls`, `refusals`, the texts of the calls that the IAM simulator refuses, `unchecked` and `error`), `policy.evaluated` |
-| Approvals | `approval.requested` (with `permission_warnings` when the rehearsal of a plan refuses a call or did not run in full; each is a fact `Warning` of the notification), `approval.recorded`, `standing_approval.signed`, `standing_approval.revoked` |
-| Access | `grant.issued`, `grant.debug_issued`, `grant.revoked`, `grant.expired`, `grant.revoke_failed` |
-| Applies | `apply.started`, `apply.succeeded`, `apply.failed`, `apply.refused`, `apply.error` |
+| Plans and policy | `plan.created`, `plan.failed`, `plan.refused`, `plan.within_envelope`, `plan.rehearsed` (on AWS: `role`, `calls`, `refusals`, the texts of the calls that the IAM simulator refuses, `unchecked` and `error`), `policy.evaluated`, `review.completed` (the adversarial review of the plans: `policy_tier`, `proposed_tier`, `tier`, the higher of the two, and `concerns`), `preview.failed` (no preview of a layer that is planned at apply time; the plan goes on) |
+| Approvals | `approval.requested` (with `permission_warnings` when the rehearsal of a plan refuses a call or did not run in full; each is a fact `Warning` of the notification), `approval.recorded`, `approval.refused` (the core refused a decision: `decision` and `reason`), `standing_approval.signed`, `standing_approval.revoked` |
+| Access | `grant.issued`, `grant.debug_issued`, `grant.revoked`, `grant.expired`, `grant.revoke_failed`, `credential.issued` (on AWS, the STS session of a grant: `grant`, `role_arn`, `session_name`, `expires`, and `cluster` with a kubeconfig), `credential.left_to_expire` (on AWS, the grant ended; STS cannot revoke its session, which works until it expires) |
+| Applies | `apply.waits_for_window` (a change waits for its maintenance window: `window_start`, `apply_at` and `tier`), `apply.started`, `apply.succeeded`, `apply.failed`, `apply.refused`, `apply.error` |
 | Verification | `verify.requested` (Verify again, by the person who asked), `verify.passed`, `verify.failed`, `verify.error` (Verify again could not record its end), `rollback.authorized`, `rollback.failed`, `rollback.refused` |
 | Runbooks | `runbook.requested` (on the work item of the run, with `runbook`, `params`, `commit` and `standing_approver`, empty without a standing approval), `runbook.succeeded`, `runbook.failed` |
 | Detectors | `finding.opened`, `detector.failed` |
+| Packs | `pack.loaded` (at start, the application pack that the core loaded, once for each change: `name`, `version`, `source`, `tag`, `commit` and `sha256`), `packs.changed` (the pull request that adds or removes a pack merged: `kind` and `pack`) |
 | Incidents | `incident.opened`, `incident.diagnosed`, `incident.escalated` (the incident moves to `NeedsHuman`; with `tried` and `reason` when a step failed or did not help), `incident.resolved` (by the Investigator after a mitigation, or by a person with `note`), `incident.runbook_started` (a run of a runbook for the incident, also the mitigation of the Investigator and each run again of such a run, with `retry_of`), `incident.debug_session_opened`, `incident.change_requested`, `incident.change_proposed` |
 | Agent | `agent.drafted`, `agent.explained`, `agent.answered`, `agent.failed`, `agent.budget_reached` |
 | Notifications | `notify.sent`, `notify.failed`, `notify.skipped` |
+| Chat | `chat.linked` and `chat.unlinked` (a person linked or unlinked a chat account: `email` and `origin`), `chat.refused` (a decision in chat was refused before it reached the core: `decision`, `reason` and `origin`) |
 | Settings | `model.local_started`, `model.local_stopped` |
-| Core | `core.database_reconnected` (the core holds the writer lock again after the session of the lock ended: `lost_at`, the time of the loss in UTC, and `outage_seconds`, the time until the core held the lock again) |
-| Simulator | `sim.scene_started`, `sim.clock_advanced`, `sim.release_published`, `sim.advisory_published`, `sim.manual_change`, `sim.fault_injected`, `sim.images_published` |
+| Core | `core.database_reconnected` (the core holds the writer lock again after the session of the lock ended: `lost_at`, the time of the loss in UTC, and `outage_seconds`, the time until the core held the lock again), `runner.refused` (the dispatcher refused a request with the token of a running job: `request`, `kind`, `checkout`, `remote` and `reason`), `task.failed` (a task that a request started in the background failed, such as the plan of a pull request that a person opened) |
+| Simulator | `sim.scene_started`, `sim.clock_advanced`, `sim.release_published`, `sim.advisory_published`, `sim.manual_change`, `sim.fault_injected`, `sim.images_published`, `sim.volume_samples` |

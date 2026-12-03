@@ -152,7 +152,8 @@ func TestTheSettingsOfTheInstallerAreThoseOfTheHomeStack(t *testing.T) {
 		stackNames = append(stackNames, string(match[1]))
 	}
 	slices.Sort(stackNames)
-	variables, err := layerVariables(savedInputs(), HomeOutputs{}, "operator")
+	variables, err := layerVariables(savedInputs(),
+		HomeOutputs{CoreURL: "https://src-test.example.com"}, "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,5 +194,25 @@ func TestTheSettingsDoNotTellNoInputFromAnEmptyOne(t *testing.T) {
 	if names := slices.Sorted(maps.Keys(digests)); !slices.Equal(names, []string{
 		"CLANKER_AWS_LAYER_VARIABLES", "CLANKER_T3_APPROVERS", "OPENROUTER_API_KEY"}) {
 		t.Errorf("the settings of the inputs are %q", names)
+	}
+}
+
+// The record of the packs gets the zone and the host name of the dashboard, in lowercase,
+// or nothing when one of them is missing, as in a record from before the home stack applied.
+func TestTheRecordOfThePacksNeedsTheZoneAndTheDashboard(t *testing.T) {
+	vars := savedInputs()
+	got := recordVariables(vars, HomeOutputs{CoreURL: "https://SRC-test.Example.com"})
+	if !maps.Equal(got, map[string]string{"dns_zone_id": "ZEXAMPLE",
+		"app_domain": "src-test.example.com"}) {
+		t.Errorf("record variables %v", got)
+	}
+	for _, core := range []string{"", "http://127.0.0.1:7070"} {
+		if got := recordVariables(vars, HomeOutputs{CoreURL: core}); len(got) != 0 {
+			t.Errorf("with the core at %q: %v", core, got)
+		}
+	}
+	vars.ZoneID = ""
+	if got := recordVariables(vars, HomeOutputs{CoreURL: "https://src-test.example.com"}); len(got) != 0 {
+		t.Errorf("without the zone: %v", got)
 	}
 }

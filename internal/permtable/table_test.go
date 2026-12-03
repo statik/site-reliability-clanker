@@ -308,3 +308,39 @@ func TestTheTableCreatesTheClusterOnItsARN(t *testing.T) {
 	}
 	t.Fatal("the table has no eks:CreateCluster")
 }
+
+const recordEntry = `
+entries:
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_route53_record
+    phases: [create]
+    actions: [route53:ChangeResourceRecordSets]
+    arn: "arn:{partition}:route53:::hostedzone/{zone_id}"
+    context:
+      route53:ChangeResourceRecordSetsNormalizedRecordNames: ['\052.{app_domain}']
+    source: [test]
+`
+
+// The entries of the record of the applications resolve with the zone and the domain, and
+// an installation without them leaves them out.
+func TestTheEntriesOfTheRecordNeedTheZone(t *testing.T) {
+	table, err := permtable.LoadTable(writeTable(t, recordEntry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars := testVars
+	vars.ZoneID, vars.AppDomain = "Z00000000000TEST", "src-test-env.example.test"
+	requests, err := table.Requests(vars, nil)
+	if err != nil || len(requests) != 1 {
+		t.Fatalf("requests %+v, %v", requests, err)
+	}
+	names := requests[0].Context["route53:ChangeResourceRecordSetsNormalizedRecordNames"]
+	if requests[0].Resource != "arn:aws:route53:::hostedzone/Z00000000000TEST" ||
+		!slices.Equal(names, []string{`\052.src-test-env.example.test`}) {
+		t.Errorf("request %+v", requests[0])
+	}
+	if requests, err := table.Requests(testVars, nil); err != nil || len(requests) != 0 {
+		t.Errorf("without a zone: requests %+v, %v; want none", requests, err)
+	}
+}

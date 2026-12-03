@@ -166,7 +166,17 @@ func TestNewFailsWhenTheProviderDoesNotAnswer(t *testing.T) {
 	closed.Close()
 	_, err := New(context.Background(), storetest.Open(t), Config{Issuer: closed.URL,
 		ClientID: "clanker", ClientSecret: "secret", PublicURL: "https://clanker.example"})
-	if err == nil || !strings.Contains(err.Error(), "discovery document") {
-		t.Fatalf("error = %v, want one about the discovery document", err)
+	if !errors.Is(err, ErrDiscovery) || !strings.Contains(err.Error(), closed.URL) {
+		t.Fatalf("error = %v, want one about the discovery document of %s", err, closed.URL)
+	}
+}
+
+// A setting that is not valid is not a failure of the provider: a start that tries again
+// cannot fix it.
+func TestNewFailsWithoutDiscoveryWhenASettingIsNotValid(t *testing.T) {
+	_, err := New(context.Background(), storetest.Open(t), Config{Issuer: "https://idp.example",
+		ClientID: "clanker", ClientSecret: "secret", PublicURL: "not a URL"})
+	if err == nil || errors.Is(err, ErrDiscovery) {
+		t.Fatalf("error = %v, want a refusal of the public address", err)
 	}
 }

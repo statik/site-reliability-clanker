@@ -42,3 +42,38 @@ variable "core_parameter_path" {
     error_message = "core_parameter_path must start with / and not end with /, for example /src."
   }
 }
+
+variable "dns_zone_id" {
+  description = <<-EOT
+    ID of the public Route 53 zone that holds the record of the applications of the packs,
+    *.<app_domain> (40-platform). Empty: there is no record, and no agent role gets a right in
+    Route 53.
+  EOT
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.dns_zone_id == "" || can(regex("^[A-Z0-9]{1,32}$", var.dns_zone_id))
+    error_message = "dns_zone_id must be the ID of a Route 53 zone, such as Z0123456789ABCDEFGHIJ, or \"\"."
+  }
+}
+
+variable "app_domain" {
+  description = <<-EOT
+    Domain of the host names of the packs, src-<env>.<zone>. applier-40-platform may change
+    the one record *.<app_domain> in the zone of dns_zone_id and no other record. Set both or
+    neither.
+  EOT
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = (var.app_domain == "") == (var.dns_zone_id == "")
+    error_message = "Set dns_zone_id and app_domain together, or neither."
+  }
+
+  validation {
+    condition     = var.app_domain == "" || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}$", var.app_domain))
+    error_message = "app_domain must be a DNS domain in lowercase, such as src-prod.example.com."
+  }
+}

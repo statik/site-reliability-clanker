@@ -221,3 +221,30 @@ func TestWildcardMatch(t *testing.T) {
 		}
 	}
 }
+
+// The boundary allows a change of the zone only when every name of the request is the record
+// of the applications, in its normalized form.
+func TestOnlyTheRecordOfTheApplicationsMayChange(t *testing.T) {
+	record := `{"Statement":{"Effect":"Allow","Action":"route53:ChangeResourceRecordSets",
+		"Resource":"arn:aws:route53:::hostedzone/ZTEST","Condition":{
+		"ForAllValues:StringEquals":{"route53:ChangeResourceRecordSetsNormalizedRecordNames":
+		"\\052.src-test-env.example.test"},
+		"Null":{"route53:ChangeResourceRecordSetsNormalizedRecordNames":"false"}}}}`
+	boundary := mustPolicy(t, "boundary", record)
+	role := RolePolicies{Identity: []Policy{mustPolicy(t, "apply", record)}, Boundary: &boundary}
+	const names = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
+	for _, c := range []struct {
+		names []string
+		want  Decision
+	}{
+		{[]string{`\052.src-test-env.example.test`}, Allowed},
+		{[]string{`\052.src-test-env.example.test`, "src-test-env.example.test"}, ImplicitDeny},
+		{[]string{`*.src-test-env.example.test`}, ImplicitDeny},
+	} {
+		result := evaluate(t, role, NewCall("route53:ChangeResourceRecordSets",
+			"arn:aws:route53:::hostedzone/ZTEST", map[string][]string{names: c.names}, nil))
+		if result.Decision != c.want {
+			t.Errorf("names %v: decision %s, want %s", c.names, result.Decision, c.want)
+		}
+	}
+}

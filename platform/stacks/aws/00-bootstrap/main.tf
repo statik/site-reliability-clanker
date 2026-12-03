@@ -43,4 +43,6 @@ module "agent_identities" {
   state_bucket_arn    = module.state_bucket.arn
   evidence_bucket_arn = module.evidence_bucket.arn
   core_parameter_path = var.core_parameter_path
+  dns_zone_id         = var.dns_zone_id
+  app_domain          = var.app_domain
 }

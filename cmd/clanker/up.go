@@ -1017,7 +1017,7 @@ func startControlPlane(work context.Context, o options, gate *startGate,
 	if err := recordPacks(c.db, c.log, o, c.packs); err != nil {
 		return nil, err
 	}
-	handler, err := serveControlPlane(work, c, o)
+	handler, err := serveControlPlane(work, c, o, gate.wait)
 	if err != nil {
 		return nil, err
 	}
@@ -1080,8 +1080,10 @@ func (c *components) stop() {
 }
 
 // serveControlPlane makes the handler of the API and the dashboard, and starts the loops of
-// the control plane and its work.
-func serveControlPlane(ctx context.Context, c *components, o options) (http.Handler, error) {
+// the control plane and its work. While the identity provider does not answer, waiting
+// gets the reason that /healthz answers.
+func serveControlPlane(ctx context.Context, c *components, o options,
+	waiting func(reason string)) (http.Handler, error) {
 	server := &api.Server{App: c.packs[0].Pack, Orch: c.orch, Audit: c.log, Forge: c.forge,
 		Broker:  c.broker,
 		Monitor: c.monitor, Notifier: c.notifier, Agent: c.agent, Detector: c.detector,
@@ -1095,7 +1097,7 @@ func serveControlPlane(ctx context.Context, c *components, o options) (http.Hand
 	if server.Web, err = builtDashboard(o.source); err != nil {
 		return nil, err
 	}
-	if err := withSignIn(ctx, server, c, o); err != nil {
+	if err := withSignIn(ctx, server, c, o, waiting); err != nil {
 		return nil, err
 	}
 	handler, err := server.Handler()

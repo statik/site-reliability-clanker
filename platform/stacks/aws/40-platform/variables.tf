@@ -72,3 +72,35 @@ variable "required_tags" {
     error_message = "Keys and values of required_tags cannot hold a comma or an = sign."
   }
 }
+
+variable "dns_zone_id" {
+  description = <<-EOT
+    ID of the public Route 53 zone of the installation. This layer makes the record
+    *.<app_domain> in it, for the host names of the packs. The installer gives it with
+    app_domain, and the core gives both from CLANKER_AWS_LAYER_VARIABLES. Empty: no record, and
+    the environment holds one pack.
+  EOT
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.dns_zone_id == "" || can(regex("^[A-Z0-9]{1,32}$", var.dns_zone_id))
+    error_message = "dns_zone_id must be the ID of a Route 53 zone, such as Z0123456789ABCDEFGHIJ, or \"\"."
+  }
+}
+
+variable "app_domain" {
+  description = <<-EOT
+    Domain of the host names of the packs, src-<env>.<zone>: a pack after the first answers at
+    <name>.<app_domain>. It is the name of the dashboard too, whose own record is in the zone;
+    the record of this layer covers only the names below it. Set it with dns_zone_id, or
+    neither.
+  EOT
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = (var.app_domain == "") == (var.dns_zone_id == "")
+    error_message = "Set dns_zone_id and app_domain together, or neither."
+  }
+}

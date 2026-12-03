@@ -165,6 +165,18 @@ data "aws_iam_policy_document" "planner" {
     resources = ["*"]
   }
 
+  # The refresh of the record of the applications of 40-platform (dns.tf).
+  dynamic "statement" {
+    for_each = local.apps_record_rights
+
+    content {
+      sid       = "ReadTheRecordOfTheApplications"
+      effect    = "Allow"
+      actions   = ["route53:GetHostedZone", "route53:ListResourceRecordSets"]
+      resources = [local.dns_zone_arn]
+    }
+  }
+
   statement {
     sid       = "DatabaseAdminSecretForThePlatformLayerPlan"
     effect    = "Allow"
@@ -455,6 +467,46 @@ data "aws_iam_policy_document" "layer_40_platform" {
     effect    = "Allow"
     actions   = ["elasticloadbalancing:Describe*"]
     resources = ["*"]
+  }
+
+  # The alias record *.<app_domain> for the load balancer of Envoy (dns.tf). A create, an
+  # update and a delete each change this one A record.
+  dynamic "statement" {
+    for_each = local.apps_record_rights
+
+    content {
+      sid       = "TheRecordOfTheApplications"
+      effect    = "Allow"
+      actions   = ["route53:ChangeResourceRecordSets"]
+      resources = [local.dns_zone_arn]
+
+      dynamic "condition" {
+        for_each = local.apps_record_conditions
+
+        content {
+          test     = condition.value.test
+          variable = condition.value.variable
+          values   = condition.value.values
+        }
+      }
+
+      condition {
+        test     = "ForAllValues:StringEquals"
+        variable = "route53:ChangeResourceRecordSetsRecordTypes"
+        values   = ["A"]
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.apps_record_rights
+
+    content {
+      sid       = "ReadTheZoneAndTheChangesOfTheRecord"
+      effect    = "Allow"
+      actions   = ["route53:GetChange", "route53:GetHostedZone", "route53:ListResourceRecordSets"]
+      resources = [local.dns_zone_arn, local.dns_changes]
+    }
   }
 
   # The machine of each host pack (docs/PACKS.md E.4): the instance, the data volume with its
