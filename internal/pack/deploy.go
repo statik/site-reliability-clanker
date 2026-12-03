@@ -26,10 +26,23 @@ const (
 const (
 	maxSettings     = 16
 	maxSecrets      = 8
+	maxInputs       = 4
 	maxRoutePaths   = 8
 	maxRouteTimeout = 3600
 	maxSettingValue = 1_000_000
 )
+
+// Kinds of an input.
+const (
+	// InputText is one line that a person pastes, such as a licence key.
+	InputText = "text"
+	// InputFile is a text file that a person uploads, such as a licence file.
+	InputFile = "file"
+)
+
+// InputSettingPrefix starts the name of the setting of the core that holds the value of an
+// input: CLANKER_PACK_<NAME>_<KEY>.
+const InputSettingPrefix = "CLANKER_PACK_"
 
 // Types of a setting.
 const (
@@ -107,6 +120,9 @@ type Deploy struct {
 	Settings []Setting `json:"settings,omitempty"`
 	// Secrets are the keys of a secret that the layer makes, with a random value each.
 	Secrets []string `json:"secrets,omitempty"`
+	// Inputs are the values that a person gives when the pack is installed, such as a
+	// licence. The platform puts them into the Secret <name>-inputs.
+	Inputs []Input `json:"inputs,omitempty"`
 	// Route is the route of the application on the gateway of the platform.
 	Route *Route `json:"route"`
 	// TimeoutSeconds is the Helm timeout of an apply. HelmTimeout gives the default.
@@ -128,6 +144,48 @@ type Setting struct {
 	Default json.RawMessage `json:"default"`
 	// Value is the dotted path of the Helm value that the variable sets.
 	Value string `json:"value"`
+}
+
+// Input is a value that a person gives when the pack is installed. The core keeps it as a
+// secret of the environment, never in the repository, a plan or the state, and the layer
+// of the platform writes it into the Secret <name>-inputs under Key.
+type Input struct {
+	// Key is the key of the value in the Secret <name>-inputs.
+	Key string `json:"key"`
+	// Title is the name that a form shows. One to three words.
+	Title string `json:"title"`
+	// Kind is InputText or InputFile.
+	Kind string `json:"kind"`
+	// Group joins inputs that are alternatives: a value for one input of the group is
+	// enough. An input with no group needs its own value.
+	Group string `json:"group,omitempty"`
+}
+
+// Setting returns the name of the setting of the core that holds the value of the input
+// for the pack name: CLANKER_PACK_<NAME>_<KEY> in capitals, with _ for each -. The value
+// of a file is in base64.
+func (i Input) Setting(name string) string {
+	upper := strings.ToUpper(strings.ReplaceAll(name+"_"+i.Key, "-", "_"))
+	return InputSettingPrefix + upper
+}
+
+// InputNeeds returns the inputs that need a value, as lists of alternatives: one list for
+// each group, in the order of its first input, and one list for each input with no group.
+// A value for one input of each list is enough.
+func (d Deploy) InputNeeds() [][]Input {
+	needs := [][]Input{}
+	groups := map[string]int{}
+	for _, input := range d.Inputs {
+		if index, grouped := groups[input.Group]; grouped {
+			needs[index] = append(needs[index], input)
+			continue
+		}
+		if input.Group != "" {
+			groups[input.Group] = len(needs)
+		}
+		needs = append(needs, []Input{input})
+	}
+	return needs
 }
 
 // Route is the route of the application on the gateway of the platform.
@@ -172,6 +230,9 @@ func (p Pack) checkDeploy() error {
 	if err := checkSecrets(deploy.Secrets); err != nil {
 		return err
 	}
+	if err := checkInputs(deploy.Inputs); err != nil {
+		return err
+	}
 	// The targets of the platform name the namespace, and a target must be a name.
 	if workloads := p.Name + WorkloadsSuffix; deploy.WorkloadsNamespace &&
 		!namePattern.MatchString(workloads) {
@@ -194,6 +255,41 @@ func checkSecrets(secrets []string) error {
 			return fmt.Errorf("the key %q of deploy.secrets must match %s and be in the list "+
 				"one time", key, namePattern)
 		}
+	}
+	return nil
+}
+
+func checkInputs(inputs []Input) error {
+	if badLength(inputs, maxInputs) {
+		return fmt.Errorf("deploy.inputs must have 1 to %d inputs", maxInputs)
+	}
+	keys := []string{}
+	for _, input := range inputs {
+		if err := checkInput(input, keys); err != nil {
+			return err
+		}
+		keys = append(keys, input.Key)
+	}
+	return nil
+}
+
+// checkInput checks one input against the keys of the inputs before it.
+func checkInput(input Input, keys []string) error {
+	if !namePattern.MatchString(input.Key) || slices.Contains(keys, input.Key) {
+		return fmt.Errorf("the key %q of deploy.inputs must match %s and be in the list one "+
+			"time", input.Key, namePattern)
+	}
+	if !titlePattern.MatchString(input.Title) {
+		return fmt.Errorf("the title %q of the input %s must be one to three words that "+
+			"match %s", input.Title, input.Key, titlePattern)
+	}
+	if input.Kind != InputText && input.Kind != InputFile {
+		return fmt.Errorf("the input %s has the kind %q; this version reads %q or %q",
+			input.Key, input.Kind, InputText, InputFile)
+	}
+	if input.Group != "" && !namePattern.MatchString(input.Group) {
+		return fmt.Errorf("the group %q of the input %s must match %s", input.Group,
+			input.Key, namePattern)
 	}
 	return nil
 }

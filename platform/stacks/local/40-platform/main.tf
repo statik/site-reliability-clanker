@@ -36,6 +36,8 @@ module "platform" {
   public_address          = "localhost:${var.public_port}"
   collector_endpoint      = var.collector_endpoint
   collector_token         = var.collector_token
+  pack_inputs             = var.pack_inputs
+  pack_inputs_revision    = var.pack_inputs_revision
 
   # Public DNS answers every name under this domain with 127.0.0.1, where the host port
   # serves the gateway. CoreDNS answers them in the cluster with the Service of Envoy.

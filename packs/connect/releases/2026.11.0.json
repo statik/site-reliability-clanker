@@ -1,0 +1,19 @@
+{
+  "chart_repository": "https://helm.rstudio.com",
+  "chart_name": "rstudio-connect",
+  "chart_version": "0.21.5",
+  "chart_digest": "sha256:99eb3e2b566ddb32c44003a009661368ef9c8e0f75fc3071618c588e79ced9c0",
+  "values": {
+    "image": {
+      "tag": "2026.11.0@sha256:731836351cc7a6b2c2a7a06bde8134b063c25c4a7536aad827f93c7b1b34823a"
+    },
+    "backends": {
+      "kubernetes": {
+        "defaultInitContainer": {
+          "tag": "2026.11.0@sha256:a6ac6e271255dff80451f90e8c0f89cacde4df5d5254189e199a1d142ccbea1d"
+        }
+      }
+    }
+  },
+  "schema_change": true
+}

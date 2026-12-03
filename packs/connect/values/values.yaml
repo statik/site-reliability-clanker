@@ -1,0 +1,85 @@
+# Values of every target, at the paths of the published Connect chart. The chart is a chart
+# of another project: it gets no values of the platform, so these values connect it to the
+# objects that the platform makes for the pack by name (platform/CONTRACT.md section 4):
+# the Secret connect-db, the Secret connect-inputs, the ConfigMap connect-platform and the
+# claim connect-shared. The release record of each version sets the tag and the digest of
+# the image of the server and of the init container of the content jobs.
+
+# The deployment, the Service, the service account and its Role all have the name of the
+# pack.
+fullnameOverride: connect
+
+# Connect migrates its database at each start, and a licence key is activated once for each
+# pod. So the old pod stops before the new one starts.
+strategy:
+  type: Recreate
+
+sharedStorage:
+  # The ReadWriteMany claim of the platform holds the data directory. The content jobs
+  # mount it too, and a claim is in one namespace only: so the jobs run in the namespace
+  # of the application (backends.kubernetes.namespace stays empty), not in a namespace of
+  # their own.
+  create: false
+  mount: true
+  name: connect-shared
+
+backends:
+  kubernetes:
+    # Each piece of content runs as a Kubernetes Job beside the server (off-host
+    # execution). The chart makes a Role for it in the namespace of the application: jobs,
+    # pods, pods/exec, services. No ClusterRole: the content Services are ClusterIP.
+    enabled: true
+
+pod:
+  env:
+    # The database role of the pack, from the Secret of the platform. The URL has no
+    # password: Connect reads it from CONNECT_POSTGRES_PASSWORD. Kubernetes expands
+    # $(NAME) from the variables above it.
+    - name: PGHOST
+      valueFrom: {secretKeyRef: {name: connect-db, key: PGHOST}}
+    - name: PGPORT
+      valueFrom: {secretKeyRef: {name: connect-db, key: PGPORT}}
+    - name: PGDATABASE
+      valueFrom: {secretKeyRef: {name: connect-db, key: PGDATABASE}}
+    - name: PGUSER
+      valueFrom: {secretKeyRef: {name: connect-db, key: PGUSER}}
+    - name: PGSSLMODE
+      valueFrom: {secretKeyRef: {name: connect-db, key: PGSSLMODE}}
+    - name: CONNECT_POSTGRES_URL
+      value: postgres://$(PGUSER)@$(PGHOST):$(PGPORT)/$(PGDATABASE)?sslmode=$(PGSSLMODE)
+    - name: CONNECT_POSTGRES_PASSWORD
+      valueFrom: {secretKeyRef: {name: connect-db, key: PGPASSWORD}}
+    # The URL of the route, which the browser and the links of Connect use.
+    - name: CONNECT_SERVER_ADDRESS
+      valueFrom: {configMapKeyRef: {name: connect-platform, key: APP_URL}}
+    # The licence that a person gave at install: a key or a file (deploy.inputs). The
+    # startup script of the image activates a key with the licence service of Posit, or
+    # copies the file into the data directory. Both are optional here because only one
+    # of them is in the Secret.
+    - name: PCT_LICENSE
+      valueFrom: {secretKeyRef: {name: connect-inputs, key: license-key, optional: true}}
+    - name: PCT_LICENSE_FILE_PATH
+      value: /etc/connect-inputs/license.lic
+  volumes:
+    - name: connect-inputs
+      secret:
+        secretName: connect-inputs
+        optional: true
+        defaultMode: 0400
+        items:
+          - {key: license-file, path: license.lic}
+  volumeMounts:
+    - name: connect-inputs
+      mountPath: /etc/connect-inputs
+      readOnly: true
+
+config:
+  Database:
+    Provider: postgres
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    memory: 4Gi
