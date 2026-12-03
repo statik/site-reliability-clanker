@@ -155,7 +155,7 @@ func TestALocalEnvironmentWithoutAClusterHasNoSteps(t *testing.T) {
 // stepOrder returns a check for each deletion in the cluster: the pod goes between the
 // destroy of 50-app and of 40-platform, and the Service between 40-platform and 30-data.
 func stepOrder(t *testing.T, f *operatorFake) func(string) {
-	destroyed := func(layer string) bool { return len(f.callsOf(layer, "destroy")) > 0 }
+	destroyed := func(layer string) bool { return len(f.callsOf(layer, destroyCall)) > 0 }
 	return func(path string) {
 		switch {
 		case path == claimPod && (!destroyed("50-app") || destroyed("40-platform")):
