@@ -28,6 +28,7 @@ var protocols = map[string]protocol{
 	"ecr":                  {read: readJSON, write: writeJSON, writeError: writeJSONError},
 	"logs":                 {read: readJSON, write: writeJSON, writeError: writeJSONError},
 	"kms":                  {read: readJSON, write: writeJSON, writeError: writeJSONError},
+	"organizations":        {read: readJSON, write: writeJSON, writeError: writeJSONError},
 	"tagging":              {read: readCBOR, write: writeCBOR, writeError: writeCBORError},
 	"ecs":                  {read: readJSON, write: writeJSON, writeError: writeJSONError},
 	"ssm":                  {read: readJSON, write: writeJSON, writeError: writeJSONError},

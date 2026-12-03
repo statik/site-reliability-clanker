@@ -257,6 +257,20 @@ Limits:
   `clanker uninstall --cloud aws` runs seven steps and reports success only when nothing with
   the tag of the environment is left (#173, #203). A run after a failure goes on from the
   failed step. Inputs and state are in `~/.clanker/aws/<env>/`.
+- **Tag policy of the organization (#221).** The step Names and tags and step 2 of the
+  installer read the effective tag policy of the account (`organizations
+  DescribeEffectivePolicy` with `TAG_POLICY`, through the SDK; a member account may call
+  it). For each required tag that a rule names, the step shows the allowed values or
+  patterns, offers the plain values in a list, and names the resource types that enforce the
+  rule. Before anything is created, both refuse a key in another case than the rule and a
+  value that no allowed value or pattern matches (one `*` stands for any text; the case
+  counts), when the rule has `enforced_for`: AWS refuses such a tag on those types, as it
+  did with `aws_kms_key` and `aws_lb_target_group` in the first live run. The refusal names
+  the key, what the rule allows and the types, never the value. A value that home.tfvars
+  keeps is checked too. A rule without `enforced_for` is only logged. An account in
+  no organization or with no tag policy has no rules. When the policy cannot be read, such as
+  without `organizations:DescribeEffectivePolicy`, the step says why and the dry run of a
+  launch checks the tags alone, as before. Tested with the stand-ins, not yet on AWS.
 - **Release images (#259).** The owner builds each release on the release Mac with `make`
   (`docs/MACOS-RELEASE.md`, "A release with images"): `make release-images` pushes the
   runner image and the application images (linux/arm64) to `ghcr.io`, `make dmg ...
