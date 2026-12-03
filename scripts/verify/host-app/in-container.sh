@@ -58,17 +58,17 @@ build_packages() {
     >>"$work/ledger/lib/systemd/system/ledger.service"
   printf '[Install]\nWantedBy=multi-user.target\n' >>"$work/ledger/lib/systemd/system/ledger.service"
   mkdir -p "$work/ledger/DEBIAN"
-  # Like the package of Connect: without the variable it starts a trial, and it starts its
-  # unit.
+  # Like the postinst of the package of Connect 2026.11.1: it enables its unit, and only
+  # without the variable it starts a trial and starts the unit.
   cat >"$work/ledger/DEBIAN/postinst" <<'POSTINST'
 #!/bin/sh
 set -e
-if [ "${RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION:-}" != 1 ]; then
-  /opt/ledger/bin/license-manager initialize
-fi
 systemctl daemon-reload
 systemctl enable ledger.service
-systemctl start ledger.service
+if [ -z "${RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION:-}" ]; then
+  /opt/ledger/bin/license-manager initialize
+  systemctl start ledger.service
+fi
 POSTINST
   chmod 0755 "$work/ledger/DEBIAN/postinst"
   build_deb ledger 4.2.1-1 "$work/ledger" "/srv/pool/ledger_4.2.1_$arch.deb"

@@ -7,7 +7,8 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogPack, PackCatalog, Role, User } from "@/api/types";
 import type { ApiState } from "@/hooks/useApi";
-import { AddApplicationPage, CatalogList, INPUT_NOTE } from "@/pages/AddApplicationPage";
+import { AddApplicationPage, CatalogList, INPUT_NOTE, LICENCE_NOTE }
+  from "@/pages/AddApplicationPage";
 
 const post = vi.hoisted(() => vi.fn());
 const api = vi.hoisted(() => ({ state: null as unknown, paths: [] as (string | null)[] }));
@@ -39,7 +40,7 @@ function pack(change: Partial<CatalogPack>): CatalogPack {
     version: "0.3.0", first_release: "4.2.0", origin: "built in",
     needs: ["its own namespace, database and shared volume", "the host name jupyterhub",
       "the namespace jupyterhub-workloads for the pods that it starts"],
-    installed: false, ...change };
+    installed: false, licence_inputs: [], ...change };
 }
 
 const CATALOG: PackCatalog = { env: "local", packs: [
@@ -186,6 +187,59 @@ describe("the button Add", () => {
     expect(host.textContent).toContain("The addition did not start.");
     expect(host.textContent)
       .toContain("this environment has no domain for the host names of applications");
+  });
+});
+
+const CONNECT_VM = pack({ name: "connect-vm", title: "Posit Connect VM",
+  description: "It needs a licence file or key, now or later. To evaluate it, request " +
+    "Posit's free 30-day trial licence: https://posit.co/trial-license/",
+  needs: ["a machine of its own on AWS (r7g.large) with a data volume of 100 GiB, and its " +
+    "own database", "a value that a person gives: Licence key or Licence file, with the " +
+    "pack or later with \"Give a licence\" on the Overview (Give it later)"],
+  licence_inputs: [{ key: "license-key", title: "Licence key", kind: "text" },
+    { key: "license-file", title: "Licence file", kind: "file" }] });
+
+describe("the licence of a host pack", () => {
+  it("links the trial licence and offers the licence now or later", () => {
+    show("approver", { env: "aws-sandbox", packs: [CONNECT_VM] });
+    const vm = tile("Posit Connect VM");
+    expect(vm.querySelector<HTMLAnchorElement>("a[href='https://posit.co/trial-license/']")
+      ?.target).toBe("_blank");
+    expect(vm.textContent).toContain(LICENCE_NOTE);
+    expect(vm.textContent).not.toContain(INPUT_NOTE);
+    expect(vm.querySelector("#connect-vm-add-licence-key")).not.toBeNull();
+    expect(vm.querySelector("input[type='file']")).not.toBeNull();
+  });
+
+  it("sends the key with the addition, and no inputs without one", async () => {
+    post.mockResolvedValue({ id: "WI-0015", title: "Add Posit Connect VM" });
+    show("approver", { env: "aws-sandbox", packs: [CONNECT_VM] });
+    const button = addButton("Posit Connect VM");
+    if (button === null) {
+      throw new Error("the tile has no button Add");
+    }
+    await click(button);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(post).toHaveBeenLastCalledWith("/environments/aws-sandbox/packs",
+      { name: "connect-vm" });
+    const key = tile("Posit Connect VM").querySelector<HTMLInputElement>(
+      "#connect-vm-add-licence-key");
+    if (key === null) {
+      throw new Error("the tile has no field for the key");
+    }
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set
+        ?.call(key, "TEST-KEY-0042");
+      key.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(button);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(post).toHaveBeenLastCalledWith("/environments/aws-sandbox/packs",
+      { name: "connect-vm", inputs: { "license-key": "TEST-KEY-0042" } });
   });
 });
 

@@ -139,6 +139,9 @@ jobs:
       - name: Check that a plan that adds or removes a pack keeps the load balancer address
         if: matrix.cloud == 'aws'
         run: scripts/verify/aws-pack-plan-check.sh
+      - name: Check which steps of a host pack the applies of 50-app run
+        if: matrix.cloud == 'aws'
+        run: scripts/verify/host-app-steps-check.sh
 
   home-stack:
     name: Home stack format, validate and test

@@ -30,6 +30,9 @@ type catalogEntry struct {
 	// Blocked says why the pack cannot be added to the environment now. It is empty when it
 	// can, and for an installed pack.
 	Blocked string `json:"blocked,omitempty"`
+	// LicenceInputs are the inputs of the licence of a host pack, which a person can give
+	// with the addition or later (docs/PACKS.md E.12). Empty for another pack.
+	LicenceInputs []orchestrator.LicenceInput `json:"licence_inputs"`
 }
 
 // installedEntry is an installed pack of an environment as the Overview shows it.
@@ -48,6 +51,9 @@ type installedEntry struct {
 	// Credentials are the generated inputs of the pack, without their values: an admin
 	// reads a value with postPackCredentials.
 	Credentials []credentialName `json:"credentials"`
+	// Description is the description of the pack, which can name where a person gets its
+	// licence.
+	Description string `json:"description"`
 	// Licence is the state of the licence of a host pack whose inputs are a licence, or nil
 	// (docs/PACKS.md E.12).
 	Licence *orchestrator.Licence `json:"licence"`
@@ -82,7 +88,8 @@ func (s *Server) getPacks(r *http.Request) (any, error) {
 		item := catalogEntry{Name: name, Title: entry.Pack.Title,
 			Description: entry.Pack.Description, Version: entry.Pack.Version,
 			FirstRelease: entry.Pack.Releases.First, Origin: entry.Origin,
-			Needs: packNeeds(route), Installed: at >= 0}
+			Needs: packNeeds(route), Installed: at >= 0,
+			LicenceInputs: orchestrator.LicenceInputs(entry.Pack)}
 		if !item.Installed {
 			if item.Blocked, err = s.Orch.AddCheck(env, name); err != nil {
 				return nil, err
@@ -191,7 +198,7 @@ func (s *Server) environmentPacks(env string) ([]installedEntry, error) {
 			Credentials: []credentialName{}}
 		if catalog, ok := s.Orch.Catalog[row.Name]; ok {
 			p := catalog.Pack
-			entry.Title = p.Title
+			entry.Title, entry.Description = p.Title, p.Description
 			entry.Credentials = credentialNames(p)
 			entry.URL, _ = outputs[p.URLOutput].(string)
 			entry.Release, _ = outputs[p.VersionVariable].(string)

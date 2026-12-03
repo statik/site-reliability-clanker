@@ -89,6 +89,7 @@ const STATUS_LOOK: Record<string, Look> = {
   expired: { type: "warm-gray", icon: Time, label: "Expired" },
   closed: { type: "warm-gray", icon: Misuse, label: "Closed" },
   "not deployed": { type: "outline", icon: CircleDash, label: "Not deployed" },
+  "needs a licence": { type: "purple", icon: WarningAltFilled, label: "Needs a licence" },
 };
 
 /**

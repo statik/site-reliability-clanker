@@ -16,8 +16,9 @@ import { apiDelete, errorMessage } from "@/api/client";
 import type { InstalledPack, User, WorkItem } from "@/api/types";
 import { environmentPacksPath, query } from "@/api/urls";
 import { AppLink, ErrorNote, ScrollRegion, WorkItemLink } from "@/components/common";
-import { HealthTag } from "@/components/status";
+import { HealthTag, StatusTag } from "@/components/status";
 import { PackCredentials, readsCredentials } from "@/pages/overview/PackCredentials";
+import { PackLicencePanel } from "@/pages/overview/PackLicence";
 import { useSession } from "@/state/session";
 
 /** Reports whether a person may add or remove an application, as the server checks. */
@@ -60,7 +61,10 @@ function PackRow({ pack, remove }: {
         )}
       </StructuredListCell>
       <StructuredListCell noWrap>{pack.release === "" ? "–" : pack.release}</StructuredListCell>
-      <StructuredListCell><HealthTag health={pack.health} size="sm" /></StructuredListCell>
+      <StructuredListCell>
+        {pack.licence?.needed === true ? <StatusTag status="needs a licence" size="sm" /> :
+          <HealthTag health={pack.health} size="sm" />}
+      </StructuredListCell>
       {remove !== undefined && (
         <StructuredListCell noWrap>
           <Button size="sm" kind="danger--tertiary" renderIcon={TrashCan}
@@ -112,8 +116,10 @@ function Removed({ item }: { item: WorkItem }) {
 /**
  * The installed applications of one environment in the order of their installation: the
  * address, the release and the health of each. An approver or an admin can remove one,
- * which opens a work item of tier T3. An admin can read the generated sign-in of a pack,
- * such as the password of the first administrator of Posit Connect.
+ * which opens a work item of tier T3. A host pack that runs without a licence shows "Needs a
+ * licence" instead of its health, and an approver or an admin can give it one. An admin can
+ * read the generated sign-in of a pack, such as the password of the first administrator of
+ * Posit Connect, once the pack has its licence.
  */
 export function ApplicationsPanel({ env, packs }: { env: string; packs: InstalledPack[] }) {
   const { user, asOf } = useSession();
@@ -122,7 +128,9 @@ export function ApplicationsPanel({ env, packs }: { env: string; packs: Installe
   const [error, setError] = useState<string | null>(null);
   const [removed, setRemoved] = useState<WorkItem | null>(null);
   const sorted = packs.toSorted((a, b) => a.position - b.position);
-  const signIns = sorted.filter((pack) => pack.credentials.length > 0);
+  const licensed = sorted.filter((pack) => pack.licence !== null);
+  const signIns = sorted.filter((pack) => pack.credentials.length > 0 &&
+    pack.licence?.needed !== true);
   const decides = changesPacks(user);
   const refusal = removeRefusal(packs.length, asOf !== null);
   const confirm = () => {
@@ -169,6 +177,10 @@ export function ApplicationsPanel({ env, packs }: { env: string; packs: Installe
       {decides && sorted.length > 0 && refusal !== "" && (
         <p className="app-secondary">{refusal}</p>
       )}
+      {licensed.map((pack) => (
+        <PackLicencePanel key={pack.name} env={env} pack={pack}
+          canGive={decides && asOf === null} />
+      ))}
       {readsCredentials(user?.role) && signIns.length > 0 && (
         <div className="app-stack-tight">
           <h4 className="app-heading">Sign-in to the applications</h4>

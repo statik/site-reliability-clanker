@@ -106,6 +106,10 @@ func checkHostPackNeeds(t *testing.T, vm catalogEntry) {
 	if !strings.Contains(vm.Blocked, "only the layers of the target aws make") {
 		t.Errorf("a host pack on the local target: %q", vm.Blocked)
 	}
+	if len(vm.LicenceInputs) != 2 || vm.LicenceInputs[0].Key != "license-key" ||
+		vm.LicenceInputs[1].Kind != "file" {
+		t.Errorf("the inputs of the licence: %+v", vm.LicenceInputs)
+	}
 }
 
 func TestTheInstalledPacksHaveTheirAddressAndRelease(t *testing.T) {
