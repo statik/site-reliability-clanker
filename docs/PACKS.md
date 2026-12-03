@@ -1,10 +1,10 @@
 # Application packs — design
 
-This document has two parts. Part A says how an application pack works today and what the
-core requires from it. Part B is a proposal: a standard way to gather health and
+This document has three parts. Part A says how an application pack works today and what
+the core requires from it. Part B is a proposal: a standard way to gather health and
 observability data, so that a pack can describe a legacy application that does not run on
-Kubernetes, also on servers in a data centre. Nothing in part B is built. Section B.13
-has what is decided and what is open.
+Kubernetes, also on servers in a data centre. Section B.13 has what is decided and what is
+open. Part C is the design of several packs in one environment.
 
 `docs/PLAN.md` section 5.7 has the rules of a pack. `apps/paperboat/PACK.md` has the fields
 of the manifest and the commands.
@@ -901,8 +901,9 @@ step 6.
 
 ### B.15 Not in this design
 
-- Several packs in one environment, also two packs on one host, and a new version of a
-  pack for an environment that runs (`docs/PLAN.md` section 5.7, "Not built").
+- Two packs on one host, and a new version of a pack for an environment that runs
+  (`docs/PLAN.md` section 5.7, "Not built"). Part C has several packs in one environment
+  on Kubernetes.
 - The scenes of the simulator, which are about Paperboat.
 - Traces, and metrics of the application other than the checks: the depth of a queue, the
   heap of a Java process, a pool of connections. The collector can gather them; no
@@ -996,3 +997,287 @@ of the hosts or nodes of the application. They are numbers, so they need no scru
 - Series for each component: the CPU and the network of one unit or one pod need more
   receivers, and the disk operations of one pod have no source in `kubeletstats`.
 - A copy of the data to a monitoring system that the site has already.
+
+## Part C — Several packs in one environment
+
+**Decided 2026-12-02 by the owner (issue #315):** an environment runs several packs side
+by side. This replaces the rule "one pack for each environment for now" of 2026-11-25. The
+first use is an environment on AWS that runs Paperboat and adds JupyterHub and Coder. Part C
+is the design. Section C.11 gives the build order.
+
+### C.1 The model
+
+- **The catalog** is the list of packs that a core can install: each directory with a
+  `pack.json` below `apps/` and `packs/` of the source files that the core carries, and the
+  pack of `--pack`. The core finds the directories by a listing, so a new pack (Posit
+  Connect, #316) needs no change of the code. The released binary carries `packs/` too.
+  The core loads and checks each pack at its start. A pack that fails the check is not in
+  the catalog, and the log says why.
+- **The installed packs** of an environment are rows of a new table: the environment, the
+  name, the place in the order of installation, the version and the SHA-256 of the pack,
+  its origin, whether the core gave it a host name (section C.3), and the time and the work
+  item of its installation. A row exists from the moment the files of the pack are on
+  `main` of the platform repository: at the seed of a new environment, or when the pull
+  request of an addition merges. The pull request of a removal deletes the row when it
+  merges.
+- **Names that the packs of one environment cannot share:** the name of the pack, the
+  variables of the layer (`version_variable` and each setting), `url_output` and
+  `releases.repository`. An addition that would share one is refused with the name of the
+  pack that has it. A pack keeps the names of its manifest, so Paperboat keeps the names
+  that the state and the database of a live environment hold. The packs of this repository
+  get distinct names: `url_output` of Coder and JupyterHub becomes `coder_url` and
+  `jupyterhub_url`. A test checks that each pack of the catalog fits beside every other.
+- The runbooks of a pack are in a directory of their own (section C.8), so two packs can
+  each have `restart-component`.
+
+### C.2 The layers
+
+| Layer | Shared by the packs | For each pack |
+|---|---|---|
+| `40-platform` | The gateway, Envoy, the collector, the namespace `clanker-platform` | The module `module.platform.module.pack["<name>"]`: the namespace `<name>`, the namespace `<name>-workloads` when the pack asks for it, the claim `<name>-shared`, the database role and the database, the Secret `<name>-db`, the release `<name>-database` that drops the database on removal, the binding of the collector, and on AWS the roles of the runbook and debugger identities |
+| `50-app` | `main.tf` with the providers and the inputs of the platform | The generated file `app-<name>.tf`: the variables of the pack, `module "app_<name>"` (`modules/shared/app`) and its two outputs. Its lines in `terraform.tfvars` |
+
+`40-platform` reads two lists in its `terraform.tfvars`: `packs` (the names, in the order of
+installation) and `workloads_namespaces`. They replace `app_name` and `workloads_namespace`.
+Its output `targets` becomes a map from the name of a pack to the namespaces of that pack.
+
+**Choice: one state for `50-app`, with one module for each pack.** The other choice was one
+state for each pack. One state wins because:
+
+- The layer is the unit of the plans, the grants, the identities and the state key
+  `<env>/<layer>.tfstate`. On AWS the applier role of `50-app` can write only the key of its
+  layer (`platform/modules/aws/agent-identities/policies.tf`). A state for each pack needs a
+  new key and new rights for each addition, and only the installer can apply those rights.
+- The live environment keeps its state. A `moved` block in the generated file of the first
+  pack takes `module.app` to `module.app_<name>` in the plan, with no change of a resource
+  (section C.9). A state for each pack needs a move of that state to another key.
+
+**Blast radius.**
+
+- A work item whose diff changes only files of packs plans `50-app` with
+  `-target=module.app_<name>` for each of those packs. OpenTofu then reads and plans only
+  those modules: it does not read the releases of another pack, does not fetch its remote
+  chart, and the apply of the saved plan cannot change it. A target of a module that the
+  change removes plans its destroy. Both were tried with OpenTofu 1.12.
+- The core checks the plan of such a work item: a change of an address outside the modules
+  of its packs fails the plan. This check is the guard; the targets only keep the plan
+  small.
+- A change of shared code (a stack file other than the files of a pack, or
+  `modules/shared/app`) plans the whole layer, so every pack.
+- An addition or a removal also plans `40-platform`, with the targets
+  `module.platform.module.pack["<name>"]` and the configuration of the collector, which
+  lists the namespaces of the packs.
+- The cost of one state: the state lock and the rule of one open work item for each layer
+  make the changes of all packs wait for each other. An addition of Coder, with a Helm
+  timeout of 900 s, makes a rollback of Paperboat wait. A plan without targets reads every
+  pack. The log of a targeted plan has the warning of OpenTofu "Resource targeting is in
+  effect"; it is expected.
+
+The files of a pack, by which the core finds the packs of a diff:
+
+- `platform/apps/<name>/` and everything below it;
+- `platform/stacks/<cloud>/50-app/app-<name>.tf`;
+- the lines of its variables in `platform/stacks/<cloud>/50-app/terraform.tfvars`. The core
+  compares the lines of the two commits; a changed line of a variable of the core is
+  shared code.
+
+### C.3 Routes
+
+The gateway has one listener. Each pack has one HTTPRoute in its own namespace.
+
+- The first pack of an environment whose manifest asks for no host name keeps the route of
+  today: no host name. It gets each request that no other route claims, so its address is
+  the address of the gateway: `http://localhost:8088` on the local target, the load
+  balancer on a cloud. That is Paperboat in each environment that runs today.
+- Every other pack routes by the host name `<name>.<app_domain>`, and with `wildcard` also
+  by `*.<name>.<app_domain>`, also when its manifest asks for no host name. The core
+  decides this when it adds the pack and keeps it in the row of the pack, so the removal of
+  a pack never changes the route of another one. Two packs never share paths on one host
+  name.
+- A target with no `app_domain` can have one pack. An addition there is refused: "this
+  environment has no domain for the host names of applications".
+- On the local target the domain is `127-0-0-1.sslip.io`: JupyterHub is at
+  `http://jupyterhub.127-0-0-1.sslip.io:8088`.
+- On AWS no layer has a domain today. The plan: the installer gives the layers
+  `app_domain`, a name below the public zone that it uses for the core (from the setting of
+  the zone, never from the repository), and the ID of the zone. `40-platform` makes one
+  record `*.<app_domain>`, a CNAME to the DNS name of the load balancer of Envoy, and the
+  applier of `40-platform` gets the right to change records of that one name in that one
+  zone. This is a change in the account, so the owner approves it before it runs. The
+  addresses stay plain HTTP on the internal load balancer, as today.
+- A person finds each address on the Overview of the dashboard: each installed pack shows
+  its URL, the output `url_output` of `50-app`, as a link. The API gives it too.
+
+### C.4 Secrets and isolation
+
+Isolated between the packs:
+
+- Each pack has its own namespace. The Secrets `<name>-db`, `<name>-generated` and the
+  Secret of the inputs of a person (#316) are there. The pods of a pack run with service
+  accounts of its namespace, which have no right in another namespace.
+- Each pack has its own database role, which is not a superuser, and its own database.
+  `PUBLIC` cannot connect to the database, so the role of another pack cannot.
+- An HTTPRoute can send requests only to a Service in its own namespace: the platform makes
+  no `ReferenceGrant`.
+- A debug session and a runbook get the namespace of the pack that the work item names.
+  The core adds it; a pack cannot choose it.
+
+Shared, and not isolated:
+
+- The identities of the core are those of the environment, not of a pack. The applier of
+  `50-app` has the role `admin` in the namespace of every pack, so the chart of one pack
+  could write objects into the namespace of another. The runbook identity has its rights
+  in each pack namespace, so a script of one pack could name another namespace. The
+  approval of the addition (tier T3) is the approval of the chart and the runbooks of the
+  pack, as the first deployment is for the first pack today.
+- No network policy separates the namespaces: a pod of one pack can open a connection to a
+  Service of another pack.
+- Identities for each pack (on AWS a role for each pack and layer) and network policies
+  between the packs are not in this design.
+
+### C.5 Lifecycle
+
+Each step is a work item with a pull request on the platform repository. A work item has
+the list of the packs that it changes, from its diff.
+
+| Step | Work item | Pull request | Layers | Tier |
+|---|---|---|---|---|
+| Add | Kind `pack-add`, "Add <title>" | The deploy files of the pack below `apps/<name>/`, `app-<name>.tf`, its lines in `terraform.tfvars` of `50-app`, and its name in `packs` (and `workloads_namespaces`) of `40-platform` | `40-platform`, then `50-app` | T3: the first deployment of a pack is the approval of the pack |
+| Upgrade | The release detector of each pack, as today | One line: the version variable of the pack | `50-app`, the module of the pack | The policy, as today |
+| Roll back | After a failed verification, as today | The line back | `50-app`, the module of the pack | As today |
+| Remove | Kind `pack-remove`, "Remove <title> and its database" | Takes away what the addition brought | `50-app` first, then `40-platform`: the Helm releases go before the namespace and the database | T3 |
+
+- **Add.** The person chooses a pack of the catalog that is not installed. The core checks
+  the names (C.1) and the route (C.3) before it opens the pull request. After the apply, the
+  pull request merges and the core writes the row of the pack, puts its runbooks into
+  `jobs/<name>/` of the runbooks repository, makes its releases repository with the note of
+  its first release, and commits the new release tree on `upstream` (section C.8). The
+  verification runs the checks of the new pack, with the wait of a first deployment. A
+  failed verification is not rolled back: the rollback of an addition is a removal, which
+  drops a database. The work item ends `Failed`, and the person removes the pack with a
+  work item.
+- **Upgrade and roll back** are those of today, for one pack. The verification runs the
+  checks of that pack. A record with `schema_change: true` still stops an automatic
+  rollback.
+- **Remove.** The database role and the database are dropped by the pre-delete hook of the
+  release `<name>-database` in `40-platform`: a Job with `psql` as the administrator runs
+  `DROP DATABASE <name> WITH (FORCE)` and `DROP ROLE <name>`. Helm waits for the hook, and a
+  failed hook fails the apply, so the database is never gone while its row stays. The
+  approval page says that the data goes, and names the backup runbook of the pack when it
+  has one; the core does not run it. After the apply the core deletes the row, the runbooks
+  of the pack and their standing approvals, and commits the release tree without the pack
+  on `upstream`. The releases repository of the pack stays, as history. The verification
+  runs the checks of every other pack. A pack can be added again after its removal: it gets
+  a new role, a new database and a new password.
+- A change of shared code verifies every pack.
+
+### C.6 Verification and health of each pack
+
+- The monitor probes each installed pack at each interval, at the URL of the pack. The
+  table of the health samples gets a column for the pack.
+- The check after an apply runs the checks of the packs of the work item (C.5), each at the
+  URL of its pack, with the rules of section B.8 for each pack.
+- The incident detector reads the samples of each pack apart. An incident names the pack in
+  its title and in its detail: "JupyterHub fails 9 of 20 hub requests". The recovery reads
+  the samples of that pack.
+- The collector of the environment reads the namespace of each pack. The core makes one
+  record of section B.6 for each pack from the points of its namespace.
+- A snapshot has the version that runs of each pack. The version posture of the dashboard
+  has one row for each installed pack.
+
+### C.7 The detector and the Investigator
+
+- The release detector reads the releases repository of each installed pack, and its
+  findings name the pack. The key of a finding has the version variable, which is unique in
+  the environment.
+- An incident finding has the name of the pack. The Investigator gets that pack: its
+  components and mitigations in the prompt, the reads of the debug session in its
+  namespace, and its eval cases. The key of a recorded answer of the replay mode starts
+  with the name of the pack, as today.
+- The drift detector plans the whole `50-app`, so a drift of any pack shows.
+
+### C.8 The repositories of the forge
+
+The platform repository:
+
+```
+platform/apps/<name>/                           deploy files of each installed pack
+platform/stacks/<cloud>/40-platform/terraform.tfvars
+                                                packs = [...], workloads_namespaces = [...]
+platform/stacks/<cloud>/40-platform/moved.tf    generated: the moves of the first pack
+platform/stacks/<cloud>/50-app/app-<name>.tf    generated: one file for each pack
+platform/stacks/<cloud>/50-app/terraform.tfvars the lines of the core and of each pack
+```
+
+- The runbooks repository has the runbooks of each pack in `jobs/<name>/`. A runbook is
+  named by its pack and its name in the API, the standing approvals and the audit log. The
+  repository still takes no pull request: the core commits the runbooks of a pack when its
+  addition merges, and takes them away when its removal merges. The T3 approval of the
+  addition covers them.
+- Each pack has its own releases repository, `releases.repository`.
+- **The update of the platform code (#258)** builds the release tree from the source files
+  and the files of every installed pack, in the order of installation, not from the pack of
+  the start. When an addition or a removal merges, the core also commits that tree, for the
+  release that runs, on `upstream`. So the next release merges the changes of its templates
+  into the files of every pack without a conflict. A release whose merge with `main`
+  changes nothing opens no pull request, so a start after an addition opens none.
+
+### C.9 Migration of an environment with one pack
+
+The first start of the new core in an environment that runs one pack:
+
+1. The environment has no row. The pack of the start (the one of `--pack`, or the one in
+   `apps/`) becomes the first installed pack, with no host name of its own when its
+   manifest asks for none. Paperboat thus keeps `http://localhost:8088` and the address of
+   the load balancer.
+2. The runbooks of that pack move from `jobs/` to `jobs/<name>/` in a commit of the core,
+   and its standing approvals get the name of the pack. Its health samples get its name.
+3. The release tree has the new layout, so the start opens the pull request "Update the
+   platform code to release X" of #258. It changes:
+   - `40-platform`: `packs = ["<name>"]` replaces `app_name`, and `moved.tf` moves each
+     resource of the pack into `module.platform.module.pack["<name>"]`; on AWS also the
+     roles of the identities.
+   - `50-app`: `app-<name>.tf` replaces `app.tf`, with
+     `moved { from = module.app, to = module.app_<name> }`; `outputs.tf` loses
+     `release_revision`, which nothing reads.
+4. Both layers have state, so the work item plans both, without targets. The plan of
+   `50-app` has 0 to add, 0 to change and 0 to destroy: only moves. The plan of
+   `40-platform` has only moves and one addition, the release `<name>-database` of the drop
+   hook, which holds no Kubernetes object. `random_password.database` and the Job of the
+   database move with their values, so the password does not rotate and the Job does not
+   run again.
+
+The check of the migration: apply the code of `main` of before on kind, start the new core
+on the same data, and check the plans of its update pull request.
+
+### C.10 Wizard, dashboard and API
+
+- **Wizard.** The first install lists the catalog, and the person chooses one pack or more.
+  The first chosen pack that asks for no host name gets the address of the gateway.
+- **Dashboard.** "Add an application" lists the packs of the catalog that are not
+  installed: the title, the description, the version of the pack, its first release, and
+  what it needs: a host name of its own, a namespace for the pods that it starts, a
+  database, and the values that a person gives, such as a licence key (#316). An addition
+  that cannot work, for example a second pack on a target with no domain, shows the reason
+  and cannot start. The Overview shows each installed pack with its health, the version
+  that runs and its address, and a button to remove it. The version posture has a row for
+  each pack.
+- **API.** `GET /api/packs` (the catalog), `GET /api/envs/{env}/packs` (the installed packs
+  with the URL, the version and the health of each), `POST /api/envs/{env}/packs` (add,
+  approvers and admins) and `DELETE /api/envs/{env}/packs/{name}` (remove, approvers and
+  admins). The two last ones return the work item.
+
+### C.11 Build order
+
+1. The model, the catalog, the layout of the forge, the layers `40-platform` and `50-app` for
+   several packs on the four targets, and the migration. Checked on kind with two packs.
+2. The work items of each pack, the verification and the health of each pack, the detector
+   and the Investigator.
+3. The dashboard, the wizard and the API documents.
+4. Host names on AWS (C.3). It needs the approval of the owner for the DNS record.
+
+Not in this design:
+
+- A new version of a pack for an environment that runs it (`docs/PLAN.md` section 5.7).
+- Identities and network policies for each pack (C.4).
+- Two packs on one host, for the runtime on hosts of part B.

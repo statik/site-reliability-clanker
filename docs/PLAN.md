@@ -185,7 +185,7 @@ readable, and lets credentials be scoped per layer.
 | `20-cluster` | Control plane, node pools, cluster add-ons | Monthly | Medium |
 | `30-data` | Postgres, file system, buckets, backup policy | Monthly | High |
 | `40-platform` | Gateway, cert-manager, secrets operator, observability | Monthly | Medium |
-| `50-app` | Paperboat Helm release and config | Weekly | Low to medium |
+| `50-app` | The Helm releases and config of each installed application pack | Weekly | Low to medium |
 
 ### 4.3 Conformance suite
 
@@ -407,8 +407,15 @@ approved, and a standing approval must then name the commit of the runbook that 
 
 **Decided 2026-11-19 by the owner:** S.R.C. is separate from the application that it looks
 after. Paperboat is an example application. Everything that the control plane knows about
-an application comes from an application pack. A pack is a directory in a git repository, a
-version of a pack is a tag and a hash of its content, and one environment has one pack.
+an application comes from an application pack. A pack is a directory in a git repository, and
+a version of a pack is a tag and a hash of its content.
+
+**Decided 2026-12-02 by the owner (issue #315):** an environment runs several packs side by
+side. This replaces "one pack for each environment" of 2026-11-25. The layer `50-app` keeps
+one state, with one module for each installed pack; a change of one pack plans only the
+module of that pack. Each pack has its own namespace, database, route and runbooks, and
+the dashboard adds and removes a pack with a work item. `docs/PACKS.md` part C has the
+design.
 
 A pack holds these parts:
 
@@ -449,7 +456,6 @@ Not built:
 - A new version of a pack cannot replace the pack of an environment that runs. This has the
   same cause as the note at the end of section 5.6: only the platform repository takes pull
   requests.
-- Several packs in one environment.
 - A pack for an application that does not run on Kubernetes. The components, the health
   checks, the reads of a debug session and the credentials of a pack are those of
   Kubernetes.
