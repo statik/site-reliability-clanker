@@ -71,6 +71,17 @@ func TestTheWizardChoosesThePacksOfTheFirstStart(t *testing.T) {
 		!slices.Equal(o.starting, []string{"paperboat", "nginx"}) {
 		t.Errorf("an unknown pack: %v, %v", err, o.starting)
 	}
+	t.Setenv("CLANKER_PACK_CONNECT_LICENSE_KEY", "")
+	t.Setenv("CLANKER_PACK_CONNECT_LICENSE_FILE", "")
+	if err := startWith(&o, []string{"paperboat", "connect"}); err == nil ||
+		!strings.Contains(err.Error(), "does not install without its inputs") ||
+		!slices.Equal(o.starting, []string{"paperboat", "nginx"}) {
+		t.Errorf("a pack whose inputs have no setting: %v, %v", err, o.starting)
+	}
+	t.Setenv("CLANKER_PACK_CONNECT_LICENSE_KEY", "a-licence-key-for-the-test")
+	if err := startWith(&o, []string{"paperboat", "connect"}); err != nil {
+		t.Errorf("a pack with its inputs: %v", err)
+	}
 }
 
 func TestPacksThatDoNotFitBesideEachOtherDoNotStart(t *testing.T) {

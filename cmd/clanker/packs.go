@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -220,15 +221,20 @@ func packChoices(o options) []setup.PackChoice {
 }
 
 // startWith makes the packs of the catalog with the names the packs that a new environment
-// starts with. No name keeps the packs of the start.
+// starts with. No name keeps the packs of the start. A pack whose inputs have no setting is
+// refused here, before the core starts: the start of the core would stop on it.
 func startWith(o *options, names []string) error {
 	if len(names) == 0 {
 		return nil
 	}
 	starting := []string{}
 	for _, name := range names {
-		if o.catalogPack(name).pack.Name == "" {
+		chosen := o.catalogPack(name).pack
+		if chosen.Name == "" {
 			return fmt.Errorf("the catalog has no application pack %s", name)
+		}
+		if _, err := packInputs(chosen, os.Getenv); err != nil {
+			return err
 		}
 		starting = append(starting, name)
 	}
