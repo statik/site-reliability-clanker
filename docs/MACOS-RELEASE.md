@@ -24,8 +24,11 @@ The app is a small window around the `clanker` program.
   "Updates" below).
 - The menu item **Settings…** of the S.R.C. menu (Command-comma) shows the page Settings of
   the dashboard (`/settings`): the provider of the language model, and Start and Stop for
-  the local inference. The page is in the window that shows the dashboard, or in a new
-  window when no window shows the dashboard.
+  the local inference. The app asks the wizard where the control plane runs. For a control
+  plane on this machine, the page is in the window that shows the dashboard, or in a new
+  window when no window shows the dashboard. For an installation on AWS, the page Settings
+  of the dashboard in AWS opens in the default browser. Before that installation ends, an
+  alert says that no control plane runs yet.
 - The app gives the program a search path with the login shell path and the usual install
   directories (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.docker/bin`). An app that Finder
   starts gets only the system directories, and then the wizard does not find `docker`.
