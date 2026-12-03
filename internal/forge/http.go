@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-git/go-git/v5/plumbing/format/pktline"
 	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
+	"github.com/go-git/go-git/v5/plumbing/protocol/packp/capability"
 	"github.com/go-git/go-git/v5/plumbing/storer"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/server"
@@ -33,8 +34,12 @@ func (l loader) Load(endpoint *transport.Endpoint) (storer.Storer, error) {
 
 // HTTPHandler serves clone, fetch and push over the smart HTTP protocol of git, so that a
 // git client can use a repository of the forge. Mount it at prefix, for example "/git/".
-// The address of a repository is <prefix><name>.git.
-func (f *Forge) HTTPHandler(prefix string) (http.Handler, error) {
+// The address of a repository is <prefix><name>.git. receive decides on each push; nil
+// uses ProtectedRefs.
+func (f *Forge) HTTPHandler(prefix string, receive Receiver) (http.Handler, error) {
+	if receive == nil {
+		receive = ProtectedRefs
+	}
 	gitServer := server.NewServer(loader{forge: f})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(r.URL.Path, prefix)
@@ -55,7 +60,7 @@ func (f *Forge) HTTPHandler(prefix string) (http.Handler, error) {
 		case action == uploadPack && r.Method == http.MethodPost:
 			serveUploadPack(w, r, gitServer, endpoint)
 		case action == receivePack && r.Method == http.MethodPost:
-			serveReceivePack(w, r, gitServer, endpoint)
+			f.serveReceivePack(w, r, name, receive)
 		default:
 			http.NotFound(w, r)
 		}
@@ -94,6 +99,11 @@ func advertise(w http.ResponseWriter, r *http.Request, gitServer transport.Trans
 		defer session.Close()
 		if references, err = session.AdvertisedReferencesContext(r.Context()); err != nil {
 			fail(w, "list the references", err)
+			return
+		}
+		// The forge answers a push itself, with messages on the side band.
+		if err := references.Capabilities.Add(capability.Sideband64k); err != nil {
+			fail(w, "list the capabilities", err)
 			return
 		}
 	default:
@@ -163,23 +173,26 @@ func serveUploadPack(w http.ResponseWriter, r *http.Request, gitServer transport
 // of a release change only when the core imports a release: a push to upstream would
 // change the base of the next merge, and a push to the branch of such a pull request would
 // bring other code under the title of the release.
-func protectedBranch(request *packp.ReferenceUpdateRequest) string {
-	for _, command := range request.Commands {
+func protectedBranch(list []RefUpdate) string {
+	for _, update := range list {
+		branch, _ := update.Branch()
 		switch {
-		case command.Name == branchRef(mainBranch):
+		case update.Ref == branchRef(mainBranch).String():
 			return "the branch main changes only through a pull request: push another " +
 				"branch and open a pull request"
-		case command.Name == branchRef(UpstreamBranch),
-			strings.HasPrefix(command.Name.String(), branchRef(ReleaseBranchPrefix).String()):
+		case update.Ref == branchRef(UpstreamBranch).String(),
+			strings.HasPrefix(update.Ref, branchRef(ReleaseBranchPrefix).String()):
 			return fmt.Sprintf("the branch %s changes only when the core imports a release: "+
-				"push another branch and open a pull request", command.Name.Short())
+				"push another branch and open a pull request", branch)
 		}
 	}
 	return ""
 }
 
-func serveReceivePack(w http.ResponseWriter, r *http.Request, gitServer transport.Transport,
-	endpoint *transport.Endpoint) {
+// serveReceivePack answers a push. The Receiver decides; the forge writes the objects and
+// moves the references, and reports the result per reference.
+func (f *Forge) serveReceivePack(w http.ResponseWriter, r *http.Request, repo string,
+	receive Receiver) {
 	input, err := body(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -191,28 +204,19 @@ func serveReceivePack(w http.ResponseWriter, r *http.Request, gitServer transpor
 		http.Error(w, "read the push request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	if reason := protectedBranch(request); reason != "" {
-		http.Error(w, reason, http.StatusForbidden)
-		return
-	}
-	session, err := gitServer.NewReceivePackSession(endpoint, nil)
-	if err != nil {
-		fail(w, "open the repository", err)
-		return
-	}
-	defer session.Close()
-	// The status says for each reference if the push worked. A failure of one reference
-	// is in the status, and the error repeats it.
-	status, err := session.ReceivePack(r.Context(), request)
-	if status == nil {
-		fail(w, "store the push", err)
-		return
-	}
-	if err != nil {
-		slog.Warn("git over HTTP", "step", "store the push", "error", err)
+	list := updates(request)
+	result := receive(r, Push{Repo: repo, Updates: list}, func() error {
+		return f.storePush(repo, request.Packfile, list)
+	})
+	if result.Refused != "" {
+		// git sends the whole pack before it reads the answer.
+		if _, err := io.Copy(io.Discard, request.Packfile); err != nil {
+			slog.Warn("git over HTTP", "step", "read the refused push", "error", err)
+		}
+		slog.Info("git over HTTP: push refused", "repo", repo, "reason", result.Refused)
 	}
 	w.Header().Set("Content-Type", "application/x-"+receivePack+"-result")
-	if err := status.Encode(w); err != nil {
+	if err := report(w, request.Capabilities, list, result); err != nil {
 		slog.Error("git over HTTP", "step", "send the push status", "error", err)
 	}
 }

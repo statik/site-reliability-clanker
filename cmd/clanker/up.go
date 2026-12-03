@@ -1126,7 +1126,8 @@ func serveControlPlane(ctx context.Context, c *components, o options,
 		Monitor: c.monitor, Notifier: c.notifier, Agent: c.agent, Detector: c.detector,
 		Sim: c.sim, Clock: c.clock, Runners: c.dispatcher.Handler(), LocalModel: c.localModel,
 		Version: version, Releases: &release.Checker{Client: release.Client{Version: version},
-			Every: 24 * time.Hour}, Generated: c.generated}
+			Every: 24 * time.Hour}, Generated: c.generated,
+		PublicURL: linkBase(o.addr, os.Getenv)}
 	if o.demo && o.operator != "" {
 		server.DefaultUser = operatorUserName(o.operator)
 	}

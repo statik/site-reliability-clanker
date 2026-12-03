@@ -251,6 +251,34 @@ func TestIssueReadsTheNumberOfApproversForT3(t *testing.T) {
 	}
 }
 
+func TestTheApplyOfAT3ChangeDoesNotCountItsAuthor(t *testing.T) {
+	cases := []struct {
+		name      string
+		content   string
+		tier      string
+		approvers []string
+		wantErr   string
+	}{
+		{"the author and one other", `{"t3_approvers": 2}`, "T3", []string{"carol", "alice"},
+			`needs 2 approvers besides "carol", who proposed the change; got 1`},
+		{"two others", `{"t3_approvers": 2}`, "T3", []string{"alice", "bob"}, ""},
+		{"one person alone, the author", `{"t3_approvers": 1}`, "T3", []string{"carol"}, ""},
+		{"tier T2, the author", `{"t3_approvers": 2}`, "T2", []string{"carol"}, ""},
+	}
+	for _, tc := range cases {
+		b, _ := newBrokerWithApprovals(t, nil, settings(t, tc.content))
+		req := applyRequest()
+		req.Tier, req.Approvers, req.Requester = tc.tier, tc.approvers, "carol"
+		_, err := b.Issue(req)
+		if tc.wantErr == "" && err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+			t.Errorf("%s: want an error with %q, got %v", tc.name, tc.wantErr, err)
+		}
+	}
+}
+
 func TestIssueReadsTheSettingsAtEachGrant(t *testing.T) {
 	content := `{"t3_approvers": 2}`
 	b, _ := newBrokerWithApprovals(t, nil, func() (policy.Approvals, error) {
