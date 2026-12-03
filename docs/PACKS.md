@@ -1468,17 +1468,17 @@ restore drill, and what needs a real licence.
 ## Part E — The host runtime on AWS, with Posit Connect on a VM
 
 **Decided 2026-12-03 by the owner (#328):** the design of this part, with the choices of
-section E.15. The two licence modes are equal: a person evaluates Connect, or uses a
-licence from the install on (E.12). Steps 1 to 4 of E.16 are built: the rights, the
-manifest, the machine, and the step `install` with the pack `packs/connect-vm`. Step 5 is the
-first live run.
+section E.15. **Changed 2026-12-03 by the owner (#383):** Connect needs a licence. To
+evaluate it, a person requests Posit's free 30-day trial licence and gives it like any
+other licence, at the install or later (E.12). Steps 1 to 5 of E.16 are built and ran: the
+rights, the manifest, the machine, the step `install` with the pack `packs/connect-vm`,
+and the first live run. Of step 7 the step `licence` is built.
 
 The owner asked for Posit Connect on a virtual machine of its own. In a container Connect
 needs a licence: on kind it logged "We were unable to start a trial on this machine" (#324).
-On a machine where Connect is installed for the first time, Posit says that Connect "operates
-in evaluation mode for a period of time and then subsequently requires activation". Part E
-builds the runtime `systemd` of Part B for hosts that a layer makes on AWS, with Connect as
-the first pack. Open OnDemand comes later on the same runtime (E.14).
+The first live run showed the same on a VM: the licence service gave the machine no trial
+(#383). Part E builds the runtime `systemd` of Part B for hosts that a layer makes on AWS,
+with Connect as the first pack. Open OnDemand comes later on the same runtime (E.14).
 
 Not in Part E: servers that exist in a data centre (B.12 stays as it is), Azure and Google
 Cloud, two packs on one host, and Windows.
@@ -1498,14 +1498,14 @@ the build files of Posit's own Connect images.
 | Packages | The apt repository `https://dl.posit.co/public/pro`. Its `InRelease` file has a good signature of Posit's key `51C0B5BB19F92D60`, and its `Packages` index has the SHA-256 of each package | The release record pins the URL and the SHA-256 of each package. The install checks the SHA-256 |
 | R, Quarto | Posit's open apt repository `https://dl.posit.co/public/open`, signed with the same key, has `r-4.6.2` and `quarto` 1.11.9 for amd64 and arm64. Posit's image of Connect 2026.11.1 has these versions | Pinned the same way |
 | Python | Posit no longer builds Python and points to `uv python install`. Posit's image of 2026.11.1 has Python 3.14.10 | `uv` pinned by URL and SHA-256 |
-| Evaluation | It starts at the first install "on a system". "If you find that an automatic evaluation is not available on your system", ask Posit. The licence page gives no length. Older Posit pages say 45 days; Posit's page for evaluations offers a trial licence of 30 days on request | The core reads the days that remain from Connect and never computes them. Whether the evaluation starts on an EC2 instance is not checked: step 4 of E.16 finds out |
-| The package installer | Posit's image installs the package with a variable that skips the licence initialization | The install sets that variable when a licence is given. That this keeps an evaluation from starting is not checked (E.17) |
-| Trial terms (EULA section 2) | Use the trial only "to review, demonstrate, and evaluate", and not "for any purpose other than the sole purpose of determining whether to purchase a license". Do not "install or use more than one copy of the Trial Version or use the Trial Version on more than one computer". Do not "alter the contents of a hard drive or computer system to enable the use of the Trial Version for an aggregate period in excess of the trial period". "Regardless of any such metering, you must stop use at the end of the free trial period" | E.12 has the two modes and the rules of the mode Evaluate |
-| Licence | A licence file is preferred: it needs no network. A key needs the network to activate and to deactivate. Deactivate a licence before you move it to another system. The startup script of Posit's older image deactivates a key when the container exits, and finds the state of the activation in a directory below `/var/lib` on the root disk | On a VM the activation stays on the machine across restarts and upgrades. The design deactivates only when the pack is removed |
+| Evaluation | Workbench 2026.11 and Posit's own Connect image need a licence key or a licence file. A person requests a free 30-day trial licence at `https://posit.co/trial-license/`. The first live run (#383): at the install of the package the licence manager logged "Error beginning a trial: (38): In the LimeLM account either the trial days is set to 0, OR the account is set to not auto-upgrade and thus no more verified trials", and `license-manager status` showed `Trial-Type: Verified`, `Status: Expired`, `Has-Trial: No` | No automatic evaluation. A trial licence is a licence like any other (E.12) |
+| The package installer | Posit's image installs the package with `RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION=1` (`connect/2026.11/scripts/install_connect.sh` of `posit-dev/images-connect`) | The install of a host pack sets it from `deploy.host.install_environment`, whose names and values the core allows from a fixed list (the owner's decision on #383) |
+| Trial terms (EULA section 2) | Use the trial only "to review, demonstrate, and evaluate", and not "for any purpose other than the sole purpose of determining whether to purchase a license". Do not "install or use more than one copy of the Trial Version or use the Trial Version on more than one computer". Do not "alter the contents of a hard drive or computer system to enable the use of the Trial Version for an aggregate period in excess of the trial period". "Regardless of any such metering, you must stop use at the end of the free trial period" | The terms cover a trial licence too: rules 1 and 2 of E.12 |
+| Licence | A licence file is preferred: it needs no network. A `.lic` file in `/var/lib/rstudio-connect` takes precedence over the other licence methods. A key needs the network to activate and to deactivate (Posit names `www.wyday.com:443`). Deactivate a licence before you move it to another system. The startup script of Posit's older image deactivates a key when the container exits, and finds the state of the activation in a directory below `/var/lib` on the root disk | The step `licence` writes the file into the data directory or activates the key on the machine that runs. On a VM the activation stays on the machine across restarts and upgrades. The design deactivates only when the pack is removed |
 | First user | "Connect always allows creation of the first account, which becomes the initial administrator account." The API reference: "For password authentication, you can use this endpoint without an API key to create the first user" (`POST /__api__/v1/users`). The bootstrap of programmatic provisioning "will fail if Connect is configured with password authentication without email sending" | The install makes the first administrator through `POST /__api__/v1/users` on the loopback address, before a route or a firewall rule exists (E.6) |
 | Upgrade | `apt-mark unhold`, install, `apt-mark hold`. "We recommend creating a backup of the Posit Connect database and data directory before upgrading." "If you need to roll back to a prior version, you will need these backups." The service restarts; the downtime is under 10 minutes | Each release record has `schema_change: true`, as in `packs/connect` |
 | Data directory | `Server.DataDir` must be on a file system mounted with `exec`, with `apps` and `trash` on one file system | One data volume holds the whole data directory |
-| Health | `/__ping__` answers also without a licence (#324). The public settings endpoint has no version | The checks of `packs/connect`. At first the version comes from the layer (E.9) |
+| Health | `/__ping__` answers 200 also with an expired licence; every other page answers 402 (#324, #383). The public settings endpoint has no version | The checks of `packs/connect`. At first the version comes from the layer (E.9). The step `licence` fails when the primary check answers 402 after it |
 | Metrics | Connect sends OpenTelemetry metrics to an OTLP HTTP endpoint. For a trial licence, `license.expiration.days_remaining` gives the days of the trial that remain | The collector on the host reads it (E.9, stage 2) |
 
 ### E.2 The model
@@ -1533,6 +1533,7 @@ The fields of `deploy` for the kind `host`:
 | `host.instance_type` | The default type, from a list that the core keeps (E.13) |
 | `host.files` | Configuration files of the pack: a source below `host/` of the pack, a path on the host, a mode. A file has placeholders of a fixed list (E.6) |
 | `host.hooks` | Optional scripts of the pack below `host/`, run as root at fixed points. One point at first: `after_start`. Decided by the owner (E.15) |
+| `host.install_environment` | Optional variables of the environment of the install of the packages, each a name and a value of a fixed list of the core. The list has `RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION=1`. Decided by the owner (#383) |
 | `inputs` | As in Part D |
 | `route` | `port`, `hostname`, `timeout_seconds`. No `service`: the core makes the Service |
 | `timeout_seconds` | The time limit of one step on the host, 60 to 3600 seconds |
@@ -1633,14 +1634,17 @@ The first apply of `50-app` for the pack:
    signed apt repository of PostgreSQL. Write the files of the pack. Write the environment
    file of the unit (mode 0600, owner root) with the database password, which the instance
    reads from its parameter. Start the units, and wait until `/__ping__` answers on the
-   loopback address and the installed version is the version of the record.
+   loopback address and the installed version is the version of the record. Then it
+   prints the status of the licence manager of the application, when a package of the
+   record has `bin/license-manager`.
 2. **The hook `after_start`** of the pack runs after each start of a step, with
-   `FIRST_START=1` the first time. The hook of Connect prints the status of the licence into
-   the output of the step. When Connect has no user, it sends `POST /__api__/v1/users` to the
-   loopback address with the user name `admin` and a password that the core made, which the
-   instance reads from its parameter. The core shows the password with a "Copy password"
-   button, as #265 does for the users of Keycloak. When the hook fails, the apply fails and
-   nothing below runs.
+   `FIRST_START=1` the first time. In the step `licence` it gets each generated input in
+   `CLANKER_INPUT_<KEY>`. When Connect has a valid licence and no user, the hook of Connect
+   sends `POST /__api__/v1/users` to the loopback address with the user name `admin` and
+   the password that the core made (`admin-password`). Without a valid licence Connect
+   answers 402, so the first administrator waits for the step `licence`. The core shows the
+   password with "Show the sign-in", as #347 does for `packs/connect`. When the hook fails,
+   the apply fails and nothing below runs.
 3. **The ingress rule** of the security group from the cluster nodes, and the route (E.8).
    Until step 2 has passed, the port of the host takes no connection from outside the host,
    so nobody else can make the first account.
@@ -1652,9 +1656,10 @@ installed. The drop-in makes the unit need the mount of the data volume and the 
 the metadata address. The manifest names the variable of the password
 (`deploy.host.database_password_variable`); for Connect it is `CONNECT_POSTGRES_PASSWORD`.
 The step waits for the first check of the manifest on the loopback address, and accepts a
-Debian revision of the release (`2026.11.1-1` for `2026.11.1`). A host pack with a value of
-Part D does not install yet: the module of the steps refuses the revision of its inputs
-until the step `licence` exists, so that a licence never leaves an evaluation running.
+Debian revision of the release (`2026.11.1-1` for `2026.11.1`). It installs each package
+with the variables of `deploy.host.install_environment`, which reach the scripts of the
+package through apt and dpkg. A package that the step installed before from the same
+SHA-256 stays, so the variable acts only on a new install of a package.
 
 The configuration file `rstudio-connect.gcfg` comes from the pack with placeholders of a
 fixed list: `@@SERVER_ADDRESS@@` (the URL output), `@@DATABASE_HOST@@`, `@@DATABASE_PORT@@`,
@@ -1673,12 +1678,13 @@ Manager. The password is in the state of `40-platform` already, as for the Secre
 `<name>-db`.
 
 The values that a person gives (Part D) and the password of the first administrator do not
-go through OpenTofu on a host. The core writes them as SecureString parameters below
-`/clanker-host/<env>/<name>/inputs/`, encrypted with its own KMS key, whose policy lets the
-instance role decrypt them through Systems Manager. The planner refreshes the parameters
-that a layer manages, so a parameter of a layer would give it these values; with this it
-never reads them. The layer gets only the revision of Part D, which starts the step
-`licence` when it changes.
+go through OpenTofu on a host, and not into the cluster: the core gives a host pack no
+`pack_inputs` and no `pack_inputs_revision` of `40-platform`. The core writes them as
+SecureString parameters below `/clanker-host/<env>/<name>/inputs/<key>`, encrypted with its
+own KMS key, whose policy lets the instance role decrypt them through Systems Manager. The
+planner refreshes the parameters that a layer manages, so a parameter of a layer would give
+it these values; with this it never reads them. `50-app` gets only their revision in
+`host_inputs_revision`, which starts the step `licence` when it changes (E.12).
 
 ### E.7 Upgrade and rollback
 
@@ -1740,9 +1746,9 @@ In two stages:
    (`/__ping__`) and `settings` (`/__api__/v1/server_settings/public`, primary). The version
    source is `layer`: the step `install` checks the installed version and `/__ping__` before
    the apply ends, so after an apply the output of the layer is the version that runs. The
-   approval page says that no running version is read (B.5). On a host pack, a primary
-   check that answers 402 opens the finding "The licence of <title> is not valid" for a
-   person, not an incident with a restart.
+   approval page says that no running version is read (B.5). On a host pack without a
+   valid licence the primary check answers 402: that is the state "Needs a licence" of
+   E.12, a finding for a person, not an incident with a restart and not a rollback.
 2. **The collector on the host** (B.3, B.7), which the host module installs from a pinned
    package of the collector project: the receiver `systemd` for the state of the units,
    `hostmetrics` for the charts of B.16, and an OTLP receiver on the loopback address for
@@ -1841,51 +1847,72 @@ fails the test of `internal/permtable` until it has one. The offline check
 (`scripts/verify/aws-permissions-check.sh`) then shows that the policies allow each call,
 with the two made-up required tags on each create.
 
-### E.12 The licence and the evaluation
+### E.12 The licence
 
-**Decided 2026-12-03 by the owner:** the two modes are equal. People who evaluate Connect and
-people with a production install both use the tool. At the install the person chooses one:
+**Decided 2026-12-03 by the owner (#383), in place of the two modes of #328:** Connect needs
+a licence. To evaluate it, a person requests Posit's free 30-day trial licence at
+`https://posit.co/trial-license/` and gives the file or the key like any other licence, at
+the install or later. The pack can be added before the licence arrives.
 
-| Mode | The person gives | What the install does | What the dialog and `PACK.md` say |
-|---|---|---|---|
-| Evaluate | Nothing | It leaves the licence initialization of the package on, so Connect starts its automatic evaluation on this machine | The evaluation is only for deciding whether to buy Connect (the trial terms of Posit's EULA). One copy. Connect counts the days, and the core warns before the end. At the end Connect stops serving, and the person gives a licence or removes the pack. The machine is never replaced to start a new evaluation |
-| Use a licence | A licence file, which Posit recommends, or a key | It skips the licence initialization, puts the file into the data directory or activates the key, and only then starts Connect | A file needs no network. A key needs outbound HTTPS to Posit, and the core deactivates it when the pack is removed |
+- "Add an application" says that Connect needs a licence, links the trial licence, and
+  offers the file or the key, or none for now: `deploy.optional_groups` names the input group
+  `license` with the title of the choice without a value, `Give it later`. The core then
+  starts without the setting, and the check of D.3 does not stop it.
+- The install sets `RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION=1`, as Posit's image does, so
+  the package does not try to start a trial. Connect starts with no licence.
+- **A pack without a licence** runs. Connect answers `/__ping__` and 402 on every other
+  page. The steps print `license-manager status` (E.6). The Overview shows the pack as
+  "Needs a licence" with those lines, the link to the trial licence, and "Give a licence".
+  It is not Failed: no incident, no restart runbook, no rollback. The check after an apply
+  passes on the install, and says that the pack needs a licence (E.9).
+- **A licence given later** is a value of Part D for the pack. "Give a licence" saves the
+  file or the key; the core writes the parameter, and the work item "Apply the new inputs of
+  <title>" plans `50-app` only, limited to `module.app_<name>.terraform_data.licence`: the
+  new revision runs the step `licence` on the machine that runs now, without a new install
+  and without a new machine. A new machine would be a second computer under the trial terms.
 
-- `deploy.optional_groups` names the input group `license` of Part D with the title of the
-  choice without a value: `{"group": "license", "title": "Evaluate"}`. The core then starts
-  without the setting, and the check of D.3 does not stop it. The row of the installed pack
-  (C.1) records the mode.
-- To go from Evaluate to a licence is the normal path: rule 5.
+The step `licence` (`platform/modules/aws/host-app/deploy.sh`):
+
+1. It reads the inputs from their parameters. An input that a person did not give has none.
+2. It stops the units. A licence file goes into the data directory as `<name>.lic`, owned
+   by root with mode 0600, in one rename. Without a file, a licence key goes to
+   `license-manager activate` of the package, and an earlier `<name>.lic` is removed; the
+   units are stopped, so no content sees the key on the command line. A key that the
+   licence manager refuses starts the units again as they were, and fails the step.
+3. It starts the units, waits for the first check, and fails when the primary check answers
+   402: the application did not take the licence.
+4. It prints the status of the licence manager, with only the name of a line whose name has
+   `key` and without a line that holds the key, and runs the hook with the generated
+   inputs. No output and no log of the step holds the key, a line of the file or a password.
+
+A key needs outbound HTTPS from the machine to Posit's licence service; Posit names
+`www.wyday.com:443`. A file needs no network.
 
 The rules:
 
-1. **No reset.** While a host pack is in the mode Evaluate, the core refuses a plan that
+1. **No reset.** While a host pack runs on a trial licence, the core refuses a plan that
    replaces or destroys its instance or its root volume, except the removal of the pack.
    The machine ignores a new image and a change of its user data. No runbook reinstalls the
    operating system or deletes the state of the licence manager.
-2. **One copy.** The core refuses a second host of the same pack in the mode Evaluate, in
-   any environment of the core. A pack that ran in the mode Evaluate and was removed needs a
-   licence when it is added again.
+2. **One copy.** The core refuses a second host of the same pack on a trial licence, in any
+   environment of the core. A pack that ran on a trial licence and was removed needs a
+   licence that is not that trial when it is added again.
 3. **The end.** The collector of the host (E.9, stage 2) gives the days that remain. The
    core shows them on the Overview, and opens a finding 14, 7 and 1 days before the end.
-   At the end Connect stops serving (the 402 of E.9). The finding for a person offers two
-   actions: give a licence, or remove the pack. The core proposes no restart, no reinstall
-   and no new machine.
-4. **A licence at install.** With a value, the step `install` installs the package without
-   the licence initialization, writes the licence file into the data directory or activates
-   the key, and only then starts Connect, so that no evaluation is used (E.17).
-5. **A new licence.** To save a value (D.4) opens a work item "Apply the new licence of
-   <title>". The core writes the parameter, and the new revision makes `50-app` run the step
-   `licence`: a file replaces the old file; a key deactivates the old key and activates the
-   new one; then Connect starts again. On Kubernetes the same work item applies
-   `40-platform`. This closes item 3 of #325.
-6. **Restarts and upgrades** keep the activation: it is on the machine, not in a container.
-   No step deactivates a key when the unit stops.
-7. **Removal.** A step at destroy deactivates a key before the instance ends. A licence
+   At the end Connect answers 402 again, and the pack is "Needs a licence": give a licence,
+   or remove the pack. The core proposes no restart, no reinstall and no new machine.
+4. **A new licence.** "Give a licence" again opens the same work item: a file replaces the
+   old file; a key, with no file, is activated. On Kubernetes the work item of a new value
+   applies `40-platform` (D.4).
+5. **Restarts and upgrades** keep the licence: the file is on the data volume, and the
+   activation of a key is on the machine. No step deactivates a key when the unit stops.
+6. **Removal.** A step at destroy deactivates a key before the instance ends. A licence
    file needs nothing: it goes with the volume.
-8. **Hardware.** Not checked: whether a stop and start, a change of the instance type, or an
-   automatic recovery keeps the activation and the evaluation. The core does none of these
-   by itself, and the approval page of a change of the type says so.
+7. **Hardware.** Not checked: whether a stop and start, a change of the instance type, or an
+   automatic recovery keeps the activation of a key. The core does none of these by itself,
+   and the approval page of a change of the type says so.
+
+Rules 1, 2, 3 (the days), 6 and the approval page of rule 7 are not built yet (E.16).
 
 ### E.13 Cost
 
@@ -1942,7 +1969,7 @@ with these choices:
 
 | Decision | Choice | The other option |
 |---|---|---|
-| The licence | Two equal modes, Evaluate and Use a licence, chosen at the install; Evaluate follows the trial terms (E.12) | One mode only |
+| The licence | Two equal modes, Evaluate and Use a licence, chosen at the install; Evaluate follows the trial terms (E.12). **Changed by #383:** a licence is needed, a trial licence of Posit is given like any other, and the pack can be added before it arrives | One mode only |
 | The pack | A second pack `connect-vm` beside `packs/connect`. "Add an application" says which one needs a licence and what Evaluate means | Replace the Kubernetes pack |
 | Where the machine is | A host module in `40-platform`, and the steps in `50-app` (E.3, option 1) | Everything in `50-app`, or a new layer `45-hosts` |
 | The type | `r7g.large`, arm64: about 20.40 USD a week with its volumes. The owner approved this spend | `r7i.large`, x86-64 |
@@ -1977,16 +2004,17 @@ it change an account, and the runs on AWS are the owner's.
    for the mount and the file system.
 5. **The first live slice**, run by the owner. The installer applies `00-bootstrap`,
    `40-platform` makes the machine, and `50-app` runs `install` and the hook, with the port
-   closed. The slice has no route, so it does not wait for `app_domain`. The output shows
-   whether the evaluation started and how many days it has. If it did not start, the pack
-   needs a licence, and the rest of the plan stays. The machine stays as the host of the
-   pack: a test machine and then another machine would be two computers for the trial
-   terms.
+   closed. The slice has no route, so it does not wait for `app_domain`. **Ran 2026-12-03
+   (#383):** the install ended Done, and the evaluation did not start, so the pack needs a
+   licence (E.12). The machine stays as the host of the pack: a test machine and then
+   another machine would be two computers for the trial terms.
 6. **`clanker host`** for the runner: the reads of a debug session on a host, a credential
    without a kubeconfig, the commands for runbooks. Go tests with the fake.
 7. **The other steps of `50-app`**: `prepare`, `snapshot`, the first user in the hook,
    `licence`, `restore`, the ingress rule, the Service and the EndpointSlice, the generated
-   file of a host pack, and the guard of E.12. Tofu tests and the container run.
+   file of a host pack, and the guard of E.12. Tofu tests and the container run. **Built
+   (#383):** `licence`, the first user in the hook, and the install variables, with the
+   container run `scripts/verify/host-app-check.sh`.
 8. **The core**: the values for a host, the generated password and "Copy password", the
    work item of a new licence, the rules of E.12, and the finding of the 402.
 9. **The rest of the pack `connect-vm`**: the runbooks and `PACK.md`.
@@ -1997,12 +2025,14 @@ with the owner present, so it waits for the go-ahead for the live environment.
 
 ### E.17 Not checked
 
-- That the evaluation starts on an EC2 instance with Ubuntu 24.04, and its length.
+- The format of `license-manager status` of Connect 2026.11 with a valid licence file or key:
+  the first live run showed only an expired trial. The steps print the lines as they come,
+  and decide on the licence only by the 402 of the primary check.
+- That a trial licence file of Posit fits a standard parameter of Systems Manager (4 KB).
+- That `license-manager activate` reaches Posit's licence service through the NAT of the
+  network, and where the licence manager keeps the state of an activation.
 - Whether a stop and start, a change of the type, or an automatic recovery of EC2 keeps the
-  activation or the evaluation, and where the licence manager keeps the state of an
-  evaluation.
-- That the variable of the package installer that skips the licence initialization keeps an
-  evaluation from starting when a licence is given.
+  activation of a key.
 - That Run Command accepts the parameters of each step within its size limits, and how much
   output `GetCommandInvocation` gives before it cuts.
 - That the role `admin` of Kubernetes 1.22 and later has no right to write EndpointSlices.

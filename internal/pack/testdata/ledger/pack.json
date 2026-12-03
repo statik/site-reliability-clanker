@@ -17,12 +17,15 @@
       "data": {"path": "/var/lib/ledger", "size_gb": 100},
       "files": [{"source": "host/ledger.conf", "path": "/etc/ledger/ledger.conf", "mode": "0600"}],
       "hooks": {"after_start": "host/after-start.sh"},
-      "database_password_variable": "LEDGER_DATABASE_PASSWORD"
+      "database_password_variable": "LEDGER_DATABASE_PASSWORD",
+      "install_environment": {"RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION": "1"}
     },
     "inputs": [
-      {"key": "license-file", "title": "Licence file", "kind": "file", "group": "license"}
+      {"key": "license-key", "title": "Licence key", "kind": "text", "group": "license"},
+      {"key": "license-file", "title": "Licence file", "kind": "file", "group": "license"},
+      {"key": "admin-password", "title": "Admin password", "kind": "generated"}
     ],
-    "optional_groups": [{"group": "license", "title": "Evaluate"}],
+    "optional_groups": [{"group": "license", "title": "Give it later"}],
     "route": {"hostname": true},
     "timeout_seconds": 1800
   },

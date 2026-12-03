@@ -1,8 +1,11 @@
-# The steps of one host pack on its host (docs/PACKS.md E.5 and E.6), in 50-app. The deploy
-# document clanker-<env>-deploy-<pack> holds deploy.sh and the plan of the release: the
-# packages and runtimes of the release record, the configuration files of the pack with
-# their placeholders filled, and the hook. terraform_data.host_step["install"] runs the
-# document on the host with `clanker host run` when the document changes.
+# The steps of one host pack on its host (docs/PACKS.md E.5, E.6 and E.12), in 50-app. The
+# deploy document clanker-<env>-deploy-<pack> holds deploy.sh and the plan of the release:
+# the packages and runtimes of the release record, the configuration files of the pack with
+# their placeholders filled, the hook, and the parameters of the inputs of the pack.
+# terraform_data.host_step["install"] runs the step install on the host with `clanker host
+# run` when the document changes. terraform_data.licence runs the step licence after it
+# when the core gives a new revision of the inputs, such as a licence that a person gave
+# after the install.
 #
 # The layer gets no ID of the host: the plan of the addition of a pack is made before
 # 40-platform makes the host. `clanker host run` finds the instance and the data volume by
@@ -75,6 +78,12 @@ locals {
     var.deploy.database_password_variable == "" ? [] : [format("password %s %s/%s",
       var.deploy.database_password_variable, local.parameter_path, "database-password",
     )],
+    ["primary ${var.deploy.primary_path}"],
+    [for name, value in var.deploy.install_environment : "install_env ${name} ${value}"],
+    [
+      for input in var.deploy.inputs :
+      "input ${input.kind} ${input.key} ${local.parameter_path}/inputs/${input.key}"
+    ],
     [for item in local.packages : "package ${item.name} ${item.arch} ${item.url} ${item.sha256}"],
     [for item in local.runtimes : "runtime ${item.name} ${item.arch} ${item.url} ${item.sha256}"],
     [
@@ -107,7 +116,7 @@ locals {
       step = {
         type          = "String"
         description   = "The step to run."
-        allowedValues = ["install"]
+        allowedValues = ["install", "licence"]
       }
       volume = {
         type           = "String"
@@ -140,8 +149,8 @@ resource "aws_ssm_document" "deploy" {
 
   lifecycle {
     precondition {
-      condition     = var.inputs_revision == 0
-      error_message = "The pack ${var.name} has inputs, such as a licence, and the step that brings them to its host is not built yet (docs/PACKS.md E.16, step 7). Remove the settings CLANKER_PACK_<NAME>_* of the pack, or wait for that step."
+      condition     = var.inputs_revision == 0 || length(var.deploy.inputs) > 0
+      error_message = "The pack ${var.name} has a revision of its inputs and no input: the core gives the revision only for the inputs of the manifest."
     }
     precondition {
       condition     = alltrue([for item in local.runtimes : item.kind == "deb"])
@@ -189,5 +198,28 @@ resource "terraform_data" "host_step" {
       "--timeout", tostring(var.deploy.timeout_seconds), "--step",
     ]
     command = each.key
+  }
+}
+
+# The step licence (docs/PACKS.md E.12). It reads the inputs of the pack from their
+# parameters, which the core writes, puts a licence file into the data directory or
+# activates a licence key, and starts the application again. It runs after the step install,
+# and again only when the revision of the inputs changes: a new version of the pack does not
+# run it, because the licence stays on the host and on its data volume. Without a revision
+# the core has given no input, and no step runs.
+resource "terraform_data" "licence" {
+  count = var.inputs_revision > 0 ? 1 : 0
+
+  input            = var.inputs_revision
+  triggers_replace = { revision = var.inputs_revision }
+  depends_on       = [terraform_data.host_step]
+
+  provisioner "local-exec" {
+    interpreter = [
+      var.clanker_command, "host", "run", "--region", var.region, "--env", var.env_name,
+      "--pack", var.name, "--document-version", aws_ssm_document.deploy.latest_version,
+      "--timeout", tostring(var.deploy.timeout_seconds), "--step",
+    ]
+    command = "licence"
   }
 }

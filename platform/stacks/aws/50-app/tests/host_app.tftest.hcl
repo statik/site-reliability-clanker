@@ -15,6 +15,9 @@ variables {
     data_path                  = "/var/lib/ledger"
     units                      = ["ledger.service"]
     ping_path                  = "/__ping__"
+    primary_path               = "/settings"
+    install_environment        = {}
+    inputs                     = []
     files                      = [{ source = "host/ledger.conf", path = "/etc/ledger/ledger.conf", mode = "0600" }]
     after_start                = "host/after-start.sh"
     database_password_variable = "LEDGER_DATABASE_PASSWORD"
@@ -40,10 +43,10 @@ run "the_document_holds_the_step_install" {
 
   assert {
     condition = (
-      jsondecode(aws_ssm_document.deploy.content).parameters.step.allowedValues == ["install"] &&
+      jsondecode(aws_ssm_document.deploy.content).parameters.step.allowedValues == ["install", "licence"] &&
       jsondecode(aws_ssm_document.deploy.content).parameters.volume.allowedPattern == "^vol-[0-9a-f]{8,17}$"
     )
-    error_message = "The parameters must allow the step install and the ID of a volume only."
+    error_message = "The parameters must allow the steps install and licence and the ID of a volume only."
   }
 
   assert {
@@ -62,7 +65,7 @@ run "the_document_holds_the_step_install" {
   assert {
     condition = length(setsubtract([
       "pack ledger", "version 4.2.1", "data /var/lib/ledger", "port 3939", "ping /__ping__",
-      "region us-east-1", "unit ledger.service",
+      "primary /settings", "region us-east-1", "unit ledger.service",
       "password LEDGER_DATABASE_PASSWORD /clanker-host/test-env/ledger/database-password",
       "package ledger arm64 https://packages.example.com/pool/ledger_4.2.1_arm64.deb 1111111111111111111111111111111111111111111111111111111111111111",
       "package ledger amd64 https://packages.example.com/pool/ledger_4.2.1_amd64.deb 2222222222222222222222222222222222222222222222222222222222222222",
@@ -88,10 +91,138 @@ run "the_document_holds_the_step_install" {
   assert {
     condition = (
       terraform_data.host_step["install"].input == "4.2.1" &&
+      length(terraform_data.host_step) == 1 &&
+      length(terraform_data.licence) == 0
+    )
+    error_message = "Without a revision of the inputs the layer must run the step install, and only it, for the release."
+  }
+
+  assert {
+    condition = length([
+      for line in jsondecode(aws_ssm_document.deploy.content).mainSteps[0].inputs.runCommand :
+      line if startswith(line, "input ") || startswith(line, "install_env ")
+    ]) == 0
+    error_message = "A pack with no inputs and no install variables must have no such line in its plan."
+  }
+}
+
+# A licence that a person gives after the install: the core writes the inputs into their
+# parameters and gives their revision. The plan of the step licence names each parameter,
+# and the step runs after the step install.
+run "a_revision_of_the_inputs_runs_the_step_licence" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/host-app"
+  }
+
+  variables {
+    inputs_revision = 7
+    deploy = {
+      port                = 3939
+      data_path           = "/var/lib/ledger"
+      units               = ["ledger.service"]
+      ping_path           = "/__ping__"
+      primary_path        = "/settings"
+      install_environment = { RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION = "1" }
+      inputs = [
+        { key = "license-key", kind = "text" },
+        { key = "license-file", kind = "file" },
+        { key = "admin-password", kind = "generated" },
+      ]
+      files                      = [{ source = "host/ledger.conf", path = "/etc/ledger/ledger.conf", mode = "0600" }]
+      after_start                = "host/after-start.sh"
+      database_password_variable = "LEDGER_DATABASE_PASSWORD"
+      timeout_seconds            = 1800
+    }
+  }
+
+  assert {
+    condition = length(setsubtract([
+      "install_env RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION 1",
+      "input text license-key /clanker-host/test-env/ledger/inputs/license-key",
+      "input file license-file /clanker-host/test-env/ledger/inputs/license-file",
+      "input generated admin-password /clanker-host/test-env/ledger/inputs/admin-password",
+    ], jsondecode(aws_ssm_document.deploy.content).mainSteps[0].inputs.runCommand)) == 0
+    error_message = "The plan must have the install variable and the parameter of each input."
+  }
+
+  assert {
+    condition = (
+      length(terraform_data.licence) == 1 &&
+      terraform_data.licence[0].input == 7 &&
+      terraform_data.licence[0].triggers_replace == { revision = 7 } &&
       length(terraform_data.host_step) == 1
     )
-    error_message = "The layer must run the step install, and only it, for the release."
+    error_message = "A revision of the inputs must run the step licence once, again only for a new revision."
   }
+}
+
+run "a_revision_without_inputs_is_refused" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/host-app"
+  }
+
+  variables {
+    inputs_revision = 7
+  }
+
+  expect_failures = [aws_ssm_document.deploy]
+}
+
+run "two_licence_keys_are_refused" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/host-app"
+  }
+
+  variables {
+    deploy = {
+      port                       = 3939
+      data_path                  = "/var/lib/ledger"
+      units                      = ["ledger.service"]
+      ping_path                  = "/__ping__"
+      primary_path               = "/settings"
+      install_environment        = {}
+      inputs                     = [{ key = "a-key", kind = "text" }, { key = "b-key", kind = "text" }]
+      files                      = [{ source = "host/ledger.conf", path = "/etc/ledger/ledger.conf", mode = "0600" }]
+      after_start                = ""
+      database_password_variable = ""
+      timeout_seconds            = 1800
+    }
+  }
+
+  expect_failures = [var.deploy]
+}
+
+# A value with a space would break the line of the plan of deploy.sh.
+run "an_install_variable_with_a_space_is_refused" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/host-app"
+  }
+
+  variables {
+    deploy = {
+      port                       = 3939
+      data_path                  = "/var/lib/ledger"
+      units                      = ["ledger.service"]
+      ping_path                  = "/__ping__"
+      primary_path               = "/settings"
+      install_environment        = { DEBIAN_FRONTEND = "noninteractive x" }
+      inputs                     = []
+      files                      = [{ source = "host/ledger.conf", path = "/etc/ledger/ledger.conf", mode = "0600" }]
+      after_start                = ""
+      database_password_variable = ""
+      timeout_seconds            = 1800
+    }
+  }
+
+  expect_failures = [var.deploy]
 }
 
 run "a_placeholder_without_a_value_is_refused" {
@@ -107,25 +238,14 @@ run "a_placeholder_without_a_value_is_refused" {
       data_path                  = "/var/lib/ledger"
       units                      = ["ledger.service"]
       ping_path                  = "/__ping__"
+      primary_path               = "/settings"
+      install_environment        = {}
+      inputs                     = []
       files                      = [{ source = "host/unknown.conf", path = "/etc/ledger/ledger.conf", mode = "0600" }]
       after_start                = ""
       database_password_variable = ""
       timeout_seconds            = 1800
     }
-  }
-
-  expect_failures = [aws_ssm_document.deploy]
-}
-
-run "the_inputs_of_a_host_pack_are_refused" {
-  command = plan
-
-  module {
-    source = "../../../modules/aws/host-app"
-  }
-
-  variables {
-    inputs_revision = 7
   }
 
   expect_failures = [aws_ssm_document.deploy]
@@ -145,6 +265,9 @@ run "a_python_runtime_is_refused" {
       data_path                  = "/var/lib/ledger"
       units                      = ["ledger.service"]
       ping_path                  = "/__ping__"
+      primary_path               = "/settings"
+      install_environment        = {}
+      inputs                     = []
       files                      = [{ source = "host/plain.conf", path = "/etc/ledger/ledger.conf", mode = "0600" }]
       after_start                = ""
       database_password_variable = ""
@@ -168,6 +291,9 @@ run "a_short_time_limit_is_refused" {
       data_path                  = "/var/lib/ledger"
       units                      = ["ledger.service"]
       ping_path                  = "/__ping__"
+      primary_path               = "/settings"
+      install_environment        = {}
+      inputs                     = []
       files                      = [{ source = "host/ledger.conf", path = "/etc/ledger/ledger.conf", mode = "0600" }]
       after_start                = ""
       database_password_variable = ""
@@ -196,6 +322,9 @@ run "the_pack_connect_vm_gives_a_document" {
       data_path                  = "/var/lib/connect"
       units                      = ["connect.service"]
       ping_path                  = "/__ping__"
+      primary_path               = "/settings"
+      install_environment        = {}
+      inputs                     = []
       files                      = [{ source = "host/connect.gcfg", path = "/etc/connect/connect.gcfg", mode = "0600" }]
       after_start                = "host/after-start.sh"
       database_password_variable = "CONNECT_POSTGRES_PASSWORD"

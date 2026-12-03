@@ -33,8 +33,15 @@ variable "required_tags" {
   default     = {}
 }
 
-variable "pack_inputs_revision" {
-  description = "Revision of the inputs of each pack from the core, by the name of the pack. The module of a host pack refuses a revision: the step that brings inputs to a host is not built yet."
+variable "host_inputs_revision" {
+  description = "Revision of the inputs of each host pack that the core wrote into the parameters of its host, by the name of the pack: a keyed hash that tells nothing about a value. A new revision runs the step licence of the pack (docs/PACKS.md E.12)."
   type        = map(number)
   default     = {}
+
+  validation {
+    condition = alltrue([
+      for revision in values(var.host_inputs_revision) : revision >= 1 && floor(revision) == revision
+    ])
+    error_message = "Each revision in host_inputs_revision must be a whole number of 1 or more."
+  }
 }

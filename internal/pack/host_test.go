@@ -113,6 +113,24 @@ func TestAHostPackLoads(t *testing.T) {
 	}
 }
 
+// The variable of Posit's package installer keeps the package from starting a trial at
+// the install, so the install sets it as the pack asks.
+func TestAHostPackSetsAnAllowedInstallVariable(t *testing.T) {
+	manifest := change(func(_, d, h map[string]any) {
+		h["install_environment"] = map[string]any{"RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION": "1"}
+		d["inputs"] = append(d["inputs"].([]any), map[string]any{"key": "admin-password",
+			"title": "Admin password", "kind": "generated"})
+	})
+	app, err := pack.Load(hostPack(t, manifest, hostRecord(), hostConfig), "ledger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := app.Deploy.Host.InstallEnvironment
+	if len(got) != 1 || got["RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION"] != "1" {
+		t.Fatalf("install environment %v", got)
+	}
+}
+
 func TestAHostPackNamesTheVariableOfItsDatabasePassword(t *testing.T) {
 	app, err := pack.Load(hostPack(t, hostManifest(), hostRecord(), hostConfig), "ledger")
 	if err != nil {
@@ -207,6 +225,22 @@ func TestLoadRefusesAHostOutsideItsBounds(t *testing.T) {
 			m["app_version"] = map[string]any{"source": "layer", "path": "/v"}
 		}),
 			"has no path and no component"},
+		"an install variable that is not in the list": {change(func(_, _, h map[string]any) {
+			h["install_environment"] = map[string]any{"LD_PRELOAD": "/tmp/x.so"}
+		}), `deploy.host.install_environment sets LD_PRELOAD="/tmp/x.so"`},
+		"an install variable with another value": {change(func(_, _, h map[string]any) {
+			h["install_environment"] = map[string]any{
+				"RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION": "0"}
+		}), `sets RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION="0"; the core allows only ` +
+			`RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION=1`},
+		"an install variable with an empty value": {change(func(_, _, h map[string]any) {
+			h["install_environment"] = map[string]any{
+				"RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION": ""}
+		}), `sets RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION=""`},
+		"two licence files": {change(func(_, d, _ map[string]any) {
+			d["inputs"] = append(d["inputs"].([]any), map[string]any{"key": "other-file",
+				"title": "Other file", "kind": "file", "group": "license"})
+		}), "the inputs license-file and other-file of a host have the kind file"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

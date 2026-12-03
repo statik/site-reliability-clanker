@@ -3,7 +3,7 @@
   "name": "connect-vm",
   "title": "Posit Connect VM",
   "version": "0.1.0",
-  "description": "Posit Connect on a machine of its own on AWS. At the install choose Evaluate (no licence, only to decide whether to buy Connect, one copy) or Use a licence (a file or a key).",
+  "description": "Posit Connect on a machine of its own on AWS. It needs a licence file or key, now or later. To evaluate it, request Posit's free 30-day trial licence: https://posit.co/trial-license/",
   "layer": "50-app",
   "version_variable": "connect_vm_version",
   "url_output": "connect_vm_url",
@@ -23,13 +23,15 @@
         {"source": "host/connect.gcfg", "path": "/etc/rstudio-connect/rstudio-connect.gcfg", "mode": "0600"}
       ],
       "hooks": {"after_start": "host/after-start.sh"},
-      "database_password_variable": "CONNECT_POSTGRES_PASSWORD"
+      "database_password_variable": "CONNECT_POSTGRES_PASSWORD",
+      "install_environment": {"RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION": "1"}
     },
     "inputs": [
       {"key": "license-key", "title": "Licence key", "kind": "text", "group": "license"},
-      {"key": "license-file", "title": "Licence file", "kind": "file", "group": "license"}
+      {"key": "license-file", "title": "Licence file", "kind": "file", "group": "license"},
+      {"key": "admin-password", "title": "Admin password", "kind": "generated"}
     ],
-    "optional_groups": [{"group": "license", "title": "Evaluate"}],
+    "optional_groups": [{"group": "license", "title": "Give it later"}],
     "route": {"hostname": true, "timeout_seconds": 0},
     "timeout_seconds": 1800
   },

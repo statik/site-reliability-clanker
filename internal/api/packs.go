@@ -123,7 +123,8 @@ func packNeeds(route applayer.Installed) []string {
 }
 
 // optionalNeed says which values a person can give for an optional group of inputs, and
-// the choice without a value, such as a licence or Evaluate (docs/PACKS.md E.12).
+// the choice without a value, such as a licence that a person gives later (docs/PACKS.md
+// E.12).
 func optionalNeed(p pack.Pack, group pack.OptionalGroup) string {
 	names := []string{}
 	for _, input := range p.Deploy.Inputs {
@@ -132,7 +133,7 @@ func optionalNeed(p pack.Pack, group pack.OptionalGroup) string {
 				input.Setting(p.Name)))
 		}
 	}
-	return fmt.Sprintf("a value that a person gives: %s; or none, to choose %s",
+	return fmt.Sprintf("a value that a person gives: %s; or none for now: %s",
 		strings.Join(names, " or "), group.Title)
 }
 
