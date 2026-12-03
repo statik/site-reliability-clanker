@@ -27,7 +27,7 @@ function installed(change: Partial<InstalledPack>): InstalledPack {
     title: "Paperboat", url: "http://localhost:8088", release: "1.4.0",
     health: { ts: "", env: "local", app: "paperboat", ok: 995, total: 1000, p95_ms: 41.6,
       version: "1.4.0" },
-    routes_by_host: false, credentials: [], ...change };
+    routes_by_host: false, credentials: [], description: "", licence: null, ...change };
 }
 
 // Out of the order of installation on purpose: the panel sorts by position.

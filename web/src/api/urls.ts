@@ -47,6 +47,11 @@ export function packCredentialsPath(env: string, name: string): string {
   return `${environmentPacksPath(env, name)}/credentials`;
 }
 
+/** The path that saves the inputs of an installed host pack, such as a licence. */
+export function packInputsPath(env: string, name: string): string {
+  return `${environmentPacksPath(env, name)}/inputs`;
+}
+
 /** The path of a runbook of a pack, below which it runs and has its standing approval. */
 export function runbookPath(pack: string, name: string): string {
   return `/runbooks/${encodeURIComponent(pack)}/${encodeURIComponent(name)}`;
