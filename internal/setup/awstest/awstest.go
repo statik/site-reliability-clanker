@@ -61,7 +61,10 @@ type Account struct {
 	Quotas        map[string]float64
 	DefaultQuotas map[string]float64
 	LoadBalancers []LoadBalancer
-	EKSClusters   []string
+	// EKSClusters are the names that ListClusters gives. EKSEndpoints are the clusters that
+	// DescribeCluster knows; it refuses another name with ResourceNotFoundException.
+	EKSClusters  []string
+	EKSEndpoints []EKSEndpoint
 	// Maximums are the maximums of the data points of a CloudWatch metric by its name.
 	Maximums          map[string][]float64
 	Zones             []Zone

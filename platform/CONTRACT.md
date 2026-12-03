@@ -96,7 +96,8 @@ own state starts local and `clanker bootstrap` migrates it.
   starts at `10-network`, and the control plane refuses a change to `00-bootstrap`.
 - On AWS the inputs that belong to one account (`existing_network_id`,
   `existing_private_subnet_ids`, `image_registry`, `required_tags`,
-  `operator_principal_arn`) are not in a file of this repository. `required_tags` are the
+  `operator_principal_arn`, `cluster_api_cidrs`, `cluster_api_security_group_ids`) are not
+  in a file of this repository. `required_tags` are the
   tags that the organization requires: each layer with an AWS provider puts them on what it
   creates. The setting
   `CLANKER_AWS_LAYER_VARIABLES` holds them as a JSON object from the name of a variable to a

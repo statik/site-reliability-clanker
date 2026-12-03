@@ -475,7 +475,34 @@ func layerVariables(vars HomeVars, outputs HomeOutputs, operator string) (map[st
 		"existing_private_subnet_ids": string(subnets), "image_registry": outputs.ImageRegistry,
 		"required_tags": string(tags), "operator_principal_arn": operator}
 	maps.Copy(variables, recordVariables(vars, outputs))
+	api, err := clusterAPIVariables(vars, outputs)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(variables, api)
 	return variables, nil
+}
+
+// clusterAPIVariables are the inputs of the private API server of 20-cluster (#398), as
+// settings.tf of the home stack makes them: the access ranges, and the security groups of
+// the core, of the runners and of the router that it knows.
+func clusterAPIVariables(vars HomeVars, outputs HomeOutputs) (map[string]string, error) {
+	ranges, err := json.Marshal(append([]string{}, vars.AccessCIDRs...))
+	if err != nil {
+		return nil, err
+	}
+	groups := []string{}
+	for _, group := range []string{outputs.CoreGroup, outputs.RunnerGroup, vars.RouterGroup} {
+		if group != "" {
+			groups = append(groups, group)
+		}
+	}
+	encoded, err := json.Marshal(groups)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"cluster_api_cidrs": string(ranges),
+		"cluster_api_security_group_ids": string(encoded)}, nil
 }
 
 // recordVariables are the inputs of the record of the applications of the packs: the zone of

@@ -273,6 +273,24 @@ Limits:
   behind an internal NLB in the private subnets (#150, #161, #176). The broker gives debug
   and runbook jobs a kubeconfig that uses `clanker eks token` (#176, #285). The debugger is
   bound to the Kubernetes role `view` (#180).
+- **Private API server (#398).** `20-cluster` turns the public endpoint of the EKS API
+  server off and keeps the private one, with no public access ranges
+  (`platform/stacks/aws/README.md`, "The API server"). The cluster security group admits
+  port 443 from the address ranges of the VPC (the rule that existed), from the security
+  groups of the core, the runners and the router, and from the access ranges of the
+  installation outside the VPC. The home stack gives the last two to the layer as
+  `cluster_api_security_group_ids` and `cluster_api_cidrs` in `CLANKER_AWS_LAYER_VARIABLES`.
+  With the public endpoint off, public DNS gives the name of the endpoint its private
+  addresses, so a machine with a route into the VPC resolves it without DNS forwarding; in
+  the VPC the private hosted zone of EKS needs `enableDnsSupport`, `enableDnsHostnames` and
+  `AmazonProvidedDNS`, which a shared VPC's owner controls and the nodes need anyway.
+  `clanker uninstall` (step 1) and `clanker destroy --cloud aws` resolve the name and dial
+  port 443 before they change anything, and stop with the reason when no address answers;
+  `clanker install` reports the same test without stopping. The change of a cluster that
+  exists is an in-place update (`tests/endpoint_update.tftest.hcl` of `20-cluster`, with the
+  real provider), and the new rules come seconds after it. Not seen live yet: the update,
+  its duration ("a few minutes" in the API reference), the list of public ranges that EKS
+  reports afterwards, and the private hosted zone of EKS in a shared VPC.
 - **EBS volumes are gp3 (#398).** Every volume that S.R.C. makes names gp3 in its code: the
   root volume of the core (the image that the installer registers, and the launch template
   of the core for `/dev/sda1`, which also covers an image that `ops` made with gp2), the

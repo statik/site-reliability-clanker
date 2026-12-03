@@ -41,6 +41,14 @@ variable "subnet_ids" {
   type        = list(string)
 }
 
+variable "endpoint_public_access" {
+  description = <<-EOT
+    Whether the API server has a public endpoint as well as the private one. 20-cluster
+    gives false (#398). A test of the module gives true for a cluster as it ran before.
+  EOT
+  type        = bool
+}
+
 variable "role_path" {
   description = "IAM path for the cluster, node and pod roles."
   type        = string

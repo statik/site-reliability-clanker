@@ -408,7 +408,27 @@ func (r *installRun) checkNetwork(ctx context.Context) error {
 	for _, line := range r.aws.probeNetwork(ctx, r.Dial, v.Network, v.Subnets).lines() {
 		r.log("%s", line)
 	}
+	r.logClusterReach(ctx)
 	return nil
+}
+
+// logClusterReach reports the path from this machine to the API server of the cluster of
+// an environment that has one (#398). It never stops the run: a run can be what opens the
+// path, with a new access range that the next platform update admits. The removal stops
+// instead when it needs the path (CheckClusterReach).
+func (r *installRun) logClusterReach(ctx context.Context) {
+	result, err := r.aws.probeCluster(ctx, r.Dial, r.in.Env)
+	if err != nil {
+		r.log("The test from this machine to the API server of the cluster did not run: %v.",
+			err)
+		return
+	}
+	if !result.found {
+		return
+	}
+	for _, line := range result.lines() {
+		r.log("%s", line)
+	}
 }
 
 // checkNetworkIDs checks the IDs of the network and of the subnets, and the access ranges,

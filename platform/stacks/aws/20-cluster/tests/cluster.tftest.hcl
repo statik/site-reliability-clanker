@@ -170,6 +170,76 @@ run "runners_reach_the_api_from_the_network" {
   }
 }
 
+# A Go test of cmd/clanker checks that the layer gives the module no public endpoint.
+run "without_the_inputs_of_the_home_stack_only_the_network_reaches_the_api" {
+  command = plan
+
+  assert {
+    condition = (
+      length(aws_vpc_security_group_ingress_rule.api_from_range) == 0 &&
+      length(aws_vpc_security_group_ingress_rule.api_from_group) == 0
+    )
+    error_message = "Without the inputs of the home stack there must be no other rule."
+  }
+}
+
+# The paths of people and of the control plane that the home stack gives. A range of the
+# network has its rule already, and AWS refuses a second rule with the same range.
+run "access_ranges_and_groups_reach_the_api" {
+  command = plan
+
+  variables {
+    cluster_api_cidrs              = ["192.168.40.0/24", "10.0.0.0/16"]
+    cluster_api_security_group_ids = ["sg-0000000c", "sg-0000000d", "sg-0000000e"]
+  }
+
+  assert {
+    condition = (
+      toset(keys(aws_vpc_security_group_ingress_rule.api_from_range)) ==
+      toset(["192.168.40.0/24"]) &&
+      toset(keys(aws_vpc_security_group_ingress_rule.api_from_network)) ==
+      toset(["10.0.0.0/16", "100.70.0.0/16"])
+    )
+    error_message = "Each access range outside the network must get one rule, and only one."
+  }
+
+  assert {
+    condition = (
+      toset(keys(aws_vpc_security_group_ingress_rule.api_from_group)) ==
+      toset(["sg-0000000c", "sg-0000000d", "sg-0000000e"]) &&
+      alltrue([
+        for rule in values(aws_vpc_security_group_ingress_rule.api_from_group) :
+        rule.ip_protocol == "tcp" && rule.from_port == 443 && rule.to_port == 443
+      ]) &&
+      alltrue([
+        for rule in values(aws_vpc_security_group_ingress_rule.api_from_range) :
+        rule.ip_protocol == "tcp" && rule.from_port == 443 && rule.to_port == 443
+      ])
+    )
+    error_message = "The groups of the core, the runners and the router must reach port 443."
+  }
+}
+
+run "an_access_range_with_host_bits_is_refused" {
+  command = plan
+
+  variables {
+    cluster_api_cidrs = ["192.168.40.1/24"]
+  }
+
+  expect_failures = [var.cluster_api_cidrs]
+}
+
+run "a_group_that_is_not_an_id_is_refused" {
+  command = plan
+
+  variables {
+    cluster_api_security_group_ids = ["core"]
+  }
+
+  expect_failures = [var.cluster_api_security_group_ids]
+}
+
 run "the_ca_is_an_output_that_is_not_sensitive" {
   command = apply
 

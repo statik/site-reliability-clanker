@@ -386,6 +386,13 @@ func destroyAWS(ctx context.Context, o options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The steps around 40-platform and its destroy reach the API server of the cluster,
+	// which is private (#398): a machine without a path to it stops before any destroy.
+	if found.resources[clusterLayer] > 0 {
+		if err := t.session.CheckClusterReach(ctx, nil, o.env, t.out); err != nil {
+			return err
+		}
+	}
 	if err := t.destroyUpperLayers(ctx, found); err != nil {
 		return err
 	}

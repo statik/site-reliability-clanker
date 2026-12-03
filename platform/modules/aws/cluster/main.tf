@@ -8,15 +8,24 @@ resource "aws_eks_cluster" "this" {
   version  = var.kubernetes_version
   role_arn = aws_iam_role.this["cluster"].arn
 
+  # The default of the provider, which made each cluster, written out: a change makes a new
+  # cluster, and tests/endpoint_update.tftest.hcl of 20-cluster needs it in the state.
+  bootstrap_self_managed_addons = true
+
   access_config {
     authentication_mode                         = "API"
     bootstrap_cluster_creator_admin_permissions = true
   }
 
+  # The private endpoint is the interfaces of the API server in the subnets, behind the
+  # cluster security group. Without the public endpoint (#398), the name of the API server
+  # resolves to their addresses in public DNS too, so a machine with a route into the
+  # network reaches it. EKS keeps a list of public access ranges (0.0.0.0/0 by default),
+  # which has no effect without the public endpoint.
   vpc_config {
     subnet_ids              = var.subnet_ids
     endpoint_private_access = true
-    endpoint_public_access  = true
+    endpoint_public_access  = var.endpoint_public_access
   }
 
   upgrade_policy {

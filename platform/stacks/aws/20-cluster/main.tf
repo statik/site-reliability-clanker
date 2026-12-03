@@ -105,15 +105,24 @@ module "cluster" {
   node_size                = var.node_size
   ami_type                 = var.node_ami_type
   subnet_ids               = local.network.private_subnet_ids
+  endpoint_public_access   = false
   role_path                = local.bootstrap.workload_role_path
   permissions_boundary_arn = local.bootstrap.permission_guard
   access_entries           = merge(local.access_entries, local.operator_entry)
 }
 
-# The runners of the control plane run in the network of the environment. There the name of
-# the API server resolves to its private endpoint, and the security group of the cluster
-# admits only the nodes. This rule admits the address ranges of the network on port 443. The
-# endpoint is public as well, so the rule opens no path from outside the network.
+# The API server has a private endpoint only (#398), and the security group of the cluster
+# decides who reaches it. EKS makes that group with a rule for the nodes. These rules admit
+# port 443 from the address ranges of the network, as the load balancer of the home stack
+# does: the runners and the core run there, and so does a router that brings people in.
+# They also admit the access ranges of the installation and the security groups of the core,
+# the runners and the router, which CLANKER_AWS_LAYER_VARIABLES gives. A person's machine
+# needs the API server for the removal of the environment (#191).
+#
+# The rules attach to the group that the cluster gives, so an apply that turns the public
+# endpoint off on a cluster that exists makes the new rules after that update. The rule for
+# the ranges of the network exists already and does not change, so the runners, the core and
+# a router in the network keep their path through the update.
 data "aws_vpc" "network" {
   id = local.network.network_id
 }
@@ -127,4 +136,29 @@ resource "aws_vpc_security_group_ingress_rule" "api_from_network" {
   from_port         = 443
   to_port           = 443
   cidr_ipv4         = each.value
+}
+
+# A range of the network has its rule above, and AWS refuses a second rule with the same
+# range.
+resource "aws_vpc_security_group_ingress_rule" "api_from_range" {
+  for_each = setsubtract(toset(var.cluster_api_cidrs),
+  toset(data.aws_vpc.network.cidr_block_associations[*].cidr_block))
+
+  security_group_id = module.cluster.node_security_group_id
+  description       = "Kubernetes API from an access range of the installation"
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = each.value
+}
+
+resource "aws_vpc_security_group_ingress_rule" "api_from_group" {
+  for_each = toset(var.cluster_api_security_group_ids)
+
+  security_group_id            = module.cluster.node_security_group_id
+  description                  = "Kubernetes API from the core, the runners or the router"
+  ip_protocol                  = "tcp"
+  from_port                    = 443
+  to_port                      = 443
+  referenced_security_group_id = each.value
 }

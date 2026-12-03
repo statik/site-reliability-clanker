@@ -49,6 +49,8 @@ type HomeOutputs struct {
 	Cluster          string `json:"cluster_arn"`
 	TargetGroup      string `json:"core_target_group_arn"`
 	AutoScalingGroup string `json:"core_autoscaling_group"`
+	CoreGroup        string `json:"core_security_group_id"`
+	RunnerGroup      string `json:"runner_security_group_id"`
 }
 
 // homeStack runs OpenTofu in the copy of the home stack, with the state of the environment
