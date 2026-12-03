@@ -243,9 +243,9 @@ func TestReadRenderedNeedsThePlanOfTheRun(t *testing.T) {
 
 func TestV1Permission(t *testing.T) {
 	cases := map[string]string{
-		"iam.googleapis.com/serviceAccounts.signJwt":         "iam.serviceAccounts.signJwt",
+		"iam.googleapis.com/serviceAccounts.signJwt":          "iam.serviceAccounts.signJwt",
 		"cloudresourcemanager.googleapis.com/projects.delete": "resourcemanager.projects.delete",
-		"compute.instances.get":                              "compute.instances.get",
+		"compute.instances.get":                               "compute.instances.get",
 	}
 	for v2, want := range cases {
 		if got := gcppermtable.V1Permission(v2); got != want {
