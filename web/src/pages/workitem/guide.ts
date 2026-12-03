@@ -528,6 +528,35 @@ function supersededStep(detail: WorkItemDetail): NextStep {
     ...(by === "" ? {} : { link: workLink(by) }) };
 }
 
+/**
+ * The reason of the failed verification when the core refused the rollback that would follow
+ * it, or undefined. The refusal is the reason of the last change to Failed, so a later Verify
+ * again that failed is not taken for it.
+ */
+function refusedRollbackCause(detail: WorkItemDetail): string | undefined {
+  const { outcome } = detail;
+  const refusal = (detail.events ?? []).findLast((event) => event.type === "rollback.refused");
+  if (refusal === undefined || outcome.from !== "Verifying" ||
+    refusal.data?.["reason"] !== outcome.reason) {
+    return undefined;
+  }
+  const cause = refusal.data?.["verify_reason"];
+  return typeof cause === "string" ? cause : "";
+}
+
+/** A failed work item: what failed, and how it can go on. */
+function failedStep(detail: WorkItemDetail): NextStep {
+  const happened = outcomeText(detail.outcome);
+  const step: NextStep = { kind: "error", title: "This work item failed.", happened, next: "",
+    ...stoppedStep(detail) };
+  const cause = refusedRollbackCause(detail);
+  if (cause === undefined) {
+    return step;
+  }
+  return { ...step, title: "The verification failed. The change was not rolled back.",
+    happened: join(because("The verification failed", cause), happened) };
+}
+
 /** An incident that the investigator could not mitigate waits for a person to decide. */
 function needsHumanStep(detail: WorkItemDetail): NextStep {
   return { kind: "warning", title: "This incident needs a human decision.",
@@ -604,8 +633,7 @@ export function nextStep(detail: WorkItemDetail): NextStep {
         happened: sentence(waitNote(item)),
         next: "It applies by itself then. To cancel, reject it in section 9." };
     case "Failed":
-      return { kind: "error", title: "This work item failed.",
-        happened: outcomeText(detail.outcome), next: "", ...stoppedStep(detail) };
+      return failedStep(detail);
     case "ChangesRequested":
       return changesStep(detail);
     case "NeedsHuman":

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 
 @testable import SRC
 
@@ -129,7 +130,9 @@ struct ApplyProgressTests {
     let detail = try Fixture.decode(WorkItemDetail.self, "work_item_awaiting")
     let progress = ApplyProgress(workItem: detail.workItem, events: detail.events)
     #expect(progress.hasStarted)
-    #expect(progress.refusal == "the saved plan is stale: tofu apply for local/50-app")
+    #expect(
+      progress.refusal
+        == "The runner refused the apply: the saved plan is stale: tofu apply for local/50-app")
     let layer = try #require(progress.layers.first)
     #expect(layer.layer == "50-app")
     #expect(layer.status == .failed)
@@ -214,6 +217,160 @@ struct ApplyProgressTests {
     #expect(progress.layers.first?.jobID == 7)
     #expect(progress.verification == .passed(checks: ["health check answers 200"]))
     #expect(progress.steps.map(\.id) == [1, 2, 3, 4, 5, 6, 7])
+  }
+
+  private static let guardRefusal =
+    "the plan guard refused the plan of layer 10-network: aws_vpc.shared belongs to another "
+    + "environment"
+
+  private static func event(
+    _ seq: Int, _ type: String, layer: String = "", summary: String = "", _ data: String = "{}"
+  ) throws -> AuditEvent {
+    let text = summary.isEmpty ? type : summary
+    return try Fixture.decode(
+      AuditEvent.self,
+      json: """
+        {"seq": \(seq), "type": "\(type)", "layer": "\(layer)", "work_item": "WI-1",
+         "summary": "\(text)", "data": \(data)}
+        """)
+  }
+
+  private static func item(_ layers: [String]) -> WorkItem {
+    var item = WorkItem()
+    item.id = "WI-1"
+    item.layers = layers
+    return item
+  }
+
+  @Test func aPlanThatThePlanGuardRefusedBeforeAnyApplyIsShown() throws {
+    let events = [
+      try Self.event(1, "plan.refused", layer: "10-network", summary: Self.guardRefusal),
+      try Self.event(2, "workitem.state_changed", #"{"from": "Drafting", "to": "Failed"}"#),
+    ]
+    let progress = ApplyProgress(workItem: Self.item(["10-network"]), events: events)
+    #expect(!progress.hasStarted)
+    #expect(
+      progress.refusal
+        == "The plan guard refused the plan of layer 10-network: aws_vpc.shared belongs to "
+        + "another environment")
+    #expect(progress.steps.isEmpty)
+  }
+
+  @Test func aPlanThatThePlanGuardRefusedDuringTheApplyFailsItsLayer() throws {
+    let events = [
+      try Self.event(1, "approval.recorded", #"{"decision": "approve"}"#),
+      try Self.event(2, "workitem.state_changed", #"{"from": "Approved", "to": "Applying"}"#),
+      try Self.event(3, "apply.succeeded", layer: "10-network", #"{"job": 4}"#),
+      try Self.event(
+        4, "plan.refused", layer: "20-cluster", summary: Self.guardRefusal, #"{"job": 5}"#),
+      try Self.event(5, "workitem.state_changed", #"{"from": "Applying", "to": "Failed"}"#),
+    ]
+    let progress = ApplyProgress(
+      workItem: Self.item(["10-network", "20-cluster"]), events: events)
+    #expect(progress.layers.map(\.status) == [.applied, .failed])
+    #expect(progress.layers.last?.jobID == 5)
+    #expect(progress.layers.last?.note.hasPrefix("The plan guard refused the plan") == true)
+    #expect(progress.refusal.hasPrefix("The plan guard refused the plan of layer 10-network"))
+    let step = try #require(progress.steps.first { $0.id == 4 })
+    #expect(step.symbol == "hand.raised.slash.fill")
+    #expect(step.tone == .bad)
+  }
+
+  @Test func aRefusedRollbackSaysWhyAndKeepsTheFailedVerification() throws {
+    let reason =
+      "release 3.5.0 of Harbor changed the database schema; the control plane does not roll "
+      + "back; restore the backup from before the apply (T3) or fix forward"
+    let events = [
+      try Self.event(1, "approval.recorded", #"{"decision": "approve"}"#),
+      try Self.event(2, "workitem.state_changed", #"{"from": "Approved", "to": "Applying"}"#),
+      try Self.event(3, "apply.succeeded", layer: "50-app", #"{"job": 4}"#),
+      try Self.event(4, "verify.failed", #"{"reason": "the canary check failed"}"#),
+      try Self.event(
+        5, "rollback.refused", summary: "Rollback refused: \(reason)",
+        #"{"reason": "\#(reason)", "verify_reason": "the canary check failed"}"#),
+      try Self.event(6, "workitem.state_changed", #"{"from": "Verifying", "to": "Failed"}"#),
+    ]
+    let progress = ApplyProgress(workItem: Self.item(["50-app"]), events: events)
+    #expect(progress.verification == .failed(reason: "the canary check failed", checks: []))
+    #expect(progress.refusal == "The control plane did not roll back the change: \(reason)")
+    let step = try #require(progress.steps.first { $0.id == 5 })
+    #expect(step.title == "Rollback refused: \(reason)")
+    #expect(step.detail == "Verification: the canary check failed")
+    #expect(step.tone == .bad)
+  }
+
+  @Test func verifyAgainStartsAFreshCheckWithoutANewApply() throws {
+    var events = [
+      try Self.event(1, "approval.recorded", #"{"decision": "approve"}"#),
+      try Self.event(2, "workitem.state_changed", #"{"from": "Approved", "to": "Applying"}"#),
+      try Self.event(3, "apply.succeeded", layer: "50-app", #"{"job": 4}"#),
+      try Self.event(4, "verify.failed", #"{"reason": "no answer"}"#),
+      try Self.event(5, "workitem.state_changed", #"{"from": "Verifying", "to": "Failed"}"#),
+      try Self.event(6, "verify.requested"),
+      try Self.event(7, "workitem.state_changed", #"{"from": "Failed", "to": "Verifying"}"#),
+    ]
+    var progress = ApplyProgress(workItem: Self.item(["50-app"]), events: events)
+    #expect(progress.verification == .pending)
+    #expect(progress.layers.map(\.status) == [.applied])
+    events.append(try Self.event(8, "verify.passed", #"{"checks": ["ready"]}"#))
+    events.append(
+      try Self.event(9, "workitem.state_changed", #"{"from": "Verifying", "to": "Done"}"#))
+    progress = ApplyProgress(workItem: Self.item(["50-app"]), events: events)
+    #expect(progress.verification == .passed(checks: ["ready"]))
+    #expect(progress.steps.map(\.id) == [1, 2, 3, 4, 5, 6, 7, 8, 9])
+    #expect(progress.steps.first { $0.id == 6 }?.symbol == "stethoscope")
+  }
+}
+
+@Suite("Event looks")
+struct EventLookTests {
+  /// The event types of docs/API.md, and the other types that the core records.
+  static let types = [
+    "workitem.created", "workitem.state_changed", "workitem.run_again", "workitem.superseded",
+    "workitem.resumed", "pr.opened", "pr.updated", "pr.merged", "platform.update_proposed",
+    "platform.update_conflicts", "platform.update_failed", "plan.created", "plan.failed",
+    "plan.refused", "plan.within_envelope", "policy.evaluated", "review.completed",
+    "preview.failed", "approval.requested", "approval.recorded", "approval.refused",
+    "standing_approval.signed", "standing_approval.revoked", "grant.issued",
+    "grant.debug_issued", "grant.revoked", "grant.expired", "grant.revoke_failed",
+    "credential.issued", "credential.left_to_expire", "apply.started", "apply.succeeded",
+    "apply.failed", "apply.refused", "apply.error", "apply.waits_for_window",
+    "verify.requested", "verify.passed", "verify.failed", "verify.error",
+    "rollback.authorized", "rollback.failed", "rollback.refused", "runbook.requested",
+    "runbook.succeeded", "runbook.failed", "finding.opened", "detector.failed",
+    "incident.opened", "incident.diagnosed", "incident.escalated", "incident.resolved",
+    "incident.runbook_started", "incident.debug_session_opened", "incident.change_requested",
+    "incident.change_proposed", "agent.drafted", "agent.explained", "agent.answered",
+    "agent.failed", "agent.budget_reached", "notify.sent", "notify.failed", "notify.skipped",
+    "chat.linked", "chat.unlinked", "chat.refused", "model.local_started",
+    "model.local_stopped", "core.database_reconnected", "pack.loaded", "packs.changed",
+    "runner.refused", "task.failed", "sim.scene_started", "sim.clock_advanced",
+    "sim.release_published", "sim.advisory_published", "sim.manual_change",
+    "sim.fault_injected", "sim.images_published",
+  ]
+
+  @Test(arguments: types.filter { $0 != "workitem.state_changed" })
+  func everyEventTypeHasALookOfItsOwn(type: String) {
+    let look = EventLook.of(type: type)
+    #expect(look.symbol != "circle", "\(type) has the look of an unknown event")
+    #expect(UIImage(systemName: look.symbol) != nil, "no symbol \(look.symbol) for \(type)")
+    let failure = [".failed", "_failed", ".refused", ".error"].contains { type.hasSuffix($0) }
+    #expect(failure == (look.tone == .bad) || type == "incident.opened", "tone of \(type)")
+  }
+
+  @Test func anEventTypeThatTheAppDoesNotKnowReadsByItsName() {
+    let failed = EventLook(symbol: "xmark.octagon.fill", tone: .bad)
+    #expect(EventLook.of(type: "backup.failed") == failed)
+    #expect(EventLook.of(type: "export.refused").tone == .bad)
+    #expect(EventLook.of(type: "export.started") == EventLook(symbol: "circle", tone: .neutral))
+  }
+
+  @Test func aStateChangeTakesTheLookOfItsNewState() throws {
+    let event = try Fixture.decode(
+      AuditEvent.self,
+      json: #"{"seq": 1, "type": "workitem.state_changed", "data": {"to": "NeedsHuman"}}"#)
+    let look = EventLook(symbol: "person.fill.questionmark", tone: .attention)
+    #expect(ApplyProgress.appearance(of: event) == look)
   }
 }
 

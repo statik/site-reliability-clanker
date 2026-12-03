@@ -4,6 +4,11 @@ import { approvedBy, decisionGate, nextStep, outdatedApprovers, planProgress, sh
   from "@/pages/workitem/guide";
 import { testApproval, testDetail, testJob, testPlan } from "@/pages/workitem/testDetail";
 
+/** The states of a work item in docs/API.md. */
+const STATES = ["Detected", "Drafting", "Planned", "AwaitingApproval", "ChangesRequested",
+  "Approved", "Scheduled", "Applying", "Verifying", "Done", "Failed", "RolledBack", "Rejected",
+  "NeedsHuman", "Superseded"];
+
 const FAILED = { state: "Failed", from: "Applying", by: "runner",
   reason: "the apply of 20-cluster failed", at: "2026-11-21T02:10:00.000Z" };
 
@@ -556,6 +561,49 @@ describe("nextStep", () => {
       .toEqual({ title: "This work item was superseded.",
         subtitle: "WI-0009 ended Done later, and its verification checked the whole " +
           "environment. Nothing is left to decide." });
+  });
+
+  it("says why the verification failed when the core refused the rollback", () => {
+    const refusal = "release 3.5.0 of Harbor changed the database schema; the control plane " +
+      "does not roll back; restore the backup from before the apply (T3) or fix forward";
+    const refused = { seq: 9, ts: AT, wall_ts: AT, type: "rollback.refused",
+      actor: "orchestrator", summary: `Rollback refused: ${refusal}`, prev_hash: "", hash: "",
+      data: { reason: refusal, verify_reason: "the canary check failed" } };
+    const failed = testDetail({ state: "Failed", kind: "app-upgrade" }, { events: [refused],
+      outcome: outcome("Failed", "Verifying", "orchestrator", refusal),
+      verify_again: VERIFIES_AGAIN });
+    const step = nextStep(failed);
+    expect(step.kind).toBe("error");
+    expect(step.title).toBe("The verification failed. The change was not rolled back.");
+    expect(step.happened).toMatch(new RegExp("^The verification failed: the canary check " +
+      "failed\\. Failed by orchestrator at .*, during Verifying: release 3\\.5\\.0 of Harbor " +
+      "changed the database schema; the control plane does not roll back; restore the " +
+      "backup from before the apply \\(T3\\) or fix forward$"));
+    expect(step.action).toBe("verify-again");
+
+    const again = { ...failed, outcome: outcome("Failed", "Verifying", "verifier",
+      "the canary check failed again") };
+    expect(nextStep(again).title).toBe("This work item failed.");
+    expect(nextStep(again).happened).not.toContain("not rolled back");
+  });
+
+  it("says that the plan guard refused a plan", () => {
+    const reason = "the plan guard refused the plan of layer 10-network: aws_vpc.shared " +
+      "belongs to another environment";
+    const step = nextStep(testDetail({ state: "Failed" }, {
+      outcome: outcome("Failed", "Drafting", "policy", reason), run_again: CANNOT_RUN_AGAIN }));
+    expect(step.title).toBe("This work item failed.");
+    expect(step.happened).toMatch(/^Failed by policy at .*, during Drafting: the plan guard /);
+    expect(step.happened).toContain("aws_vpc.shared belongs to another environment");
+  });
+
+  it("has a note of its own for every state of the core", () => {
+    for (const state of STATES) {
+      const detail = testDetail({ state }, {
+        outcome: outcome(state, "Applying", "orchestrator", "a reason") });
+      expect(nextStep(detail).title, state).not.toBe("");
+      expect(decisionGate(detail, "admin").note?.title ?? "", state).not.toMatch(/^State: /);
+    }
   });
 
   it("says what the investigator tried and why it did not help", () => {
