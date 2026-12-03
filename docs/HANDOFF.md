@@ -1004,7 +1004,10 @@ This ran only against a fake CloudTrail in the tests, never against AWS.
   the Google Cloud agent identities `clanker-<env>-<role>`, gave none of them a Secret
   Manager, Cloud Storage or Cloud KMS role on the project, scoped Cloud SQL by name, removed
   the grant windows (the control plane mints a token for each job) and made the deny policy
-  optional (`deny_guard`). See `platform/stacks/gcp/README.md`.
+  optional (`deny_guard`). #386 made `10-network` use the existing network of the person
+  (only an internal address for the gateway, no external IP address), `40-platform` put an
+  internal load balancer on that address, and `20-cluster` run Arm nodes (C4A or T2A). See
+  `platform/stacks/gcp/README.md`.
 
 ## The core on Google Cloud
 

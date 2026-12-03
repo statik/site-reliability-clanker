@@ -48,6 +48,19 @@ provider "helm" {
   }
 }
 
+locals {
+  network = data.terraform_remote_state.network.outputs
+
+  # The GKE service controller makes the load balancer of the Envoy Service. These
+  # annotations make it an internal passthrough Network Load Balancer with the internal
+  # address that 10-network reserved in the existing subnet. The environment has no external
+  # IP address.
+  service_annotations = {
+    "networking.gke.io/load-balancer-type"         = "Internal"
+    "networking.gke.io/load-balancer-ip-addresses" = local.network.gateway_address_name
+  }
+}
+
 data "google_secret_manager_secret_version" "postgres_admin" {
   secret = data.terraform_remote_state.data.outputs.postgres_admin_secret_ref
 }
@@ -68,7 +81,8 @@ module "platform" {
   rwx_storage_class     = data.terraform_remote_state.data.outputs.rwx_storage_class
   shared_fs_capacity_gb = data.terraform_remote_state.data.outputs.shared_fs_capacity_gb
 
-  public_address = data.terraform_remote_state.network.outputs.public_address
+  public_address      = local.network.gateway_address
+  service_annotations = local.service_annotations
 
   collector_endpoint = var.collector_endpoint
   collector_token    = var.collector_token

@@ -45,7 +45,7 @@ variable "node_count" {
 }
 
 variable "node_size" {
-  description = "Compute Engine machine type of the nodes."
+  description = "Compute Engine machine type of the nodes: Arm (C4A or T2A), because every release image is arm64."
   type        = string
 }
 

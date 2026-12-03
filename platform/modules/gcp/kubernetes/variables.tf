@@ -72,8 +72,13 @@ variable "node_count" {
 }
 
 variable "node_size" {
-  description = "Compute Engine machine type of the nodes."
+  description = "Compute Engine machine type of the nodes: Arm, C4A or T2A, because every release image is arm64."
   type        = string
+
+  validation {
+    condition     = can(regex("^(c4a|t2a)-[a-z]+-[0-9]+(-lssd)?$", var.node_size))
+    error_message = "node_size must be an Arm machine type of the series C4A or T2A, for example c4a-standard-2. Every release image is arm64."
+  }
 }
 
 variable "node_service_account" {

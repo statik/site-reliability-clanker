@@ -104,6 +104,10 @@ own state starts local and `clanker bootstrap` migrates it.
   string, a list of strings or a map of strings. The jobs of layers `10-network` to `50-app`
   get each one as `TF_VAR_<name>`. The control plane refuses a name that no layer declares,
   that a `terraform.tfvars` file sets, or that it sets itself.
+- On gcp the inputs of `10-network` that belong to one project (`existing_network_id`,
+  `existing_subnet_id`, `pods_range_name`, `services_range_name`,
+  `private_services_range_name`, `image_registry`) are not in a file of this repository
+  either. The job gives them; see `platform/stacks/gcp/README.md`.
 - On AWS the `kubernetes` and `helm` providers of `30-data`, `40-platform` and `50-app`
   get the token of the EKS cluster from the exec plugin
   `clanker eks token --cluster <name> --region <region>`. It signs an STS
