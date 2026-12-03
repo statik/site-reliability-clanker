@@ -23,12 +23,13 @@
 #              or a part of the home stack.
 # phases       When the calls happen: state, data, create, read, update or delete.
 # permissions  IAM permissions in the v1 form, service.resource.verb.
-# on           The full resource name of the resource that IAM tests. Empty: the project,
-#              which also stands for a resource whose name the apply chooses. Placeholders:
-#              {project}, {env}, {state_bucket} and {node_account} (the email of the node
-#              service account). The offline check counts a binding on the project for every
-#              resource of the project, a binding on a bucket for its objects, and a binding on
-#              a service account for that account.
+# on           The full resource name of the resource that IAM tests. Empty: the project.
+#              A name that ends with * stands for each name with that prefix, such as an
+#              instance with a random suffix. Placeholders: {project}, {env}, {state_bucket}
+#              and {node_account} (the email of the node service account). The offline check
+#              counts a binding on the project for every resource of the project, a binding
+#              on a bucket for its objects, and a binding on a service account or a secret for
+#              that one, and evaluates the condition of the binding on the name.
 # planned      true for a part of the home stack that is not built yet.
 # gap          A refusal that is known and not fixed yet, with its issue. The check passes
 #              while the bindings refuse the entry, and fails when they grant it: then remove
