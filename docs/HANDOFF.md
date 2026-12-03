@@ -943,9 +943,9 @@ This ran only against a fake CloudTrail in the tests, never against AWS.
 
 ## The core on Google Cloud
 
-Issue #388 brings the control plane to Google Cloud in slices. Slice 1a proves the
-riskiest part: the core boots as a Nanos unikernel on an Arm instance of Compute Engine.
-It was built and tested offline. The live boot is the next step.
+Issue #388 brings the control plane to Google Cloud in slices. Slice 1a is for the
+riskiest part: that the core boots as a Nanos unikernel on an Arm instance of Compute
+Engine. It was built and tested offline. The live boot is the next step.
 
 ### The disk image of a release
 
