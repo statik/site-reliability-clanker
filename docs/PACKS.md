@@ -1395,7 +1395,7 @@ the build files of Posit's own Connect images.
 | R, Quarto | Posit's open apt repository `https://dl.posit.co/public/open`, signed with the same key, has `r-4.6.2` and `quarto` 1.11.9 for amd64 and arm64. Posit's image of Connect 2026.11.1 has these versions | Pinned the same way |
 | Python | Posit no longer builds Python and points to `uv python install`. Posit's image of 2026.11.1 has Python 3.14.10 | `uv` pinned by URL and SHA-256 |
 | Evaluation | It starts at the first install "on a system". "If you find that an automatic evaluation is not available on your system", ask Posit. The licence page gives no length. Older Posit pages say 45 days; Posit's page for evaluations offers a trial licence of 30 days on request | The core reads the days that remain from Connect and never computes them. Whether the evaluation starts on an EC2 instance is not checked: step 4 of E.16 finds out |
-| The package installer | Posit's image installs the package with a variable that skips the licence initialization | The install sets that variable when a licence is given, so that no evaluation starts then |
+| The package installer | Posit's image installs the package with a variable that skips the licence initialization | The install sets that variable when a licence is given. That this keeps an evaluation from starting is not checked (E.17) |
 | Trial terms (EULA section 2) | Use the trial only "to review, demonstrate, and evaluate", and not "for any purpose other than the sole purpose of determining whether to purchase a license". Do not "install or use more than one copy of the Trial Version or use the Trial Version on more than one computer". Do not "alter the contents of a hard drive or computer system to enable the use of the Trial Version for an aggregate period in excess of the trial period". "Regardless of any such metering, you must stop use at the end of the free trial period" | E.12 has the rules. The owner decides whether this use fits (E.15) |
 | Licence | A licence file is preferred: it needs no network. A key needs the network to activate and to deactivate. Deactivate a licence before you move it to another system. The startup script of Posit's older image deactivates a key when the container exits, and finds the state of the activation in a directory below `/var/lib` on the root disk | On a VM the activation stays on the machine across restarts and upgrades. The design deactivates only when the pack is removed |
 | First user | "Connect always allows creation of the first account, which becomes the initial administrator account." The API reference: "For password authentication, you can use this endpoint without an API key to create the first user" (`POST /__api__/v1/users`). The bootstrap of programmatic provisioning "will fail if Connect is configured with password authentication without email sending" | The install makes the first administrator through `POST /__api__/v1/users` on the loopback address, before a route or a firewall rule exists (E.6) |
@@ -1458,7 +1458,7 @@ The choice: where the instance, its volumes, its firewall and its identity are.
 |---|---|---|---|
 | What is where | `40-platform`: the machine, the data volume, the security group, the instance role, the fixed documents, the database password. `50-app`: the steps on the host, the snapshot before an upgrade, the route | Both parts in the module `app_<name>` | `45-hosts`: the machine and the fixed documents. `50-app` as in 1 |
 | New rights of `applier-40-platform` | Instances, launch templates, volumes, security groups, an instance role and profile below `/clanker-workload/<env>/`, documents, parameters below `/clanker-host/<env>/`. Today it reads one secret and describes load balancers | None | None |
-| New rights of `applier-50-app` | An AWS provider: today it has none, and `platform/CONTRACT.md` says so. Its deploy document, commands with the documents of the environment, snapshots of the data volume, one rule of the security group | All of 1 | As in 1 |
+| New rights of `applier-50-app` | An AWS provider: today it has none, and `platform/stacks/aws/README.md` says so. Its deploy documents (`clanker-<env>-deploy-*` only), commands with the documents of the environment, snapshots of the data volume, one rule of the security group | All of 1 | As in 1 |
 | What an upgrade can touch | The software on the host. It cannot make or end an instance or change a role | Instances and roles: each `50-app` grant has these rights, also an upgrade of Paperboat | As in 1 |
 | Work in the core | The targets of an addition (C.2) get `module.host["<name>"]` | Little | The list of layers is fixed in the code (`internal/orchestrator/types.go`): the orchestrator, the drift check, the state key, a new applier role, and a stub of the layer on the three other targets |
 
@@ -1493,14 +1493,20 @@ account shows them to each reader.
 
 | Document | Made by | Sent by | What it does |
 |---|---|---|---|
-| `clanker-<env>-<name>-deploy` | `50-app`, from the template of the core with the files of the pack and the record of the version | `applier-50-app` | The steps `prepare`, `install`, `licence` and `restore` |
-| `clanker-<env>-<name>-read` | `40-platform`, fixed | `debugger`, `runbook` | The reads of a debug session (E.10) |
-| `clanker-<env>-<name>-unit` | `40-platform`, fixed | `runbook`, `applier-50-app` | Start, stop or restart a unit of the pack, from a list of allowed values |
-| `clanker-<env>-<name>-backup` | `40-platform`, fixed | `runbook` | Stop the units and dump the database to the data volume, or start the units |
-| `clanker-<env>-<name>-drill` | `40-platform`, fixed | `runbook` | Mount a volume from a snapshot read-only, and check the dump and the files |
+| `clanker-<env>-deploy-<name>` | `50-app`, from the template of the core with the files of the pack and the record of the version | `applier-50-app` | The steps `prepare`, `install`, `licence` and `restore` |
+| `clanker-<env>-kit-<name>-read` | `40-platform`, fixed | `debugger`, `runbook` | The reads of a debug session (E.10) |
+| `clanker-<env>-kit-<name>-unit` | `40-platform`, fixed | `runbook`, `applier-50-app` | Start, stop or restart a unit of the pack, from a list of allowed values |
+| `clanker-<env>-kit-<name>-backup` | `40-platform`, fixed | `runbook` | Stop the units and dump the database to the data volume, or start the units |
+| `clanker-<env>-kit-<name>-drill` | `40-platform`, fixed | `runbook` | Mount a volume from a snapshot read-only, and check the dump and the files |
 
 The parameters of the fixed documents have `allowedValues` or `allowedPattern`, which Run
-Command checks before it runs anything.
+Command checks before it runs anything. The two prefixes keep the fixed documents, which the
+debugger and the runbooks run as root, out of the reach of `applier-50-app`: it can write
+only `clanker-<env>-deploy-*`.
+
+Why Run Command and not cloud-init: user data runs once, at the first boot. A change of it
+replaces the machine or does nothing, and its output and its result do not reach the apply.
+A step of Run Command runs at each apply that needs it, and its failure fails the apply.
 
 ### E.6 Install and configuration
 
@@ -1555,30 +1561,38 @@ never reads them. The layer gets only the revision of Part D, which starts the s
 An upgrade stays on the same machine. A new machine is never the way to a new version
 (E.12). The change of the version line plans `module.app_<name>`, and the apply runs:
 
-1. `prepare`: stop the units, dump the database of the pack with `pg_dump` to `backups/` on
-   the data volume, and keep the last three dumps.
-2. A snapshot of the data volume (`aws_ebs_snapshot`, made again for each version, with
-   `create_before_destroy`). Connect is stopped, so the snapshot holds the data directory
-   and the dump of the same moment.
+1. `prepare`: stop the units, and dump the database of the pack with `pg_dump` to
+   `backups/` on the data volume. The name of the dump has the version that ran and the
+   time.
+2. `snapshot` (`clanker host snapshot`): a snapshot of the data volume, with the tags of the
+   environment and of the pack, the version that ran, the time, and the name of the dump.
+   Connect is stopped, so the snapshot holds the data directory and the dump of the same
+   moment.
 3. `install` of the new packages and runtimes, then the start, the hook, the wait and the
    check of the version, as in E.6.
+
+The snapshots are not resources of the state, so no plan replaces or deletes one. A second
+attempt after a failed upgrade makes a new snapshot and keeps the first one. The step
+`snapshot` deletes the snapshots of the pack that are older than 30 days, and always keeps
+the newest three. The dumps on the volume follow the same rule.
 
 The downtime is the time of these steps. Connect migrates its database when it starts, and
 Posit does not support a downgrade, so each record has `schema_change: true`: a failed
 upgrade goes to a person, and no automatic rollback runs (S9).
 
 A restore is a work item that a person starts (T3): "Restore <title> from the snapshot of
-<time>". It plans `40-platform` with the snapshot as the source of a new data volume. The
-plan shows the replacement of the volume, and the old volume makes its final snapshot.
-Then it plans `50-app` with the version of the snapshot. The step `restore` reads the dump
-of that version from the volume into the database of the pack with `pg_restore --clean`,
-installs the old package with an explicit version, and starts the units.
+<time>". It is not a runbook, because it replaces the data volume. It plans `40-platform`
+with the snapshot as the source of a new data volume. The plan shows the replacement of the
+volume, and the old volume makes its final snapshot. Then it plans `50-app` with the version
+of the snapshot. The step `restore` reads the dump that the tags of the snapshot name into
+the database of the pack with `pg_restore --clean`, installs the old package with an
+explicit version, and starts the units.
 
 ### E.8 Routing
 
 | Option | How | For | Against |
 |---|---|---|---|
-| 1. A Service and an EndpointSlice (recommended) | The chart `<name>-platform` of `50-app` makes a Service with no selector, and an EndpointSlice with the private address of the host and `host.port`, in the namespace of the pack. The HTTPRoute of the pack points at that Service | Standard Gateway API. The route, the host name and the HTTPRoute stay as for every pack (C.3, C.4). Envoy Gateway finds the endpoints of a Service through its EndpointSlices, and its documents name a Service and an EndpointSlice as the way to a backend outside the cluster | The layer writes the address, which changes only when the instance is replaced. The role `admin` has no right on EndpointSlices; on AWS the applier of `50-app` is a cluster administrator, so it can write them |
+| 1. A Service and an EndpointSlice (recommended) | The chart `<name>-platform` of `50-app` makes a Service with no selector, and an EndpointSlice with the private address of the host and `host.port`, in the namespace of the pack. The HTTPRoute of the pack points at that Service | Standard Gateway API. The route, the host name and the HTTPRoute stay as for every pack (C.3, C.4). Envoy Gateway finds the endpoints of a Service through its EndpointSlices, and its documents name a Service and an EndpointSlice as the way to a backend outside the cluster | The layer writes the address, which changes only when the instance is replaced. The applier of `50-app` writes EndpointSlices: on AWS it is a cluster administrator. The role `admin` may have no right on them (E.17) |
 | 2. A `Backend` of Envoy Gateway | An object of Envoy Gateway with the address | One object | Off by default in v1.10.0. Its documents warn that a `Backend` can reach Envoy itself, with its admin endpoint. A change of the whole gateway |
 | 3. A target of the load balancer | A target group on the NLB of Envoy | No hop through Envoy | The service controller of EKS owns that NLB, and the scope refuses each create of Elastic Load Balancing |
 | 4. The address of the host | People open the private address and the port of the host | No gateway | No host name, a firewall rule for the whole VPC, and a second path for the checks of the core |
@@ -1624,7 +1638,7 @@ with the session of the debugger, and fetches the output with `GetCommandInvocat
 
 The document has the commands. Its parameters are the read, the unit (one of the units of
 the pack) and the number of lines. The output is scrubbed and cut as today; Run Command
-cuts it at 24,000 characters. The grant is the grant of today: 15 minutes, recorded. The
+also cuts long output (E.17). The grant is the grant of today: 15 minutes, recorded. The
 debugger cannot start a Session Manager session: the scope refuses `ssm:StartSession`, so
 no agent role has a shell on a host. A pack adds no read and no command (rule 2 of section
 5.7 of `docs/PLAN.md`); the status of the licence is in the output of the steps (E.6).
@@ -1670,9 +1684,12 @@ From the Service Authorization Reference:
   volume by its tag, the snapshot by the tag in the request.
 
 The scope gets a third managed policy, `clanker-<env>-scope-hosts`: a managed policy holds
-at most 6,144 characters, and the two of today are near that limit. Its statements:
+at most 6,144 characters, and the new statements may not fit into the two of today. Its
+statements:
 
-- Documents: no create, change, delete or send outside `document/clanker-<env>-*`.
+- Documents: no create, change, delete or send outside `document/clanker-<env>-*`. Only
+  `applier-40-platform` writes `document/clanker-<env>-kit-*`, and `applier-50-app` writes
+  only `document/clanker-<env>-deploy-*`.
 - `ssm:SendCommand` only to instances with `clanker_env` = `<env>`.
 - No `ssm:StartSession`, no `ssm:ResumeSession`, no associations and no automations.
 - Parameters: no write and no read outside `parameter/clanker-host/<env>/*`, except the
@@ -1685,7 +1702,7 @@ password, as a SecureString parameter. Secrets Manager stays closed to the agent
 
 Each new call gets its entry in `permissions.yaml`. Each new resource type of a layer
 (`aws_instance`, `aws_launch_template`, `aws_ebs_volume`, `aws_volume_attachment`,
-`aws_ebs_snapshot`, `aws_iam_instance_profile`, `aws_ssm_document`, `aws_ssm_parameter`)
+`aws_iam_instance_profile`, `aws_ssm_document`, `aws_ssm_parameter`)
 fails the test of `scripts/verify/permaudit` until it has one. The offline check
 (`scripts/verify/aws-permissions-check.sh`) then shows that the policies allow each call,
 with the two made-up required tags on each create.
@@ -1706,7 +1723,7 @@ The rules:
    proposes no restart, no reinstall and no new machine.
 4. **A licence at install.** With a value, the step `install` installs the package without
    the licence initialization, writes the licence file into the data directory or activates
-   the key, and only then starts Connect. No evaluation starts.
+   the key, and only then starts Connect, so that no evaluation is used (E.17).
 5. **A new licence.** To save a value (D.4) opens a work item "Apply the new licence of
    <title>". The core writes the parameter, and the new revision makes `50-app` run the step
    `licence`: a file replaces the old file; a key deactivates the old key and activates the
@@ -1722,9 +1739,9 @@ The rules:
 
 ### E.13 Cost
 
-On-demand list prices of `us-east-1` on 2026-12-02, which are also the prices of
-`us-west-2` for these types; 168 hours a week; gp3 at 0.08 USD for each GiB and month;
-snapshots at 0.05 USD for each GiB and month.
+On-demand list prices of `us-east-1` on 2026-12-02, as in `platform/stacks/aws/README.md`;
+168 hours a week; gp3 at 0.08 USD for each GiB and month; snapshots at 0.05 USD for each GiB
+and month.
 
 | Type | Architecture | vCPU, GiB | USD each hour | USD each week, machine | USD each week, with 130 GiB of gp3 |
 |---|---|---|---|---|---|
@@ -1783,12 +1800,13 @@ volume, a route, and debug reads and runbooks through Systems Manager. It needs 
 | Values on a host | The core writes them with its KMS key, and OpenTofu never reads them | `40-platform` writes them with a write-only argument; the planner must then decrypt them at each refresh |
 | The image | Canonical's public parameter, a new read of the planner | A filter by the owner of Canonical's images: an AWS account ID in the code |
 | The collector on the host | In this build: it gives the warning before the end of an evaluation, and the charts of B.16 | Later. Until then the end shows only as the 402 |
+| Guards that become looser (E.11) | Accept them: the boundary allows `ssm`, `ssmmessages` and `ec2messages`; a layer writes a SecureString parameter; the runbook role gets its first IAM policy, with writes of EC2 volumes and snapshots; the role of the core writes parameters below `/clanker-host/<env>/`. Each stays inside the environment by name or tag | Keep a guard, and lose the part that needs it: no backup or drill runbook without the runbook policy; values through OpenTofu without the parameter writes of the core |
 | Spend | About 20 USD a week for one host, and an installer run of `00-bootstrap` on the live environment | — |
 
 ### E.16 Build order
 
-Each step is a pull request or a few, merged when CI passes. Steps 1 to 3 change no
-account. The runs on AWS are the owner's.
+Each step is a pull request or a few, merged when CI passes. Only step 5 and the runs after
+it change an account, and the runs on AWS are the owner's.
 
 1. **Rights.** The boundary, the third scope policy, the split of `ec2:CreateSnapshot`, the
    layer policies, the instance role, `permissions.yaml`, the permaudit test, the offline
@@ -1798,26 +1816,31 @@ account. The runs on AWS are the owner's.
 3. **The host module** in `40-platform`, and the output of the security group of `30-data`:
    tofu tests with mocked providers, and a plan of a stand-in with no AWS, as
    `scripts/verify/aws-core-check.sh` does.
-4. **The first live slice**, run by the owner. The installer applies `00-bootstrap`,
-   `40-platform` makes the machine, and `50-app` runs only `install` and the hook, with the
-   port closed. The output shows whether the evaluation started and how many days it has.
-   If it did not start, the pack needs a licence, and the rest of the plan stays. The
-   machine stays as the host of the pack: a test machine and then another machine would be
-   two computers for the trial terms.
-5. **`clanker host`** and the runner: the reads of a debug session on a host, a credential
-   without a kubeconfig, the commands for runbooks. Go tests with a fake of Systems Manager.
-6. **The steps of `50-app`**: the deploy document, `prepare`, the snapshot, the hook,
+4. **The smallest install.** `clanker host run`, and a deploy document with the step
+   `install` only. The pack `connect-vm` with its records, its configuration file, and a
+   hook that only prints the status of the licence: no first user, no route, no ingress
+   rule. Go tests with a fake of Systems Manager, tofu tests, `shellcheck` and `shfmt` of
+   the scripts, and a run of the scripts in an Ubuntu 24.04 container against a volume file,
+   for the mount and the file system.
+5. **The first live slice**, run by the owner. The installer applies `00-bootstrap`,
+   `40-platform` makes the machine, and `50-app` runs `install` and the hook, with the port
+   closed. The slice has no route, so it does not wait for `app_domain`. The output shows
+   whether the evaluation started and how many days it has. If it did not start, the pack
+   needs a licence, and the rest of the plan stays. The machine stays as the host of the
+   pack: a test machine and then another machine would be two computers for the trial
+   terms.
+6. **`clanker host`** for the runner: the reads of a debug session on a host, a credential
+   without a kubeconfig, the commands for runbooks. Go tests with the fake.
+7. **The other steps of `50-app`**: `prepare`, `snapshot`, the first user in the hook,
    `licence`, `restore`, the ingress rule, the Service and the EndpointSlice, the generated
-   file of a host pack, and the guard of E.12. Tofu tests, `shellcheck` and `shfmt` of the
-   scripts of the documents, and a run of those scripts in an Ubuntu 24.04 container
-   against a volume file, for the mount and the file system.
-7. **The core**: the values for a host, the generated password and "Copy password", the
+   file of a host pack, and the guard of E.12. Tofu tests and the container run.
+8. **The core**: the values for a host, the generated password and "Copy password", the
    work item of a new licence, the rules of E.12, and the finding of the 402.
-8. **The pack `connect-vm`**: the manifest, the files, the records, the runbooks and
-   `PACK.md`.
-9. **The collector on the host** (E.9, stage 2).
+9. **The rest of the pack `connect-vm`**: the runbooks and `PACK.md`.
+10. **The collector on the host** (E.9, stage 2).
 
-The steps wait for #322 (several packs) and for step 4 of C.11 (`app_domain` on AWS).
+Steps 7 to 9 wait for #322 (several packs) and for step 4 of C.11 (`app_domain` on AWS).
+Step 5 waits for #322 only.
 
 ### E.17 Not checked
 
@@ -1825,7 +1848,12 @@ The steps wait for #322 (several packs) and for step 4 of C.11 (`app_domain` on 
 - Whether a stop and start, a change of the type, or an automatic recovery of EC2 keeps the
   activation or the evaluation, and where the licence manager keeps the state of an
   evaluation.
-- That Run Command accepts the parameters of each step within its size limits.
+- That the variable of the package installer that skips the licence initialization keeps an
+  evaluation from starting when a licence is given.
+- That Run Command accepts the parameters of each step within its size limits, and how much
+  output `GetCommandInvocation` gives before it cuts.
+- That the role `admin` of Kubernetes 1.22 and later has no right to write EndpointSlices.
+- The size of the two scope policies of today, against the limit of 6,144 characters.
 - That the organization accepts the tags of a launch template in the create request of a
   direct `RunInstances`. The node group of `20-cluster` launches through Auto Scaling, so
   its live run does not prove it.
