@@ -1135,9 +1135,11 @@ that Connect needs a licence, and that a trial licence of Posit is given like an
   takes the licence with the pack.
 
 Checked offline: `scripts/verify/host-app-check.sh` (both steps in an Ubuntu 24.04
-container with stand-ins, 34 checks), the tofu tests of `50-app` and of the home stack, the
-Go tests of the flow of a licence given later, the dashboard tests, and a break check of
-each fix. The `postinst` of the real package 2026.11.1 was read: with the variable it does
+container with stand-ins, 33 checks), `scripts/verify/host-app-steps-check.sh` (the applies
+of the module in the order of the live installation run the steps install, install,
+licence, licence), the tofu tests of `50-app` and of the home stack, the Go tests of the
+flow of a licence given later, the dashboard tests under happy-dom, and a break check of
+each fix. The dashboard was not looked at in a browser. The `postinst` of the real package 2026.11.1 was read: with the variable it does
 not start the unit and does not initialize the licence manager, and the package holds
 `/opt/rstudio-connect/bin/license-manager`.
 
@@ -1156,7 +1158,9 @@ not start the unit and does not initialize the licence manager, and the package 
    step `install` runs again on the same machine: it keeps the packages (same SHA-256), so
    the install variable does not act there, writes the configuration with
    `SelfRegistration = false`, restarts Connect, prints the status of the licence, and the
-   hook waits for the licence. The Overview then shows "Needs a licence".
+   hook waits for the licence. The Overview then shows "Needs a licence". `applier-50-app`
+   has `ssm:UpdateDocument` and `ssm:UpdateDocumentDefaultVersion` on
+   `clanker-<env>-deploy-*` for the update of the document in place.
 
 Then request the trial licence at <https://posit.co/trial-license/>, and on the Overview
 press "Give a licence", choose the `.lic` file (or enter the key), and approve the work item
@@ -1165,7 +1169,9 @@ press "Give a licence", choose the `.lic` file (or enter the key), and approve t
 machine that runs, which writes `/var/lib/rstudio-connect/connect-vm.lic`, checks that
 Connect no longer answers 402, and makes the first administrator `admin`. "Show the sign-in
 of Posit Connect VM" then gives the password. A key needs outbound HTTPS to
-`www.wyday.com:443`; a file needs no network.
+`www.wyday.com:443`; a file needs no network. At the end of the trial, "Give a new licence"
+on the Overview takes the licence that was bought the same way: the core does not see the
+end of a trial yet.
 
 Not built: the route, the debug reads and the runbooks of the pack (steps 6 and 9), and
 rules 1 and 2 of E.12. Until the route exists the check after an apply passes on the version

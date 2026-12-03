@@ -136,16 +136,22 @@ func hostFact(host pack.Host) string {
 }
 
 // optionalFact names the groups of inputs that can stay empty, their inputs with the
-// settings of the core, and the choice without a value.
+// settings of the core, and the choice without a value. A host pack has no setting: a
+// person gives its inputs with the addition or later (docs/PACKS.md E.12).
 func optionalFact(app pack.Pack) string {
 	facts := []string{}
 	for _, group := range app.Deploy.OptionalGroups {
 		alternatives := []string{}
 		for _, input := range app.Deploy.Inputs {
-			if input.Group == group.Group {
-				alternatives = append(alternatives, fmt.Sprintf("%s (%s, %s, %s)", input.Key,
-					input.Title, input.Kind, input.Setting(app.Name)))
+			if input.Group != group.Group {
+				continue
 			}
+			where := input.Setting(app.Name)
+			if app.IsHost() {
+				where = "with Add or Give a licence"
+			}
+			alternatives = append(alternatives, fmt.Sprintf("%s (%s, %s, %s)", input.Key,
+				input.Title, input.Kind, where))
 		}
 		facts = append(facts, fmt.Sprintf("%s, or %s with no value",
 			strings.Join(alternatives, " or "), group.Title))

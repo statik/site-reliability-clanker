@@ -135,8 +135,8 @@ func TestPackValidateDescribesAHostPack(t *testing.T) {
 		"the hook host/after-start.sh as root after each start, the database password in " +
 			"LEDGER_DATABASE_PASSWORD, install variables " +
 			"RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION=1",
-		"ok    optional inputs: license-file (Licence file, file, " +
-			"CLANKER_PACK_LEDGER_LICENSE_FILE), or Give it later with no value",
+		"ok    optional inputs: license-file (Licence file, file, with Add or Give a " +
+			"licence), or Give it later with no value",
 		"ok    install: on the target aws only; the step licence brings a licence file or " +
 			"key that the core wrote into the parameters of the host; the route is not built",
 		"ok    version: layer, the version output of the layer",
