@@ -1026,9 +1026,13 @@ A destroy with pods that an application started on the claim of its pack (#191,
 - A pod that a finalizer held made `clanker claim release --timeout 20s` fail with its
   name, node and deletion time.
 - The login of JupyterHub through the gateway failed at random with "Login form invalid or
-  expired": the two Envoy pods reach the hub from two addresses, and the XSRF cookie of an
-  anonymous user is bound to the address. Through `kubectl port-forward` to `proxy-public`
-  it passed. Not fixed here.
+  expired" (#373). JupyterHub 5.5.4 binds the XSRF token of the login form to the address
+  that it sees and the User-Agent. Its proxy adds the address of the Envoy pod to
+  `X-Forwarded-For`, the hub takes the last entry, and the gateway has two Envoy pods.
+  `packs/jupyterhub` now sets `JUPYTERHUB_XSRF_ANONYMOUS_IP_CIDRS` to the private networks,
+  also as IPv4-mapped IPv6, so the hub uses the network in place of the address of either
+  pod. On kind with two Envoy pods, 30 sign-ins in a row without it: 13 passed and 17 were
+  refused; with it: 60 of 60 passed.
 
 Not done:
 
