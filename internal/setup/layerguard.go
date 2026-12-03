@@ -22,8 +22,8 @@ var (
 		"aws_eks_cluster", "aws_eks_node_group", "aws_iam_instance_profile", "aws_iam_policy",
 		"aws_iam_role", "aws_instance", "aws_internet_gateway", "aws_launch_template",
 		"aws_nat_gateway", "aws_route_table", "aws_s3_bucket", "aws_security_group",
-		"aws_ssm_parameter", "aws_subnet", "aws_vpc", "aws_vpc_security_group_egress_rule",
-		"aws_vpc_security_group_ingress_rule"}
+		"aws_ssm_document", "aws_ssm_parameter", "aws_subnet", "aws_vpc",
+		"aws_vpc_security_group_egress_rule", "aws_vpc_security_group_ingress_rule"}
 	// layerParts carry no tag. Each names, in an attribute of its state, the ID of the
 	// resource that it belongs to, which carries the tag and is in the same plan.
 	layerParts = map[string]partOf{
