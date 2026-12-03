@@ -1,5 +1,10 @@
 variable "name" {
-  description = "Name prefix for the instance and the secret."
+  description = "Name prefix for the instance. A random suffix follows it."
+  type        = string
+}
+
+variable "admin_secret" {
+  description = "ID of the Secret Manager secret that gets the password of the postgres user."
   type        = string
 }
 

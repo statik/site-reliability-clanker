@@ -10,10 +10,10 @@ Each root takes `project_id` and `region` in addition to the contract inputs.
 
 | Layer | Resources |
 |---|---|
-| `00-bootstrap` | The service APIs. The state bucket and the evidence bucket (versioned, uniform bucket-level access, no public access). Service accounts `clanker-observer`, `clanker-planner`, `clanker-debugger`, `clanker-applier-<layer>` and `clanker-node`. The IAM bindings and the IAM deny policy `clanker-agent-guard` |
+| `00-bootstrap` | The service APIs. The state bucket, the evidence bucket and the backup bucket of `30-data` (versioned, uniform bucket-level access, no public access; with `ttl_hours` above 0 a destroy removes the backup bucket with its objects). The Secret Manager secret `clanker-<env>-postgres-admin` for the database password of `30-data`. Service accounts `clanker-<env>-observer`, `clanker-<env>-planner`, `clanker-<env>-debugger`, `clanker-<env>-apply-<number>` for each layer from 10 to 50, and `clanker-<env>-node`. The IAM bindings, and the IAM deny policy `clanker-<env>-agent-guard` unless `deny_guard` is `false` |
 | `10-network` | A custom-mode VPC network. One regional subnet with secondary ranges `pods` and `services`. A Cloud Router and Cloud NAT. A private services access range and connection for Cloud SQL and Filestore. One reserved regional external IP address. An Artifact Registry Docker repository |
 | `20-cluster` | A GKE Standard cluster with private nodes and a public control plane endpoint. One node pool. Workload Identity. The Filestore CSI driver add-on. The cluster is zonal when `zone_count` in `10-network` is `1`, and regional when it is larger |
-| `30-data` | A Cloud SQL for PostgreSQL instance (`db-f1-micro`, private IP only, daily backups) and the password of the `postgres` user in Secret Manager. A Filestore `BASIC_HDD` instance, the `StorageClass` `clanker-rwx` and one `ReadWriteMany` `PersistentVolume`. A backup bucket |
+| `30-data` | A Cloud SQL for PostgreSQL instance `clanker-<env>-30-postgres-<suffix>` (`db-f1-micro`, private IP only, daily backups). Cloud SQL sets the password of the `postgres` user when it creates the instance, and the layer writes it as a new version of the secret of `00-bootstrap`. A Filestore `BASIC_HDD` instance, the `StorageClass` `clanker-rwx` and one `ReadWriteMany` `PersistentVolume`. Its output `backup_bucket` is the backup bucket of `00-bootstrap` |
 | `40-platform` | Nothing on Google Cloud. It calls `modules/shared/platform` with the reserved IP address as `public_address`. That module installs Envoy Gateway and the Gateway of the platform, and a Job in the cluster makes the database and the role of the application in Cloud SQL |
 | `50-app` | Nothing on Google Cloud. It calls `modules/shared/app` |
 
@@ -27,8 +27,10 @@ in the same way. Layer `20-cluster` makes no Kubernetes object and has no `kuber
 | Layer | Addition | Reason |
 |---|---|---|
 | All | Inputs `project_id`, `region` | Provider configuration |
-| `00-bootstrap` | Input `grant_windows` | See "Agent identities" |
-| `00-bootstrap` | Outputs `clanker_ttl`, `node_service_account` | Layers 10 to 30 read the label value. Layer 20 reads the node account |
+| All | `env_name` has 3 to 13 characters, and no part between hyphens is `core` or two digits | See "Names" |
+| `00-bootstrap` | `broker_principal` must be `serviceAccount:<email>` | Only the service account of the control plane mints tokens. See "How an applier gets access" |
+| `00-bootstrap` | Input `deny_guard`, output `deny_guard`. `permission_guard` is empty when `deny_guard` is `false` | See "Guard" |
+| `00-bootstrap` | Outputs `clanker_ttl`, `node_service_account`, `backup_bucket`, `postgres_admin_secret` | Layers 10 to 30 read the label value. Layer 20 reads the node account. Layer 30 reads the bucket and the secret |
 | `10-network` | Outputs `zones`, `pods_range_name`, `services_range_name`, `private_services_range_name`, `public_address` | Layers 20, 30 and 40 read them |
 | `10-network` | `network_cidr` must be /18 or larger | The module divides it into node, pod, service and private services ranges |
 | `20-cluster` | Input `deletion_protection`, output `cluster_location` | An environment with a TTL must be destroyable |
@@ -52,51 +54,70 @@ labels, so their modules set the labels directly. A label value cannot hold a ti
 | Identity | Access |
 |---|---|
 | `observer` | Standing viewer roles for Compute Engine, GKE, Cloud SQL, Filestore, Artifact Registry, Logging and Monitoring. No role that reads a secret value or the state |
-| `planner` | The `observer` roles, `roles/storage.objectViewer` on the state bucket, and read access to IAM policies and Secret Manager. The state contains secret values, so this identity can read them |
-| `applier-<layer>` | Admin roles for the services of its layer and `roles/storage.objectUser` on the state bucket. Each binding has an IAM Condition |
-| `debugger` | `roles/container.clusterViewer` with an IAM Condition. Kubernetes RBAC must give the namespace access. These layers do not create that RBAC |
+| `planner` | The `observer` roles and `roles/iam.securityReviewer` on the project. On the state bucket it reads the objects below `<env>/` and writes only the lock files `<env>/*.tflock`. It reads the database secret of this environment |
+| `applier-<layer>` | Admin roles for the services of its layer, and the objects below `<env>/` in the state bucket. `applier-30-data` adds versions to the database secret and changes only the Cloud SQL instances `clanker-<env>-30-*`. `applier-40-platform` reads the database secret |
+| `debugger` | `roles/container.clusterViewer`. Kubernetes RBAC must give the namespace access. These layers do not create that RBAC |
 
 The role lists are in `platform/modules/gcp/agent-identities/main.tf`.
 
+### Names
+
+The service accounts are `clanker-<env>-<role>`: `observer`, `planner`, `debugger`,
+`apply-10` to `apply-50` and `node`. Google Cloud allows 30 characters in a service account
+ID, so `env_name` has 13 characters at most. Two environments can share a project.
+
+### Scope
+
+The home of the control plane can share the project. Its names start with
+`clanker-<env>-core`. No agent identity can read or change a secret, a bucket, a key or a
+database of that home:
+
+- No agent identity has a Secret Manager, Cloud Storage or Cloud KMS role on the project.
+  Secret Manager checks the create of a secret on the project, so a condition on the name
+  cannot allow it, and no Google Cloud document says that one can allow the create of a
+  bucket. So `00-bootstrap` makes the backup bucket and the database secret of `30-data`,
+  and gives the roles on that secret and on the state bucket only.
+- The state bindings have IAM conditions on the object names below `<env>/`.
+- `applier-30-data` has `roles/cloudsql.admin` with an IAM condition: only an instance whose
+  name starts with `clanker-<env>-30-`. It lists and reads instances with
+  `roles/cloudsql.viewer`, which changes nothing. An environment name has no part `core` and
+  no part of two digits, so this prefix matches no instance of another environment and no
+  instance of the home. The condition has no clause for the project, so it is meant to fail
+  closed: a right that Cloud SQL checks on the project, or on a resource that IAM Conditions
+  do not cover (users, databases), is not granted on any instance. `30-data` needs no right
+  on users: Cloud SQL sets the password of `postgres` when the layer creates the instance.
+- The tests in `00-bootstrap/tests/scope.tftest.hcl` take each name and each prefix out of the
+  rendered conditions and check that none matches a name of the home or of another
+  environment, and that no condition has a clause on the type of a resource.
+
+Still open: `applier-10-network` has Artifact Registry and network admin roles on the whole
+project until `10-network` uses the existing network (#386).
+
 ### How an applier gets access
 
-1. Only `broker_principal` has `roles/iam.serviceAccountTokenCreator` on the agent service
-   accounts. The binding is authoritative for that role, so OpenTofu removes other members.
-2. Each role binding of an applier and of the debugger has this IAM Condition:
-   `request.time >= timestamp("<not_before>") && request.time < timestamp("<expires>")`.
-3. The times come from the `grant_windows` input of `00-bootstrap`. An identity with no entry
-   gets a window that starts and ends at `1970-01-01T00:00:00Z`. IAM then refuses each request,
-   also when the broker mints a token for the identity.
-4. To open a window, add the identity to `grant_windows` with the `not_before` and `expires`
-   times of the approved grant and apply `00-bootstrap`. After `expires`, IAM refuses requests
-   again without a second apply. Remove the entry later to keep the file clean.
-5. The lifetime of the impersonation token (one hour at most by default) is the second limit.
-
-Example:
-
-```hcl
-grant_windows = {
-  "applier-30-data" = {
-    not_before = "2026-11-21T02:00:00Z"
-    expires    = "2026-11-21T03:00:00Z"
-  }
-}
-```
-
-A change to `grant_windows` is an IAM change in `00-bootstrap`. The broker has no permission
-to make it. The identity that applies it must be decided in the control plane design.
+1. The control plane mints a short access token for each job with `generateAccessToken`
+   for the identity of the job.
+2. Only `broker_principal`, the service account of the control plane, has
+   `roles/iam.serviceAccountTokenCreator` on the agent service accounts. The binding is
+   authoritative for that role, so OpenTofu removes other members. `broker_principal` cannot
+   be an agent identity or the node account.
+3. No binding has a time window, so no grant needs an IAM change.
 
 ### Guard
 
-The deny policy `clanker-agent-guard` is attached to the project. It applies to all agent
-service accounts and overrides each allow binding. It denies these operations: set the project
-IAM policy, delete the project, create, update or delete a custom role, create, delete or set
-the IAM policy of a service account, create a service account key, and mint or sign a
-credential for a service account. As a result, an applier cannot give itself standing access
-and cannot use a different service account.
+With `deny_guard = true` (the default), the deny policy `clanker-<env>-agent-guard` is
+attached to the project. It applies to all agent service accounts and overrides each allow
+binding. It denies these operations: set the project IAM policy, delete the project, create,
+update or delete a custom role, create, delete or set the IAM policy of a service account,
+create a service account key, and mint or sign a credential for a service account. As a
+result, an applier cannot give itself standing access and cannot use a different service
+account.
 
-The administrator who applies `00-bootstrap` needs `roles/iam.denyAdmin`, which Google Cloud
-grants at the organization level.
+The identity that applies `00-bootstrap` with the guard needs `roles/iam.denyAdmin`, which
+Google Cloud grants only on the organization. A person without that role can choose
+`deny_guard = false`. Then the layer makes no deny policy, `permission_guard` is empty, the
+output `deny_guard` is `false`, and the plan warns that only the allow bindings limit the
+agent identities. The installer records that choice.
 
 ## Sizes and cost estimate
 
@@ -128,8 +149,8 @@ Notes:
 Validated, with no cloud credentials:
 
 - `tofu fmt -check -recursive platform`
-- `tofu init -backend=false` and `tofu validate` in each of the six roots, with no errors and
-  no warnings
+- `tofu init -backend=false`, `tofu validate` and `tofu test` (with `mock_provider "google"`)
+  in each of the six roots, with no errors and no warnings
 - Each `terraform.tfvars` sets no unknown variable. It sets each variable that has no
   default, except `env_name`, `state_location`, `broker_principal`, `project_id` and
   `region`: the job gives them, because a value in the file replaces a `TF_VAR_*` value
@@ -141,8 +162,12 @@ Not done:
 - No destroy was done. The sandbox has a TTL, so test the teardown before you rely on it.
 
 - No `tofu plan` and no `tofu apply`. No resource exists.
-- The IAM role lists and the denied permissions are not tested against the real API. A role
-  can be too small for its layer, and the deny policy API can refuse a permission name.
+- The IAM role lists, the IAM conditions and the denied permissions are not tested against
+  the real API. A role can be too small for its layer, and the deny policy API can refuse a
+  permission name. In particular: that Cloud SQL checks the create of an instance on its
+  name (Google documents create by name prefix as a use case of conditions; if Cloud SQL
+  checks it on the project, the apply of `30-data` fails and gives no access), and that the
+  condition gives no right on Cloud SQL users.
 - The cluster is made with no default node pool. The provider documents that GKE
   `1.36.4-gke.1469000` and later permit this, so `kubernetes_version` must be `1.36` or later.
   This was not tested.

@@ -4,8 +4,13 @@ output "identities" {
 }
 
 output "permission_guard" {
-  description = "ID of the IAM deny policy that covers the agent identities."
-  value       = google_iam_deny_policy.guard.id
+  description = "ID of the IAM deny policy that covers the agent identities. Empty when deny_guard is false."
+  value       = try(google_iam_deny_policy.guard[0].id, "")
+}
+
+output "deny_guard" {
+  description = "Whether an IAM deny policy covers the agent identities. false: the person chose to run without it."
+  value       = var.deny_guard
 }
 
 output "node_service_account" {

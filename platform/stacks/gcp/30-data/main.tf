@@ -48,12 +48,15 @@ provider "kubernetes" {
   cluster_ca_certificate = data.terraform_remote_state.cluster.outputs.cluster_ca_certificate
 }
 
+# The applier of this layer can change only the Cloud SQL instances whose name starts with
+# clanker-<env>-30- (modules/gcp/agent-identities).
 module "postgres" {
   source = "../../../modules/gcp/postgres"
 
-  name       = "${var.env_name}-postgres"
-  region     = var.region
-  network_id = data.terraform_remote_state.network.outputs.network_id
+  name         = "clanker-${var.env_name}-30-postgres"
+  region       = var.region
+  network_id   = data.terraform_remote_state.network.outputs.network_id
+  admin_secret = data.terraform_remote_state.bootstrap.outputs.postgres_admin_secret
 
   postgres_version      = var.postgres_version
   storage_gb            = var.postgres_storage_gb
@@ -72,12 +75,4 @@ module "shared_file_system" {
   private_services_range_name = data.terraform_remote_state.network.outputs.private_services_range_name
   capacity_gb                 = var.shared_fs_capacity_gb
   storage_class_name          = "clanker-rwx"
-}
-
-module "backup_bucket" {
-  source = "../../../modules/gcp/object-storage"
-
-  name          = "${var.project_id}-${var.env_name}-backup"
-  location      = var.region
-  force_destroy = !var.deletion_protection
 }

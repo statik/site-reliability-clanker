@@ -999,7 +999,12 @@ This ran only against a fake CloudTrail in the tests, never against AWS.
 - The owner's AWS credentials come from a tool that needs an interactive shell. A session
   that is not interactive cannot renew them.
 - `clanker bootstrap` refuses Google Cloud and Azure. Their stacks only pass
-  `tofu validate`; their broker paths are not built (issue #10).
+  `tofu validate`, and the Google Cloud stacks also `tofu test` with a mock provider; their
+  broker paths are not built (issue #10). No Google Cloud layer was ever applied. #385 made
+  the Google Cloud agent identities `clanker-<env>-<role>`, gave none of them a Secret
+  Manager, Cloud Storage or Cloud KMS role on the project, scoped Cloud SQL by name, removed
+  the grant windows (the control plane mints a token for each job) and made the deny policy
+  optional (`deny_guard`). See `platform/stacks/gcp/README.md`.
 
 ## The core on Google Cloud
 
