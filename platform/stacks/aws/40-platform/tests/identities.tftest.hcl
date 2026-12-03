@@ -61,7 +61,9 @@ run "the_runbook_group_has_the_rights_of_the_local_runbook_identity" {
       && length(kubernetes_role_v1.runbook["paperboat"].rule) == 3
       && kubernetes_role_v1.runbook["paperboat"].rule[0].api_groups == toset(["apps"])
       && kubernetes_role_v1.runbook["paperboat"].rule[0].resources == toset(["deployments"])
-      && kubernetes_role_v1.runbook["paperboat"].rule[0].verbs == toset(["get", "list", "patch"])
+      && kubernetes_role_v1.runbook["paperboat"].rule[0].verbs == toset([
+        "get", "list", "watch", "patch",
+      ])
       && kubernetes_role_v1.runbook["paperboat"].rule[1].api_groups == toset([""])
       && kubernetes_role_v1.runbook["paperboat"].rule[1].resources == toset(["pods", "pods/log"])
       && kubernetes_role_v1.runbook["paperboat"].rule[1].verbs == toset(["get", "list"])
