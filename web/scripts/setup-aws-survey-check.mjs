@@ -3,7 +3,9 @@
 // network that another account shares and that no router of this account serves, the test of the path from this
 // machine, an access range, Amazon Bedrock as the language model, the names and tags with the tag policy of the
 // organization, which refuses a value, and a database for production in two zones, the review with the preflight of
-// the account (Create blocked by a small subnet, then Check again), a Create that fails at the image of the core, Create again, a reload, the review of a second run of the same checkout,
+// the account (Create blocked by a small subnet, then Check again), a Create that fails at the image of the core,
+// Create again, a reload, the review of a second run of the same checkout, the network of the installation, which the
+// step Network keeps, a review whose check of the account arrives late,
 // and Remove with the summaries of the plans of the home stack. During Create again the sign-in ends: the step waits,
 // the person signs in again on the portal, and the step goes on. The walk runs against the
 // stand-ins of scripts/fixtures/aws-account for tofu, docker, ops, make and pnpm, and against the fixture account of
@@ -294,10 +296,12 @@ page.on("console", (message) => {
   problems.push(`console error: ${message.text()}`);
 });
 page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
-// The regions that the page asks the survey for.
+// The regions that the page asks the survey for, and the number of reads of the step Names and tags.
 const surveyed = [];
+let detailsReads = 0;
 page.on("request", (request) => {
   if (request.url().endsWith("/api/aws/discover")) surveyed.push(JSON.parse(request.postData() ?? "{}").region);
+  if (request.method() === "GET" && request.url().endsWith("/api/aws/details")) detailsReads += 1;
   const host = new URL(request.url()).hostname;
   if (host !== "127.0.0.1" && host !== "localhost") problems.push(`request to another host: ${request.url()}`);
 });
@@ -444,6 +448,9 @@ await shoot("model");
 await press("Check the models and continue");
 
 await heading("Choose the names and the tags.", 60000);
+// The step reads its details once: a second read that answers late would replace the choices of the person.
+await page.waitForTimeout(500);
+if (detailsReads !== 1) problems.push(`the step Names and tags read its details ${detailsReads} times, want 1`);
 const chosen = (await api("/api/state")).state;
 if (chosen.key_choice !== "bedrock" || chosen.bedrock_models.reviewer !== "global.anthropic.claude-sonnet-5-5" ||
   chosen.bedrock_models.explainer !== "us.anthropic.claude-haiku-5-5") {
@@ -689,6 +696,74 @@ await heading("Choose the names and the tags.", 60000);
 await press("Continue");
 await heading("This is what the run changes in your AWS account.", 60000);
 await page.getByText(nothing).waitFor({ timeout: 60000 });
+
+// The step Network of the installation chooses the network of its home stack, also when the survey proposes another
+// one, marks it, and refuses another one with the way to the removal (#227). The walk makes the survey propose a new
+// network.
+await page.route("**/api/aws/discover", async (route) => {
+  const response = await route.fetch();
+  const body = await response.json();
+  body.placement = { ...body.placement, mode: "new", network_id: "" };
+  await route.fulfill({ response, json: body });
+});
+await press("Back");
+await heading("Choose the names and the tags.", 60000);
+await press("Back");
+await heading("Choose the language model of S.R.C.");
+await press("Back");
+await heading("Choose the network of the control plane.", 60000);
+const usedChoice = page.getByRole("radio", { name: /used by this environment/ });
+await usedChoice.waitFor({ timeout: 60000 });
+if (!(await usedChoice.isChecked())) problems.push("the step Network does not choose the network of the installation");
+if (!(await page.getByRole("radio", { name: /^A new network.*proposed/ }).isVisible())) {
+  problems.push("the survey of the walk does not propose a new network");
+}
+if (!(await page.locator("main").textContent()).includes("The home stack of clanker is in the network vpc-f1c7e001 " +
+  "of us-west-2. Apply changes keeps it")) {
+  problems.push("the step Network does not say which network the installation uses");
+}
+const newNetwork = page.getByRole("radio", { name: /^A new network/ });
+if (await newNetwork.isEnabled()) {
+  await newNetwork.check({ force: true });
+  if (!(await page.getByRole("button", { name: "Use a new network", exact: true }).isDisabled()) ||
+    !(await page.locator("main").textContent()).includes("Another network would replace the core, the database and " +
+      "the load balancer")) {
+    problems.push("the step Network lets the installation move to a new network, or does not say why not");
+  }
+  // Remove… leads to the removal, and Back from there to the step Network.
+  await press("Remove…");
+  await heading("Remove S.R.C. from your AWS account.");
+  await press("Back");
+  await heading("Choose the network of the control plane.", 60000);
+  await usedChoice.check({ force: true });
+}
+await page.unroute("**/api/aws/discover");
+await shoot("network-of-the-installation");
+await page.getByText("Path from this machine:").waitFor({ timeout: 30000 });
+await page.getByRole("button", { name: /^Use this network/ }).click();
+await heading("Choose the language model of S.R.C.");
+await page.getByLabel("Model of the Author, the Investigator and the Reviewer").waitFor({ timeout: 30000 });
+await press("Check the models and continue");
+await heading("Choose the names and the tags.", 60000);
+// The first state that the review reads lacks the check of the account. The review checks it again and draws the
+// result, with no Back and Continue (#227).
+let withheld = 0;
+await page.route("**/api/state*", async (route) => {
+  const response = await route.fetch();
+  const body = await response.json();
+  if (withheld === 0 && (body.review ?? []).length > 0 && body.preflight) {
+    withheld += 1;
+    body.preflight = null;
+  }
+  await route.fulfill({ response, json: body });
+});
+await press("Continue");
+await heading("This is what the run changes in your AWS account.", 60000);
+await page.getByText(nothing).waitFor({ timeout: 60000 });
+for (let tries = 0; tries < 100 && (await apply.isDisabled()); tries++) await page.waitForTimeout(100);
+if (withheld !== 1) problems.push(`the walk withheld the check of the account ${withheld} times, want 1`);
+if (await apply.isDisabled()) problems.push("Apply changes stays disabled after the check of the account arrived");
+await page.unroute("**/api/state*");
 
 // restart starts the wizard again and opens its new address. The sign-in on the portal ends with the last start.
 const restart = async () => {
