@@ -124,6 +124,33 @@ func TestTheNumberOfT3ApproversSurvivesAWriteAndARead(t *testing.T) {
 	}
 }
 
+func TestTheRunnerReleasesKeptSurviveAWriteAndARead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "home.tfvars")
+	vars := HomeVars{Env: "e", Region: "r", Network: "n", Subnets: []string{"s"},
+		ZoneID: "z", Tags: map[string]string{}, RunnerReleasesKept: 8}
+	if err := WriteHomeVars(path, vars); err != nil {
+		t.Fatal(err)
+	}
+	read, _, err := ReadHomeVars(path)
+	if err != nil || !reflect.DeepEqual(read, vars) {
+		t.Errorf("read %+v, %v; want %+v", read, err, vars)
+	}
+	if merged := merge(InstallInput{Env: "e"}, read); merged.RunnerReleasesKept != 8 {
+		t.Errorf("a run keeps %d releases, want the 8 of home.tfvars",
+			merged.RunnerReleasesKept)
+	}
+	for _, text := range []string{"runner_releases_kept = 1\n", "runner_releases_kept = 0\n",
+		"runner_releases_kept = \"five\"\n"} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ReadHomeVars(path); err == nil ||
+			!strings.Contains(err.Error(), "2 or more") {
+			t.Errorf("%q: err = %v, want a refusal", text, err)
+		}
+	}
+}
+
 func TestReadHomeVarsRefusesANumberOfT3ApproversThatIsNot1Or2(t *testing.T) {
 	for _, text := range []string{"t3_approvers = 3\n", "t3_approvers = 0\n",
 		"t3_approvers = \"two\"\n", "t3_approvers = \"\"\n", "t3_approvers = 01x\n",

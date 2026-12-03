@@ -43,7 +43,7 @@ func TestInstallRefusesAPlanThatChangesAResourceOfAnotherOwner(t *testing.T) {
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_FOREIGN", "aws_security_group.shared")
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 3 of 12") ||
+	if err == nil || !strings.Contains(err.Error(), "step 3 of 13") ||
 		!strings.Contains(err.Error(), "it would update aws_security_group.shared "+
 			"(sg-0f1c7e99), which does not carry the tag clanker_env") {
 		t.Fatalf("err = %v, want the refusal of the plan of phase 1", err)
@@ -143,7 +143,7 @@ func TestInstallRefusesASubnetWithoutRoomAndChecksAgainOnTheNextRun(t *testing.T
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_SMALL_SUBNET", "subnet-0b")
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 2 of 12") ||
+	if err == nil || !strings.Contains(err.Error(), "step 2 of 13") ||
 		!strings.Contains(err.Error(), "the subnet subnet-0b has 10 free addresses, and "+
 			"each chosen subnet needs 16") {
 		t.Fatalf("err = %v, want the refusal of the small subnet", err)

@@ -50,6 +50,7 @@ var InstallSteps = []string{
 	"Apply the parameters of the database",
 	"Start the control plane (phase 2)",
 	"Check the dashboard through the load balancer",
+	"Remove the old machine images of the core",
 }
 
 // LayerRequest names an environment on AWS for the commands of its layers.
@@ -234,6 +235,12 @@ type installRecord struct {
 	// UnfinishedSnapshots are the snapshots of uploads of the disk image of the core that
 	// did not end with an image. The next run and the removal delete them.
 	UnfinishedSnapshots []string `json:"unfinished_snapshots,omitempty"`
+	// CheckedImages are the machine images of the core that passed the health check, the
+	// latest first: the image that runs and the image before it, which the pruning keeps
+	// for a rollback. PrunedSnapshots are the snapshots of images that the pruning
+	// deregistered and that AWS did not delete. The next run and the removal delete them.
+	CheckedImages   []string `json:"checked_core_images,omitempty"`
+	PrunedSnapshots []string `json:"pruned_snapshots,omitempty"`
 	// Applied are the inputs of phase 2 of the last apply of the home stack.
 	Applied phaseVars `json:"applied"`
 	// BootstrapCode is the SHA-256 of the code of 00-bootstrap at its last apply

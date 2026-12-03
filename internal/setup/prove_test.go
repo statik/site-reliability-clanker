@@ -114,6 +114,30 @@ func TestTheProofFindsEachListOfTheEnvironment(t *testing.T) {
 	}
 }
 
+// The lists by name find an image and a snapshot that a stopped build left without the tag,
+// and leave out those of the environment fixture-eu, whose names start the same.
+func TestTheProofListsTheImagesOfTheEnvironmentAndNotOfAnother(t *testing.T) {
+	other := map[string]string{"Name": "clanker-fixture-eu-v1", "clanker_env": "fixture-eu"}
+	awstest.Start(t, &awstest.Account{
+		Zones: []awstest.Zone{{ID: "Z1", Name: "example.org."}},
+		Images: []awstest.Image{{ID: "ami-1", Name: "clanker-fixture-v1",
+			Tags: map[string]string{"Name": "clanker-fixture-v1"}},
+			{ID: "ami-2", Name: "clanker-fixture-eu-v1", Tags: other},
+			{ID: "ami-3", Name: "clanker-fixture-v2", Owner: "444455556666",
+				Tags: map[string]string{"clanker_env": "fixture"}}},
+		Snapshots: []awstest.Snapshot{{ID: "snap-1",
+			Tags: map[string]string{"Name": "clanker-fixture-v1"}},
+			{ID: "snap-2", Tags: other}}})
+	left, err := proofRun().listedLeft(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"machine images by name: ami-1", "snapshots by name: snap-1"}
+	if !slices.Equal(left, want) {
+		t.Errorf("left = %q, want %q", left, want)
+	}
+}
+
 const (
 	balancerARN    = "arn:aws:elasticloadbalancing:us-west-2:111122223333:"
 	clusterNLB     = balancerARN + "loadbalancer/net/a1b2/1"

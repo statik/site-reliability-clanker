@@ -321,7 +321,15 @@ func (a AWS) aliasNames(ctx context.Context, name string) ([]string, error) {
 	return names, nil
 }
 
-// ownImageIDs lists the IDs of the machine images of this account that pass a filter.
+// ofAnotherEnv reports whether the tags name another environment than env: the name
+// clanker-prod- also starts the names of the environment prod-eu.
+func ofAnotherEnv(tags map[string]string, env string) bool {
+	value, found := tags[planTagKey]
+	return found && value != env
+}
+
+// ownImageIDs lists the IDs of the machine images of this account that pass a filter,
+// except those with the tag of another environment.
 func (a AWS) ownImageIDs(ctx context.Context, filter ec2types.Filter) ([]string, error) {
 	client, err := sdkClient(ctx, a, "", newEC2)
 	if err != nil {
@@ -336,13 +344,16 @@ func (a AWS) ownImageIDs(ctx context.Context, filter ec2types.Filter) ([]string,
 			return nil, a.sdkFailure(err)
 		}
 		for _, image := range page.Images {
-			ids = append(ids, aws.ToString(image.ImageId))
+			if !ofAnotherEnv(tagsOf(image.Tags), a.Env) {
+				ids = append(ids, aws.ToString(image.ImageId))
+			}
 		}
 	}
 	return ids, nil
 }
 
-// ownSnapshotIDs lists the IDs of the snapshots of this account that pass a filter.
+// ownSnapshotIDs lists the IDs of the snapshots of this account that pass a filter, except
+// those with the tag of another environment.
 func (a AWS) ownSnapshotIDs(ctx context.Context, filter ec2types.Filter) ([]string, error) {
 	client, err := sdkClient(ctx, a, "", newEC2)
 	if err != nil {
@@ -357,7 +368,9 @@ func (a AWS) ownSnapshotIDs(ctx context.Context, filter ec2types.Filter) ([]stri
 			return nil, a.sdkFailure(err)
 		}
 		for _, snapshot := range page.Snapshots {
-			ids = append(ids, aws.ToString(snapshot.SnapshotId))
+			if !ofAnotherEnv(tagsOf(snapshot.Tags), a.Env) {
+				ids = append(ids, aws.ToString(snapshot.SnapshotId))
+			}
 		}
 	}
 	return ids, nil

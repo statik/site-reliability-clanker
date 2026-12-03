@@ -41,8 +41,9 @@ var (
 	tagBlockTypes = []string{"aws_autoscaling_group"}
 	// untaggedTypes carry no tag. A resource of one of them is in the state only because
 	// this environment created it: the guard refuses every import.
-	untaggedTypes = []string{"aws_acm_certificate_validation", "aws_iam_role_policy",
-		"aws_kms_alias", "aws_route53_record", "random_password", "tls_private_key"}
+	untaggedTypes = []string{"aws_acm_certificate_validation", "aws_ecr_lifecycle_policy",
+		"aws_iam_role_policy", "aws_kms_alias", "aws_route53_record", "random_password",
+		"tls_private_key"}
 )
 
 // homeRules guard the home stack. Only the person applies it, from a state on this machine.

@@ -115,6 +115,8 @@ override_resource {
 
 override_resource { target = aws_cloudwatch_metric_alarm.database }
 override_resource { target = aws_db_subnet_group.core }
+override_resource { target = aws_ecr_lifecycle_policy.application }
+override_resource { target = aws_ecr_lifecycle_policy.runner }
 override_resource { target = aws_ecr_repository.application }
 override_resource { target = aws_ecr_repository.runner }
 override_resource {

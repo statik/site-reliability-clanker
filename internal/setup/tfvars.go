@@ -44,6 +44,9 @@ type HomeVars struct {
 	// MultiAZ adds a standby database in a second zone. False writes no input, and the
 	// stack keeps one zone.
 	MultiAZ bool
+	// RunnerReleasesKept is the number of releases whose runner images stay in the runner
+	// repository, 2 or more. Zero writes no input, and the stack keeps 5.
+	RunnerReleasesKept int
 }
 
 // tfvarsValue is one value of a tfvars file: a string, a list of strings or a map of
@@ -64,6 +67,7 @@ var homeVarNames = map[string]byte{
 	"model_api_key": 's', "core_instance_type": 's', "application_name": 's',
 	"bedrock_models": 'm', "t3_approvers": 's', "access_cidrs": 'l',
 	"database_instance_class": 's', "database_backup_days": 's', "database_multi_az": 's',
+	"runner_releases_kept": 's',
 }
 
 // ReadHomeVars reads home.tfvars. A file that does not exist gives no values.
@@ -131,6 +135,8 @@ func (v *HomeVars) set(name string, kind byte, value tfvarsValue) error {
 		return v.setBackupDays(*value.text)
 	case "database_multi_az":
 		return v.setMultiAZ(*value.text)
+	case "runner_releases_kept":
+		return v.setRunnerReleasesKept(*value.text)
 	}
 	return nil
 }
@@ -167,6 +173,18 @@ func (v *HomeVars) setMultiAZ(text string) error {
 	return nil
 }
 
+// setRunnerReleasesKept reads the input runner_releases_kept, which must be 2 or more: the
+// release that runs and the one before it.
+func (v *HomeVars) setRunnerReleasesKept(text string) error {
+	number, err := strconv.Atoi(text)
+	if err != nil || number < 2 {
+		return errors.New("the input runner_releases_kept must be a whole number of 2 or " +
+			"more: the release that runs and the one before it stay for a rollback")
+	}
+	v.RunnerReleasesKept = number
+	return nil
+}
+
 // WriteHomeVars writes home.tfvars, readable only by its owner.
 func WriteHomeVars(path string, v HomeVars) error {
 	var b strings.Builder
@@ -191,6 +209,8 @@ func WriteHomeVars(path string, v HomeVars) error {
 	writeIf(&b, v.DatabaseClass != "", "database_instance_class", hclString(v.DatabaseClass))
 	writeIf(&b, v.BackupDays != 0, "database_backup_days", strconv.Itoa(v.BackupDays))
 	writeIf(&b, v.MultiAZ, "database_multi_az", "true")
+	writeIf(&b, v.RunnerReleasesKept != 0, "runner_releases_kept",
+		strconv.Itoa(v.RunnerReleasesKept))
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}

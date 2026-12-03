@@ -505,6 +505,19 @@ Limits:
   from this machine, and deletes it again. The Go tests ran it against the stand-in of RDS
   with a real PostgreSQL; it has not run against AWS. The README of the home stack says how
   to switch the control plane to a restored database by hand.
+- **Old images (#399).** The last step of a run, after the check of the dashboard, keeps the
+  machine image of the core that runs and the one that passed the check before it, and
+  deregisters the other images of the environment with their snapshots: images that the
+  account owns, named `clanker-<env>-*` and tagged `clanker_env = <env>`. A failure warns
+  and the run passes. `install.json` keeps the two images (`checked_core_images`); a record
+  of an earlier version takes the image of its finished installation as the one before, so
+  the first upgrade with this step already removes the older images. The runner repository
+  keeps the tag of the release that runs, the tagged images of the last
+  `runner_releases_kept` releases (default 5) and untagged images for a day; the
+  application repository keeps every tagged image and untagged images for a day. The Go
+  tests ran the step against the stand-in of EC2, with images of a look-alike environment,
+  without the tag, of another owner and with another name, and `tofu test` checks the
+  lifecycle policies. Neither has run against AWS.
 - **Secrets.** The permission boundary of the agent roles denies the parameters of the core,
   parameter reads by path and `ecs:DescribeTasks` (#146, #153). The key of the parameters is
   used only through Parameter Store, by the role that applies the home stack, the core role

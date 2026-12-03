@@ -173,6 +173,41 @@ variable "runner_image_digest" {
   }
 }
 
+variable "runner_image_tag" {
+  description = <<-EOT
+    Phase 2. The tag of the runner image of runner_image_digest: its release. The lifecycle
+    policy of the runner repository never expires the image with this tag. Default null: the
+    policy has no such rule.
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition = (
+      var.runner_image_tag == null ||
+      can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", var.runner_image_tag))
+    )
+    error_message = "runner_image_tag must be a release: letters, digits, dots, underscores, hyphens."
+  }
+}
+
+variable "runner_releases_kept" {
+  description = <<-EOT
+    The runner images of this many releases stay in the runner repository: the tagged images
+    pushed last. 2 or more, so that the release that runs and the one before it stay for a
+    rollback.
+  EOT
+  type        = number
+  default     = 5
+
+  validation {
+    condition = (
+      var.runner_releases_kept >= 2 && floor(var.runner_releases_kept) == var.runner_releases_kept
+    )
+    error_message = "runner_releases_kept must be a whole number of 2 or more."
+  }
+}
+
 variable "core_image_id" {
   description = <<-EOT
     Phase 2. ID of the Nanos image (AMI) of the core. Without it there is no instance. It

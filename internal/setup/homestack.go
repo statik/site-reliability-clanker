@@ -68,10 +68,12 @@ type homeStack struct {
 	planned func(PlanSummary)
 }
 
-// phaseVars are the inputs of phase 2: the digest of the runner image and the image of the
+// phaseVars are the inputs of phase 2: the digest of the runner image and its tag, the
+// release, which the lifecycle policy of its repository never expires, and the image of the
 // core. Empty means phase 1.
 type phaseVars struct {
 	RunnerDigest string `json:"runner_digest,omitempty"`
+	RunnerTag    string `json:"runner_tag,omitempty"`
 	CoreImage    string `json:"core_image,omitempty"`
 	// KeptTemplate is the version of the launch template of the core that its group keeps in
 	// phase 1 of a run on an installation that exists. The record never holds it.
@@ -82,6 +84,9 @@ func (p phaseVars) args() []string {
 	args := []string{}
 	if p.RunnerDigest != "" {
 		args = append(args, "-var=runner_image_digest="+p.RunnerDigest)
+	}
+	if p.RunnerTag != "" {
+		args = append(args, "-var=runner_image_tag="+p.RunnerTag)
 	}
 	if p.CoreImage != "" {
 		args = append(args, "-var=core_image_id="+p.CoreImage)
