@@ -62,6 +62,8 @@ var (
 	errOtherLayers  = errors.New("the packs of an environment deploy in one layer")
 	errNoRoute      = errors.New("the pack has no deploy.route")
 	errNoLayerStack = errors.New("the platform has no stack of the layer of the packs")
+	errHostPack     = errors.New("the layers for a pack of deploy.kind host are not built " +
+		"yet (docs/PACKS.md E.16)")
 )
 
 // Installed is a pack of an environment as the layers deploy it.
@@ -222,6 +224,9 @@ type route struct {
 func AppTF(p Installed, first bool) ([]byte, error) {
 	app := p.Pack
 	deploy := app.Deploy
+	if app.IsHost() {
+		return nil, fmt.Errorf("%w: %s", errHostPack, app.Name)
+	}
 	if deploy.Route == nil {
 		return nil, fmt.Errorf("%w: %s", errNoRoute, app.Name)
 	}
