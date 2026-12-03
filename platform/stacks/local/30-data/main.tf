@@ -1,5 +1,15 @@
+# The rules of drift of the environment (docs/PLAN.md section 5.8): the Kubernetes provider
+# ignores the label and annotation keys that another tool owns.
+module "drift" {
+  source = "../../../modules/shared/drift"
+  file   = "${path.module}/../../../drift/${var.env_name}.json"
+}
+
 # The runner supplies the cluster credential in KUBE_CONFIG_PATH. The access broker issues it.
-provider "kubernetes" {}
+provider "kubernetes" {
+  ignore_labels      = module.drift.ignore_labels
+  ignore_annotations = module.drift.ignore_annotations
+}
 
 locals {
   namespace   = "clanker-data"

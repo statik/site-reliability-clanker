@@ -12,8 +12,9 @@ locals {
 
 resource "kubernetes_namespace_v1" "platform" {
   metadata {
-    name   = local.platform_namespace
-    labels = local.labels
+    name        = local.platform_namespace
+    labels      = merge(local.labels, lookup(local.kept_labels, local.platform_namespace, {}))
+    annotations = lookup(local.kept_annotations, local.platform_namespace, null)
   }
 }
 
@@ -39,6 +40,7 @@ module "pack" {
 
   inputs          = lookup(var.pack_inputs, each.key, {})
   inputs_revision = lookup(var.pack_inputs_revision, each.key, 0)
+  drift           = var.drift
 
   collector = local.collector_count == 0 ? null : {
     name      = kubernetes_service_account_v1.collector[0].metadata[0].name

@@ -491,11 +491,20 @@ func (o *Orchestrator) Apply(ctx context.Context, id string) (WorkItem, error) {
 			wi.PRID)); err != nil {
 			return wi, o.setState(&wi, StateFailed, "forge", err.Error())
 		}
-		if err := o.packsMerged(ctx, wi); err != nil {
+		if err := o.merged(ctx, wi, approvers); err != nil {
 			return wi, o.setState(&wi, StateFailed, "orchestrator", err.Error())
 		}
 	}
 	return o.verify(ctx, wi, approvers)
+}
+
+// merged records what the merged pull request of a work item changed: the packs of the
+// environment, and the rules of drift.
+func (o *Orchestrator) merged(ctx context.Context, wi WorkItem, approvers []string) error {
+	if err := o.packsMerged(ctx, wi); err != nil {
+		return err
+	}
+	return o.rulesMerged(wi, approvers)
 }
 
 // mergePull merges the pull request of a work item at the commit that was planned, and

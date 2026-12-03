@@ -54,3 +54,13 @@ output "collector_namespace" {
   value       = try(kubernetes_namespace_v1.observe[0].metadata[0].name, "")
   description = "Namespace of the collector. Empty when there is no collector."
 }
+
+# A pack whose Secret <name>-inputs another tool supplies has no revision here: the layer
+# writes no inputs of it, and the core gives none after its next start.
+output "pack_inputs_revision" {
+  value = tomap({
+    for name, revision in var.pack_inputs_revision : name => revision
+    if !contains(var.drift.external_secrets, "${name}/${name}-inputs")
+  })
+  description = "Revision of the inputs of each pack that this apply wrote into <name>-inputs."
+}

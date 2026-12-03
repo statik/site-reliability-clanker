@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
+	"github.com/statik/site-reliability-clanker/internal/drift"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
@@ -119,18 +120,33 @@ func (o *Orchestrator) changedInputs(env string) (changed []pack.Pack, hasOutput
 	if err != nil {
 		return nil, false, err
 	}
+	rules, err := o.RulesOrNone(env)
+	if err != nil {
+		return nil, false, err
+	}
 	changed = []pack.Pack{}
 	for _, row := range installed {
-		entry, inCatalog := o.Catalog[row.Name]
-		revision := o.InputRevisions[row.Name]
-		if !inCatalog || revision == 0 {
-			continue
-		}
-		if was, _ := applied[row.Name].(float64); uint32(was) != revision {
-			changed = append(changed, entry.Pack)
+		if p, differs := o.inputsDiffer(row.Name, applied, rules); differs {
+			changed = append(changed, p)
 		}
 	}
 	return changed, hasOutput, nil
+}
+
+// inputsDiffer returns the pack of the catalog with the name and whether its inputs in the
+// settings of the core differ from the revision that the last apply wrote. A pack with no
+// inputs, and one whose Secret another tool supplies, never differs: the layer writes no
+// inputs of it.
+func (o *Orchestrator) inputsDiffer(name string, applied map[string]any,
+	rules drift.Rules) (pack.Pack, bool) {
+	entry, inCatalog := o.Catalog[name]
+	revision := o.InputRevisions[name]
+	_, supplied := rules.InputsOwner(name)
+	if !inCatalog || revision == 0 || supplied {
+		return pack.Pack{}, false
+	}
+	was, _ := applied[name].(float64)
+	return entry.Pack, uint32(was) != revision
 }
 
 // afterLayer runs what follows the apply of one layer of a work item: after 40-platform

@@ -1,0 +1,35 @@
+{
+  "keep": [
+    {
+      "namespace": "harbor",
+      "labels": {"policy.example.com/owner": "payments"},
+      "reason": "The policy of the security team needs the owner label.",
+      "requested_by": "alice",
+      "work_item": "WI-0031"
+    },
+    {
+      "namespace": "harbor",
+      "annotations": {"example.com/contact": "team-a"},
+      "reason": "The contact of the team.",
+      "requested_by": "alice",
+      "work_item": "WI-0032"
+    }
+  ],
+  "delegate": [
+    {
+      "owner": "kyverno",
+      "labels": ["policy.kyverno.io/*", "team"],
+      "annotations": ["policies.kyverno.io/last-applied-patches"],
+      "reason": "Kyverno adds these keys to every object.",
+      "requested_by": "alice",
+      "work_item": "WI-0033"
+    },
+    {
+      "owner": "external-secrets",
+      "secrets": ["harbor/harbor-inputs"],
+      "reason": "The licence comes from the vault of the security team.",
+      "requested_by": "bob",
+      "work_item": "WI-0034"
+    }
+  ]
+}

@@ -75,3 +75,17 @@ variable "claim_release" {
   description = "How the step before the destroy of the claim reaches the cluster: the EKS cluster, or with no eks the kubeconfig in KUBE_CONFIG_PATH. Null: no such step."
   default     = null
 }
+
+variable "drift" {
+  type = object({
+    namespace_labels      = map(map(string))
+    namespace_annotations = map(map(string))
+    external_secrets      = list(string)
+  })
+  description = "The rules of drift of the environment (modules/shared/drift): the labels and annotations that each namespace keeps, and the Secrets <namespace>/<name> that another tool supplies."
+  default = {
+    namespace_labels      = {}
+    namespace_annotations = {}
+    external_secrets      = []
+  }
+}

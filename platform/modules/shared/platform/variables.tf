@@ -136,3 +136,17 @@ variable "collector_token" {
   description = "Token that the collector sends to the control plane."
   default     = ""
 }
+
+variable "drift" {
+  type = object({
+    namespace_labels      = map(map(string))
+    namespace_annotations = map(map(string))
+    external_secrets      = list(string)
+  })
+  description = "The rules of drift of the environment (modules/shared/drift): the labels and annotations that each namespace keeps, and the Secrets <namespace>/<name> that another tool supplies."
+  default = {
+    namespace_labels      = {}
+    namespace_annotations = {}
+    external_secrets      = []
+  }
+}

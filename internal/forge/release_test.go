@@ -181,6 +181,23 @@ func TestANewReleaseIsMergedWithMainAndKeepsTheChangesOnMain(t *testing.T) {
 	}
 }
 
+// The rules of drift of an environment (platform/drift/<env>.json) are only on main: no
+// release has them. A release must leave them as they are, so that no update of the
+// platform code removes a delegation without its own review.
+func TestANewReleaseKeepsTheRulesOfDriftOfMain(t *testing.T) {
+	f, _ := firstRelease(t)
+	const rules = "platform/drift/prod.json"
+	text := `{"delegate": [{"owner": "kyverno", "labels": ["team"]}]}` + "\n"
+	handChange(t, f, "delegate", map[string]string{rules: text})
+	p, found := prepare(t, f, "v2", map[string]string{"README.md": "Platform v2\n"})
+	if !found {
+		t.Fatal("the new release proposed nothing")
+	}
+	if slices.Contains(p.Paths, rules) || read(t, f, p.Branch, rules) != text {
+		t.Fatalf("the release changes the rules of drift: paths %v", p.Paths)
+	}
+}
+
 func TestAReleaseIsProposedOnceAlsoWhenItsPullRequestWasClosed(t *testing.T) {
 	f, db := firstRelease(t)
 	changes := map[string]string{"README.md": "Platform 2\n"}

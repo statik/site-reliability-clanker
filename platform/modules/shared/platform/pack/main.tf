@@ -21,13 +21,20 @@ terraform {
 # its database role and database, and the binding of the collector. Each pack of the
 # environment has one instance of this module, so the objects of two packs never mix.
 locals {
-  application_label = { "clanker.dev/application" = "true" }
+  application_label   = { "clanker.dev/application" = "true" }
+  workloads_namespace = "${var.name}-workloads"
+  kept_labels         = var.drift.namespace_labels
+  kept_annotations    = var.drift.namespace_annotations
 }
 
+# The rules of drift can keep labels and annotations of each namespace (modules/shared/drift).
 resource "kubernetes_namespace_v1" "app" {
   metadata {
-    name   = var.name
-    labels = merge(var.labels, local.application_label)
+    name = var.name
+    labels = merge(
+      var.labels, local.application_label, lookup(local.kept_labels, var.name, {}),
+    )
+    annotations = lookup(local.kept_annotations, var.name, null)
   }
 }
 
@@ -38,8 +45,9 @@ resource "kubernetes_namespace_v1" "workloads" {
   count = var.workloads_namespace ? 1 : 0
 
   metadata {
-    name   = "${var.name}-workloads"
-    labels = var.labels
+    name        = local.workloads_namespace
+    labels      = merge(var.labels, lookup(local.kept_labels, local.workloads_namespace, {}))
+    annotations = lookup(local.kept_annotations, local.workloads_namespace, null)
   }
 }
 

@@ -24,6 +24,7 @@ import { permissionRequests } from "@/lib/permissions";
 import { formatTime } from "@/lib/time";
 import { Changes } from "@/pages/workitem/Changes";
 import { Decide } from "@/pages/workitem/Decide";
+import { DriftReport } from "@/pages/workitem/DriftReport";
 import { Evidence } from "@/pages/workitem/Evidence";
 import { Failure } from "@/pages/workitem/Failure";
 import { MOVING_STATES } from "@/pages/workitem/guide";
@@ -246,6 +247,11 @@ function Detail({ detail, reload }: { detail: WorkItemDetail; reload: () => void
         <Changes plans={detail.plans ?? []} deferred={detail.deferred_layers ?? []}
           previews={detail.layer_previews ?? []} />
       </Section>
+      {item.kind === "drift" && (
+        <Section title="Drift report">
+          <DriftReport detail={detail} onChanged={reload} />
+        </Section>
+      )}
       <Section title="5. Safety" aside={mark}><Safety item={item} /></Section>
       <Section title="6. Permissions requested"><Permissions item={item} /></Section>
       <Section title="7. Evidence"><Evidence detail={detail} /></Section>

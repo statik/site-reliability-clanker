@@ -242,6 +242,7 @@ stateDiagram-v2
   Failed --> Verifying: Verify again
   Failed --> Superseded: later work verified its layers
   AwaitingApproval --> Superseded: update of a newer release
+  AwaitingApproval --> Superseded: drift check after a change of the rules of drift
   Verifying --> RolledBack
   Applying --> Planned: plan stale, re-plan
   Drafting --> NeedsHuman: incident escalated or mitigation failed
@@ -493,6 +494,104 @@ brings and the SSH certificate of `docs/PACKS.md` B.7. Steps 1 to 4 of its build
 built: the rights, the manifest, the machine, and the step `install` with the pack
 `packs/connect-vm`. The first live run waits for the owner.
 
+### 5.8 Drift: reconcile, keep or delegate
+
+**Built for #394.** A drift check plans the applied layers `30-data`, `40-platform` and
+`50-app` at the head of `main`. A plan with changes means that the environment differs from
+the code. Not every difference is an error: the security tools of a customer change things
+on purpose, such as a policy engine (Kyverno, Gatekeeper) that adds labels, or the External
+Secrets Operator or Sealed Secrets that write a Secret. The drift check therefore tells three
+cases apart, and each has a reviewed action.
+
+| Case | Action | What it does | Tier |
+|---|---|---|---|
+| Unexpected change | Reconcile | Approve the drift check. Its plan puts the code back | The policy, from the plan |
+| Change to keep | Keep this change | A pull request adds the labels and annotations to the list `keep` of the rules of drift. The platform module merges them into the namespace | T2 at least |
+| Owned by another tool | Delegate to another owner | A pull request adds the keys or Secrets to the list `delegate`, with the owner and the reason | T3 at least |
+
+**The rules of drift** are one file for each environment in the platform repository,
+`platform/drift/<env>.json` (`internal/drift`). No file means no rules. Each entry has a
+reason, the person who asked for it and the work item of the pull request that added it.
+The approvers of that work item are the approvers of the entry: an approval binds to the
+commit, so the file cannot name them. Every change of the file is a pull request:
+
+- The core checks the file in each pull request that changes it, also one written by hand.
+  It refuses a pattern that matches a key of the platform (a key that starts with
+  `clanker`), a key that is kept and delegated, a Secret other than `<pack>-inputs`, and an
+  entry that the pull request adds and that names another work item. A pull request that
+  runs again (Run again) keeps the work item of its entries, and the approvers of the
+  work item that ran it again count for them.
+- Rules on `main` that are not valid count as none where the core only reads them, such
+  as at its start, and the log says so. Keep this change and Delegate refuse them: mend
+  them in a pull request first.
+- The tier floor depends on the changed file, not on the kind of the work item: T3 when the
+  list `delegate` changes, T2 when only `keep` changes. The floor is in Go, like the floor
+  `deferred-layers`, because the Rego is in the `runbooks` repository, which cannot change on
+  a running installation. Such a pull request waits for approval also when its plans change
+  nothing. A T3 floor also waits for a maintenance window when the approval settings have
+  one, although its apply changes nothing in most cases.
+- After the merge, the audit event `drift.rules_changed` names the added entries and the
+  approvers. Each drift check of the environment that did not start its apply becomes
+  `Superseded`: it planned with the old rules, so its apply could undo what the new rules
+  keep or delegate. The next check plans again.
+- The person who asks for Keep this change or a delegation can approve it, as for the
+  addition of a pack: the rule for the author of a pushed proposal (`docs/GIT.md`) does
+  not apply to a pull request that the core writes.
+- A failed verification does not roll back a change of the rules: the rollback would
+  undo what they keep or delegate under the old approvals. Fix forward with a pull
+  request.
+
+**How a delegation reaches the plan.** The layers `30-data` and `40-platform` read the file
+(`platform/modules/shared/drift`) and give the delegated patterns to the Kubernetes provider
+as `ignore_labels` and `ignore_annotations`. A pattern is a key, or every key of a prefix,
+such as `policy.example.com/*`. The provider leaves such a key out of the state, the plan
+and the apply of every object it manages, unless the code sets that key. So no work item
+removes it: neither the reconciliation nor any other change of the layer. This is a setting
+of the provider and not generated `ignore_changes`, which cannot come from a value and would
+put lines of one environment into modules that all environments share. A filter of the plan
+would only hide the difference: the saved plan of the next change would still remove it.
+
+**A Secret by reference.** A delegated Secret is not made. For now only the Secret of the
+inputs of a pack, `<pack>/<pack>-inputs`, can come from another owner: the core then asks for
+no inputs of the pack (`docs/PACKS.md` D.7). The other Secrets of the platform hold values
+that the platform needs itself, such as the password of the database role.
+
+**The drift report** of each check is stored with its work item, also when the plans are
+clean, and the audit event `drift.checked` counts its lines. The plan job of a drift check
+also reads each Kubernetes object in the state of the layer, and each delegated Secret,
+with `kubectl get -o jsonpath={.metadata}` and the read-only credential of the plan. The
+API server sends the whole object, but kubectl prints only `.metadata`, so the job never
+prints or returns `.data`. It keeps no value of an annotation outside a namespace, because
+an annotation can hold a copy of the data of a Secret. The report lists:
+
+- each difference of the plans: the object, the label, annotation or attribute, the value in
+  the environment and in the code, and the field managers of `managedFields` that wrote the
+  field, such as "changed by policy-engine". The manager of the provider, `HashiCorp`, is
+  left out;
+- each delegated key or Secret in the environment: "owned by kyverno", the reason, the work
+  item and its approvers, and whether a delegated Secret exists yet.
+
+A runner of an older release reads no objects; the report then says so. Objects that Helm
+makes in `50-app`, and sidecars that a webhook injects into pods, never reach a plan: the
+Helm provider does not compare the objects of a release.
+
+`POST /api/v1/environments/{env}/drift-check` runs a check now. Nothing runs it each night
+yet: only this route and the scene `drift` of the simulator call it.
+
+Not built:
+
+- Keep this change for anything other than labels and annotations of the namespaces of
+  `40-platform`. Another difference has no Keep: change the code in a pull request.
+- Delegation and Keep for cloud resources. A later step could merge tags from the same file
+  into the default tags of the provider.
+- The start check of the packs of `--pack` runs before the core reads the rules, so it still
+  asks for the inputs of a pack whose Secret another tool supplies.
+- Only drift checks become `Superseded` after a change of the rules. Another open work item
+  with a plan of `30-data` or `40-platform` from before the change, such as a pull request
+  that a push opened, keeps its plan.
+- No control in the dashboard removes a delegation or delegates a Secret ahead: use the
+  API.
+
 ## 6. Permissions and just-in-time access
 
 ### 6.1 Identities
@@ -551,8 +650,8 @@ Assigned by policy from the plan. A model never lowers a tier. Since 2026-11-17 
 |---|---|---|---|
 | T0 | Read-only | Detectors, diagnostics, Q&A | None |
 | T1 | Routine and reversible | Restart a deployment, run a backup verification, scale within set bounds | Covered by a standing approval a human signed once; each use logged. A run of a runbook without a standing approval waits for the decision of one approver other than the person who asked for it, or of that person when one person approves alone |
-| T2 | Normal change | App release, node pool roll, add-on upgrade, parameter change | One approver |
-| T3 | High risk | Anything replacing or destroying stateful resources, database major version, network or IAM changes | Two approvers, or one when the approval settings say so, and a maintenance window |
+| T2 | Normal change | App release, node pool roll, add-on upgrade, parameter change, a change of the kept labels of the rules of drift (section 5.8) | One approver |
+| T3 | High risk | Anything replacing or destroying stateful resources, database major version, network or IAM changes, a change of the delegations of the rules of drift (section 5.8) | Two approvers, or one when the approval settings say so, and a maintenance window |
 
 The number of approvers for tier T3 comes from the file `policy/approvals.json` of the
 `runbooks` repository: `{"t3_approvers": 2}`. The allowed values are 1 and 2. A repository

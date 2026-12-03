@@ -254,6 +254,12 @@ func (s *Server) Handler() (http.Handler, error) {
 		"POST /api/v1/settings/model/local/start":                  s.postLocalModelStart,
 		"POST /api/v1/settings/model/local/stop":                   s.postLocalModelStop,
 
+		"POST /api/v1/environments/{env}/drift-check":                     s.postDriftCheck,
+		"GET /api/v1/environments/{env}/drift":                            s.getDrift,
+		"POST /api/v1/environments/{env}/drift/keep":                      s.postDriftKeep,
+		"POST /api/v1/environments/{env}/drift/delegations":               s.postDelegation,
+		"DELETE /api/v1/environments/{env}/drift/delegations/{work_item}": s.deleteDelegation,
+
 		"POST /api/v1/runbooks/{pack}/{name}/standing-approval":   s.postStandingApproval,
 		"DELETE /api/v1/runbooks/{pack}/{name}/standing-approval": s.deleteStandingApproval,
 

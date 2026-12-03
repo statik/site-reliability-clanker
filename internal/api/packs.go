@@ -9,6 +9,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/applayer"
 	"github.com/statik/site-reliability-clanker/internal/audit"
+	"github.com/statik/site-reliability-clanker/internal/drift"
 	"github.com/statik/site-reliability-clanker/internal/monitor"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack"
@@ -76,6 +77,10 @@ func (s *Server) getPacks(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	rules, err := s.Orch.RulesOrNone(env)
+	if err != nil {
+		return nil, err
+	}
 	entries := []catalogEntry{}
 	for name, entry := range s.Orch.Catalog {
 		at := slices.IndexFunc(installed, func(i applayer.Installed) bool {
@@ -88,7 +93,7 @@ func (s *Server) getPacks(r *http.Request) (any, error) {
 		item := catalogEntry{Name: name, Title: entry.Pack.Title,
 			Description: entry.Pack.Description, Version: entry.Pack.Version,
 			FirstRelease: entry.Pack.Releases.First, Origin: entry.Origin,
-			Needs: packNeeds(route), Installed: at >= 0,
+			Needs: suppliedNeeds(packNeeds(route), rules, name), Installed: at >= 0,
 			LicenceInputs: orchestrator.LicenceInputs(entry.Pack)}
 		if !item.Installed {
 			if item.Blocked, err = s.Orch.AddCheck(env, name); err != nil {
@@ -129,6 +134,20 @@ func packNeeds(route applayer.Installed) []string {
 		needs = append(needs, optionalNeed(p, group))
 	}
 	return needs
+}
+
+// suppliedNeeds replaces the values that a person gives with the Secret of another tool,
+// when the rules of drift say that the tool supplies the Secret <name>-inputs of the pack.
+func suppliedNeeds(needs []string, rules drift.Rules, name string) []string {
+	owner, supplied := rules.InputsOwner(name)
+	if !supplied {
+		return needs
+	}
+	needs = slices.DeleteFunc(needs, func(need string) bool {
+		return strings.HasPrefix(need, "a value that a person gives")
+	})
+	return append(needs, fmt.Sprintf("the Secret %s-inputs, which %s supplies", name,
+		owner.Owner))
 }
 
 // inputName names an input that a person gives, with the setting that holds it. The input
@@ -249,6 +268,15 @@ func (s *Server) postPackCredentials(r *http.Request) (any, error) {
 	p, err := s.installedPack(env, r.PathValue("name"))
 	if err != nil {
 		return nil, err
+	}
+	owner, err := s.Orch.InputsOwner(env, p.Name)
+	if err != nil {
+		return nil, err
+	}
+	if owner != "" {
+		return nil, statusError{http.StatusConflict, fmt.Errorf("%s supplies the Secret "+
+			"%s-inputs of %s by the rules of drift; read the value where %s keeps it", owner,
+			p.Name, p.Title, owner)}
 	}
 	credentials, err := s.credentials(p)
 	if err != nil {

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
@@ -338,55 +337,6 @@ func (d *Detector) CheckAdvisories(ctx context.Context, env string) error {
 		}
 	}
 	return nil
-}
-
-// CheckDrift plans every applied layer at the head of main. A plan with changes means that
-// the environment differs from the code. The work item of the check becomes the
-// reconciliation and waits for approval; without changes it closes as a tier T0 check.
-func (d *Detector) CheckDrift(ctx context.Context, env string) (orchestrator.WorkItem, error) {
-	layers := []string{}
-	for _, layer := range []string{"30-data", "40-platform", "50-app"} {
-		if d.runningLayer(env, layer) {
-			layers = append(layers, layer)
-		}
-	}
-	if len(layers) == 0 {
-		return orchestrator.WorkItem{}, fmt.Errorf("drift check of %s: no layer is applied", env)
-	}
-	wi, err := d.Orch.Create(orchestrator.NewWorkItem{Title: "Drift check and reconciliation",
-		Kind: "drift", Env: env, Layers: layers, Actor: "detector:drift",
-		Trigger: "Nightly plan of every layer against the code on main"})
-	if err != nil {
-		return orchestrator.WorkItem{}, err
-	}
-	wi, err = d.Orch.PlanWorkItem(ctx, wi.ID)
-	if err != nil {
-		return wi, err
-	}
-	if wi.State != orchestrator.StateAwaitingApproval {
-		return wi, nil
-	}
-	plans, err := d.Orch.Plans(wi.ID, false)
-	if err != nil {
-		return wi, err
-	}
-	drifted := []string{}
-	for _, p := range plans {
-		for _, rc := range p.Facts.Resources {
-			drifted = append(drifted, rc.Address)
-		}
-		for _, name := range p.Facts.Outputs {
-			drifted = append(drifted, p.Layer+" output "+name)
-		}
-	}
-	err = d.open(ctx, Finding{Detector: "drift", Env: env,
-		Key:    fmt.Sprintf("drift:%s:%s", env, wi.ID),
-		Title:  fmt.Sprintf("Drift in %s: %s differs from the code", env, strings.Join(drifted, ", ")),
-		Detail: map[string]any{"kind": "drift", "resources": drifted, "work_item": wi.ID}})
-	if err != nil {
-		return wi, err
-	}
-	return wi, d.SetWorkItem(fmt.Sprintf("drift:%s:%s", env, wi.ID), wi.ID, "drafted")
 }
 
 func (d *Detector) runningLayer(env, layer string) bool {
