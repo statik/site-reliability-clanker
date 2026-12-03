@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -242,9 +243,12 @@ func (o *Orchestrator) checkRunbookRun(wi WorkItem) (ActionCheck, error) {
 			"failed runs again", wi.ID, wi.State), nil
 	}
 	req, _, err := o.runbookRequest(wi)
-	if err != nil {
+	if errors.Is(err, ErrConflict) {
 		return cannot(ErrConflict, "", "%s has no record of the inputs of its run. Start the "+
 			"runbook on the Runbooks page", wi.ID), nil
+	}
+	if err != nil {
+		return ActionCheck{}, err
 	}
 	if _, _, err := o.requestDefinition(req.Name, req.Params); err != nil {
 		return cannot(ErrConflict, "", "the runbook of %s cannot run with the same inputs "+

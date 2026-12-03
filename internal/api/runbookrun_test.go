@@ -56,3 +56,41 @@ func TestARunbookRunsAtOnceUnderAStandingApprovalAndRunsAgainFromItsPage(t *test
 		t.Errorf("links of %s = %+v, want %s", first.ID, links, again.ID)
 	}
 }
+
+// A run without a standing approval waits for one approver, who approves or rejects it; an
+// approval starts the run.
+func TestAnApprovalStartsARunThatWaitedForADecision(t *testing.T) {
+	handler, orch := withIncident(t)
+	t.Cleanup(orch.WaitForApplies)
+	run := startedRun(t, handler, "/api/v1/runbooks/db-backup")
+	if run.State != orchestrator.StateAwaitingApproval {
+		t.Fatalf("run = %+v, want a run that waits for a decision", run)
+	}
+	var detail struct {
+		Required int `json:"approvers_required"`
+	}
+	answer := ask(handler, "GET", "/api/v1/work-items/"+run.ID)
+	if err := json.Unmarshal(answer.Body.Bytes(), &detail); err != nil || detail.Required != 1 {
+		t.Errorf("approvers_required = %d, %v; want 1", detail.Required, err)
+	}
+	decide := func(body string) (int, string) {
+		answer := send(handler, "POST", "/api/v1/work-items/"+run.ID+"/decision", "alice", body)
+		return answer.Code, answer.Body.String()
+	}
+	if code, body := decide(`{"decision":"request_changes","comment":"use api"}`); code !=
+		http.StatusBadRequest || !strings.Contains(body, "approve or reject it") {
+		t.Errorf("request changes: %d %s, want 400", code, body)
+	}
+	if code, body := decide(`{"decision":"approve"}`); code != http.StatusOK {
+		t.Fatalf("approve: %d %s", code, body)
+	}
+	waitForEnd(t, orch, run.ID)
+	grants := eventsOf(t, orch, "grant.issued")
+	if len(grants) != 1 || grants[0].WorkItem != run.ID {
+		t.Fatalf("grants = %+v, want one for %s", grants, run.ID)
+	}
+	if approvers, _ := grants[0].Data["approvers"].([]any); len(approvers) != 1 ||
+		approvers[0] != "alice" {
+		t.Errorf("the grant names %v, want alice", grants[0].Data["approvers"])
+	}
+}

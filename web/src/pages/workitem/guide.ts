@@ -303,7 +303,7 @@ function runbookNote(detail: WorkItemDetail): Note {
     return rejectedNote(detail);
   }
   const after = RUNBOOK_AFTER[item.state] ?? "";
-  if (approvedBy(detail.approvals ?? []).length === 0) {
+  if (item.tier_rule === "standing-approval") {
     return { title: "A standing approval covers this run.",
       subtitle: join(item.summary, "Nobody needs to decide.", after) };
   }
@@ -334,6 +334,11 @@ export function decisionGate(detail: WorkItemDetail, role: Role | undefined): De
   if (role === "viewer") {
     return { open: [], form: "disabled", note: { title: "You are signed in as a viewer.",
       subtitle: "Only an approver or an admin can decide. The server refuses a viewer." } };
+  }
+  if (isRunbook(item) && item.state === "AwaitingApproval") {
+    return { open, form: "open", note: { title: "This run waits for a decision.",
+      subtitle: "Approve it to run the runbook with the inputs in section 1, or reject it. A " +
+        "run has no change to request." } };
   }
   if (item.state === "Scheduled") {
     return { open, form: "open", note: { title: sentence(waitNote(item)),

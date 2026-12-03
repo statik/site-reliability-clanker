@@ -71,18 +71,20 @@ describe("decisionGate", () => {
       kind: "runbook:restart-component", layers: [] }), "approver");
     expect(gate.open).toEqual(["approve", "schedule", "reject"]);
     expect(gate.form).toBe("open");
+    expect(gate.note?.title).toBe("This run waits for a decision.");
+    expect(gate.note?.subtitle).toContain("A run has no change to request.");
   });
 
   it("says whether a standing approval or a decision covered a run of a runbook", () => {
-    const runbook = { kind: "runbook:db-backup", layers: [],
+    const runbook = { kind: "runbook:db-backup", layers: [], tier_rule: "standing-approval",
       summary: "Runs the db-backup runbook under the standing approval that alice signed." };
     expect(decisionGate(testDetail({ ...runbook, state: "Done" }), "admin").note).toEqual({
       title: "A standing approval covers this run.",
       subtitle: "Runs the db-backup runbook under the standing approval that alice signed. " +
         "Nobody needs to decide. It ran." });
-    expect(decisionGate(testDetail({ ...runbook, state: "Applying" },
-      { approvals: [testApproval("alice")] }), "admin").note).toEqual({
-      title: "This run was approved.", subtitle: "Approved by alice. It runs now." });
+    expect(decisionGate(testDetail({ ...runbook, state: "Applying",
+      tier_rule: "runbook-definition" }, { approvals: [testApproval("alice")] }), "admin").note)
+      .toEqual({ title: "This run was approved.", subtitle: "Approved by alice. It runs now." });
   });
 
   it("says that a work item without layers does not need approval, in each state", () => {

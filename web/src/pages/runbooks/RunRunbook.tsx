@@ -16,11 +16,16 @@ export function runsAtOnce(runbook: Runbook): boolean {
 /**
  * Says why this person cannot start a run of a runbook, or "" when the person can. The
  * server checks the same role.
+ *
+ * @param environments The deployed environments, or null while they are not loaded.
  */
-export function runRefusal(user: User | null, environments: string[]): string {
+export function runRefusal(user: User | null, environments: string[] | null): string {
   if (user?.role !== "admin" && user?.role !== "approver") {
     return `Only an approver or an admin starts a run. You are ${user?.display ?? "a user"} ` +
       `(${user?.role ?? "unknown role"}).`;
+  }
+  if (environments === null) {
+    return "The environments are not loaded yet.";
   }
   return environments.length === 0 ? "No environment is deployed, so nothing can run yet." : "";
 }
@@ -42,14 +47,16 @@ function chosenParams(runbook: Runbook, chosen: Record<string, string>): Record<
 export function RunRunbook({ runbook, user, environments }: {
   runbook: Runbook;
   user: User | null;
-  environments: string[];
+  /** The deployed environments, or null while they are not loaded. */
+  environments: string[] | null;
 }) {
   const navigate = useNavigate();
   const [picked, setPicked] = useState("");
   const [chosen, setChosen] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const env = environments.includes(picked) ? picked : environments[0] ?? "";
+  const deployed = environments ?? [];
+  const env = deployed.includes(picked) ? picked : deployed[0] ?? "";
   const params = chosenParams(runbook, chosen);
   const refusal = runRefusal(user, environments);
   const id = `run-${runbook.name}`;
@@ -63,10 +70,10 @@ export function RunRunbook({ runbook, user, environments }: {
   };
   return (
     <div className="app-stack-tight">
-      {environments.length > 1 && (
+      {deployed.length > 1 && (
         <Select id={`${id}-env`} labelText="Environment" size="sm" value={env}
           disabled={refusal !== ""} onChange={(event) => setPicked(event.target.value)}>
-          {environments.map((name) => <SelectItem key={name} value={name} text={name} />)}
+          {deployed.map((name) => <SelectItem key={name} value={name} text={name} />)}
         </Select>
       )}
       {Object.entries(runbook.inputs ?? {}).map(([input, field]) => (

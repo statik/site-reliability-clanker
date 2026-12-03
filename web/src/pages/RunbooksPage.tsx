@@ -61,7 +61,7 @@ function RunbookRow({ runbook, user, users, environments, busy, act }: {
   runbook: Runbook;
   user: User | null;
   users: User[];
-  environments: string[];
+  environments: string[] | null;
   busy: boolean;
   act: (runbook: Runbook, action: "sign" | "revoke") => void;
 }) {
@@ -108,7 +108,8 @@ export function RunbookList({ runbooks, user, users, environments, reload }: {
   runbooks: Runbook[];
   user: User | null;
   users: User[];
-  environments: string[];
+  /** The deployed environments, or null while they are not loaded. */
+  environments: string[] | null;
   reload: () => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -173,8 +174,8 @@ export function RunbooksPage() {
   });
   const overview = useApi<Overview>("/overview", { ignoreAsOf: true });
   // A run needs the targets of the environment, which the deployment writes.
-  const environments = (overview.data?.environments ?? []).filter((env) => env.deployed)
-    .map((env) => env.name);
+  const environments = overview.data === null ? null : (overview.data.environments ?? [])
+    .filter((env) => env.deployed).map((env) => env.name);
   return (
     <>
       <PageHeader title="Runbooks">
@@ -183,6 +184,10 @@ export function RunbooksPage() {
         until somebody revokes it. Without one, a run waits for the decision of an approver.
         Each run gets its own short-lived grant.
       </PageHeader>
+      {overview.error !== null && (
+        <ErrorNote title="Could not load the environments, so Run is off."
+          message={overview.error} />
+      )}
       <Loaded state={runbooks} what="the runbooks">
         {(data) => <RunbookList runbooks={data} user={user} users={users}
           environments={environments}

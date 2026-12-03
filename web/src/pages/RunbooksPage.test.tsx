@@ -54,7 +54,7 @@ function routed(node: ReactNode): ReactNode {
 }
 
 function show(runbooks: Runbook[], role: Role, reload: () => void = () => undefined,
-  environments = ["local"]): void {
+  environments: string[] | null = ["local"]): void {
   act(() => root.render(routed(<RunbookList runbooks={runbooks} user={person(role)}
     users={[ALICE]} environments={environments} reload={reload} />)));
 }
@@ -193,6 +193,7 @@ describe("the page Runbooks", () => {
   it("shows the error of the server", () => {
     const text = page({ error: "HTTP 500: the forge is gone" }, "admin");
     expect(text).toContain("Could not load the runbooks.");
+    expect(text).toContain("Could not load the environments, so Run is off.");
     expect(text).toContain("the forge is gone");
   });
 
@@ -258,6 +259,9 @@ describe("the button Run", () => {
     show([SIGNED], "admin", () => undefined, []);
     expect(button("Run").disabled).toBe(true);
     expect(host.textContent).toContain("No environment is deployed, so nothing can run yet.");
+    show([SIGNED], "admin", () => undefined, null);
+    expect(button("Run").disabled).toBe(true);
+    expect(host.textContent).toContain("The environments are not loaded yet.");
     await click(button("Run"));
     expect(post).not.toHaveBeenCalled();
   });
