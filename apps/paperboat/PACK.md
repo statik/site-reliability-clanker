@@ -50,6 +50,7 @@ built.
 | `deploy.build` | Optional. The build program, inside the pack. It gets the registry as its last argument. The installer on AWS gives `--platform linux/arm64` before it. A pack with none has its images in a registry already |
 | `deploy.settings` | Optional. 1 to 16 variables of the layer that a change can set. Each has a `variable` (not the version variable and not a variable of the core), a `type` (`number`, a whole number from `min` to `max` within 0 to 1000000, or `bool` with no bounds), a `default` for a new environment, and the `value`: the dotted Helm path that it sets (names only, not below `platform`, and not inside the path of another setting) |
 | `deploy.secrets` | Optional. 1 to 8 key names. The layer makes a secret with a random value for each key |
+| `deploy.inputs` | Optional. 1 to 4 values that a person gives when the pack is installed, such as a licence. Each has a `key` (a name; the key in the Secret `<name>-inputs`), a `title` (one to three words for a form), a `kind` (`text`, one line that the person pastes, or `file`, a text file) and optionally a `group`. Each input needs a value, except that one input of a group is enough. See "Inputs" |
 | `deploy.route` | The route of the application on the gateway of the platform: the `service` and the `port` that get the requests; optionally 1 to 8 path prefixes in `paths` (with none, every path), `timeout_seconds` from 0 (no timeout) to 3600 (with none, the default of the gateway), `hostname` (a host name of its own) and `wildcard` (every name below that host name; needs `hostname`) |
 | `deploy.timeout_seconds` | Optional. The Helm timeout of an apply, 60 to 1200 seconds. The default is 300 |
 | `deploy.workloads_namespace` | Optional. `true` asks the platform for a second namespace, `<name>-workloads`, for the pods that the application starts. The pack name then has at most 21 characters |
@@ -114,6 +115,20 @@ target, and its URL is on that name (`platform/CONTRACT.md` section 4). With
 `deploy.workloads_namespace` the layer of the platform makes the namespace
 `<name>-workloads`, where only the applier of the application layer has rights.
 `packs/nginx` is the smallest pack that uses each of the other fields.
+
+**Inputs.** A value of `deploy.inputs` is a secret of the environment. The core reads it from
+its setting `CLANKER_PACK_<NAME>_<KEY>` (capitals, `_` for each `-`; a file in base64): on
+the local target from `secrets.env` of the data directory, on AWS from a SecureString
+parameter below the parameter path of the core. `clanker pack validate` prints the
+settings. The core does not start when a need has no value, and the error names the
+settings. It gives each value, the base64 form and each line of a file to the scrubber.
+It gives the jobs two variables: `pack_inputs`, which is ephemeral, and
+`pack_inputs_revision`, a keyed hash of the values. The layer `40-platform` writes the
+values into the Secret `<name>-inputs` with a write-only argument, so no plan, no state,
+no log of the core and no audit event holds a value (`platform/CONTRACT.md`,
+`40-platform`). The values files of the pack read the Secret by name. A new value reaches
+the Secret at the next apply of `40-platform`. `packs/connect` uses an input for its
+licence.
 
 **Release records.** A pack can have a record `<version>.json` beside the note of each
 release. When a pack has records, every release must have one, and each record must have
@@ -188,6 +203,8 @@ A pack comes from outside the core. `pack.Load` refuses a manifest when:
   the version variable, of a variable of the core or of another setting, or its Helm path
   has an index, an escape, a second value, a value of the platform or the path of another
   setting;
+- an input has a key that is not a name or comes twice, a title that is not one to three
+  words, a kind that is not `text` or `file`, or a group that is not a name;
 - the chart, the values, the extras chart, the build program or the note of the first
   release is not in the pack, a chart has no `Chart.yaml`, or the directory of the values
   has a file that is not `values.yaml` or `values-<cloud>.yaml`. The loader does not parse
@@ -265,6 +282,7 @@ ok    application layer: 50-app/app.tf with the variable paperboat_version, 4 se
 ok    settings: api_replicas 1 to 5 (api.replicas, default 1), worker_replicas 1 to 5 (worker.replicas, default 1), web_replicas 1 to 5 (web.replicas, default 1), loadgen_enabled bool (loadgen.enabled, default true)
 ok    route: service paperboat-web port 8080, every path, the request timeout of the gateway
 ok    secrets: none
+ok    inputs: none
 ok    releases: repository paperboat, first release 1.0.0
 ok    release records: none
 ok    components: api (paperboat-api), web (paperboat-web), worker (paperboat-worker)

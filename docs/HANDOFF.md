@@ -17,8 +17,8 @@ now:
    existing VPC. The run goes through the product: the wizard (`clanker setup`) or
    `clanker install --cloud aws`. Everything is removed at the end.
 2. **Application packs (issue #148).** The core deploys any pack, not only the example
-   application Paperboat. Keycloak, Coder and JupyterHub are packs now. Open OnDemand waits
-   for the runtime on hosts.
+   application Paperboat. Keycloak, Coder, JupyterHub and Posit Connect are packs now. Open
+   OnDemand waits for the runtime on hosts.
 
 ### State on 2026-11-30
 
@@ -785,6 +785,7 @@ The packs:
 | `packs/keycloak` | Blank slate, upgrade 26.8.1 to 26.8.2, `--bad 26.8.3` ended `Failed` with `rollback.refused`; backup and restore drill; the admin console through the route in a browser (#196) |
 | `packs/jupyterhub` | Blank slate 5.5.4, upgrade to 5.5.5, `--bad 5.5.6` `RolledBack`; login, spawn and a kernel in a browser (#192) |
 | `packs/coder` | Blank slate 2.38.10, upgrade to 2.38.11, `--bad 2.38.12` `Failed`; backup; a workspace in `coder-workloads` with `coder ssh` through the relay; an incident with the database down (#200) |
+| `packs/connect` | No real licence (#316). With no licence the core refused to start. With a licence file that is a random marker: blank slate 2026.11.0 `Failed` on the canary (402 without a valid licence) after the server connected to its database, migrated it and read the file from `connect-inputs`; the marker was in no plan log, state, log, text of the core database, audit event or Helm release, and a plan of the module with a marker had it neither in `tofu show -json` nor in the plan file; the incident ran `restart-component`; `db-backup`; upgrade to 2026.11.1 `Failed` with `rollback.refused`. `packs/connect/PACK.md` lists what needs a licence |
 
 To run a pack: `clanker destroy --env local`, then
 `CLANKER_AGENT_MODE=replay clanker up --pack packs/<name> --data <new directory>`, then
@@ -796,6 +797,11 @@ Not done:
 - No pack other than Paperboat ran on a cloud. The AWS checks use fixture stacks.
 - Not run: two or three Keycloak replicas, the version warning of a drift plan, a Coder
   workspace across a restart of coderd.
+- Posit Connect with a valid licence: the canary, the upgrade, the first user, content as
+  a Job and a full restore wait for a licence from the owner. It goes only into the local
+  `secrets.env` of the run (`packs/connect/PACK.md`).
+- No form writes the input of a pack; a person sets `CLANKER_PACK_<NAME>_<KEY>`
+  (`docs/PACKS.md` part D).
 
 ## Decisions of the owner
 
@@ -820,6 +826,7 @@ These are from 2026-11-25 to 2026-12-02. The earlier decisions are in section 12
 | 2026-12-02 | An upgraded core brings the platform code of its release in a pull request of its forge, which goes through the pipeline | #258 |
 | 2026-12-02 | The macOS app updates itself with Sparkle, as zag does. The wizard and the dashboard say when a newer release is out | #260 |
 | 2026-12-02 | An environment runs several packs side by side (`docs/PACKS.md` part C) | #315 |
+| 2026-12-02 | Posit Connect is a pack with Posit's published chart, chart repository and images, under their published names. A person gives its licence (a key or a file) at install; it is an encrypted secret of the environment, never in the repository, a plan, a log or an audit event, and the scrubber hides it | #316 |
 
 ### What the core sends outside the network of the customer
 
