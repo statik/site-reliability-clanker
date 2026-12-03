@@ -258,9 +258,11 @@ func TestInstallRunsEveryStepAndShowsNoPrivateValue(t *testing.T) {
 		t.Errorf("result = %+v", result)
 	}
 	signIn := s.lines[slices.IndexFunc(s.lines, func(line string) bool {
-		return strings.HasPrefix(line, "Sign in as ")
+		return strings.HasPrefix(line, "Open the dashboard: it sends you to the sign-in. ")
 	})]
 	if !strings.Contains(signIn, "clanker password --env fixture --user admin") ||
+		!strings.Contains(signIn, "Username admin@src-fixture-idp.example.com, or "+
+			"approver@src-fixture-idp.example.com for the approver") ||
 		strings.Contains(signIn, "tofu") {
 		t.Errorf("the line of the sign-in is %q", signIn)
 	}

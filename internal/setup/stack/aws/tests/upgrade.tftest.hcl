@@ -165,6 +165,7 @@ override_resource {
 override_resource { target = aws_launch_template.core }
 override_resource { target = aws_lb_listener_rule.core }
 override_resource { target = aws_lb_listener_rule.keycloak }
+override_resource { target = aws_lb_listener_rule.keycloak_root }
 override_resource {
   target = aws_lb_listener.http
   values = { arn = "arn:aws:elasticloadbalancing:us-west-2:000000000000:listener/app/test/1/1" }

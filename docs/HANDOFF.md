@@ -132,7 +132,9 @@ Limits:
   auto scaling group of one (`t4g.small`, IMDSv2) with the health check of the load balancer
   on `/livez`, the liveness of the core (#308). RDS for PostgreSQL 18 on `db.t4g.micro`. A customer KMS key and SecureString
   parameters below `/src/<env>`. Keycloak 26.8.2 on Fargate, which imports
-  `internal/setup/stack/keycloak-realm.json`. ECR, an ECS cluster and the Fargate task
+  `internal/setup/stack/keycloak-realm.json`. The root `/` of the Keycloak name redirects to
+  the dashboard, not to the welcome page of Keycloak, which asks for an admin of the master
+  realm and refuses every request through the load balancer (#228). ECR, an ECS cluster and the Fargate task
   definition of the runner (ARM64, no task role). The role of the core is the broker
   principal. Two phases: phase 2 adds the core and the runner task definition.
 - **Core image.** A Nanos disk image, arm64 with UEFI boot, with the kernel of the release

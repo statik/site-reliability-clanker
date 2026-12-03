@@ -259,6 +259,26 @@ run "load_balancer_is_internal_with_tls" {
 
   assert {
     condition = (
+      aws_lb_listener_rule.keycloak_root.priority < aws_lb_listener_rule.keycloak.priority &&
+      [
+        for c in aws_lb_listener_rule.keycloak_root.condition :
+        c.host_header[0].values if length(c.host_header) > 0
+      ] == [toset(["src-test-idp.example.com"])] &&
+      [
+        for c in aws_lb_listener_rule.keycloak_root.condition :
+        c.path_pattern[0].values if length(c.path_pattern) > 0
+      ] == [toset(["/"])] &&
+      aws_lb_listener_rule.keycloak_root.action[0].type == "redirect" &&
+      aws_lb_listener_rule.keycloak_root.action[0].redirect[0].host == "src-test.example.com" &&
+      aws_lb_listener_rule.keycloak_root.action[0].redirect[0].path == "/" &&
+      aws_lb_listener_rule.keycloak_root.action[0].redirect[0].protocol == "HTTPS" &&
+      aws_lb_listener_rule.keycloak_root.action[0].redirect[0].status_code == "HTTP_302"
+    )
+    error_message = "Only the root of the Keycloak name must redirect to the dashboard."
+  }
+
+  assert {
+    condition = (
       aws_lb_target_group.core.health_check[0].path == "/livez" &&
       aws_lb_target_group.core.health_check[0].matcher == "200"
     )

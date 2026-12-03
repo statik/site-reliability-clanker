@@ -19,7 +19,7 @@ The stack uses an existing VPC and changes nothing in it.
 
 | Part | Resources |
 |---|---|
-| Load balancer | Internal Application Load Balancer in the private subnets. ACM certificate for `src-<env>.<zone>` and `src-<env>-idp.<zone>`, validated with DNS records in the zone. Alias records for the two names. HTTPS listener (TLS 1.3 and 1.2) with one host rule for each name, and an HTTP listener that redirects to HTTPS |
+| Load balancer | Internal Application Load Balancer in the private subnets. ACM certificate for `src-<env>.<zone>` and `src-<env>-idp.<zone>`, validated with DNS records in the zone. Alias records for the two names. HTTPS listener (TLS 1.3 and 1.2) with one host rule for each name, a rule that redirects the root of the Keycloak name to the dashboard, and an HTTP listener that redirects to HTTPS |
 | Core (phase 2) | Launch template (the Nanos image, `t4g.small`, IMDSv2 required, no key pair, the instance profile, the required tags on the instance and its volume) and an auto scaling group of one. Its health check is the health check of the load balancer on `/livez`, port 7070: the liveness of the core, 200 also while it waits for the writer lock or its database |
 | Database | RDS for PostgreSQL 18 (the current minor version of RDS), `database_instance_class` (`db.t4g.micro` for a test environment, `db.t4g.small` for production), 20 GiB gp3 that RDS grows by itself up to 100 GiB, encrypted, private, in one zone or with a standby in a second zone (`database_multi_az`), automatic backups for `database_backup_days` (7 by default) with point-in-time restore, deletion protection. The destroy takes no final snapshot: the removal takes it before (see "Backups, snapshots and restore"). Its own parameter group (see "The parameters of the database") and four CloudWatch alarms. The URL has `sslmode=require` and a statement timeout of 5 minutes |
 | Settings | A customer KMS key (deletion window of 7 days) and SecureString parameters below `/src/<env>`. Keycloak's own parameters are below `/src/<env>/idp` |
@@ -177,6 +177,16 @@ approve it. Their passwords are the outputs `admin_password` and
 `approver_password`. Done in the wizard shows them, and
 `clanker password --env <env> --user admin` prints one. Keycloak keeps its data in a file of the task: a new task imports the
 realm again, and sessions end.
+
+The stack makes no user of the master realm. The root `/` of `src-<env>-idp.<zone>` is the
+welcome page of Keycloak, which then asks for an admin "with local access". A request
+through the load balancer never has it: the load balancer adds `X-Forwarded-For`, and
+Keycloak refuses the admin form to any request with that header, also with a forged
+`127.0.0.1`. So the listener redirects the exact path `/` of that name to the dashboard
+(302), which sends the person to the sign-in (#228). Every other path goes to Keycloak. A
+check of Keycloak 26.8.2 showed the welcome page only at `/`: `/./`, `/;x`, `//` and paths
+with `..` answer 400. `/admin/` is the admin console of the master realm, which has no
+user.
 
 ## Inputs
 
