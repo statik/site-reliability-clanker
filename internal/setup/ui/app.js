@@ -77,6 +77,7 @@ const jobRunning = () => view?.job?.status === "running";
 function go(next) {
   step = next;
   message = null;
+  rechecked = false;
   if (next === "done") forgetPasswords();
   draw();
 }
@@ -852,6 +853,32 @@ async function resumeProfile() {
 
 const NEW_NETWORK = "new";
 
+// usedNetwork returns the network of a survey where the home stack of the environment exists, or null. A wizard that
+// starts again chooses it, not the network that the survey proposes.
+function usedNetwork(found) {
+  const used = view.used_place;
+  if (!used || used.region !== found.region) return null;
+  return found.networks.some((network) => network.id === used.network) ? used.network : null;
+}
+
+// movesEnvironment says that the choice is not the network where the home stack of the environment exists.
+const movesEnvironment = (found) => Boolean(view.used_place) &&
+  (form.place !== view.used_place.network || found.region !== view.used_place.region);
+
+// usedBlock says where the home stack of the environment exists. The wizard keeps that network: another one would
+// replace the core, the database and the load balancer. Remove… leads to the removal, which then leads back here.
+function usedBlock(found) {
+  const used = view.used_place;
+  if (!used) return null;
+  const moves = movesEnvironment(found);
+  return el("div", { class: `notice notice-${moves ? "warning" : "success"}`, role: "status" },
+    el("strong", {}, `The home stack of ${view.state.env} is in the network ${used.network} of ${used.region}. `),
+    moves ? "Another network would replace the core, the database and the load balancer, so the wizard keeps this " +
+      "one. To move the environment, remove it first, then create it again."
+      : `${runLabel()} keeps it, with its subnets ${used.subnets.join(", ")}.`,
+    moves ? buttons(button("Remove…", "secondary", () => { removeBack = "where"; go("remove"); })) : null);
+}
+
 async function survey(region) {
   form.surveying = true;
   message = null;
@@ -860,7 +887,7 @@ async function survey(region) {
     form.found = await call("POST", "/api/aws/discover", { region });
     form.reach = {};
     const proposal = form.found.placement;
-    form.place = proposal.mode === "existing" ? proposal.network_id : NEW_NETWORK;
+    form.place = usedNetwork(form.found) ?? (proposal.mode === "existing" ? proposal.network_id : NEW_NETWORK);
   } catch (error) {
     form.found = form.found ?? { failed: true };
     message = { kind: "error", text: error.message };
@@ -934,7 +961,8 @@ function networkChoice(network, found) {
   const rejected = (found.placement.rejected ?? []).find((item) => item.network_id === network.id);
   const proposed = found.placement.network_id === network.id;
   const selected = form.place === network.id;
-  const tag = rejected ? "does not fit" : proposed ? "proposed" : null;
+  const used = view.used_place?.network === network.id && view.used_place.region === found.region;
+  const tag = used ? "used by this environment" : rejected ? "does not fit" : proposed ? "proposed" : null;
   const tags = Object.entries(network.tags ?? {}).filter(([key]) => key !== "Name" && !key.startsWith("aws:"))
     .map(([key, value]) => `${key}: ${value}`).join(", ");
   const facts = `${(network.cidrs ?? [network.cidr]).join(", ")}.` +
@@ -971,7 +999,7 @@ function reachBlock() {
 // accessBlock lists the address ranges outside the network that the load balancer admits.
 function accessBlock() {
   if (form.place === NEW_NETWORK || form.place === "") return null;
-  if (form.access === null) form.access = [...(view.state.access_cidrs ?? [])];
+  if (form.access === null) form.access = [...(view.state.access_cidrs ?? view.used_place?.access_cidrs ?? [])];
   const add = () => {
     const range = form.newAccess.trim();
     if (range !== "" && !form.access.includes(range)) form.access.push(range);
@@ -1036,7 +1064,7 @@ function regionField(found) {
 
 function drawWhere() {
   if (form.found === null) {
-    if (!form.surveying) survey((form.region ?? view.default_region ?? "").trim());
+    if (!form.surveying) survey((view.used_place?.region ?? form.region ?? view.default_region ?? "").trim());
     return [el("h1", {}, "Looking at your AWS account"),
       el("p", {}, el("span", { class: "spinner" }), "Reading the regions, the networks and your permissions. " +
         "This takes about half a minute. It changes nothing.")];
@@ -1060,6 +1088,7 @@ function drawWhere() {
     form.surveying ? el("p", {}, el("span", { class: "spinner" }), "Reading the region…") : null,
     el("div", { class: "choices", role: "radiogroup", "aria-label": "Network" },
       found.networks.map((network) => networkChoice(network, found)), newNetworkChoice(found)),
+    usedBlock(found),
     el("h2", {}, "Why the wizard proposes this"),
     el("ul", {}, found.placement.reasons.map((reason) => el("li", {}, reason))),
     reachBlock(),
@@ -1070,13 +1099,19 @@ function drawWhere() {
       button("Back", "secondary", () => go("signin")),
       button("Read the account again", "secondary", () => survey(found.region), form.surveying),
       button(form.place === NEW_NETWORK ? "Use a new network" : anyway ? "Use this network anyway" : "Use this network",
-        "primary", savePlace, form.surveying || form.place === "")),
+        "primary", savePlace, form.surveying || form.place === "" || movesEnvironment(found))),
   ];
 }
 
 // ---------------------------------------------------------------- 6. names and tags
 
+// loadingDetails says that the page reads the details: a draw meanwhile does not read them again, so that a late
+// answer does not replace the choices that the person made after the first one.
+let loadingDetails = false;
+
 async function loadDetails() {
+  if (loadingDetails) return;
+  loadingDetails = true;
   try {
     const details = await call("GET", "/api/aws/details");
     const state = view.state;
@@ -1095,7 +1130,13 @@ async function loadDetails() {
     form.multiAZChosen = multiAZ !== undefined && multiAZ !== null;
     form.multiAZ = form.multiAZChosen ? multiAZ : purposeOf(details, form.databaseClass) === "production";
     form.details = details;
-  } catch (error) { form.details = { failed: true }; fail(error); return; }
+  } catch (error) {
+    form.details = { failed: true };
+    fail(error);
+    return;
+  } finally {
+    loadingDetails = false;
+  }
   draw();
 }
 
@@ -1299,8 +1340,10 @@ async function saveDetails() {
 
 // ---------------------------------------------------------------- 7. review
 
-// reviewing says that a review runs: a draw while it runs does not start another one.
+// reviewing says that a review runs: a draw while it runs does not start another one. rechecked says that the page ran
+// the review once more on this visit because its check of the account was not there.
 let reviewing = false;
+let rechecked = false;
 
 async function startReview() {
   if (reviewing) return;
@@ -1358,11 +1401,16 @@ function priceTable(plan) {
 // preflightBlock shows what the review found in the account: the free addresses of the
 // chosen subnets, the quotas of the region and the names of the run.
 function preflightBlock(preflight, reviewed) {
-  if (!reviewed) {
+  if (!reviewed || (!preflight && reviewing)) {
     return el("p", { class: "block" }, el("span", { class: "spinner" }),
       "Checking the account: the free addresses of the subnets, the quotas and the names.");
   }
-  if (!preflight) return null;
+  if (!preflight) {
+    return el("div", { class: "notice notice-warning", role: "status" },
+      el("strong", {}, `${runLabel()} waits for the check of the account. `),
+      "The review has not checked the free addresses of the subnets, the quotas and the names yet.",
+      buttons(button("Check the account", "secondary", startReview, jobRunning())));
+  }
   const mark = (ok, text) => el("td", { class: ok ? "num ok" : "num bad" }, text);
   const rooms = preflight.skipped ? [el("p", { class: "block" }, preflight.skipped)] : [
     el("h2", {}, "Free addresses"),
@@ -1418,6 +1466,11 @@ function drawAwsReview() {
   }
   const reviewed = (view.review ?? []).length > 0;
   if (!reviewed && !message) startReview();
+  // A review whose check of the account is not there runs once more, so the page draws the result when it arrives.
+  if (reviewed && !view.preflight && plan.blocked.length === 0 && !rechecked && !message) {
+    rechecked = true;
+    startReview();
+  }
   const state = view.state;
   const tags = (state.tag_keys ?? []).length > 0 ? `${state.tag_keys.join(", ")} (values not shown)` : "None";
   const label = runLabel();
@@ -1452,6 +1505,7 @@ function drawAwsReview() {
       el("strong", {}, `${label} cannot start yet.`), plan.blocked.join("; "), ".") : null,
     plan.blocked.length > 0 ? null : preflightBlock(view.preflight, reviewed),
     downgradeBlock(view.review),
+    jobRunning() ? el("p", { class: "help" }, `${label} can start when the task of the wizard that runs ends.`) : null,
     notice(),
     buttons(
       button("Back", "secondary", () => go("details")),
@@ -1823,6 +1877,9 @@ function drawRemove() {
   ];
 }
 
+// removeBack is the step that Back on the confirmation of a removal leads to.
+let removeBack = "done";
+
 function drawRemoveConfirm() {
   const state = view.state;
   return [
@@ -1830,7 +1887,11 @@ function drawRemoveConfirm() {
     el("p", { class: "lead" }, `The control plane ${state.env} in the account ${state.account} goes away, with its ` +
       "dashboard. Its history goes too, unless you keep a final snapshot of the database. You cannot undo it."),
     notice(),
-    removeBlock(null, button("Back", "secondary", () => go("done"))),
+    removeBlock(null, button("Back", "secondary", () => {
+      const back = removeBack;
+      removeBack = "done";
+      go(back);
+    })),
   ];
 }
 
