@@ -168,22 +168,28 @@ func TestTheDerivationOfAGeneratedValueStaysTheSame(t *testing.T) {
 	}
 }
 
-// The shared password of JupyterHub is a generated input: the core makes it with no setting,
-// so the pack never stops a start, and the same key gives the same revision at each start.
-func TestTheSharedPasswordOfJupyterHubIsGenerated(t *testing.T) {
+// jupyterHub returns the manifest of the JupyterHub pack of this repository.
+func jupyterHub(t *testing.T) pack.Pack {
+	t.Helper()
 	app, err := pack.Load(os.DirFS(packtest.Root(t)), "packs/jupyterhub")
 	if err != nil {
 		t.Fatal(err)
 	}
+	return app
+}
+
+// The shared password of JupyterHub is a generated input and no random value of 50-app: the
+// core makes it with no setting, so the pack never stops a start.
+func TestTheSharedPasswordOfJupyterHubIsGenerated(t *testing.T) {
+	app := jupyterHub(t)
 	if len(app.Deploy.Secrets) != 0 {
 		t.Errorf("the pack still has the random secrets %v of 50-app", app.Deploy.Secrets)
 	}
-	none := settings(nil)
-	if given, err := packinputs.Given(app, none); err != nil || len(given) != 0 {
+	if given, err := packinputs.Given(app, settings(nil)); err != nil || len(given) != 0 {
 		t.Errorf("Given() = %d values, %v", len(given), err)
 	}
 	key := []byte("signing-key")
-	values, err := packinputs.Values(app, key, none)
+	values, err := packinputs.Values(app, key, settings(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,8 +197,18 @@ func TestTheSharedPasswordOfJupyterHubIsGenerated(t *testing.T) {
 	if err != nil || len(values) != 1 || values["shared-password"] != want {
 		t.Errorf("Values() has the keys %v, want only the derived shared-password", keys(values))
 	}
-	again, err := packinputs.Values(app, key, none)
-	if err != nil || packinputs.Revision(key, again) != packinputs.Revision(key, values) {
+}
+
+// The same key gives the same revision of the inputs of JupyterHub at each start, so a
+// restart of the core opens no work item of new inputs.
+func TestTheSharedPasswordOfJupyterHubKeepsItsRevision(t *testing.T) {
+	app, key := jupyterHub(t), []byte("signing-key")
+	first, err := packinputs.Values(app, key, settings(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := packinputs.Values(app, key, settings(nil))
+	if err != nil || packinputs.Revision(key, again) != packinputs.Revision(key, first) {
 		t.Error("a second start gave another revision of the same inputs")
 	}
 }

@@ -969,7 +969,7 @@ The packs:
 | `apps/paperboat` | The default pack and the scripted month |
 | `packs/nginx` | `pack_check.py --upgrade-to 1.30.6` (#187) |
 | `packs/keycloak` | Blank slate, upgrade 26.8.1 to 26.8.2, `--bad 26.8.3` ended `Failed` with `rollback.refused`; backup and restore drill; the admin console through the route in a browser (#196) |
-| `packs/jupyterhub` | Blank slate 5.5.4, upgrade to 5.5.5, `--bad 5.5.6` `RolledBack`; login, spawn and a kernel in a browser (#192) |
+| `packs/jupyterhub` | Blank slate 5.5.4, upgrade to 5.5.5, `--bad 5.5.6` `RolledBack`; login, spawn and a kernel in a browser (#192). The shared password is a generated input that the dashboard shows (#382): a new install, and the move of an install with the random password through the platform update (`packs/jupyterhub/PACK.md`) |
 | `packs/coder` | Blank slate 2.38.10, upgrade to 2.38.11, `--bad 2.38.12` `Failed`; backup; a workspace in `coder-workloads` with `coder ssh` through the relay; an incident with the database down (#200) |
 | `packs/connect` | No real licence (#316). With no licence the core refused to start. With a licence file that is a random marker: blank slate 2026.11.0 `Failed` on the canary (402 without a valid licence) after the server connected to its database, migrated it and read the file from `connect-inputs`; the marker was in no plan log, state, log, text of the core database, audit event or Helm release, and a plan of the module with a marker had it neither in `tofu show -json` nor in the plan file; the incident ran `restart-component`; `db-backup`; upgrade to 2026.11.1 `Failed` with `rollback.refused`. #325: the start script `start.sh` stops Connect on SIGTERM, so a pod stops in under a second and the script of the image deactivates a licence key (seen in Docker with a stand-in for `license-manager`); `data-backup`, `restore` and `restore-drill` of the database and the data directory together, through the data pod `connect-data-0`, ran with the rights of the runbook identity. The first administrator `admin` gets a generated password (input kind `generated`, from the signing key) in a pre-install hook before the route has a backend: unlicensed, the hook failed on 402, the route answered 500 (`BackendNotFound`), the blank slate failed at the apply, and Run again installed the extras again (atomic); `clanker password --pack connect` printed the value of `connect-inputs`, which no log, state, Helm release or database held. A start with a renewed licence opens the work item `pack-inputs` for `40-platform` (plan limited to `connect-inputs`), `restart-component` on the server, then `50-app` (plan limited to the module of Connect). On kind, with a new marker file, the plans changed only `connect-inputs` and created the extras release, the restart ran between the two applies and the server used the new file; `50-app` then failed on the 402 of the marker, and Run again kept the pack. `packs/connect/PACK.md` lists what needs a licence |
 
@@ -1062,6 +1062,34 @@ A destroy with pods that an application started on the claim of its pack (#191,
   also as IPv4-mapped IPv6, so the hub uses the network in place of the address of either
   pod. On kind with two Envoy pods, 30 sign-ins in a row without it: 13 passed and 17 were
   refused; with it: 60 of 60 passed.
+- The shared password of JupyterHub (#382) is the input `shared-password` of the kind
+  `generated`, which the core derives from its signing key, so an admin sees it in the
+  Applications panel (Show and Copy) and `clanker password --pack jupyterhub` prints it. The
+  random value of `50-app` and the Secret `jupyterhub-generated` are gone; the hub reads
+  `jupyterhub-inputs`. A platform update that changes `50-app` while the inputs of an
+  installed pack differ from the last apply of `40-platform` now plans `40-platform` first
+  (`docs/PACKS.md` D.4), so the Secret exists before the new values files read it. Coder
+  and Keycloak keep their random password: each stores it in its database at its first
+  start, and a running install would need a step that sets the stored password first
+  (`docs/PACKS.md` D.1). Ran on kind with an environment name, network and ports of its
+  own, in replay mode:
+  - The core of `main` installed JupyterHub 5.5.4 with the random password, and a sign-in
+    with it passed. The core of the branch on the same data directory opened the platform
+    update with `40-platform` and `50-app`; the plans were 1 to add (`jupyterhub-inputs`),
+    and 2 to change and 1 to destroy (the random value). It ended `Done` after one approval.
+    The hub pod was new, `jupyterhub-generated` was gone, the value of
+    `POST .../packs/jupyterhub/credentials` was the value of `jupyterhub-inputs` and signed
+    in, the old random password was refused, and no work item of new inputs opened. By
+    hash, the value was in no line of the core log, no file of the data directory, no Helm
+    release of the namespace and no row of the core database; the audit event
+    `pack.credentials_read` had no value.
+  - A new environment with the core of the branch: the blank slate of 5.5.4 ended `Done`
+    (`40-platform` 22 to add with `jupyterhub-inputs`, `50-app` 2 to add and no random
+    value). The value of the API was the value of `jupyterhub-inputs` and of
+    `clanker password --pack jupyterhub --data DIR`, and it signed in.
+  - Not run on AWS: the update of the live installation, where JupyterHub runs with the
+    random password. Until its platform update applies, the dashboard shows the new value
+    while the hub accepts only the old one, so approve the update first.
 
 The runtime on hosts (`docs/PACKS.md` part E), steps 1 to 4 of E.16:
 
@@ -1104,6 +1132,9 @@ Not done:
   (EFS) has no backup: a backup policy costs money and waits for the owner's approval.
 - No form writes the input of a pack; a person sets `CLANKER_PACK_<NAME>_<KEY>`
   (`docs/PACKS.md` part D).
+- The dashboard does not show the first-user password of Coder or the admin password of
+  Keycloak: both are random values of `50-app` that each application stores in its
+  database at its first start (#382, `docs/PACKS.md` D.1).
 
 ## Decisions of the owner
 

@@ -40,10 +40,10 @@ type releaseScope struct {
 	// bootstrap is true when the pull request changes layer 00-bootstrap on a cloud. The
 	// installer applies that layer from the same release before the core starts.
 	bootstrap bool
-	// inputs are the titles of the installed packs whose inputs changed since the last
-	// apply of 40-platform, when the pull request changes the application layer. The work
-	// item plans 40-platform for them (withNewInputs).
-	inputs []string
+	// inputs are the installed packs whose inputs changed since the last apply of
+	// 40-platform, when the pull request changes the application layer. The work item plans
+	// 40-platform for them (withNewInputs).
+	inputs []pack.Pack
 }
 
 // releaseScope sorts the touched layers of the environment. A layer that was never
@@ -79,9 +79,9 @@ func (o *Orchestrator) releaseScope(env string, touched map[string]bool) (releas
 // such as the generated password that a new version of a pack brings (docs/PACKS.md D.4).
 // The new deploy files can read that value from the Secret <name>-inputs, and only
 // 40-platform writes it, so its apply comes first. The work item of new inputs cannot run
-// beside the update, which changes the same layers. It returns the titles of those packs.
+// beside the update, which changes the same layers. It returns those packs.
 func (o *Orchestrator) withNewInputs(env string, touched map[string]bool) (map[string]bool,
-	[]string, error) {
+	[]pack.Pack, error) {
 	if !touched[AppLayer] {
 		return touched, nil, nil
 	}
@@ -89,13 +89,9 @@ func (o *Orchestrator) withNewInputs(env string, touched map[string]bool) (map[s
 	if err != nil || len(changed) == 0 {
 		return touched, nil, err
 	}
-	titles := []string{}
-	for _, p := range changed {
-		titles = append(titles, p.Title)
-	}
 	touched = maps.Clone(touched)
 	touched[pack.TargetsLayer] = true
-	return touched, titles, nil
+	return touched, changed, nil
 }
 
 // hasState reports whether the layer of the environment has state: it has outputs, or an
@@ -162,7 +158,7 @@ func (o *Orchestrator) emitProposal(env string, p forge.Proposal, pr forge.PullR
 		Data: map[string]any{"release": p.Release, "pr": pr.ID, "branch": pr.Branch,
 			"commit": pr.HeadCommit, "paths": p.Paths, "layers": scope.planned,
 			"unplanned_layers": scope.unplanned, "bootstrap": scope.bootstrap,
-			"new_inputs": scope.inputs, "conflicts": p.Conflicts}})
+			"new_inputs": scope.inputNames(), "conflicts": p.Conflicts}})
 	if len(p.Conflicts) == 0 {
 		return
 	}
@@ -243,16 +239,33 @@ func (o *Orchestrator) mergeUnplanned(env string, pr forge.PullRequest) (Platfor
 	return PlatformUpdate{Pull: pr, Merged: true}, nil
 }
 
+// inputNames returns the names of the packs whose inputs changed.
+func (scope releaseScope) inputNames() []string {
+	names := []string{}
+	for _, p := range scope.inputs {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
 // inputsNote says why the work item of a release plans 40-platform for new inputs of packs,
 // or is empty.
 func (scope releaseScope) inputsNote() string {
 	if len(scope.inputs) == 0 || !slices.Contains(scope.planned, pack.TargetsLayer) {
 		return ""
 	}
-	return fmt.Sprintf("The inputs of %s changed since the last apply of %s, and the new "+
-		"deploy files can read them from the Secret <name>-inputs, which only that layer "+
-		"writes. So the work item plans %s before %s.", strings.Join(scope.inputs, " and "),
-		pack.TargetsLayer, pack.TargetsLayer, AppLayer)
+	titles, secrets := []string{}, []string{}
+	for _, p := range scope.inputs {
+		titles, secrets = append(titles, p.Title), append(secrets, p.Name+"-inputs")
+	}
+	noun := "the Secret"
+	if len(secrets) > 1 {
+		noun = "the Secrets"
+	}
+	return fmt.Sprintf("The inputs of %s changed since the last apply of %s. The new deploy "+
+		"files can read them from %s %s, which only that layer writes, so the work item plans "+
+		"%s before %s.", strings.Join(titles, " and "), pack.TargetsLayer, noun,
+		strings.Join(secrets, " and "), pack.TargetsLayer, AppLayer)
 }
 
 // releaseTitle is the title of the pull request of a release. It counts the conflicts, so

@@ -68,14 +68,15 @@ func TestAReleaseWithNewInputsOfAPackPlans40PlatformFirst(t *testing.T) {
 		if !slices.Equal(wi.Layers, []string{pack.TargetsLayer, AppLayer}) {
 			t.Errorf("%s: layers %v, want 40-platform before 50-app", name, wi.Layers)
 		}
-		why := "The inputs of JupyterHub changed since the last apply of 40-platform"
+		why := "The inputs of JupyterHub changed since the last apply of 40-platform. The " +
+			"new deploy files can read them from the Secret jupyterhub-inputs"
 		if !strings.Contains(wi.Trigger, why) || !strings.Contains(update.Pull.Body, why) {
 			t.Errorf("%s: the trigger does not say why it plans 40-platform:\n%s", name,
 				wi.Trigger)
 		}
 		events := releaseEvents(t, o, "platform.update_proposed", "v2")
 		if len(events) != 1 || !slices.Equal(anyStrings(events[0].Data["new_inputs"]),
-			[]string{"JupyterHub"}) {
+			[]string{"jupyterhub"}) {
 			t.Errorf("%s: platform.update_proposed events %+v", name, events)
 		}
 		// The update writes the new inputs, so the start opens no work item beside it.
