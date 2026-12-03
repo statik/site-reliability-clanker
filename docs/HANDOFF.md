@@ -798,7 +798,19 @@ with one `--pack` for each, in the order of installation (`docs/PACKS.md` part C
 Several packs in one environment (#315, `docs/PACKS.md` part C). An approver adds a pack
 with `POST /api/v1/environments/{env}/packs` `{"name"}` and removes one with
 `DELETE /api/v1/environments/{env}/packs/{name}`; each is a T3 work item with a pull
-request. Ran on kind with Paperboat and nginx (one data directory, replay mode):
+request. In the dashboard the Overview lists the applications of each environment with a
+Remove button, and the page "Add an application" lists the catalog with what each pack
+needs. The wizard of the local target chooses the packs of a new environment. Ran with this
+build:
+
+- The wizard: the list "Applications" had the six packs of the catalog, Paperboat chosen
+  first, and Continue with Paperboat and nginx chosen. The install from the wizard with
+  two packs did not run.
+- A core with Paperboat and nginx before its first deployment, in a browser: the Overview,
+  the version posture and the page "Add an application" showed both packs from the API,
+  and a removal while the blank slate was open showed the refusal (409).
+
+Ran on kind with Paperboat and nginx (one data directory, replay mode):
 
 - The core of `main` from before several packs deployed Paperboat; the new core on the same
   data opened its update, whose plans were 1 to add in `40-platform` (the drop hook) and
