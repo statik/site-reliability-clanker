@@ -15,6 +15,7 @@
   "deploy": {
     "kind": "helm",
     "values": "values",
+    "extras": "extras",
     "inputs": [
       {"key": "license-key", "title": "Licence key", "kind": "text", "group": "license"},
       {"key": "license-file", "title": "Licence file", "kind": "file", "group": "license"}

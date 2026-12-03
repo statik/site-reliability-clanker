@@ -131,6 +131,42 @@ class RunningVersionsTest(unittest.TestCase):
         self.assertEqual(pack_check.running_versions([]), [])
 
 
+class RefusedRollbackTest(unittest.TestCase):
+    """A bad version whose record changes the schema ends Failed and nothing rolls it back."""
+
+    REFUSED = [{"type": "verify.failed"}, {"type": "rollback.refused"}]
+    ITEMS = [{"id": "WI-0004", "rollback_of": ""}, {"id": "WI-0005", "rollback_of": "WI-0003"}]
+    PULLS = [{"branch": "pack-check/bad-2.0.1"}, {"branch": "rollback/WI-0003"}]
+
+    def test_refused_and_nothing_rolled_back(self) -> None:
+        """The refusal with no rollback work item and no rollback branch passes."""
+        problems = pack_check.refused_rollback_problems(
+            "WI-0004", self.REFUSED, self.ITEMS, self.PULLS
+        )
+        self.assertEqual(problems, [])
+
+    def test_each_contradiction_is_named(self) -> None:
+        """A missing refusal, a rollback work item and a rollback branch are each reported."""
+        items = [*self.ITEMS, {"id": "WI-0006", "rollback_of": "WI-0004"}]
+        pulls = [*self.PULLS, {"branch": "rollback/WI-0004"}]
+        problems = pack_check.refused_rollback_problems(
+            "WI-0004", [{"type": "verify.failed"}], items, pulls
+        )
+        self.assertEqual(
+            problems,
+            [
+                "it has no rollback.refused event",
+                "the rollback work items WI-0006 exist",
+                "a pull request on rollback/WI-0004 exists",
+            ],
+        )
+
+    def test_no_events(self) -> None:
+        """A work item with no events has no refusal."""
+        problems = pack_check.refused_rollback_problems("WI-0004", [], [], [])
+        self.assertEqual(problems, ["it has no rollback.refused event"])
+
+
 class RestartComponentsTest(unittest.TestCase):
     """The definition of the restart runbook names the components."""
 

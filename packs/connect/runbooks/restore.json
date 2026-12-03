@@ -1,0 +1,19 @@
+{
+  "title": "Restore the data",
+  "description": "Stop the Connect server, restore the newest backup of the runbook data-backup (its database dump and its archive of the data directory, from the same time), and start the server again. The changes since that backup are lost. Run it with the release of Connect that made the backup: Posit does not support a downgrade. The dashboard, the API and the content stop for the restore. On a cloud it stops before it changes anything.",
+  "tier": "T2",
+  "outputs": {
+    "backup_file": {
+      "type": "string",
+      "description": "The path of the archive of the data directory that the run restored."
+    },
+    "database_file": {
+      "type": "string",
+      "description": "The path of the database dump that the run restored."
+    },
+    "tables": {
+      "type": "integer",
+      "description": "The number of tables of the role connect after the restore."
+    }
+  }
+}

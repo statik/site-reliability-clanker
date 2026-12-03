@@ -390,6 +390,13 @@ it to these objects in the namespace of the pack, by name, with `env` and `envFr
 | Secret `<name>-inputs` | One key for each input of `deploy.inputs` that a person gave, from `40-platform`. Only a pack with inputs has it. A chart reads a key that can be absent with `optional: true` |
 | PersistentVolumeClaim `<name>-shared` | `ReadWriteMany` |
 
+A pack can have a data pod: the pod `<name>-data-0` of a StatefulSet `<name>-data` of its
+extras chart, which mounts the claim `<name>-shared` and runs no program of its own. The
+runbook identity may exec into that pod (`pods/exec`, `create` and `get`, for that name
+only) and into no other pod of the namespace, so a runbook can read and write the claim
+also while the application is stopped. The Posit Connect pack has one
+(`packs/connect/PACK.md`, "Backup and restore").
+
 The chart makes no Gateway, no route and no Service of type `NodePort` or `LoadBalancer`.
 The HTTPRoute `<name>` of the core attaches the `ClusterIP` Service `deploy.route.service`
 on `deploy.route.port` to the Gateway of `40-platform`, with the path prefixes of
