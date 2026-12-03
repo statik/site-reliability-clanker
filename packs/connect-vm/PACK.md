@@ -46,7 +46,9 @@ licence:
 - Run one copy, on one computer.
 - Never make a new machine to use a trial again, and stop at the end of the trial.
 
-At the end of a trial Connect answers 402 again: give a licence, or remove the pack.
+At the end of a trial Connect answers 402 again: give the licence that you bought with "Give
+a new licence" on the Overview, or remove the pack. The core does not see the end of a
+trial yet; the dashboard keeps showing the licence that was given.
 
 ## The steps on the machine
 
@@ -60,8 +62,9 @@ The step `install`:
    `host/connect.gcfg` as `/etc/rstudio-connect/rstudio-connect.gcfg` (mode 0600).
 4. It installs R and Quarto, then Connect, with
    `RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION=1`, and holds each package. The package of
-   Connect copies its default configuration only when the file is not there, and starts the
-   unit.
+   Connect copies its default configuration only when the file is not there, and enables the
+   unit. With the variable its `postinst` skips `license-manager initialize` and does not
+   start the unit; the step starts it.
 5. It waits for `/__ping__` on `127.0.0.1:3939` and checks that `rstudio-connect` is
    `2026.11.1-1`.
 6. It prints `/opt/rstudio-connect/bin/license-manager status` between the lines

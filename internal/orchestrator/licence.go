@@ -74,11 +74,16 @@ func LicenceFindingKey(env, name, added string) string {
 // TakesLicence reports whether a pack has inputs that are a licence: a host pack with an
 // input that a person gives.
 func TakesLicence(p pack.Pack) bool {
-	return p.IsHost() && len(licenceInputs(p)) > 0
+	return len(LicenceInputs(p)) > 0
 }
 
-func licenceInputs(p pack.Pack) []LicenceInput {
+// LicenceInputs returns the inputs of the licence of a host pack: each input that a person
+// gives. A pack that is not a host pack has none.
+func LicenceInputs(p pack.Pack) []LicenceInput {
 	inputs := []LicenceInput{}
+	if !p.IsHost() {
+		return inputs
+	}
 	for _, input := range p.Deploy.Inputs {
 		if input.Kind != pack.InputGenerated {
 			inputs = append(inputs, LicenceInput{Key: input.Key, Title: input.Title,
@@ -94,7 +99,7 @@ func HostLicence(db *sql.DB, env string, p pack.Pack) (Licence, bool, error) {
 	if !TakesLicence(p) {
 		return Licence{}, false, nil
 	}
-	state := Licence{Given: []string{}, Status: []string{}, Inputs: licenceInputs(p)}
+	state := Licence{Given: []string{}, Status: []string{}, Inputs: LicenceInputs(p)}
 	var record hostInputs
 	if err := readKV(db, hostInputsKey(env, p.Name), &record); err != nil {
 		return Licence{}, false, err

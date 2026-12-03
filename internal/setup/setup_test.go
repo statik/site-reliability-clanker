@@ -91,7 +91,9 @@ func TestPagesAreServedWithoutTheToken(t *testing.T) {
 func TestTargetIsValidated(t *testing.T) {
 	server, handler := newServer(t, &fakeCaller{})
 	cases := map[string]int{
-		`{"target":"gcp","env":"prod-1"}`:                         400,
+		`{"target":"gcp","env":"prod-1"}`:                         200,
+		`{"target":"azure","env":"prod-1"}`:                       400,
+		`{"target":"gcp","env":"bad name"}`:                       400,
 		`{"target":"aws","env":"X"}`:                              400,
 		`{"target":"aws","env":"bad name"}`:                       400,
 		`{"target":"aws","env":"prod-1"}`:                         200,

@@ -317,6 +317,42 @@ export interface CatalogPack {
   installed: boolean;
   /** Why the pack cannot be added now. Absent or "" when it can, and for an installed pack. */
   blocked?: string;
+  /** The inputs of the licence of a host pack, which a person gives with the addition or
+   *  later with "Give a licence". Empty for another pack. */
+  licence_inputs: PackLicenceInput[];
+}
+
+/** An input of the licence of a host pack that a person gives: a file or a key. */
+export interface PackLicenceInput {
+  key: string;
+  title: string;
+  /** "file" for a licence file, "text" for a licence key. */
+  kind: string;
+}
+
+/** The licence of a host pack (docs/PACKS.md E.12). */
+export interface PackLicence {
+  /** No licence that a person gave is on the host yet. */
+  needed: boolean;
+  /** The keys of the inputs that a person gave, never a value. */
+  given: string[];
+  given_at?: string;
+  given_by?: string;
+  /** The lines of the status of the licence manager that the newest step on the host
+   *  printed, with key lines hidden. */
+  status: string[];
+  status_at?: string;
+  status_work_item?: string;
+  inputs: PackLicenceInput[];
+}
+
+/** The answer of `POST /environments/{env}/packs/{name}/inputs`. */
+export interface GivenInputs {
+  pack: string;
+  given: string[];
+  /** The work item that brings the inputs to the host, or null: the note says when. */
+  work_item: WorkItem | null;
+  note: string;
 }
 
 /** The answer of `GET /packs`: the catalog for one environment. */
@@ -361,6 +397,10 @@ export interface InstalledPack {
   /** The generated inputs of the pack, such as the password of its first administrator,
    * without their values. An admin reads a value with packCredentialsPath. */
   credentials: PackCredentialName[];
+  /** The description of the pack, which can name where a person gets its licence. */
+  description: string;
+  /** The licence of a host pack whose inputs are a licence, or null. */
+  licence: PackLicence | null;
 }
 
 export interface EnvironmentSummary {

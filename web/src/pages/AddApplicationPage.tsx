@@ -6,9 +6,12 @@ import { apiPost, errorMessage } from "@/api/client";
 import type { CatalogPack, PackCatalog, User, WorkItem } from "@/api/types";
 import { catalogPath, environmentPacksPath } from "@/api/urls";
 import { AppLink, Empty, ErrorNote, Loaded, PageHeader, WorkItemLink } from "@/components/common";
+import { LinkedText } from "@/components/LinkedText";
 import { StatusTag } from "@/components/status";
 import { useApi, workItemEvent } from "@/hooks/useApi";
 import { changesPacks } from "@/pages/overview/ApplicationsPanel";
+import { LicenceFields, licenceValues, NO_LICENCE } from "@/pages/overview/PackLicence";
+import type { LicenceEntry } from "@/pages/overview/PackLicence";
 import { useSession } from "@/state/session";
 
 /** How the server starts a need that a person must give, such as a licence. */
@@ -18,6 +21,10 @@ const INPUT_NEED = "a value that a person gives: ";
 export const INPUT_NOTE = "Put each setting in secrets.env in the data directory on the " +
   "local target (plain text, mode 0600), or in Parameter Store as a SecureString on AWS, " +
   "then start the control plane again.";
+
+/** What a person does with the licence of a host pack, as docs/PACKS.md E.12 says. */
+export const LICENCE_NOTE = "Give the licence file or key now, or later with \"Give a " +
+  "licence\" on the Overview. Without one the application runs and answers 402.";
 
 /** Says why this person cannot add an application now, or "" when the person can. */
 export function addRefusal(user: User | null, pastTime: boolean): string {
@@ -31,17 +38,19 @@ export function addRefusal(user: User | null, pastTime: boolean): string {
 function PackTile({ pack, disabled, onAdd }: {
   pack: CatalogPack;
   disabled: boolean;
-  onAdd: (pack: CatalogPack) => void;
+  onAdd: (pack: CatalogPack, licence: LicenceEntry) => void;
 }) {
+  const [licence, setLicence] = useState<LicenceEntry>(NO_LICENCE);
   const blocked = pack.blocked ?? "";
-  const inputs = pack.needs.some((need) => need.startsWith(INPUT_NEED));
+  const takesLicence = pack.licence_inputs.length > 0;
+  const inputs = !takesLicence && pack.needs.some((need) => need.startsWith(INPUT_NEED));
   return (
     <Tile className="app-stack-tight">
       <div className="app-row app-spread">
         <h3 className="app-heading">{pack.title}</h3>
         {pack.installed && <StatusTag status="current" label="Installed" size="sm" />}
       </div>
-      <p>{pack.description}</p>
+      <p><LinkedText text={pack.description} /></p>
       <p className="app-label">
         Pack version {pack.version} · first release {pack.first_release}
       </p>
@@ -52,13 +61,20 @@ function PackTile({ pack, disabled, onAdd }: {
             {pack.needs.map((need) => <ListItem key={need}>{need}</ListItem>)}
           </UnorderedList>
           {inputs && <p className="app-secondary">{INPUT_NOTE}</p>}
+          {takesLicence && blocked === "" && (
+            <>
+              <p className="app-secondary">{LICENCE_NOTE}</p>
+              <LicenceFields id={`${pack.name}-add-licence`} inputs={pack.licence_inputs}
+                entry={licence} onChange={setLicence} />
+            </>
+          )}
           {blocked !== "" && (
             <InlineNotification kind="warning" lowContrast hideCloseButton className="app-note"
               title="It cannot be added now." subtitle={blocked} />
           )}
           <div className="app-row">
             <Button size="sm" renderIcon={Add} disabled={disabled || blocked !== ""}
-              onClick={() => onAdd(pack)}>
+              onClick={() => onAdd(pack, licence)}>
               Add
             </Button>
           </div>
@@ -94,11 +110,14 @@ export function CatalogList({ catalog, user, pastTime }: {
   const [added, setAdded] = useState<WorkItem | null>(null);
   const refusal = addRefusal(user, pastTime);
   const packs = catalog.packs.toSorted((a, b) => Number(a.installed) - Number(b.installed));
-  const add = (pack: CatalogPack) => {
+  const add = (pack: CatalogPack, licence: LicenceEntry) => {
     setBusy(true);
     setError(null);
     setAdded(null);
-    apiPost<WorkItem>(environmentPacksPath(catalog.env), { name: pack.name }).then(
+    licenceValues(pack.licence_inputs, licence).then((inputs) =>
+      apiPost<WorkItem>(environmentPacksPath(catalog.env), Object.keys(inputs).length === 0 ?
+        { name: pack.name } : { name: pack.name, inputs }),
+    ).then(
       (item) => setAdded(item),
       (failure: unknown) => setError(errorMessage(failure)),
     ).finally(() => setBusy(false));

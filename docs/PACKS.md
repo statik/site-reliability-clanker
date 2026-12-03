@@ -1502,7 +1502,7 @@ the build files of Posit's own Connect images.
 | R, Quarto | Posit's open apt repository `https://dl.posit.co/public/open`, signed with the same key, has `r-4.6.2` and `quarto` 1.11.9 for amd64 and arm64. Posit's image of Connect 2026.11.1 has these versions | Pinned the same way |
 | Python | Posit no longer builds Python and points to `uv python install`. Posit's image of 2026.11.1 has Python 3.14.10 | `uv` pinned by URL and SHA-256 |
 | Evaluation | Workbench 2026.11 and Posit's own Connect image need a licence key or a licence file. A person requests a free 30-day trial licence at `https://posit.co/trial-license/`. The first live run (#383): at the install of the package the licence manager logged "Error beginning a trial: (38): In the LimeLM account either the trial days is set to 0, OR the account is set to not auto-upgrade and thus no more verified trials", and `license-manager status` showed `Trial-Type: Verified`, `Status: Expired`, `Has-Trial: No` | No automatic evaluation. A trial licence is a licence like any other (E.12) |
-| The package installer | Posit's image installs the package with `RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION=1` (`connect/2026.11/scripts/install_connect.sh` of `posit-dev/images-connect`) | The install of a host pack sets it from `deploy.host.install_environment`, whose names and values the core allows from a fixed list (the owner's decision on #383) |
+| The package installer | Posit's image installs the package with `RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION=1` (`connect/2026.11/scripts/install_connect.sh` of `posit-dev/images-connect`). Read in the `postinst` of the arm64 package 2026.11.1 on 2026-12-03: with the variable set to any value it skips `license-manager initialize` and does not start `rstudio-connect.service`; it always enables the unit. The package holds `/opt/rstudio-connect/bin/license-manager` | The install of a host pack sets it from `deploy.host.install_environment`, whose names and values the core allows from a fixed list (the owner's decision on #383). The step starts the units itself. The steps find the licence manager as `bin/license-manager` of a package of the record (`dpkg -L`) |
 | Trial terms (EULA section 2) | Use the trial only "to review, demonstrate, and evaluate", and not "for any purpose other than the sole purpose of determining whether to purchase a license". Do not "install or use more than one copy of the Trial Version or use the Trial Version on more than one computer". Do not "alter the contents of a hard drive or computer system to enable the use of the Trial Version for an aggregate period in excess of the trial period". "Regardless of any such metering, you must stop use at the end of the free trial period" | The terms cover a trial licence too: rules 1 and 2 of E.12 |
 | Licence | A licence file is preferred: it needs no network. A `.lic` file in `/var/lib/rstudio-connect` takes precedence over the other licence methods. A key needs the network to activate and to deactivate (Posit names `www.wyday.com:443`). Deactivate a licence before you move it to another system. The startup script of Posit's older image deactivates a key when the container exits, and finds the state of the activation in a directory below `/var/lib` on the root disk | The step `licence` writes the file into the data directory or activates the key on the machine that runs. On a VM the activation stays on the machine across restarts and upgrades. The design deactivates only when the pack is removed |
 | First user | "Connect always allows creation of the first account, which becomes the initial administrator account." The API reference: "For password authentication, you can use this endpoint without an API key to create the first user" (`POST /__api__/v1/users`). The bootstrap of programmatic provisioning "will fail if Connect is configured with password authentication without email sending" | The install makes the first administrator through `POST /__api__/v1/users` on the loopback address, before a route or a firewall rule exists (E.6) |
@@ -1902,11 +1902,13 @@ The rules:
    licence that is not that trial when it is added again.
 3. **The end.** The collector of the host (E.9, stage 2) gives the days that remain. The
    core shows them on the Overview, and opens a finding 14, 7 and 1 days before the end.
-   At the end Connect answers 402 again, and the pack is "Needs a licence": give a licence,
-   or remove the pack. The core proposes no restart, no reinstall and no new machine.
-4. **A new licence.** "Give a licence" again opens the same work item: a file replaces the
-   old file; a key, with no file, is activated. On Kubernetes the work item of a new value
-   applies `40-platform` (D.4).
+   At the end Connect answers 402 again: give a licence, or remove the pack. The core
+   proposes no restart, no reinstall and no new machine. Until the collector exists the core
+   does not see the end of a trial: the Overview keeps showing the licence that was given,
+   with "Give a new licence".
+4. **A new licence.** "Give a new licence" on the Overview opens the same work item as the
+   first licence: a file replaces the old file; a key, with no file, is activated. On
+   Kubernetes the work item of a new value applies `40-platform` (D.4).
 5. **Restarts and upgrades** keep the licence: the file is on the data volume, and the
    activation of a key is on the machine. No step deactivates a key when the unit stops.
 6. **Removal.** A step at destroy deactivates a key before the instance ends. A licence
@@ -1920,7 +1922,8 @@ in its database the revision of the values (a keyed hash with the signing key of
 broker) and the keys of the inputs, which `50-app` gets in `TF_VAR_host_inputs_revision`.
 The output `host_inputs_revision` of `50-app` is the revision that its last apply brought;
 the work item of new inputs opens when they differ, at each start, after "Give a licence",
-and when a work item on `40-platform` or `50-app` ends. The newest status of the licence
+and when a work item on `50-app` ends; a work item of new inputs opens a new one only when
+it applied `50-app`, so one whose plan changed nothing does not open itself again. The newest status of the licence
 manager comes from the log of each apply of `50-app`. The removal of a host pack removes
 its parameters and the record, so that a trial licence never reaches the machine of a later
 addition.

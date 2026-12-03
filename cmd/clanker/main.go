@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/bundle"
+	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/setup"
@@ -99,6 +100,15 @@ Usage:
   clanker sink                      run the local webhook sink alone
   clanker login --server URL        sign this machine in to a control plane, for git and scripts
   clanker token --server URL        print the token of this machine, for a script
+  clanker gcp login [--no-browser]  sign in to Google Cloud in the browser, with no gcloud.
+                                    It needs the OAuth client of S.R.C. in
+                                    ~/.clanker/gcp/oauth-client.json. The refresh token goes
+                                    into the macOS keychain, or into
+                                    ~/.clanker/gcp/token.json on another system
+  clanker gcp whoami                print the person of the Google Cloud sign-in and when
+                                    its access token ends, never a token
+  clanker gcp logout                revoke the Google Cloud sign-in at Google and remove it
+                                    from this machine
   clanker eks token --cluster NAME --region NAME
                                     print the token of an EKS cluster as an ExecCredential,
                                     signed with the AWS credentials of the environment: the
@@ -547,6 +557,15 @@ func run() error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return runEKS(ctx, args[1:], os.Stdout)
+	case "gcp":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		google, err := gcpauth.Default()
+		if err != nil {
+			return err
+		}
+		return runGCP(ctx, args[1:], gcpCommand{google: google, open: openBrowser,
+			out: os.Stdout})
 	case "host":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()

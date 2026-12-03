@@ -17,6 +17,9 @@ import (
 const (
 	TargetLocal = "local"
 	TargetAWS   = "aws"
+	// TargetGCP signs in to Google Cloud and chooses a project. The wizard does not create
+	// the control plane there yet.
+	TargetGCP = "gcp"
 )
 
 // Check is the result of one requirement on this machine.
@@ -54,11 +57,11 @@ func Checks(target string) ([]Check, error) {
 	switch target {
 	case TargetLocal:
 		tools = localTools
-	case TargetAWS:
-		// The wizard and the installer call AWS with the AWS SDK of this program.
+	case TargetAWS, TargetGCP:
+		// The wizard and the installer call the cloud with the Go code of this program.
 	default:
-		return nil, fmt.Errorf("target %q does not exist: use %s or %s", target, TargetLocal,
-			TargetAWS)
+		return nil, fmt.Errorf("target %q does not exist: use %s, %s or %s", target,
+			TargetLocal, TargetAWS, TargetGCP)
 	}
 	checks := make([]Check, 0, len(tools)+1)
 	for _, t := range tools {

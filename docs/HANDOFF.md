@@ -56,6 +56,7 @@ ran on the local target.
 | T3 approvers | `CLANKER_T3_APPROVERS` (1 or 2) is written into the forge at the first start. Without it, as in `fresh-run.sh`, two people approve T3 (#201) |
 | Packs | Paperboat, nginx, Keycloak, JupyterHub and Coder on kind with `scripts/verify/pack_check.py`. See "Application packs" |
 | Wizard, local target | `web/scripts/setup-wizard-check.mjs` passed on 2026-11-30 (#201): the first deployment waited as T3 with one approver |
+| Google Cloud sign-in | `web/scripts/setup-gcp-signin-check.mjs` passed on 2026-12-03 against the stand-in `scripts/verify/fakegoogle`, never against Google (#388). See "Google Cloud sign-in" |
 | Notifications | Email to Mailpit and Slack, Teams and Discord payloads to the local webhook sink. Approval in chat ran against a stand-in for Slack only (`scripts/verify/chat_check.py`) |
 | Audit | A hash chain. `fresh-run.sh`, `pack_check.py` and the other checks of a run verify it |
 | Dashboard | Served by the control plane at http://127.0.0.1:7070. `pnpm lint`, `tsc --noEmit` and 249 tests pass (#201) |
@@ -1183,6 +1184,8 @@ The runtime on hosts (`docs/PACKS.md` part E), steps 1 to 4 of E.16:
 | 2 | The manifest of `deploy.kind` `host` | #335 |
 | 3 | The machine of a host pack in `40-platform` | #337 |
 | 4 | `clanker host run`; the deploy document and the step `install` in `50-app`; the files of a host pack on AWS; `packs/connect-vm` | #349, #362, #366, #372 |
+| 5 | The first live slice: Connect 2026.11.1 installed, no trial (#383) | run by the owner |
+| 7, 8 (part) | The licence (#383): the install variable, the step `licence`, the first administrator in the hook, the parameters of the inputs, the work item of a new licence, "Needs a licence" and "Give a licence" | #389, #390, this change |
 
 Checked offline:
 
@@ -1194,12 +1197,66 @@ Checked offline:
   with stub packages. The volume was a file on a loop device. A second run kept the file
   system and the data.
 
-Not run on AWS: the first live slice (E.16 step 5) needs an installer run for the rights
-of 00-bootstrap, a runner image with `clanker host run`, and an addition of
-`connect-vm` on an environment with `app_domain`. Until steps 6 to 9 the pack has no route,
-no first user, no licence step, no debug reads and no runbooks. Until the route exists the
-check after an apply passes on the version output of the pack, which the step `install`
-checked on the host, and the monitor takes no sample of it.
+The first live slice ran (E.16 step 5): `connect-vm` installed Connect 2026.11.1 and ended
+`Done`, and the licence manager had no trial for the machine (#383). The owner then decided
+that Connect needs a licence, and that a trial licence of Posit is given like any other
+(`docs/PACKS.md` E.12). Built for that:
+
+- The install sets `RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION=1` (the new manifest field
+  `deploy.host.install_environment`, an allow-list in `pack.InstallEnvironment`).
+- The step `licence` (`terraform_data.licence` of `modules/aws/host-app`) writes the `.lic`
+  into the data directory or activates the key, fails on a 402, prints the status of the
+  licence manager, and runs the hook, which makes the first administrator.
+- The core writes the inputs of a host pack into `/clanker-host/<env>/<pack>/inputs/` with
+  the key of its settings and keeps only their revision; the work item `pack-inputs` plans
+  only the step `licence`.
+- The Overview shows "Needs a licence" with the status lines and the trial link, and
+  "Give a licence" (`POST /environments/{env}/packs/{name}/inputs`); "Add an application"
+  takes the licence with the pack.
+
+Checked offline: `scripts/verify/host-app-check.sh` (both steps in an Ubuntu 24.04
+container with stand-ins, 33 checks), `scripts/verify/host-app-steps-check.sh` (the applies
+of the module in the order of the live installation run the steps install, install,
+licence, licence), the tofu tests of `50-app` and of the home stack, the Go tests of the
+flow of a licence given later, the dashboard tests under happy-dom, and a break check of
+each fix. The dashboard was not looked at in a browser. The `postinst` of the real package 2026.11.1 was read: with the variable it does
+not start the unit and does not initialize the licence manager, and the package holds
+`/opt/rstudio-connect/bin/license-manager`.
+
+**The live installation of `connect-vm`.** Two owner steps, in this order:
+
+1. Run the installer of the release: it applies the home stack, which gives the role of the
+   core `WriteTheInputsOfTheHosts` and `EncryptTheInputsOfTheHosts`, and the key of the
+   settings the statements for the core and the instance roles. Until then "Give a
+   licence" fails and names the missing rights.
+2. Approve the update of the platform code that the new core opens. For `connect-vm` its
+   plan of `50-app` updates `module.app_connect-vm.aws_ssm_document.deploy` in place and
+   replaces `module.app_connect-vm.terraform_data.host_step["install"]`; it adds the output
+   `host_inputs_revision`. It plans no `terraform_data.licence` while no licence was given,
+   and nothing of `40-platform`: `module.host["connect-vm"]`, its instance and its data
+   volume do not change (no file of `modules/aws/host` or of `40-platform` changed). The
+   step `install` runs again on the same machine: it keeps the packages (same SHA-256), so
+   the install variable does not act there, writes the configuration with
+   `SelfRegistration = false`, restarts Connect, prints the status of the licence, and the
+   hook waits for the licence. The Overview then shows "Needs a licence". `applier-50-app`
+   has `ssm:UpdateDocument` and `ssm:UpdateDocumentDefaultVersion` on
+   `clanker-<env>-deploy-*` for the update of the document in place.
+
+Then request the trial licence at <https://posit.co/trial-license/>, and on the Overview
+press "Give a licence", choose the `.lic` file (or enter the key), and approve the work item
+"Apply the new inputs of Posit Connect VM". Its plan creates only
+`module.app_connect-vm.terraform_data.licence[0]`; its apply runs the step `licence` on the
+machine that runs, which writes `/var/lib/rstudio-connect/connect-vm.lic`, checks that
+Connect no longer answers 402, and makes the first administrator `admin`. "Show the sign-in
+of Posit Connect VM" then gives the password. A key needs outbound HTTPS to
+`www.wyday.com:443`; a file needs no network. At the end of the trial, "Give a new licence"
+on the Overview takes the licence that was bought the same way: the core does not see the
+end of a trial yet.
+
+Not built: the route, the debug reads and the runbooks of the pack (steps 6 and 9), and
+rules 1 and 2 of E.12. Until the route exists the check after an apply passes on the version
+output of the pack, which the step `install` checked on the host, and the monitor takes no
+sample of it.
 
 Not done:
 
@@ -1214,11 +1271,66 @@ Not done:
   published content wait for a licence from the owner, which goes only into the local
   `secrets.env` of the run (`packs/connect/PACK.md`). On AWS the data directory of Connect
   (EFS) has no backup: a backup policy costs money and waits for the owner's approval.
-- No form writes the input of a pack; a person sets `CLANKER_PACK_<NAME>_<KEY>`
-  (`docs/PACKS.md` part D).
+- No form writes the input of a pack on Kubernetes; a person sets
+  `CLANKER_PACK_<NAME>_<KEY>` (`docs/PACKS.md` part D). A host pack takes its licence
+  with "Add" or "Give a licence" (E.12).
 - The dashboard does not show the first-user password of Coder or the admin password of
   Keycloak: both are random values of `50-app` that each application stores in its
   database at its first start (#382, `docs/PACKS.md` D.1).
+
+## Google Cloud sign-in
+
+This is the first part of slice 2 of #388. A person signs in to Google Cloud with no gcloud
+command line: in the wizard (Google Cloud on the step Where to run) or with
+`clanker gcp login`. The code is in `internal/gcpauth`.
+
+- The sign-in is OAuth 2.0 for installed apps: the browser comes back to
+  `http://127.0.0.1:<random port>`, with PKCE (S256) and a check of `state`. It asks for
+  `openid`, `email` and `cloud-platform`; the device flow cannot give `cloud-platform`. A
+  sign-in waits 5 minutes for the person. A sign-in without `cloud-platform` fails.
+- The OAuth client of S.R.C. is a client of the type Desktop app in the project of the
+  owner. Its JSON is at `~/.clanker/gcp/oauth-client.json` with mode 0600, never in the
+  repository: the client ID names the project. `LoadClient` is the one place where a
+  release build will give an embedded client later.
+- On macOS the refresh token is a generic password in the login keychain (item
+  `dev.clanker.src.google-cloud`). The build has no cgo, so the program writes the item
+  with `/usr/bin/security` on its standard input, never on its command line. On another
+  system it is in `~/.clanker/gcp/token.json` with mode 0600. The file
+  `~/.clanker/gcp/account.json` names the person and holds no token. Without it, nothing
+  reads the keychain. The access tokens stay in memory: each program gets a new one when it
+  starts. Any program of the same user can read the item with `security`.
+- The keychain tool can end with status 0 when it did not write. It also writes into the
+  login keychain when it cannot open the keychain file that it gets. So the program reads
+  each item back after it writes it, and the keychain check uses a file that it created.
+- `gcpauth.Stored` gives the Go SDKs an `oauth2.TokenSource`. It renews the access token,
+  and keeps a new refresh token when Google gives one. `gcpauth.Environment` gives one OpenTofu process
+  `GOOGLE_OAUTH_ACCESS_TOKEN` and removes the other Google sign-ins from its environment.
+  The token lasts about an hour, and OpenTofu cannot renew it.
+- `clanker gcp whoami` shows the email and the end of the access token, never a token.
+  `clanker gcp logout` revokes the refresh token at Google and removes the sign-in. It
+  removes the sign-in also when Google does not answer, and then says how to revoke it by
+  hand.
+- In the wizard, Google Cloud has the steps Sign in and Project, with the routes
+  `/api/gcp/signin`, `/api/gcp/projects` (projects.search of Cloud Resource Manager v3)
+  and `/api/gcp/project`. The saved state keeps the project, not the email. The wizard
+  does not create the control plane in Google Cloud yet: Review and Create refuse. While
+  the wizard holds an installation on AWS, it refuses Google Cloud: use `clanker gcp login`,
+  or `clanker setup --data DIR` with another data directory.
+- The checks:
+  - The Go tests run against `internal/gcpauth/gcpauthtest`, a stand-in for the OAuth
+    endpoints and projects.search. It checks the PKCE verifier against the challenge.
+  - `web/scripts/setup-gcp-signin-check.mjs` walks the wizard in a browser against
+    `scripts/verify/fakegoogle`.
+  - `CLANKER_TEST_GOOGLE_ENDPOINT` (loopback only) sends the sign-in to a stand-in and
+    keeps the refresh token in a file under HOME, never in the keychain.
+  - With `CLANKER_KEYCHAIN_CHECK=1`, a test runs the keychain tool against a keychain
+    file of its own.
+- Not tested against Google:
+  - the real consent page;
+  - the quota project of the calls: Cloud Resource Manager may have to be enabled in the
+    project of the OAuth client;
+  - a session policy of an organization that ends a refresh;
+  - the keychain of a locked Mac.
 
 ## Decisions of the owner
 
