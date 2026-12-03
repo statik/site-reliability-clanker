@@ -69,7 +69,7 @@ variable "cluster_api_cidrs" {
       for cidr in var.cluster_api_cidrs :
       can(cidrhost(cidr, 0)) && !strcontains(cidr, ":") && cidrsubnet(cidr, 0, 0) == cidr
     ])
-    error_message = "Each item of cluster_api_cidrs must be an IPv4 address range with no host bits."
+    error_message = "Each item of cluster_api_cidrs must be an IPv4 range with no host bits."
   }
 }
 
@@ -87,7 +87,7 @@ variable "cluster_api_security_group_ids" {
     condition = alltrue([
       for group in var.cluster_api_security_group_ids : can(regex("^sg-[0-9a-f]+$", group))
     ])
-    error_message = "Each item of cluster_api_security_group_ids must be the ID of a security group."
+    error_message = "Each item of cluster_api_security_group_ids must be a security group ID."
   }
 }
 

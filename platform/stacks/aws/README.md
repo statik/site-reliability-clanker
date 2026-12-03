@@ -15,6 +15,7 @@ the contract. The next table lists them.
 | `20-cluster` | `node_ami_type` | `AL2023_ARM_64_STANDARD` (default, Graviton) or `AL2023_x86_64_STANDARD`. `node_size` must have the same architecture. Its default is `t4g.medium` |
 | `10-network` to `40-platform` | `required_tags` | Tags that the organization requires on what an account creates, for example through a service control policy that refuses a create without them. The installer finds them, and the core gives them to each layer. Do not write them into a file in this repository. See "The tags of the organization" |
 | `20-cluster` | `operator_principal_arn` | IAM role of the operator. It becomes a cluster admin, so the operator can remove the environment with their own credentials. Empty: no entry |
+| `20-cluster` | `cluster_api_cidrs`, `cluster_api_security_group_ids` | The paths to the private API server besides the address ranges of the VPC: the access ranges of the installation (`access_cidrs` of the home stack), and the security groups of the core, the runners and the router. The core gives both from `CLANKER_AWS_LAYER_VARIABLES`. Default `[]`. See "The API server". Do not write them into a file in this repository |
 | `00-bootstrap`, `40-platform` | `dns_zone_id`, `app_domain` | The public Route 53 zone of the installation and the domain of the host names of the packs, `src-<env>.<zone>` (the host name of the dashboard). `40-platform` makes the alias record `*.<app_domain>` for the load balancer of Envoy, and `00-bootstrap` lets `applier-40-platform` change that record only. The installer gives both to `00-bootstrap`, and the core gives both to `40-platform` from `CLANKER_AWS_LAYER_VARIABLES`. Empty: no record, and an environment holds one pack. Do not write them into a file in this repository |
 
 ## What each layer creates
@@ -23,7 +24,7 @@ the contract. The next table lists them.
 |---|---|
 | `00-bootstrap` | S3 state bucket and S3 evidence bucket (versioned, encrypted, no public access, TLS only; with `ttl_hours` above 0 a destroy removes them with their objects). One permission boundary policy and three scope policies (`clanker-<env>-scope`, `clanker-<env>-scope-tags`, `clanker-<env>-scope-hosts`) that each agent role has. IAM roles `observer`, `planner`, `debugger`, `runbook` and `applier-<layer>` for layers 10 to 50 |
 | `10-network` | VPC, one public and one private subnet in each of `zone_count` zones, internet gateway, one NAT gateway, route tables. With `existing_network_id`: nothing. The layer reads each subnet and stops the plan if a subnet is not in the VPC |
-| `20-cluster` | EKS control plane, one managed node group (Amazon Linux 2023, arm64 on `t4g.medium` by default) with a launch template that gives each node a root disk of 20 GiB gp3, requires IMDSv2 with a hop limit of 1, names the cluster security group and tags each instance and volume, the EKS Pod Identity agent add-on, the EFS CSI driver add-on with its pod identity role, IAM roles for the cluster and the nodes, EKS access entries for the agent roles and the operator, a rule that lets the address ranges of the VPC reach the private endpoint of the API server on port 443 (the runners of the control plane run in the VPC) |
+| `20-cluster` | EKS control plane, one managed node group (Amazon Linux 2023, arm64 on `t4g.medium` by default) with a launch template that gives each node a root disk of 20 GiB gp3, requires IMDSv2 with a hop limit of 1, names the cluster security group and tags each instance and volume, the EKS Pod Identity agent add-on, the EFS CSI driver add-on with its pod identity role, IAM roles for the cluster and the nodes, EKS access entries for the agent roles and the operator, an API server with a private endpoint only, and rules on the cluster security group for port 443 from the address ranges of the VPC, the access ranges and the security groups of the core, the runners and the router (see "The API server") |
 | `30-data` | RDS for PostgreSQL (`db.t4g.micro`, one zone, gp3, encrypted, private, admin password in Secrets Manager), a security group for the hosts of host packs whose members PostgreSQL admits, EFS file system with one mount target in each private subnet, `StorageClass` `efs-rwx`, a step that deletes the `StorageClass` `gp2` that EKS makes (see "The volumes"), S3 backup bucket (removed with its objects when `00-bootstrap` has a TTL) |
 | `40-platform` | Calls `modules/shared/platform`. That module installs Envoy Gateway and the Gateway of the platform. The annotations from this root make the service controller of EKS create an internal Network Load Balancer for the Envoy `Service` (`clanker-envoy`), in the private subnets of `10-network`. `modules/aws/service-address` waits in the first apply until that `Service` has the DNS name of the load balancer, and reads it. A Job in the cluster makes the database and the role of the application in RDS. A `Role` gives the group `clanker-runbook` its rights in the application namespace, and a `RoleBinding` gives the group `clanker-debugger` the `ClusterRole` `view` there. With `dns_zone_id`: the alias record `*.<app_domain>` in that zone for the load balancer |
 | `50-app` | Calls `modules/shared/app`, which installs the chart of an application pack. For a host pack it calls `modules/aws/host-app`: the Run Command document `clanker-<env>-deploy-<pack>`, `terraform_data.host_step["install"]`, which runs that document on the host with `clanker host run`, and `terraform_data.licence`, which runs its step `licence` after the install when the core gives a new revision of the inputs of the pack (`docs/PACKS.md` E.5, E.12) |
@@ -60,6 +61,69 @@ pods run in the other zone, and cross-zone load balancing still reaches them.
 
 The AWS Load Balancer Controller is not installed. Its `aws-load-balancer-scheme` annotation
 has no effect on this controller.
+
+### The API server
+
+The API server of the cluster has a private endpoint only (#398): `endpoint_public_access`
+is false, `endpoint_private_access` is true, and the layer gives no public access ranges.
+EKS keeps its default list of public ranges (`0.0.0.0/0`) in the cluster; the list does not
+apply without the public endpoint. The private endpoint is a set of network interfaces of
+EKS in the private subnets, with the description `Amazon EKS clanker-<env>`, behind the
+cluster security group.
+
+Who reaches it, on TCP 443, through rules of `20-cluster` on the cluster security group:
+
+| Rule | Source | Callers |
+|---|---|---|
+| `api_from_network` | Each address range of the VPC | The runners (the `kubernetes` and `helm` providers of 30 to 50, debug sessions, runbooks), the core (the collector, the observation), a router in the VPC that brings people in |
+| `api_from_group` | The security groups of the core and the runners, and of the router when the installation has one | The same callers, by group |
+| `api_from_range` | Each access range of the installation that is not a range of the VPC | A person whose path ends outside the VPC: a VPN, a peering or a transit gateway |
+
+These are the paths that the internal load balancer of the home stack admits. A person's
+machine needs one for `clanker uninstall` and `clanker destroy --cloud aws`: the steps
+around `40-platform` (#191) and the destroy of `40-platform` and `50-app` call the API
+server from that machine. Both commands test the path first (`CheckClusterReach` in
+`internal/setup/clusterreach.go`): they resolve the name of the endpoint, dial port 443,
+and stop before they change anything when no address answers, with the reason. `clanker
+install` runs the same test and only reports it, because the run can be what opens the
+path (a new access range). While the public endpoint is still on, the test dials the
+interfaces of the private endpoint, so the report says before the update whether this
+machine will reach the private API server.
+
+The name of the endpoint (`<id>.<suffix>.<region>.eks.amazonaws.com`):
+
+- In the VPC: EKS associates a private hosted zone of its own with the VPC of the cluster,
+  which does not show in the account. It needs `enableDnsHostnames` and `enableDnsSupport`
+  on the VPC and `AmazonProvidedDNS` in its DHCP options
+  ([EKS user guide, cluster endpoint](https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html)).
+  EKS needs the same two attributes for the nodes to register at all
+  ([EKS network requirements](https://docs.aws.amazon.com/eks/latest/userguide/network-reqs.html)).
+  The core asks the Amazon DNS server of the VPC (169.254.169.253).
+- Outside the VPC: with the public endpoint off, public DNS gives the private addresses
+  of the endpoint (same EKS page: "The cluster's API server endpoint is resolved by public
+  DNS servers to a private IP address from the VPC"). A machine with a route into the VPC
+  needs no DNS forwarding into it. A resolver that drops private addresses for a public
+  name (DNS rebinding protection in some home routers and filtering resolvers) hides them;
+  the test then says that the name does not resolve.
+- In a shared VPC: only the owner of the VPC can change its DNS attributes and DHCP
+  options; a participant can read them
+  ([VPC sharing, responsibilities](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-share-limitations.html)).
+  No AWS page says whether the private hosted zone of EKS works for the cluster of a
+  participant. It does not matter for the private endpoint only: public DNS gives the same
+  private addresses. A security group of a participant can refer to a group of another
+  account in the VPC as `<account>/<group>`; the core, the runners and the cluster are in
+  one account.
+
+An apply that turns the public endpoint off on a cluster that exists updates the cluster in
+place (`UpdateClusterConfig`, then `DescribeUpdate` until `Successful`;
+`tests/endpoint_update.tftest.hcl` plans it with the real provider). AWS says that the
+cluster keeps working during an update and that an update "should finish within a few
+minutes"
+([UpdateClusterConfig](https://docs.aws.amazon.com/eks/latest/APIReference/API_UpdateClusterConfig.html));
+the provider waits up to 60 minutes. The new rules attach to the group that the cluster
+gives, so OpenTofu makes them after that update, seconds later. `api_from_network` exists
+already and does not change, so the runners, the core and a router in the VPC keep their
+path; a path through an access range or the router group only gets its rule then.
 
 ### The volumes
 
@@ -309,9 +373,9 @@ These calls are not scoped, and why that is acceptable:
     AWS allows a scope by tags, but the calls of the VPC CNI and of the service controller
     must be seen in a live run first: a `Deny` that misses one stops pod networking (#356).
 - The security group of the cluster: EKS makes it with the tag `aws:eks:cluster-name` and not
-  with `clanker_env`. `20-cluster` adds one rule to it. A change to a group with
-  `aws:eks:cluster-name` = `clanker-<env>` is allowed. No caller can set a tag that starts with
-  `aws:`.
+  with `clanker_env`. `20-cluster` adds the rules of the API server to it. A change to a
+  group with `aws:eks:cluster-name` = `clanker-<env>` is allowed. No caller can set a tag
+  that starts with `aws:`.
 - A create in the existing network names the VPC and the subnets of the account, which it does
   not change. Only the new resource must carry the tag.
 - The path ARN `arn:aws:eks:<region>:<account>:/createaddon`, which names no cluster. EKS has
@@ -373,9 +437,9 @@ plan").
 2. `00-bootstrap` creates the state bucket, so its first apply cannot use that bucket.
    `clanker bootstrap` applies the layer with local state and then moves the state to S3.
 3. Give `image_registry` to `10-network`, and the existing VPC and subnets if the
-   environment uses them. Give `operator_principal_arn` to `20-cluster`, and
-   `required_tags` to each layer. The control plane gives them from
-   `CLANKER_AWS_LAYER_VARIABLES`.
+   environment uses them. Give `operator_principal_arn`, `cluster_api_cidrs` and
+   `cluster_api_security_group_ids` to `20-cluster`, and `required_tags` to each layer. The
+   control plane gives them from `CLANKER_AWS_LAYER_VARIABLES`.
 4. Apply the layers in sequence from `10-network` to `50-app`. Each layer reads the layers
    below it from the state bucket.
 5. Push the Paperboat images to `<image_registry>/paperboat` before `50-app`.
@@ -448,8 +512,8 @@ Not done:
 - The RDS admin secret rotates. The application connects as its own role, so a rotation
   does not change its `DATABASE_URL`. Each apply of `40-platform` reads the admin password
   again and writes it into the secret of the Job before the Job runs.
-- The Kubernetes API endpoint is public and private. IAM protects the public endpoint. The
-  address ranges of the VPC reach the private endpoint.
+- The Kubernetes API endpoint is private only. A machine outside the network that removes
+  the environment needs a route into it (see "The API server").
 - The wait for the load balancer address runs in the first apply of `40-platform` only. If the
   `Service` loses its address later, the next plan fails on the empty `public_address`.
 - No pod has an IAM role for the backup bucket yet. The component that writes backups needs
