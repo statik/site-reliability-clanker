@@ -147,3 +147,22 @@ func TestAnActionThatNoTableListsForTheApplierIsAGap(t *testing.T) {
 		t.Errorf("call %s, %v; want the service in the JSON", encoded, err)
 	}
 }
+
+// Some event names of S3 are not the names of their actions; the table lists the actions.
+func TestAnEventOfS3GetsTheNameOfItsAction(t *testing.T) {
+	for event, want := range map[string]string{
+		"PutBucketEncryption": "s3:PutEncryptionConfiguration",
+		"GetBucketEncryption": "s3:GetEncryptionConfiguration",
+		"GetBucketLifecycle":  "s3:GetLifecycleConfiguration",
+		"HeadBucket":          "s3:ListBucket",
+		"PutBucketPolicy":     "s3:PutBucketPolicy",
+	} {
+		if got := permtable.ActionOf("s3.amazonaws.com", event); got != want {
+			t.Errorf("%s: %s, want %s", event, got, want)
+		}
+	}
+	if got := permtable.ActionOf("monitoring.amazonaws.com", "PutMetricAlarm"); got !=
+		"cloudwatch:PutMetricAlarm" {
+		t.Errorf("monitoring: %s, want the prefix cloudwatch", got)
+	}
+}

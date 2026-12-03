@@ -131,7 +131,9 @@ func TestTheTrailOfAnApplyIsReadInTheRegionAndInTheRegionOfIAM(t *testing.T) {
 		return trails[region]
 	}}}
 	from := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
-	calls, err := trailHook(o, "eu-west-1")(context.Background(), detect.TrailQuery{
+	// The clock of the core is two hours ahead of the wall time of CloudTrail.
+	ahead := func() time.Duration { return 2 * time.Hour }
+	calls, err := trailHook(o, "eu-west-1", ahead)(context.Background(), detect.TrailQuery{
 		Env: "sandbox", WorkItem: "WI-0007", Grant: "G-1", From: from,
 		To: from.Add(time.Hour)})
 	if err != nil || len(calls) != 2 || calls[0].Action != "ec2:CreateVpc" ||
@@ -139,18 +141,21 @@ func TestTheTrailOfAnApplyIsReadInTheRegionAndInTheRegionOfIAM(t *testing.T) {
 		t.Fatalf("calls %+v, %v; want the network and the role", calls, err)
 	}
 	for region, trail := range trails {
-		wantSessionLookup(t, region, trail)
+		wantSessionLookup(t, region, trail, from.Add(-2*time.Hour))
 	}
 }
 
 // wantSessionLookup checks that the trail of a region got one lookup of the session of
-// grant G-1 of WI-0007.
-func wantSessionLookup(t *testing.T, region string, trail *permtabletest.CloudTrail) {
+// grant G-1 of WI-0007, from the wall time start.
+func wantSessionLookup(t *testing.T, region string, trail *permtabletest.CloudTrail,
+	start time.Time) {
 	t.Helper()
 	inputs := trail.Inputs()
 	if len(inputs) != 1 ||
-		aws.ToString(inputs[0].LookupAttributes[0].AttributeValue) != "WI-0007-G-1" {
-		t.Errorf("%s: lookups %+v; want one for the session WI-0007-G-1", region, inputs)
+		aws.ToString(inputs[0].LookupAttributes[0].AttributeValue) != "WI-0007-G-1" ||
+		!aws.ToTime(inputs[0].StartTime).Equal(start) {
+		t.Errorf("%s: lookups %+v; want one for the session WI-0007-G-1 from %s", region,
+			inputs, start)
 	}
 }
 
@@ -162,12 +167,13 @@ func TestAFailedLookupNamesItsRegionAndTheLocalTargetReadsNoTrail(t *testing.T) 
 		}
 		return &permtabletest.CloudTrail{}
 	}}}
-	if _, err := trailHook(o, "eu-west-1")(context.Background(), detect.TrailQuery{
+	none := func() time.Duration { return 0 }
+	if _, err := trailHook(o, "eu-west-1", none)(context.Background(), detect.TrailQuery{
 		WorkItem: "WI-0007", Grant: "G-1"}); err == nil ||
 		!strings.Contains(err.Error(), "us-east-1") {
 		t.Errorf("error %v; want the region of the failed lookup", err)
 	}
-	if trailHook(options{cloud: "local"}, "") != nil {
+	if trailHook(options{cloud: "local"}, "", none) != nil {
 		t.Error("the local target reads a trail")
 	}
 }

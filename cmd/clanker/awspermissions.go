@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
@@ -113,9 +114,10 @@ func newCloudTrail(region string) permtable.TrailAPI {
 
 // trailHook reads the calls of the STS session of an apply grant from the event history of
 // CloudTrail, in the region of the environment and in the region where CloudTrail records
-// the global services, such as IAM. The local target has no hook.
-func trailHook(o options, region string) func(context.Context, detect.TrailQuery) (
-	[]permtable.Call, error) {
+// the global services, such as IAM. The times of a query are in the time of the core, which
+// offset puts ahead of the wall time that CloudTrail records. The local target has no hook.
+func trailHook(o options, region string, offset func() time.Duration) func(context.Context,
+	detect.TrailQuery) ([]permtable.Call, error) {
 	if o.cloud != "aws" {
 		return nil
 	}
@@ -128,7 +130,7 @@ func trailHook(o options, region string) func(context.Context, detect.TrailQuery
 		var calls []permtable.Call
 		for _, name := range regions {
 			found, err := permtable.Trail{CloudTrail: o.aws.cloudtrail(name)}.Calls(ctx,
-				session, q.From, q.To)
+				session, q.From.Add(-offset()), q.To.Add(-offset()))
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", name, err)
 			}

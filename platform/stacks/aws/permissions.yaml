@@ -1945,10 +1945,11 @@ entries:
   - layer: 30-data
     roles: [applier]
     resource: aws_s3_bucket_versioning
-    phases: [create, update]
+    phases: [create, update, delete]
     actions: [s3:PutBucketVersioning]
     arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
     source: [pike, provider s3/bucket_versioning.go]
+    note: The delete suspends the versioning.
   - layer: 30-data
     roles: [planner, applier]
     resource: aws_s3_bucket_server_side_encryption_configuration
@@ -1959,10 +1960,11 @@ entries:
   - layer: 30-data
     roles: [applier]
     resource: aws_s3_bucket_server_side_encryption_configuration
-    phases: [create, update]
+    phases: [create, update, delete]
     actions: [s3:PutEncryptionConfiguration]
     arn: "arn:{partition}:s3:::clanker-{env}-backup-{account}"
     source: [pike, provider s3/bucket_server_side_encryption_configuration.go]
+    note: The delete calls DeleteBucketEncryption, which needs this action.
   - layer: 30-data
     roles: [planner, applier]
     resource: aws_s3_bucket_public_access_block

@@ -3,6 +3,7 @@ package detect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -74,10 +75,13 @@ func (d *Detector) CheckTrails(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var failures []error
 	for _, check := range checks {
-		d.checkTrail(ctx, check)
+		if err := d.checkTrail(ctx, check); err != nil {
+			failures = append(failures, err)
+		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 func (d *Detector) dueTrails() ([]trailCheck, error) {
@@ -101,21 +105,21 @@ func (d *Detector) dueTrails() ([]trailCheck, error) {
 }
 
 // checkTrail reads the trail of one apply. CloudTrail can deliver an event late, so a lookup
-// that finds no call is made again, as a lookup that fails is, until the last attempt.
-func (d *Detector) checkTrail(ctx context.Context, check trailCheck) {
+// that finds no call is made again, as a lookup that fails is, until the last attempt. It
+// returns an error only when it cannot record the outcome.
+func (d *Detector) checkTrail(ctx context.Context, check trailCheck) error {
 	calls, gaps, err := d.trailGaps(ctx, check)
 	last := check.attempts+1 >= trailAttempts
 	switch {
 	case err != nil && !last:
-		d.retryTrail(check, err.Error())
+		return d.retryTrail(check, err.Error())
 	case err != nil:
-		d.endTrail(check, "failed", err.Error(), calls, nil)
+		return d.endTrail(check, "failed", err.Error(), calls, nil)
 	case len(calls) == 0 && !last:
-		d.retryTrail(check, "CloudTrail has no call of the session yet")
-	default:
-		d.openGaps(check, gaps)
-		d.endTrail(check, "done", "", calls, gaps)
+		return d.retryTrail(check, "CloudTrail has no call of the session yet")
 	}
+	d.openGaps(check, gaps)
+	return d.endTrail(check, "done", "", calls, gaps)
 }
 
 // trailGaps reads the calls of the session of the apply and the actions among them that the
@@ -191,17 +195,18 @@ func gapTitle(check trailCheck, gap permtable.Gap) string {
 }
 
 // retryTrail makes the next lookup of a trail due orchestrator.TrailDelay from now.
-func (d *Detector) retryTrail(check trailCheck, reason string) {
+func (d *Detector) retryTrail(check trailCheck, reason string) error {
 	due := store.FormatTime(d.Clock.Now().Add(orchestrator.TrailDelay))
 	if _, err := d.DB.Exec(`UPDATE trail_checks SET attempts = attempts + 1, due_at = $1,
 		error = $2 WHERE job = $3`, due, reason, check.job); err != nil {
-		store.Unwritable(d.DB, "trail_checks", err)
+		return fmt.Errorf("record the next lookup of the trail of job %d: %w", check.job, err)
 	}
+	return nil
 }
 
 // endTrail records the end of the check of a trail and its audit event.
 func (d *Detector) endTrail(check trailCheck, state, reason string, calls []permtable.Call,
-	gaps []permtable.Gap) {
+	gaps []permtable.Gap) error {
 	actions := []string{}
 	for _, gap := range gaps {
 		actions = append(actions, gap.Action)
@@ -210,7 +215,8 @@ func (d *Detector) endTrail(check trailCheck, state, reason string, calls []perm
 	if _, err := d.DB.Exec(`UPDATE trail_checks SET state = $1, attempts = attempts + 1,
 		error = $2, calls = $3, unlisted = $4 WHERE job = $5`, state, reason, len(calls),
 		string(unlisted), check.job); err != nil {
-		store.Unwritable(d.DB, "trail_checks", err)
+		return fmt.Errorf("record the end of the check of the trail of job %d: %w",
+			check.job, err)
 	}
 	event := audit.Event{Type: "trail.checked", Actor: "detector:" + TrailDetector,
 		Env: check.env, Layer: check.layer, WorkItem: check.workItem,
@@ -224,5 +230,6 @@ func (d *Detector) endTrail(check trailCheck, state, reason string, calls []perm
 			"from CloudTrail: %s", check.layer, reason)
 		event.Data["error"] = reason
 	}
-	d.Audit.MustAppend(event)
+	_, err := d.Audit.Append(event)
+	return err
 }

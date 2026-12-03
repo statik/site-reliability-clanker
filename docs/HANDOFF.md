@@ -742,8 +742,10 @@ What it shows:
   resource type in a plan and are not rehearsed yet; the host steps of 50-app will have the
   address `terraform_data.host_step["<step>"]` to map on.
 - The local target, and a plan that changes nothing, have no rehearsal. Layers that are
-  planned at apply time are rehearsed when they are planned, after the approval: their
-  warnings are in the log of the plan job only.
+  planned at apply time (on a first deployment 20 to 50, where #248 and #300 failed) are
+  rehearsed only when they are planned, after the approval: the rehearsal is stored with
+  their plan and shows on the work item page and in the log of the plan job then, and it
+  does not stop the apply. The page says so for each such layer.
 
 The role of the core gets `iam:SimulatePrincipalPolicy` on the five applier roles of its own
 environment in the home stack (statement `RehearseTheAppliesOfThisEnvironment`); the next
@@ -762,10 +764,15 @@ it calls `cloudtrail:LookupEvents` with the user name of the STS session of the 
 a page; the API answers two calls a second, so a throttled page waits 1 s, then twice as long
 each time). It looks in the region of the environment and in `us-east-1`, where CloudTrail
 records the calls of IAM. The event history has the management events of 90 days, not the
-data events, so the reads and writes of the state in S3 are not in it.
+data events, so the reads and writes of the state in S3 are not in it. That IAM events are
+in `us-east-1` only, and that the calls of a service with the rights of the session have
+the user name of the session, is what the CloudTrail documentation leads to expect; neither
+was seen live.
 
 Each event gives an IAM action: the event source without `.amazonaws.com` (`monitoring` is
-`cloudwatch`) and the event name. A call that a service made with the rights of the session
+`cloudwatch`) and the event name. Some events of S3 have another name than their action, for
+example `PutBucketEncryption` for `s3:PutEncryptionConfiguration` and `HeadBucket` for
+`s3:ListBucket`; `permtable.ActionOf` maps those. A call that a service made with the rights of the session
 (a forward access session) is under the same user name, with `userIdentity.invokedBy`. An
 action that no `applier` entry of the layer lists, in the table at the commit of the apply
 or on `main`, becomes a finding of the detector `permission-trail` for a person, with the
@@ -963,6 +970,11 @@ carries nothing about the person or the installation except the User-Agent
 `site-reliability-clanker/<version>`. A core whose network does not reach GitHub logs the
 failure at the level info and shows no notice. A `dev` build sends nothing. The wizard sends
 the same request once for each start.
+
+The rehearsal of the permissions (#273) puts texts with ARNs into the request for approval:
+the account ID, the region, the names of the roles and of the policies. They go to each
+notification channel as facts `Warning` (chat, email, webhooks), and with the plans to the
+model of the Explainer and of the Reviewer.
 
 ## Open issues worth knowing
 

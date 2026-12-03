@@ -118,10 +118,30 @@ var actionPrefixes = map[string]string{
 	"email.amazonaws.com":      "ses",
 }
 
-// ActionOf returns the IAM action of an event: the prefix of the service of its event
-// source and the name of the event. For most services the event name is the name of the
-// action.
+// eventActions are the IAM actions of the events whose name is not the name of their action,
+// as the Service Authorization Reference of Amazon S3 gives them for the bucket calls of
+// the provider.
+var eventActions = map[string]string{
+	"s3.amazonaws.com/PutBucketEncryption":              "s3:PutEncryptionConfiguration",
+	"s3.amazonaws.com/GetBucketEncryption":              "s3:GetEncryptionConfiguration",
+	"s3.amazonaws.com/DeleteBucketEncryption":           "s3:PutEncryptionConfiguration",
+	"s3.amazonaws.com/GetBucketLifecycle":               "s3:GetLifecycleConfiguration",
+	"s3.amazonaws.com/GetBucketLifecycleConfiguration":  "s3:GetLifecycleConfiguration",
+	"s3.amazonaws.com/PutBucketLifecycle":               "s3:PutLifecycleConfiguration",
+	"s3.amazonaws.com/PutBucketLifecycleConfiguration":  "s3:PutLifecycleConfiguration",
+	"s3.amazonaws.com/DeleteBucketLifecycle":            "s3:PutLifecycleConfiguration",
+	"s3.amazonaws.com/GetBucketReplication":             "s3:GetReplicationConfiguration",
+	"s3.amazonaws.com/GetObjectLockConfiguration":       "s3:GetBucketObjectLockConfiguration",
+	"s3.amazonaws.com/GetBucketAccelerateConfiguration": "s3:GetAccelerateConfiguration",
+	"s3.amazonaws.com/HeadBucket":                       "s3:ListBucket",
+}
+
+// ActionOf returns the IAM action of an event: for most services the prefix of the service
+// of its event source and the name of the event.
 func ActionOf(source, name string) string {
+	if action, found := eventActions[source+"/"+name]; found {
+		return action
+	}
 	service, found := actionPrefixes[source]
 	if !found {
 		service = strings.TrimSuffix(source, ".amazonaws.com")
