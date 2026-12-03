@@ -8,8 +8,10 @@ import (
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/applayer"
+	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/monitor"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
@@ -43,6 +45,15 @@ type installedEntry struct {
 	Health *monitor.Sample `json:"health"`
 	// RoutesByHost says that the address of the pack is its host name.
 	RoutesByHost bool `json:"routes_by_host"`
+	// Credentials are the generated inputs of the pack, without their values: an admin
+	// reads a value with postPackCredentials.
+	Credentials []credentialName `json:"credentials"`
+}
+
+// credentialName is a generated input of a pack without its value.
+type credentialName struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
 }
 
 // getPacks lists the catalog for the environment of the query, or for the first
@@ -138,10 +149,12 @@ func (s *Server) environmentPacks(env string) ([]installedEntry, error) {
 	}
 	entries := []installedEntry{}
 	for _, row := range installed {
-		entry := installedEntry{InstalledPack: row, Title: row.Name}
+		entry := installedEntry{InstalledPack: row, Title: row.Name,
+			Credentials: []credentialName{}}
 		if catalog, ok := s.Orch.Catalog[row.Name]; ok {
 			p := catalog.Pack
 			entry.Title = p.Title
+			entry.Credentials = credentialNames(p)
 			entry.URL, _ = outputs[p.URLOutput].(string)
 			entry.Release, _ = outputs[p.VersionVariable].(string)
 			entry.RoutesByHost = row.Hostname || p.Deploy.Route != nil && p.Deploy.Route.Hostname
@@ -158,6 +171,105 @@ func (s *Server) environmentPacks(env string) ([]installedEntry, error) {
 		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+// credential is a generated input of a pack with its value, such as the password of the
+// first administrator of Posit Connect.
+type credential struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
+	Value string `json:"value"`
+}
+
+// postPackCredentials answers the generated inputs of an installed pack with their values,
+// for an admin. The core makes each value again from the signing key of its broker; the
+// answer is the only place that holds it. The audit log records who read which input,
+// without the value.
+func (s *Server) postPackCredentials(r *http.Request) (any, error) {
+	user, err := s.requireRole(r, "admin")
+	if err != nil {
+		return nil, err
+	}
+	env, err := s.packEnv(r.PathValue("env"))
+	if err != nil {
+		return nil, err
+	}
+	p, err := s.installedPack(env, r.PathValue("name"))
+	if err != nil {
+		return nil, err
+	}
+	credentials, err := s.credentials(p)
+	if err != nil {
+		return nil, err
+	}
+	if len(credentials) > 0 {
+		if err := s.recordCredentialsRead(user, env, p, credentials); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"env": env, "pack": p.Name, "credentials": credentials}, nil
+}
+
+// installedPack returns the manifest of a pack that the environment has installed.
+func (s *Server) installedPack(env, name string) (pack.Pack, error) {
+	installed, err := s.Orch.InstalledPacks(env)
+	if err != nil {
+		return pack.Pack{}, err
+	}
+	entry, inCatalog := s.Orch.Catalog[name]
+	if !inCatalog || !slices.ContainsFunc(installed, func(p orchestrator.InstalledPack) bool {
+		return p.Name == name
+	}) {
+		return pack.Pack{}, notFound(fmt.Errorf("the environment %s has no pack %q", env,
+			name))
+	}
+	return entry.Pack, nil
+}
+
+// recordCredentialsRead writes the audit event of a read of generated inputs: who read
+// which inputs of which pack, without a value.
+func (s *Server) recordCredentialsRead(user orchestrator.User, env string, p pack.Pack,
+	credentials []credential) error {
+	keys, titles := []string{}, []string{}
+	for _, c := range credentials {
+		keys, titles = append(keys, c.Key), append(titles, c.Title)
+	}
+	_, err := s.Audit.Append(audit.Event{Type: "pack.credentials_read", Actor: user.Name,
+		Env: env, Summary: fmt.Sprintf("%s read the %s of %s", user.Display,
+			strings.Join(titles, ", "), p.Title),
+		Data: map[string]any{"pack": p.Name, "inputs": keys}})
+	return err
+}
+
+// credentialNames returns the generated inputs of a pack, without their values.
+func credentialNames(p pack.Pack) []credentialName {
+	names := []credentialName{}
+	for _, input := range p.Deploy.Inputs {
+		if input.Kind == pack.InputGenerated {
+			names = append(names, credentialName{Key: input.Key, Title: input.Title})
+		}
+	}
+	return names
+}
+
+// credentials returns the generated inputs of a pack with their values.
+func (s *Server) credentials(p pack.Pack) ([]credential, error) {
+	credentials := []credential{}
+	for _, input := range p.Deploy.Inputs {
+		if input.Kind != pack.InputGenerated {
+			continue
+		}
+		if s.Generated == nil {
+			return nil, fmt.Errorf("this control plane makes no generated inputs")
+		}
+		value, err := s.Generated(p.Name, input.Key)
+		if err != nil {
+			return nil, err
+		}
+		credentials = append(credentials, credential{Key: input.Key, Title: input.Title,
+			Value: value})
+	}
+	return credentials, nil
 }
 
 // postEnvironmentPack opens the work item that adds a pack of the catalog.

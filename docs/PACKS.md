@@ -1321,16 +1321,32 @@ The scrubber hides it.
 ### D.1 The manifest
 
 `deploy.inputs` lists 1 to 4 inputs (`apps/paperboat/PACK.md`). Each has a key, a title for
-a form, the kind `text` (one line, pasted) or `file` (a text file), and optionally a group.
-Each input needs a value, but one input of a group is enough. The licence of Posit Connect
-is a key or a file:
+a form, the kind `text` (one line, pasted), `file` (a text file) or `generated`, and
+optionally a group. Each input that a person gives needs a value, but one input of a group
+is enough. The licence of Posit Connect is a key or a file, and the password of its first
+administrator is generated:
 
 ```json
 "inputs": [
   {"key": "license-key", "title": "Licence key", "kind": "text", "group": "license"},
-  {"key": "license-file", "title": "Licence file", "kind": "file", "group": "license"}
+  {"key": "license-file", "title": "Licence file", "kind": "file", "group": "license"},
+  {"key": "admin-password", "title": "Admin password", "kind": "generated"}
 ]
 ```
+
+A generated input (#325) is a password that the core makes, with no setting and no group.
+Its value is HKDF-SHA256 of the signing key of the broker with the name of the pack and the
+key of the input, 32 characters of base64 for URLs (`internal/packinputs`). The signing key
+is already a secret of the environment (`broker.key` of the data directory on the local
+target, the parameter `CLANKER_SIGNING_KEY` on AWS), so the core stores no copy and makes
+the same value at each start. On AWS the core can read its parameters but not write them,
+so it could not keep a random value there. A generated input is no need: it never stops a
+start, and "Add an application" does not list it. A person reads it with `clanker password
+--pack <name>` (from `broker.key`, or with `--cloud aws --env NAME` from the state of the
+home stack on this machine), or as an admin in the Applications panel of the Overview
+("Show the sign-in of <title>": a password field with Show and Copy), through
+`POST /api/v1/environments/{env}/packs/{name}/credentials`, which writes the audit event
+`pack.credentials_read` without the value.
 
 `clanker pack validate` prints each need and its settings. CI validates every pack with no
 secret, so the loader checks only the form of the field, not the values.
@@ -1339,7 +1355,7 @@ secret, so the loader checks only the form of the field, not the values.
 
 | Step | Where the value is | Where it is not |
 |---|---|---|
-| Store | The setting `CLANKER_PACK_<NAME>_<KEY>`: `secrets.env` of the data directory on the local target, not encrypted (the wizard writes it with mode 0600); a SecureString parameter with the KMS key of the core on AWS. A file is in base64 | The repository, the forge |
+| Store | The setting `CLANKER_PACK_<NAME>_<KEY>`: `secrets.env` of the data directory on the local target, not encrypted (the wizard writes it with mode 0600); a SecureString parameter with the KMS key of the core on AWS. A file is in base64. A generated input has no store: the core makes it from the signing key | The repository, the forge |
 | Core | Its environment. At the start it checks each need and gives the value, its base64 form and each line of a file to the scrubber | An error message. The log of a job specification prints the names of its variables only |
 | Job | The variable `TF_VAR_pack_inputs`, which `40-platform` declares as ephemeral | The plan file, `tofu show`, the state. These hold `pack_inputs_revision`, an HMAC of the values with the signing key of the broker, which changes when a value changes |
 | Cluster | The Secret `<name>-inputs` in the namespace of the application, written with the write-only argument `data_wo` of `kubernetes_secret_v1` | The Helm releases: the chart reads the Secret by name |
@@ -1362,8 +1378,9 @@ starts a container, with this message:
 clanker: the pack connect (Posit Connect) does not install without its inputs. Set
 CLANKER_PACK_CONNECT_LICENSE_KEY (Licence key) or CLANKER_PACK_CONNECT_LICENSE_FILE
 (Licence file, the file in base64). On the local target put each setting in secrets.env of
-the data directory; on AWS make it a SecureString parameter below the parameter path of
-the control plane
+the data directory, a file that is not encrypted and that only its owner can read (mode
+0600), as the other secrets of the core there; on AWS make it a SecureString parameter
+below the parameter path of the control plane
 ```
 
 In the layer, a revision without inputs stops the plan.
@@ -1375,8 +1392,10 @@ In the layer, a revision without inputs stops the plan.
 - A new value after the install reaches the Secret only at the next apply of
   `40-platform`, and nothing plans that layer by itself. The application reads the value
   when it starts again.
-- Encryption on the local target: `secrets.env` is a plain file of the data directory, as
-  for the other secrets of the core there.
+- Encryption on the local target: `secrets.env` is a plain file of the data directory
+  with mode 0600, as the other secrets of the core there (`broker.key`,
+  `database.password`). The core has no better store on the local target. The message of
+  D.3 and "Add an application" say so where a person puts the value.
 
 ### D.5 The Posit Connect pack
 

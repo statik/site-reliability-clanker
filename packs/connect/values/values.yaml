@@ -127,6 +127,13 @@ extraObjects:
 config:
   Database:
     Provider: postgres
+  # Nobody registers an account. While Connect has no user, it still lets anyone make the
+  # first one, who becomes administrator: the Job of the extras chart makes that user with
+  # the password admin-password of connect-inputs before the route has a backend. With
+  # self-registration off, self_registration of the public settings is true only while no
+  # user exists, which is how the Job sees whether a first user exists.
+  Password:
+    SelfRegistration: false
 
 resources:
   requests:

@@ -17,6 +17,7 @@ import type { InstalledPack, User, WorkItem } from "@/api/types";
 import { environmentPacksPath, query } from "@/api/urls";
 import { AppLink, ErrorNote, ScrollRegion, WorkItemLink } from "@/components/common";
 import { HealthTag } from "@/components/status";
+import { PackCredentials, readsCredentials } from "@/pages/overview/PackCredentials";
 import { useSession } from "@/state/session";
 
 /** Reports whether a person may add or remove an application, as the server checks. */
@@ -111,7 +112,8 @@ function Removed({ item }: { item: WorkItem }) {
 /**
  * The installed applications of one environment in the order of their installation: the
  * address, the release and the health of each. An approver or an admin can remove one,
- * which opens a work item of tier T3.
+ * which opens a work item of tier T3. An admin can read the generated sign-in of a pack,
+ * such as the password of the first administrator of Posit Connect.
  */
 export function ApplicationsPanel({ env, packs }: { env: string; packs: InstalledPack[] }) {
   const { user, asOf } = useSession();
@@ -120,6 +122,7 @@ export function ApplicationsPanel({ env, packs }: { env: string; packs: Installe
   const [error, setError] = useState<string | null>(null);
   const [removed, setRemoved] = useState<WorkItem | null>(null);
   const sorted = packs.toSorted((a, b) => a.position - b.position);
+  const signIns = sorted.filter((pack) => pack.credentials.length > 0);
   const decides = changesPacks(user);
   const refusal = removeRefusal(packs.length, asOf !== null);
   const confirm = () => {
@@ -165,6 +168,12 @@ export function ApplicationsPanel({ env, packs }: { env: string; packs: Installe
       )}
       {decides && sorted.length > 0 && refusal !== "" && (
         <p className="app-secondary">{refusal}</p>
+      )}
+      {readsCredentials(user?.role) && signIns.length > 0 && (
+        <div className="app-stack-tight">
+          <h4 className="app-heading">Sign-in to the applications</h4>
+          {signIns.map((pack) => <PackCredentials key={pack.name} env={env} pack={pack} />)}
+        </div>
       )}
       {error !== null && <ErrorNote title="The removal did not start." message={error} />}
       {removed !== null && <Removed item={removed} />}
