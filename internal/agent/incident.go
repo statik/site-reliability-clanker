@@ -142,7 +142,7 @@ func mitigationParams(d diagnosis) map[string]string {
 // runbook must exist, it must be marked as a mitigation for an incident, and the
 // component must be one of the values of its input. It returns the definition.
 func (a *Agent) checkMitigation(d diagnosis) (runbook.Definition, error) {
-	definition, err := a.Orch.CheckRunbook(d.ProposedRunbook, mitigationParams(d))
+	definition, err := a.Orch.CheckRunbook(a.App.Name, d.ProposedRunbook, mitigationParams(d))
 	if err != nil {
 		return runbook.Definition{}, err
 	}
@@ -253,7 +253,7 @@ func (a *Agent) mitigate(ctx context.Context, wi orchestrator.WorkItem, f detect
 		return a.handOver(wi, f, tried)
 	}
 	mitigation, err := a.Orch.RunRunbook(ctx, orchestrator.RunbookRequest{Env: f.Env,
-		Name: d.ProposedRunbook, Params: mitigationParams(d),
+		Pack: a.App.Name, Name: d.ProposedRunbook, Params: mitigationParams(d),
 		Actor: RoleInvestigator, Trigger: "Mitigation for " + wi.ID,
 		Title: mitigationTitle(definition, d, wi.ID), Incident: wi.ID})
 	if err == nil && mitigation.State != orchestrator.StateDone {
@@ -292,7 +292,7 @@ func (a *Agent) resolve(ctx context.Context, wi orchestrator.WorkItem, f detect.
 	}
 	minutes := int(a.Clock.Now().Sub(end.opened).Minutes()) + 1
 	// The debug session of this incident read the targets a moment ago.
-	targets, err := a.Orch.Targets(f.Env)
+	targets, err := a.Orch.PackTargets(f.Env, a.App.Name)
 	if err != nil {
 		return a.handOver(wi, f, attempt{tried: "the write-up after the recovery (" + check +
 			")", cause: err, diagnosis: end.diagnosis, model: end.model})

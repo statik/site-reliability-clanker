@@ -138,13 +138,15 @@ func runRepositoryRunbookOn(t *testing.T, job RunbookJob) (map[string]any, strin
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	// A checkout of the runbooks repository has the runbooks of the pack in its jobs.
+	// A checkout of the runbooks repository has the runbooks of the pack in jobs/<pack>/.
 	runbooks := t.TempDir()
 	jobs := filepath.Join("..", "..", "apps", "paperboat", "runbooks")
-	if err := os.CopyFS(filepath.Join(runbooks, "jobs"), os.DirFS(jobs)); err != nil {
+	if err := os.CopyFS(filepath.Join(runbooks, "jobs", "paperboat"), os.DirFS(jobs)); err != nil {
 		t.Fatal(err)
 	}
 	var log bytes.Buffer
+	// The core names the runbook of a job as <pack>/<name>.
+	job.Name = "paperboat/" + job.Name
 	job.Env, job.Checkout, job.Log = "local", Checkout{Dir: runbooks}, &log
 	outputs, err := newRunner(t).Runbook(context.Background(), job)
 	return outputs, log.String(), err

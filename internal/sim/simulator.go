@@ -188,8 +188,8 @@ func (s *Simulator) addAdvisory(ctx context.Context, adv detect.Advisory) error 
 }
 
 func (s *Simulator) runbook(ctx context.Context, name, title, trigger string) error {
-	_, err := s.Orch.RunRunbook(ctx, orchestrator.RunbookRequest{Env: s.Env, Name: name,
-		Actor: "scheduler", Trigger: trigger, Title: title})
+	_, err := s.Orch.RunRunbook(ctx, orchestrator.RunbookRequest{Env: s.Env, Pack: s.App.Name,
+		Name: name, Actor: "scheduler", Trigger: trigger, Title: title})
 	return err
 }
 

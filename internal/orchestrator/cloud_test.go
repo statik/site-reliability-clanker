@@ -485,7 +485,8 @@ func awsRunbookOrchestrator(t *testing.T) (*Orchestrator, *fakeRunners) {
 func TestARunbookOnAWSGivesTheRunnerTheSessionAndTheKubeconfig(t *testing.T) {
 	o, runners := awsRunbookOrchestrator(t)
 	sign(t, o, "restart-component")
-	wi, err := o.RunRunbook(context.Background(), RunbookRequest{Env: sandbox.Name,
+	wi, err := o.RunRunbook(context.Background(), RunbookRequest{Pack: "paperboat",
+		Env:  sandbox.Name,
 		Name: "restart-component", Params: map[string]string{"component": "api"},
 		Actor: "carol"})
 	if err != nil || wi.State != StateDone {

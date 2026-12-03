@@ -615,7 +615,7 @@ Limits:
 - The Runbooks page has Run for each runbook (#320): under a standing approval the run
   starts at once; without one it waits for the decision of an approver, and an approval runs
   the requested commit with the requested inputs. A failed run offers Run again on its page.
-  `POST /runbooks/{name}` answers with the work item of the run, no longer 409 without a
+  `POST /runbooks/{pack}/{name}` answers with the work item of the run, no longer 409 without a
   standing approval. This ran in the Go tests and the dashboard tests only.
   Since #326 the person who asked for such a run does not count among its approvers unless
   `{"t3_approvers": 1}` lets one person approve alone, the broker checks the approvers of

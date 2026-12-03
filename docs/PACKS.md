@@ -1226,10 +1226,16 @@ platform/stacks/<cloud>/50-app/terraform.tfvars the lines of the core and of eac
 ```
 
 - The runbooks repository has the runbooks of each pack in `jobs/<name>/`. A runbook is
-  named by its pack and its name in the API, the standing approvals and the audit log. The
-  repository still takes no pull request: the core commits the runbooks of a pack when its
-  addition merges, and takes them away when its removal merges. The T3 approval of the
-  addition covers them.
+  named by its pack and its name in the API (`/runbooks/{pack}/{name}`), the kind of the
+  work item of a run (`runbook:<pack>/<name>`), the standing approvals and the audit log,
+  and a run gets the namespaces of its pack. The repository still takes no pull request:
+  the pull request of an addition shows the runbooks of the pack below
+  `apps/<name>/runbooks/`, and when it merges the core commits those files, at the commit
+  that the T3 approval covered, to `jobs/<name>/`. When the merge of a removal leaves no
+  environment of the core with the pack, the core takes its runbooks away and drops their
+  standing approvals. An added pack has no standing approval: its mitigations wait until a
+  person signs one on the Runbooks page. The runbooks of a pack stay as the addition brought
+  them; a new version of a pack does not change them.
 - Each pack has its own releases repository, `releases.repository`.
 - **The update of the platform code (#258)** builds the release tree from the source files
   and the files of every installed pack, in the order of installation, not from the pack of
@@ -1249,7 +1255,10 @@ The first start of the new core in an environment that runs one pack:
    manifest asks for none. Paperboat thus keeps `http://localhost:8088` and the address of
    the load balancer.
 2. The runbooks of that pack move from `jobs/` to `jobs/<name>/` in a commit of the core,
-   and its standing approvals get the name of the pack. Its health samples get its name.
+   and its standing approvals and the work items of its runs get the name of the pack. A
+   later start changes nothing. A run that waits for a decision during the start keeps the
+   commit of its request, in the old layout: it fails when it starts, with the reason, and
+   runs again from the head. Its health samples get its name.
 3. The release tree has the new layout, so the start opens the pull request "Update the
    platform code to release X" of #258. It changes:
    - `40-platform`: `packs = ["<name>"]` replaces `app_name`, and `moved.tf` moves each
@@ -1297,10 +1306,9 @@ on the same data, and check the plans of its update pull request.
    and the Investigator. Built (#329): the addition and the removal, the scope of a change,
    the check after an apply, the health samples, the observation and the release and
    incident checks of each pack, the debug session in the namespace of the pack of an
-   incident, and the pack endpoints of the API. Not built yet: the runbooks of a pack that
-   is added after the first start, and the runbooks in `jobs/<name>/` (C.8, #334); until then the
-   runbooks repository has the runbooks of the first pack, and a mitigation of an incident
-   of another pack is refused before it runs.
+   incident, and the pack endpoints of the API. The runbooks of each pack in
+   `jobs/<name>/`, those of an added pack, and the mitigation of an incident of any pack
+   with a runbook of that pack: built (#334).
 3. The dashboard, the wizard and the API documents. Built (#331).
 4. Host names on AWS (C.3, #330): the record `*.src-<env>.<zone>`, which the owner
    approved on 2026-12-03, and the rights for that record only. Built (#351).

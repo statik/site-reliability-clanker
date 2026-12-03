@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"slices"
 	"sync"
 	"time"
@@ -83,9 +84,15 @@ const PlatformRepo = "platform-live"
 // RunbooksRepo is the forge repository with runbook jobs and policies.
 const RunbooksRepo = "runbooks"
 
-// RunbookJobsDir is the directory of that repository with one definition and one script
-// for each runbook. The runbooks of the application pack go there.
+// RunbookJobsDir is the directory of that repository with the runbooks of each application
+// pack: jobs/<pack>/ has one definition <name>.json and one script <name>.sh for each.
 const RunbookJobsDir = "jobs"
+
+// runbookPath returns the path of a file of a runbook in the runbooks repository, with the
+// extension ".json" of the definition or ".sh" of the script.
+func runbookPath(pack, name, extension string) string {
+	return path.Join(RunbookJobsDir, pack, name+extension)
+}
 
 // Explanation is the prose on the approval page. The facts next to it come from the plan.
 type Explanation struct {

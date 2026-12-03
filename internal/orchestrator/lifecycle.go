@@ -234,11 +234,20 @@ func backupText(p pack.Pack) string {
 	return ""
 }
 
-// deployFiles returns the deploy files of a pack by their path in the platform repository.
+// deployFiles returns the deploy files of a pack by their path in the platform repository,
+// and its runbooks below apps/<name>/runbooks/: the approval of the addition covers them,
+// and the core commits them to the runbooks repository when the addition merges.
 func deployFiles(p pack.Pack) (map[string]string, error) {
 	trees, err := p.PlatformFiles()
 	if err != nil {
 		return nil, fmt.Errorf("open the deploy files of the pack %s: %w", p.Name, err)
+	}
+	runbooks, err := p.RunbookFiles()
+	if err != nil {
+		return nil, fmt.Errorf("open the runbooks of the pack %s: %w", p.Name, err)
+	}
+	if runbooks != nil {
+		trees[packRunbooksDir(p.Name)] = runbooks
 	}
 	files := map[string]string{}
 	for dir, tree := range trees {
@@ -433,6 +442,9 @@ func (o *Orchestrator) packsMerged(ctx context.Context, wi WorkItem) error {
 		if err := o.RemoveInstalledPack(wi.Env, name); err != nil {
 			return err
 		}
+	}
+	if err := o.packRunbooksMerged(wi, name); err != nil {
+		return err
 	}
 	o.emit(audit.Event{Type: "packs.changed", Actor: "orchestrator", Env: wi.Env,
 		WorkItem: wi.ID, Summary: wi.Title, Data: map[string]any{"kind": wi.Kind, "pack": name}})

@@ -32,7 +32,8 @@ function person(role: Role, name: string = role): User {
 const ALICE: User = { ...person("approver", "alice"), display: "Alice Ng" };
 
 function runbook(change: Partial<Runbook> = {}): Runbook {
-  return { name: "db-backup", title: "Back up the database", description: "Back up the database.",
+  return { name: "db-backup", pack: "paperboat", title: "Back up the database",
+    description: "Back up the database.",
     tier: "T1", standing_approver: "", standing_signed_at: "", ...change };
 }
 
@@ -119,9 +120,9 @@ describe("the buttons Sign and Revoke", () => {
     post.mockResolvedValue({ runbook: "db-backup", signer: "approver", signed_at: "" });
     show([runbook()], "approver", reload);
     await click(button("Sign"));
-    expect(post).toHaveBeenCalledExactlyOnceWith("/runbooks/db-backup/standing-approval", {});
+    expect(post).toHaveBeenCalledExactlyOnceWith("/runbooks/paperboat/db-backup/standing-approval", {});
     expect(remove).not.toHaveBeenCalled();
-    expect(host.textContent).toContain("You signed the standing approval of db-backup.");
+    expect(host.textContent).toContain("You signed the standing approval of paperboat/db-backup.");
     expect(reload).toHaveBeenCalledOnce();
   });
 
@@ -130,8 +131,8 @@ describe("the buttons Sign and Revoke", () => {
     show([SIGNED], "admin");
     expect(button("Sign again").disabled).toBe(false);
     await click(button("Revoke"));
-    expect(remove).toHaveBeenCalledExactlyOnceWith("/runbooks/db-backup/standing-approval");
-    expect(host.textContent).toContain("You revoked the standing approval of db-backup.");
+    expect(remove).toHaveBeenCalledExactlyOnceWith("/runbooks/paperboat/db-backup/standing-approval");
+    expect(host.textContent).toContain("You revoked the standing approval of paperboat/db-backup.");
   });
 
   it("show the error of the server when it refuses", async () => {
@@ -228,7 +229,7 @@ describe("the button Run", () => {
     show([SIGNED], "approver");
     expect(host.textContent).toContain("Runs at once on local under the standing approval.");
     await click(button("Run"));
-    expect(post).toHaveBeenCalledExactlyOnceWith("/runbooks/db-backup",
+    expect(post).toHaveBeenCalledExactlyOnceWith("/runbooks/paperboat/db-backup",
       { env: "local", params: {} });
     expect(host.textContent).toBe("Page of the work item");
   });
@@ -238,10 +239,10 @@ describe("the button Run", () => {
     show([RESTART], "admin", () => undefined, ["local", "staging"]);
     expect(host.textContent).toContain("Waits on local for a decision on its page, which " +
       "says who may approve it.");
-    choose("run-restart-component-env", "staging");
-    choose("run-restart-component-component", "worker");
+    choose("run-paperboat-restart-component-env", "staging");
+    choose("run-paperboat-restart-component-component", "worker");
     await click(button("Run"));
-    expect(post).toHaveBeenCalledExactlyOnceWith("/runbooks/restart-component",
+    expect(post).toHaveBeenCalledExactlyOnceWith("/runbooks/paperboat/restart-component",
       { env: "staging", params: { component: "worker" } });
   });
 

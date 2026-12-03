@@ -355,7 +355,7 @@ const awsApplyMargin = 20 * time.Minute
 // use its apply window, and awsApplyMargin follows. Elsewhere it is defaultApplyTimeout.
 func (o *Orchestrator) applyTimeout(wi WorkItem) time.Duration {
 	env := o.Envs[wi.Env]
-	if _, isRunbook := RunbookName(wi); isRunbook || env.Cloud != awsCloud {
+	if _, _, isRunbook := RunbookOf(wi); isRunbook || env.Cloud != awsCloud {
 		return defaultApplyTimeout
 	}
 	return time.Duration(len(wi.Layers))*env.ApplyWindow() + awsApplyMargin
@@ -430,7 +430,7 @@ func (o *Orchestrator) Apply(ctx context.Context, id string) (WorkItem, error) {
 	if ready, err := o.ready(&wi); err != nil || !ready {
 		return wi, err
 	}
-	if _, isRunbook := RunbookName(wi); isRunbook {
+	if _, _, isRunbook := RunbookOf(wi); isRunbook {
 		return o.applyRunbook(ctx, wi)
 	}
 	approvers, err := o.validApprovers(wi)

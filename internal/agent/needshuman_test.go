@@ -207,7 +207,7 @@ func mitigatingAgent(t *testing.T) *Agent {
 		('carol', 'Carol Reyes', 'admin', 'carol@example.com')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Orch.SignStandingApproval("restart-component", "carol"); err != nil {
+	if err := a.Orch.SignStandingApproval("paperboat", "restart-component", "carol"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SetLayerOutputs(a.DB, "local", pack.TargetsLayer,

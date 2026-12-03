@@ -34,11 +34,11 @@ func waitForEnd(t *testing.T, orch *orchestrator.Orchestrator, id string) {
 // its page with the same inputs.
 func TestARunbookRunsAtOnceUnderAStandingApprovalAndRunsAgainFromItsPage(t *testing.T) {
 	handler, orch := withIncident(t)
-	if err := orch.SignStandingApproval("db-backup", "carol"); err != nil {
+	if err := orch.SignStandingApproval("paperboat", "db-backup", "carol"); err != nil {
 		t.Fatal(err)
 	}
-	first := startedRun(t, handler, "/api/v1/runbooks/db-backup")
-	if first.State != orchestrator.StateApproved || first.Kind != "runbook:db-backup" {
+	first := startedRun(t, handler, "/api/v1/runbooks/paperboat/db-backup")
+	if first.State != orchestrator.StateApproved || first.Kind != "runbook:paperboat/db-backup" {
 		t.Fatalf("first run = %+v, want an approved run", first)
 	}
 	waitForEnd(t, orch, first.ID)
@@ -62,7 +62,7 @@ func TestARunbookRunsAtOnceUnderAStandingApprovalAndRunsAgainFromItsPage(t *test
 func TestAnApprovalStartsARunThatWaitedForADecision(t *testing.T) {
 	handler, orch := withIncident(t)
 	t.Cleanup(orch.WaitForApplies)
-	run := startedRun(t, handler, "/api/v1/runbooks/db-backup")
+	run := startedRun(t, handler, "/api/v1/runbooks/paperboat/db-backup")
 	if run.State != orchestrator.StateAwaitingApproval {
 		t.Fatalf("run = %+v, want a run that waits for a decision", run)
 	}

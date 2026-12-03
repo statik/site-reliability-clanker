@@ -4,7 +4,7 @@ This directory is the content of the `runbooks` repository in the forge.
 
 | Path | Content |
 |---|---|
-| `jobs/` | One runbook for each pair of files: `<name>.json` is the definition and `<name>.sh` is the script. This directory is empty here: the runbooks come from the application pack (`apps/paperboat/runbooks/` for the example application), and the control plane puts them in `jobs/` when it seeds the repository |
+| `jobs/<pack>/` | The runbooks of one application pack, one for each pair of files: `<name>.json` is the definition and `<name>.sh` is the script. This directory is empty here: the runbooks come from the packs (`apps/paperboat/runbooks/` for the example application). The control plane puts the runbooks of each pack of the first start in `jobs/<pack>/` when it seeds the repository, and those of a pack that it adds later when the addition merges (`docs/PACKS.md` C.8) |
 | `policy/` | The rules that give a plan its risk tier (Rego) |
 | `policy/approvals.json` | The number of approvers that a tier T3 change needs |
 | `policy/maintenance-windows.json` | The weekly windows in which a tier T3 change can apply. The file is optional and this directory does not have it |
@@ -123,7 +123,8 @@ head of `main` and checks each request against it before a work item or a grant 
 }
 ```
 
-This is `jobs/restart-component.json`. It has no outputs. `jobs/db-backup.json` has two.
+This is `jobs/paperboat/restart-component.json`. It has no outputs.
+`jobs/paperboat/db-backup.json` has two.
 
 | Field | Meaning |
 |---|---|

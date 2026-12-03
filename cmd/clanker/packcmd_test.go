@@ -221,7 +221,7 @@ func TestAnImportedPackStartsTheControlPlane(t *testing.T) {
 	}
 	for repository, path := range map[string]string{
 		orchestrator.PlatformRepo: "apps/harbor/chart/Chart.yaml",
-		orchestrator.RunbooksRepo: "jobs/restart-component.sh",
+		orchestrator.RunbooksRepo: "jobs/harbor/restart-component.sh",
 		"harbor":                  "notes/3.4.0.md",
 	} {
 		if _, err := f.ReadFile(repository, "main", path); err != nil {

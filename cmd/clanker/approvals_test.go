@@ -96,7 +96,7 @@ func TestTheFirstStartWritesTheSettingIntoTheRunbooksRepository(t *testing.T) {
 		}
 		// The other files of the directory are there as before.
 		for _, path := range []string{"policy/tier.rego", "notifications/routes.json",
-			"jobs/restart-component.json"} {
+			"jobs/paperboat/restart-component.json"} {
 			if _, err := f.ReadFile(orchestrator.RunbooksRepo, "main", path); err != nil {
 				t.Errorf("setting %q: the runbooks repository has no %s: %v", setting, path,
 					err)

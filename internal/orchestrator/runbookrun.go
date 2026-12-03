@@ -13,25 +13,31 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/runbook"
 )
 
-// runbookKindPrefix starts the kind of the work item of a runbook run: runbook:<name>.
+// runbookKindPrefix starts the kind of the work item of a runbook run:
+// runbook:<pack>/<name>.
 const runbookKindPrefix = "runbook:"
 
-// RunbookName returns the name of the runbook of a work item of kind runbook:<name>. ok is
-// false for a work item of another kind.
-func RunbookName(wi WorkItem) (name string, ok bool) {
-	return strings.CutPrefix(wi.Kind, runbookKindPrefix)
+// RunbookOf returns the pack and the name of the runbook of a work item of kind
+// runbook:<pack>/<name>. ok is false for a work item of another kind.
+func RunbookOf(wi WorkItem) (packName, name string, ok bool) {
+	ref, ok := strings.CutPrefix(wi.Kind, runbookKindPrefix)
+	if !ok {
+		return "", "", false
+	}
+	packName, name, _ = strings.Cut(ref, "/")
+	return packName, name, true
 }
 
 // requestDefinition checks a request against the definition of the runbook at the head of
 // main, whatever its tier: the runbook must exist and the parameters must be exactly its
 // inputs with permitted values. It returns the definition and that commit.
-func (o *Orchestrator) requestDefinition(name string, params map[string]string) (
+func (o *Orchestrator) requestDefinition(packName, name string, params map[string]string) (
 	runbook.Definition, string, error) {
 	head, err := o.Forge.Head(RunbooksRepo, "main")
 	if err != nil {
 		return runbook.Definition{}, "", fmt.Errorf("find runbooks: %w", err)
 	}
-	definition, err := o.runbookDefinition(head, name)
+	definition, err := o.runbookDefinition(head, packName, name)
 	if err != nil {
 		return runbook.Definition{}, "", err
 	}
@@ -47,7 +53,7 @@ func (o *Orchestrator) standingSignerFor(definition runbook.Definition) (string,
 	if definition.Tier != runbook.StandingTier {
 		return "", nil
 	}
-	return o.StandingApprover(definition.Name)
+	return o.StandingApprover(definition.Pack, definition.Name)
 }
 
 // RequestRunbook checks a request for a run of a runbook and creates its work item. The
@@ -59,7 +65,7 @@ func (o *Orchestrator) standingSignerFor(definition runbook.Definition) (string,
 // the caller runs it with Apply. Any other run waits in AwaitingApproval for a decision:
 // for the approvers that its tier needs, and for at least one.
 func (o *Orchestrator) RequestRunbook(req RunbookRequest) (WorkItem, error) {
-	definition, commit, err := o.requestDefinition(req.Name, req.Params)
+	definition, commit, err := o.requestDefinition(req.Pack, req.Name, req.Params)
 	if err != nil {
 		return WorkItem{}, err
 	}
@@ -71,17 +77,18 @@ func (o *Orchestrator) RequestRunbook(req RunbookRequest) (WorkItem, error) {
 		return WorkItem{}, err
 	}
 	if req.Title == "" {
-		req.Title = "Runbook: " + req.Name
+		req.Title = "Runbook: " + req.Ref()
 	}
-	wi, err := o.Create(NewWorkItem{Title: req.Title, Kind: runbookKindPrefix + req.Name,
-		Env: req.Env, Trigger: req.Trigger, Actor: req.Actor, RetryOf: req.RetryOf})
+	wi, err := o.Create(NewWorkItem{Title: req.Title, Kind: runbookKindPrefix + req.Ref(),
+		Env: req.Env, Trigger: req.Trigger, Actor: req.Actor, RetryOf: req.RetryOf,
+		Packs: []string{req.Pack}})
 	if err != nil {
 		return WorkItem{}, err
 	}
 	o.emit(audit.Event{Type: "runbook.requested", Actor: req.Actor, Env: req.Env,
-		WorkItem: wi.ID, Summary: fmt.Sprintf("Run of runbook %s requested", req.Name),
-		Data: map[string]any{"runbook": req.Name, "params": req.Params, "commit": commit,
-			"standing_approver": signer}})
+		WorkItem: wi.ID, Summary: fmt.Sprintf("Run of runbook %s requested", req.Ref()),
+		Data: map[string]any{"pack": req.Pack, "runbook": req.Name, "params": req.Params,
+			"commit": commit, "standing_approver": signer}})
 	if req.Incident != "" {
 		o.recordIncidentRun(req, wi)
 	}
@@ -89,7 +96,7 @@ func (o *Orchestrator) RequestRunbook(req RunbookRequest) (WorkItem, error) {
 	if signer != "" {
 		wi.TierRule = "standing-approval"
 		wi.Summary = fmt.Sprintf("Runs the %s runbook under the standing approval that %s "+
-			"signed.", req.Name, signer)
+			"signed.", req.Ref(), signer)
 		if err := o.save(wi); err != nil {
 			return WorkItem{}, err
 		}
@@ -102,10 +109,11 @@ func (o *Orchestrator) RequestRunbook(req RunbookRequest) (WorkItem, error) {
 // recordIncidentRun records on the incident of a request that a run of a runbook started for
 // it, and which run it runs again when it is a run again.
 func (o *Orchestrator) recordIncidentRun(req RunbookRequest, run WorkItem) {
-	summary := fmt.Sprintf("Runbook %s started as %s", req.Name, run.ID)
-	data := map[string]any{"runbook": req.Name, "params": req.Params, "run": run.ID}
+	summary := fmt.Sprintf("Runbook %s started as %s", req.Ref(), run.ID)
+	data := map[string]any{"pack": req.Pack, "runbook": req.Name, "params": req.Params,
+		"run": run.ID}
 	if req.RetryOf != "" {
-		summary = fmt.Sprintf("Runbook %s runs again as %s, after %s", req.Name, run.ID,
+		summary = fmt.Sprintf("Runbook %s runs again as %s, after %s", req.Ref(), run.ID,
 			req.RetryOf)
 		data["retry_of"] = req.RetryOf
 	}
@@ -140,8 +148,8 @@ func runbookExplanation(definition runbook.Definition, req RunbookRequest) Expla
 		inputs = strings.Join(pairs, ", ")
 	}
 	return Explanation{
-		Sentence: fmt.Sprintf("Run the runbook %s on %s with %s.", definition.Name, req.Env,
-			inputs),
+		Sentence: fmt.Sprintf("Run the runbook %s of %s on %s with %s.", definition.Name,
+			definition.Pack, req.Env, inputs),
 		Why: definition.Description,
 		Rollback: "A runbook is a reviewed script of the runbooks repository. It runs under " +
 			"its own short-lived grant, with the inputs above.",
@@ -162,8 +170,8 @@ func (o *Orchestrator) requestRunbookDecision(wi WorkItem, definition runbook.De
 	if err != nil {
 		return wi, o.setState(&wi, StateFailed, "orchestrator", err.Error())
 	}
-	reason := fmt.Sprintf("no standing approval covers runbook %s; a run of tier %s needs %d "+
-		"approvers", definition.Name, wi.Tier, need)
+	reason := fmt.Sprintf("no standing approval covers runbook %s/%s; a run of tier %s needs "+
+		"%d approvers", definition.Pack, definition.Name, wi.Tier, need)
 	if err := o.setState(&wi, StateAwaitingApproval, "orchestrator", reason); err != nil {
 		return WorkItem{}, err
 	}
@@ -182,7 +190,7 @@ func (o *Orchestrator) ApproversNeeded(wi WorkItem) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if _, isRunbook := RunbookName(wi); isRunbook {
+	if _, _, isRunbook := RunbookOf(wi); isRunbook {
 		return settings.RunApprovers(wi.Tier), nil
 	}
 	return settings.Required(wi.Tier), nil
@@ -191,7 +199,7 @@ func (o *Orchestrator) ApproversNeeded(wi WorkItem) (int, error) {
 // runbookRequest is the request of a run as its work item recorded it. A run from before
 // runbook.requested existed has its parameters in the event of its end.
 func (o *Orchestrator) runbookRequest(wi WorkItem) (RunbookRequest, string, error) {
-	name, _ := RunbookName(wi)
+	packName, name, _ := RunbookOf(wi)
 	events, err := o.Audit.Query(audit.Filter{WorkItem: wi.ID, Types: []string{
 		"runbook.requested", "runbook.succeeded", "runbook.failed"}})
 	if err != nil {
@@ -211,7 +219,7 @@ func (o *Orchestrator) runbookRequest(wi WorkItem) (RunbookRequest, string, erro
 			params[input], _ = value.(string)
 		}
 		signer, _ := event.Data["standing_approver"].(string)
-		req := RunbookRequest{Env: wi.Env, Name: name, Params: params}
+		req := RunbookRequest{Env: wi.Env, Pack: packName, Name: name, Params: params}
 		// The request names the person who asked; the end of an older run names the runner.
 		if event.Type == "runbook.requested" {
 			req.Actor = event.Actor
@@ -244,7 +252,7 @@ func (o *Orchestrator) runbookApproval(wi WorkItem, req RunbookRequest, signer s
 // may approve it: only when one person approves alone. name is empty for a work item of
 // another kind, and for a run from before the request was recorded.
 func (o *Orchestrator) RunRequester(wi WorkItem) (name string, mayApprove bool, err error) {
-	if _, isRunbook := RunbookName(wi); !isRunbook {
+	if _, _, isRunbook := RunbookOf(wi); !isRunbook {
 		return "", false, nil
 	}
 	req, _, err := o.runbookRequest(wi)
@@ -276,7 +284,7 @@ func (o *Orchestrator) runApprovers(wi WorkItem, approvers []string) ([]string, 
 // changes, since a run has no change to make, and an approval by the person who asked for
 // the run, unless one person approves alone. That person can still reject the run.
 func (o *Orchestrator) checkRunDecision(wi WorkItem, user User, d Decision) error {
-	if _, isRunbook := RunbookName(wi); !isRunbook {
+	if _, _, isRunbook := RunbookOf(wi); !isRunbook {
 		return nil
 	}
 	if d.Decision == "request_changes" {
@@ -306,7 +314,7 @@ func (o *Orchestrator) applyRunbook(ctx context.Context, wi WorkItem) (WorkItem,
 	if err != nil {
 		return wi, o.fail(&wi, "orchestrator", err)
 	}
-	definition, err := o.runbookDefinition(wi.Commit, req.Name)
+	definition, err := o.runbookDefinition(wi.Commit, req.Pack, req.Name)
 	if err != nil {
 		return wi, o.fail(&wi, "orchestrator", err)
 	}
@@ -349,7 +357,7 @@ func (o *Orchestrator) checkRunbookRun(wi WorkItem) (ActionCheck, error) {
 	if err != nil {
 		return ActionCheck{}, err
 	}
-	if _, _, err := o.requestDefinition(req.Name, req.Params); err != nil {
+	if _, _, err := o.requestDefinition(req.Pack, req.Name, req.Params); err != nil {
 		return cannot(ErrConflict, "", "the runbook of %s cannot run with the same inputs "+
 			"now: %v. Start it on the Runbooks page", wi.ID, err), nil
 	}

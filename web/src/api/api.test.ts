@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildDecision, waitNote } from "@/api/decision";
-import { apiUrl, catalogPath, environmentPacksPath, honoursAsOf, query, serverTime }
-  from "@/api/urls";
+import { apiUrl, catalogPath, environmentPacksPath, honoursAsOf, query, runbookPath,
+  serverTime } from "@/api/urls";
 
 const AS_OF = new Date("2026-11-20T02:30:00.000Z");
 
@@ -49,6 +49,11 @@ describe("the paths of the packs", () => {
   it("escape the environment and the name of a pack", () => {
     expect(environmentPacksPath("local")).toBe("/environments/local/packs");
     expect(environmentPacksPath("a/b", "c d")).toBe("/environments/a%2Fb/packs/c%20d");
+  });
+
+  it("name a runbook by its pack and its name", () => {
+    expect(runbookPath("nginx", "restart-component")).toBe("/runbooks/nginx/restart-component");
+    expect(runbookPath("a/b", "c d")).toBe("/runbooks/a%2Fb/c%20d");
   });
 });
 

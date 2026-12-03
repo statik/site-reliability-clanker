@@ -111,7 +111,8 @@ func TestWhenOnePersonApprovesAloneThePersonWhoAskedApprovesTheRun(t *testing.T)
 func TestARunOfTierT3NeedsTwoApproversBesideThePersonWhoAsked(t *testing.T) {
 	o, runners := approverOrchestrator(t)
 	setSettings(t, o, `{"t3_approvers": 2}`)
-	wi, err := o.RequestRunbook(RunbookRequest{Env: "local", Name: "drop-database",
+	wi, err := o.RequestRunbook(RunbookRequest{Pack: "paperboat",
+		Env: "local", Name: "drop-database",
 		Actor: "carol"})
 	if err != nil || wi.State != StateAwaitingApproval || wi.Tier != "T3" {
 		t.Fatalf("request = %+v, %v", wi, err)
@@ -142,7 +143,8 @@ func TestARunOfTierT3NeedsTwoApproversBesideThePersonWhoAsked(t *testing.T) {
 func TestAnApprovalOfThePersonWhoAskedStopsCountingWhenTheSettingsChange(t *testing.T) {
 	o, runners := approverOrchestrator(t)
 	setSettings(t, o, `{"t3_approvers": 1}`)
-	wi, err := o.RequestRunbook(RunbookRequest{Env: "local", Name: "drop-database",
+	wi, err := o.RequestRunbook(RunbookRequest{Pack: "paperboat",
+		Env: "local", Name: "drop-database",
 		Actor: "carol"})
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +182,7 @@ func TestAnIncidentRecordsEachRunAgainOfItsRunbookRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, err := o.RunRunbook(context.Background(),
-		IncidentRunbookRequest(incident, carol, "restart-component", restartWorker))
+		o.IncidentRunbookRequest(incident, carol, "restart-component", restartWorker))
 	if err != nil {
 		t.Fatal(err)
 	}

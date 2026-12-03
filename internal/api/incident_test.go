@@ -112,7 +112,7 @@ func TestThePageOfAnIncidentThatNeedsAHumanOffersTheRoutineRunbooks(t *testing.T
 		len(detail.Incident.Runbooks) != 0 {
 		t.Fatalf("offer before a signature = %+v", detail.Incident)
 	}
-	if err := orch.SignStandingApproval("restart-component", "carol"); err != nil {
+	if err := orch.SignStandingApproval("paperboat", "restart-component", "carol"); err != nil {
 		t.Fatal(err)
 	}
 	detail = incidentDetail(t, handler)
@@ -145,7 +145,7 @@ func detailOfOther(t *testing.T, handler http.Handler, orch *orchestrator.Orches
 
 func TestTheActionsOfAnIncidentKeepItWaitingUntilAPersonResolvesIt(t *testing.T) {
 	handler, orch := withIncident(t)
-	if err := orch.SignStandingApproval("restart-component", "carol"); err != nil {
+	if err := orch.SignStandingApproval("paperboat", "restart-component", "carol"); err != nil {
 		t.Fatal(err)
 	}
 	for action, body := range map[string]string{"resolve": `{"note":"transient"}`,

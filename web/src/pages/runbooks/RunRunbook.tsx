@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button, Select, SelectItem } from "@carbon/react";
 import { useNavigate } from "react-router-dom";
 import { apiPost, errorMessage } from "@/api/client";
+import { runbookPath } from "@/api/urls";
 import type { Runbook, User, WorkItem } from "@/api/types";
 import { ErrorNote } from "@/components/common";
 
@@ -59,11 +60,11 @@ export function RunRunbook({ runbook, user, environments }: {
   const env = deployed.includes(picked) ? picked : deployed[0] ?? "";
   const params = chosenParams(runbook, chosen);
   const refusal = runRefusal(user, environments);
-  const id = `run-${runbook.name}`;
+  const id = `run-${runbook.pack}-${runbook.name}`;
   const run = () => {
     setBusy(true);
     setError(null);
-    apiPost<WorkItem>(`/runbooks/${encodeURIComponent(runbook.name)}`, { env, params }).then(
+    apiPost<WorkItem>(runbookPath(runbook.pack, runbook.name), { env, params }).then(
       (created) => navigate(`/work/${encodeURIComponent(created.id)}`),
       (failure: unknown) => setError(errorMessage(failure)),
     ).finally(() => setBusy(false));

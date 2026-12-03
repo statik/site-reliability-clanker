@@ -286,7 +286,8 @@ placeholders:
 
 The runbooks of an application are in the pack, because they name its components and its
 database. A runbook that is a mitigation for an incident gets the name of a component, and
-its script makes the name of the deployment. At the first start, the control plane puts them in the directory `jobs/` of the
+its script makes the name of the deployment. At the first start, or when an addition of
+the pack merges, the control plane puts them in the directory `jobs/<pack>/` of the
 runbooks repository, beside the policies and the notification routes of the core. A pack
 can put files only there: it cannot bring a policy, change a risk tier or add a route.
 `runbooks/README.md` has the format of a definition.

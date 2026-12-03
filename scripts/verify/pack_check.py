@@ -106,14 +106,14 @@ def running_versions(events: list[dict[str, Any]]) -> list[str]:
     return versions
 
 
-def restart_components(runbooks: list[dict[str, Any]]) -> list[str]:
-    """Return the components that the restart runbook permits.
+def restart_components(runbooks: list[dict[str, Any]], pack_name: str) -> list[str]:
+    """Return the components that the restart runbook of the pack permits.
 
     Raises:
         CheckError: The runbook is missing, has no standing approval or lists no component.
     """
     for definition in runbooks:
-        if definition.get("name") != RESTART:
+        if definition.get("name") != RESTART or definition.get("pack") != pack_name:
             continue
         if not definition.get("standing_approver"):
             raise CheckError(f"the runbook {RESTART} has no standing approval")
@@ -122,7 +122,7 @@ def restart_components(runbooks: list[dict[str, Any]]) -> list[str]:
         if not components:
             raise CheckError(f"the input {RESTART_INPUT} of {RESTART} lists no value")
         return components
-    raise CheckError(f"the pack has no runbook {RESTART}")
+    raise CheckError(f"the pack {pack_name} has no runbook {RESTART}")
 
 
 def call(method: str, path: str, body: Any = None, user: str = "carol") -> Any:
@@ -241,15 +241,15 @@ def check_blank_slate(pack: Pack) -> None:
     print(f"  explanation: {detail['work_item']['explanation'].get('source')}", flush=True)
 
 
-def check_restarts() -> None:
+def check_restarts(pack: Pack) -> None:
     """Run the restart runbook for each component that it permits, one after the other."""
-    components = restart_components(call("GET", "/runbooks"))
+    components = restart_components(call("GET", "/runbooks"), pack.name)
     print(f"== {RESTART} for {', '.join(components)}", flush=True)
     for component in components:
         known = {item["id"] for item in call("GET", "/work-items")}
         body = {"env": ENV, "params": {RESTART_INPUT: component}}
-        call("POST", f"/runbooks/{RESTART}", body, user=first_approver())
-        work_item = wait_for_new(known, f"runbook:{RESTART}", RUNBOOK_SECONDS)
+        call("POST", f"/runbooks/{pack.name}/{RESTART}", body, user=first_approver())
+        work_item = wait_for_new(known, f"runbook:{pack.name}/{RESTART}", RUNBOOK_SECONDS)
         expect_state(drive(work_item, RUNBOOK_SECONDS), "Done")
 
 
@@ -416,7 +416,7 @@ def main(argv: list[str]) -> int:
         pack = load_pack(args.pack)
         check_pack_runs(pack)
         check_blank_slate(pack)
-        check_restarts()
+        check_restarts(pack)
         if args.upgrade_to:
             check_upgrade(pack, args.upgrade_to)
         expected_failures = set()

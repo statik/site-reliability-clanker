@@ -114,8 +114,8 @@ func load(t testing.TB, root, dir string) pack.Pack {
 }
 
 // Runbooks returns the content of the runbooks repository as a start of the control plane
-// seeds it: the policies and routes of the core, and in the directory of the jobs the
-// runbooks of the example pack, with the files of each tree in extra added to them.
+// seeds it: the policies and routes of the core, and in jobs/<name>/ the runbooks of the
+// example pack, with the files of each tree in extra added to them.
 func Runbooks(t testing.TB, extra ...fs.FS) map[string]fs.FS {
 	t.Helper()
 	jobs, err := Example(t).RunbookFiles()
@@ -136,5 +136,6 @@ func Runbooks(t testing.TB, extra ...fs.FS) map[string]fs.FS {
 			merged[name] = &fstest.MapFile{Data: data, Mode: 0o755}
 		}
 	}
-	return map[string]fs.FS{".": os.DirFS(filepath.Join(Root(t), "runbooks")), "jobs": merged}
+	return map[string]fs.FS{".": os.DirFS(filepath.Join(Root(t), "runbooks")),
+		"jobs/" + Example(t).Name: merged}
 }
