@@ -56,6 +56,7 @@ ran on the local target.
 | T3 approvers | `CLANKER_T3_APPROVERS` (1 or 2) is written into the forge at the first start. Without it, as in `fresh-run.sh`, two people approve T3 (#201) |
 | Packs | Paperboat, nginx, Keycloak, JupyterHub and Coder on kind with `scripts/verify/pack_check.py`. See "Application packs" |
 | Wizard, local target | `web/scripts/setup-wizard-check.mjs` passed on 2026-11-30 (#201): the first deployment waited as T3 with one approver |
+| Google Cloud sign-in | `web/scripts/setup-gcp-signin-check.mjs` passed on 2026-12-03 against the stand-in `scripts/verify/fakegoogle`, never against Google (#388). See "Google Cloud sign-in" |
 | Notifications | Email to Mailpit and Slack, Teams and Discord payloads to the local webhook sink. Approval in chat ran against a stand-in for Slack only (`scripts/verify/chat_check.py`) |
 | Audit | A hash chain. `fresh-run.sh`, `pack_check.py` and the other checks of a run verify it |
 | Dashboard | Served by the control plane at http://127.0.0.1:7070. `pnpm lint`, `tsc --noEmit` and 249 tests pass (#201) |
@@ -1140,6 +1141,57 @@ Not done:
 - The dashboard does not show the first-user password of Coder or the admin password of
   Keycloak: both are random values of `50-app` that each application stores in its
   database at its first start (#382, `docs/PACKS.md` D.1).
+
+## Google Cloud sign-in
+
+This is the first part of slice 2 of #388. A person signs in to Google Cloud with no gcloud
+command line: in the wizard (Google Cloud on the step Where to run) or with
+`clanker gcp login`. The code is in `internal/gcpauth`.
+
+- The sign-in is OAuth 2.0 for installed apps: the browser comes back to
+  `http://127.0.0.1:<random port>`, with PKCE (S256) and a check of `state`. It asks for
+  `openid`, `email` and `cloud-platform`; the device flow cannot give `cloud-platform`. A
+  sign-in waits 5 minutes for the person. A sign-in without `cloud-platform` fails.
+- The OAuth client of S.R.C. is a client of the type Desktop app in the project of the
+  owner. Its JSON is at `~/.clanker/gcp/oauth-client.json` with mode 0600, never in the
+  repository: the client ID names the project. `LoadClient` is the one place where a
+  release build will give an embedded client later.
+- On macOS the tokens are a generic password in the login keychain (item
+  `dev.clanker.src.google-cloud`). The build has no cgo, so the program writes the item
+  with `/usr/bin/security` on its standard input, never on its command line. On another
+  system they are in `~/.clanker/gcp/token.json` with mode 0600. The file
+  `~/.clanker/gcp/account.json` names the person and holds no token. Without it, nothing
+  reads the keychain.
+- The keychain tool can end with status 0 when it did not write. It also writes into the
+  login keychain when it cannot open the keychain file that it gets. So the program reads
+  each item back after it writes it, and the keychain check uses a file that it created.
+- `gcpauth.Stored` gives the Go SDKs an `oauth2.TokenSource`. It renews the access token
+  and keeps the new one. `gcpauth.Environment` gives one OpenTofu process
+  `GOOGLE_OAUTH_ACCESS_TOKEN` and removes the other Google sign-ins from its environment.
+  The token lasts about an hour, and OpenTofu cannot renew it.
+- `clanker gcp whoami` shows the email and the end of the access token, never a token.
+  `clanker gcp logout` revokes the refresh token at Google and removes the sign-in. It
+  removes the sign-in also when Google does not answer, and then says how to revoke it by
+  hand.
+- In the wizard, Google Cloud has the steps Sign in and Project, with the routes
+  `/api/gcp/signin`, `/api/gcp/projects` (projects.search of Cloud Resource Manager v3)
+  and `/api/gcp/project`. The saved state keeps the project, not the email. The wizard
+  does not create the control plane in Google Cloud yet: Review and Create refuse.
+- The checks:
+  - The Go tests run against `internal/gcpauth/gcpauthtest`, a stand-in for the OAuth
+    endpoints and projects.search. It checks the PKCE verifier against the challenge.
+  - `web/scripts/setup-gcp-signin-check.mjs` walks the wizard in a browser against
+    `scripts/verify/fakegoogle`.
+  - `CLANKER_TEST_GOOGLE_ENDPOINT` (loopback only) sends the sign-in to a stand-in and
+    keeps the tokens in a file under HOME, never in the keychain.
+  - With `CLANKER_KEYCHAIN_CHECK=1`, a test runs the keychain tool against a keychain
+    file of its own.
+- Not tested against Google:
+  - the real consent page;
+  - the quota project of the calls: Cloud Resource Manager may have to be enabled in the
+    project of the OAuth client;
+  - a session policy of an organization that ends a refresh;
+  - the keychain of a locked Mac.
 
 ## Decisions of the owner
 

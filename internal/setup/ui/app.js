@@ -14,14 +14,17 @@ const stepList = document.getElementById("steps");
 const STEPS = [
   { id: "target", title: "Where to run" },
   { id: "checks", title: "Check this machine" },
-  { id: "key", title: "Language model", except: "aws" },
+  { id: "key", title: "Language model", except: ["aws", "gcp"] },
   { id: "signin", title: "Sign in", only: "aws" },
+  { id: "gcp-signin", title: "Sign in", only: "gcp" },
+  { id: "project", title: "Project", only: "gcp" },
   { id: "where", title: "Network", only: "aws" },
   // On AWS the model comes after the network: Amazon Bedrock answers in the region of it.
   { id: "key", title: "Language model", only: "aws" },
   { id: "details", title: "Names and tags", only: "aws" },
-  { id: "review", title: "Review" },
-  { id: "create", title: "Create" },
+  // The wizard does not create the control plane in Google Cloud yet.
+  { id: "review", title: "Review", except: "gcp" },
+  { id: "create", title: "Create", except: "gcp" },
   { id: "handover", title: "Hand over", only: "local" },
   { id: "done", title: "Done", only: "aws" },
 ];
@@ -37,7 +40,8 @@ const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, packs: 
   roles: null, role: "", cache: false,
   checks: null, found: null, surveying: false, place: "", reach: {}, access: null, newAccess: "",
   details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", databaseClass: "",
-  backupDays: 7, multiAZ: false, multiAZChosen: false, confirm: "", finalSnapshot: true, downgrade: false };
+  backupDays: 7, multiAZ: false, multiAZChosen: false, confirm: "", finalSnapshot: true, downgrade: false,
+  gcpProjects: null, gcpProject: "" };
 
 async function call(method, path, body) {
   const response = await fetch(path, {
@@ -70,7 +74,7 @@ function el(tag, attributes = {}, ...children) {
 }
 
 const visibleSteps = () => STEPS.filter((item) => (!item.only || item.only === targetOf()) &&
-  item.except !== targetOf());
+  ![item.except].flat().includes(targetOf()));
 const targetOf = () => form.target || view?.state.target || "";
 const jobRunning = () => view?.job?.status === "running";
 
@@ -237,11 +241,12 @@ function drawTarget() {
         "network of your account, with a small PostgreSQL database. The wizard signs in to AWS " +
         "as you, reads your account, shows what S.R.C. creates there and its price, and " +
         "creates it when you press Create."),
-      choice("gcp", "Google Cloud", "The stacks exist and are validated. The wizard does not set " +
-        "up this cloud yet.", "not yet"),
+      choice("gcp", "Your Google Cloud project", "The wizard signs in to Google Cloud as you, with no gcloud " +
+        "command line, and lists the projects that you can see. You choose the project of the control plane. " +
+        "The wizard does not create the control plane there yet."),
       choice("azure", "Azure", "The stacks exist and are validated. The wizard does not set up " +
         "this cloud yet.", "not yet")),
-    form.target === "aws" ? el("label", { class: "field" }, "Name of the environment",
+    form.target === "aws" || form.target === "gcp" ? el("label", { class: "field" }, "Name of the environment",
       el("input", { type: "text", value: form.env, autocomplete: "off", spellcheck: "false",
         oninput: (event) => { form.env = event.target.value; } }),
       el("span", { class: "help" }, "3 to 24 lowercase letters, digits or hyphens. It becomes part " +
@@ -262,7 +267,7 @@ function drawTarget() {
         await refresh();
         go("checks");
       } catch (error) { fail(error); }
-    }, (form.target !== "local" && form.target !== "aws") ||
+    }, !["local", "aws", "gcp"].includes(form.target) ||
       (form.target === "local" && form.packs.length === 0))),
   ];
 }
@@ -284,9 +289,7 @@ function drawChecks() {
   const { checks, ready } = form.checks;
   return [
     el("h1", {}, ready ? "This machine is ready." : "This machine needs a few things first."),
-    el("p", { class: "lead" }, targetOf() === "aws"
-      ? "For AWS, the wizard calls AWS itself with your own sign-in. It needs no AWS command line and stores no credential."
-      : "The local target runs everything in Docker on this machine."),
+    el("p", { class: "lead" }, CHECKS_LEAD[targetOf()] ?? CHECKS_LEAD.local),
     el("table", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Needed"), el("th", {}, "For"), el("th", {}, "Status"))),
       el("tbody", {}, checks.map((check) => el("tr", {},
@@ -298,9 +301,18 @@ function drawChecks() {
     buttons(
       button("Back", "secondary", () => go("target")),
       ready ? null : button("Check again", "secondary", () => { form.checks = null; draw(); }),
-      button("Continue", "primary", () => go(targetOf() === "aws" ? "signin" : "key"), !ready)),
+      button("Continue", "primary", () => go(AFTER_CHECKS[targetOf()] ?? "key"), !ready)),
   ];
 }
+
+const CHECKS_LEAD = {
+  aws: "For AWS, the wizard calls AWS itself with your own sign-in. It needs no AWS command line and stores no credential.",
+  gcp: "For Google Cloud, the wizard calls Google itself with your own sign-in. It needs no gcloud command line. It " +
+    "needs the OAuth client of S.R.C. on this machine.",
+  local: "The local target runs everything in Docker on this machine.",
+};
+
+const AFTER_CHECKS = { aws: "signin", gcp: "gcp-signin" };
 
 // ---------------------------------------------------------------- 3. language model
 
@@ -847,6 +859,133 @@ async function resumeProfile() {
     await refresh();
     draw();
   } catch (error) { fail(error); }
+}
+
+// ---------------------------------------------------------------- 4. sign in to Google Cloud
+
+// startGcpSignIn starts a sign-in with Google: the wizard opens the page of Google in the browser, and this page polls
+// until the browser comes back to the wizard.
+async function startGcpSignIn() {
+  message = null;
+  try {
+    await call("POST", "/api/gcp/signin");
+    await refresh();
+    draw();
+    watchGcp();
+  } catch (error) { fail(error); }
+}
+
+let gcpTimer = null;
+
+// watchGcp polls the state until the sign-in with Google ends, and goes on to the projects when it worked.
+function watchGcp() {
+  window.clearInterval(gcpTimer);
+  gcpTimer = window.setInterval(async () => {
+    try {
+      await refresh();
+    } catch (error) {
+      window.clearInterval(gcpTimer);
+      fail(error);
+      return;
+    }
+    if (view.gcp?.status === "waiting") return;
+    window.clearInterval(gcpTimer);
+    if (view.gcp?.status === "approved" && step === "gcp-signin") {
+      openProjects();
+      return;
+    }
+    draw();
+  }, 1500);
+}
+
+function openProjects() {
+  form.gcpProjects = null;
+  go("project");
+}
+
+function drawGcpSignIn() {
+  const gcp = view.gcp ?? {};
+  const waiting = gcp.status === "waiting";
+  const signedIn = Boolean(gcp.email) && !waiting;
+  return [
+    el("h1", {}, "Sign in to Google Cloud"),
+    el("p", { class: "lead" }, "The wizard opens the sign-in page of Google in your browser. S.R.C. asks for your " +
+      "email address and for access to Google Cloud as you. It keeps the sign-in in " + gcp.where +
+      ", never in the files of the setup. To end it, run ", el("code", {}, "clanker gcp logout"), "."),
+    signedIn ? el("div", { class: "notice notice-success" }, `Signed in to Google Cloud as ${gcp.email}.`) : null,
+    waiting ? el("p", {}, el("span", { class: "spinner" }), "Waiting for you to sign in in your browser. ",
+      el("a", { href: gcp.url, target: "_blank", rel: "noopener" }, "Open the sign-in page of Google"),
+      " if no page opened.") : null,
+    gcp.status === "failed" ? el("div", { class: "notice notice-error", role: "alert" }, gcp.error) : null,
+    notice(),
+    buttons(
+      button("Back", "secondary", () => go("checks")),
+      button(signedIn ? "Sign in with another account" : "Sign in with Google", signedIn ? "secondary" : "primary",
+        startGcpSignIn, waiting || jobRunning()),
+      signedIn ? button("Continue", "primary", openProjects) : null),
+  ];
+}
+
+// ---------------------------------------------------------------- 4b. Google Cloud project
+
+async function loadGcpProjects() {
+  try {
+    form.gcpProjects = (await call("GET", "/api/gcp/projects")).projects;
+  } catch (error) {
+    form.gcpProjects = [];
+    if (error.status === 409) {
+      go("gcp-signin");
+      message = { kind: "error", text: error.message };
+      draw();
+      return;
+    }
+    fail(error);
+    return;
+  }
+  const saved = view.state.gcp_project;
+  form.gcpProject = form.gcpProjects.some((project) => project.id === saved) ? saved : "";
+  draw();
+}
+
+function projectField() {
+  return el("label", { class: "field" }, "Project",
+    el("select", { onchange: (event) => { form.gcpProject = event.target.value; draw(); } },
+      el("option", { value: "", selected: form.gcpProject === "" }, "Choose a project"),
+      form.gcpProjects.map((project) => el("option", { value: project.id, selected: project.id === form.gcpProject },
+        project.name ? `${project.name} (${project.id})` : project.id))));
+}
+
+async function saveGcpProject() {
+  try {
+    await call("POST", "/api/gcp/project", { project: form.gcpProject });
+    await refresh();
+    message = { kind: "success", text: `The project ${form.gcpProject} is chosen.` };
+    draw();
+  } catch (error) { fail(error); }
+}
+
+function drawProject() {
+  if (form.gcpProjects === null) {
+    loadGcpProjects();
+    return [el("h1", {}, "Choose the project"), el("p", {}, el("span", { class: "spinner" }),
+      "Listing the projects that you can see…")];
+  }
+  const chosen = view.state.gcp_project;
+  return [
+    el("h1", {}, "Choose the project"),
+    el("p", { class: "lead" }, "Signed in to Google Cloud as ", el("strong", {}, view.gcp?.email ?? ""),
+      ". These are the active projects that you can see. The control plane goes into the project that you choose."),
+    form.gcpProjects.length === 0
+      ? el("div", { class: "notice notice-warning" }, "You can see no active project with this sign-in. Ask for " +
+        "access to a project, or sign in with another account.")
+      : projectField(),
+    notice(),
+    chosen ? el("p", { class: "help" }, "The wizard keeps the project ", el("code", {}, chosen), ". It does not " +
+      "create the control plane in Google Cloud yet.") : null,
+    buttons(
+      button("Back", "secondary", () => go("gcp-signin")),
+      button("Choose this project", "primary", saveGcpProject, !form.gcpProject || form.gcpProject === chosen)),
+  ];
 }
 
 // ---------------------------------------------------------------- 5. network
@@ -1939,7 +2078,8 @@ async function resume() {
   }
 }
 
-const DRAW = { target: drawTarget, checks: drawChecks, key: drawKey, signin: drawSignIn, where: drawWhere,
+const DRAW = { target: drawTarget, checks: drawChecks, key: drawKey, signin: drawSignIn, "gcp-signin": drawGcpSignIn,
+  project: drawProject, where: drawWhere,
   details: drawDetails, review: drawReview, create: drawCreate, handover: drawHandover, done: drawDone,
   remove: drawRemove };
 
@@ -2027,6 +2167,7 @@ async function start() {
   }
   // A sign-in on the portal that waits for its approval goes on after a reload.
   if (view.portal?.status === "waiting") watchPortal();
+  if (view.gcp?.status === "waiting") watchGcp();
   draw();
 }
 

@@ -1,0 +1,175 @@
+package setup
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/statik/site-reliability-clanker/internal/gcpauth"
+)
+
+// Google Cloud sign-in statuses.
+const (
+	gcpWaiting  = "waiting"
+	gcpApproved = "approved"
+	gcpFailed   = "failed"
+)
+
+// errNoGCPInstall refuses the review and the Create of an environment in Google Cloud.
+var errNoGCPInstall = userError{"the wizard cannot create the control plane in Google Cloud " +
+	"yet: it signs in and chooses the project only"}
+
+// gcpProjectPattern is the form of the ID of a Google Cloud project, with the domain of an
+// older project in front.
+var gcpProjectPattern = regexp.MustCompile(`^([a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+
+// gcpSignIn is a sign-in with Google in this start of the wizard. Its tokens go into the
+// store of the sign-in of this machine, not into the state of the wizard.
+type gcpSignIn struct {
+	login  *gcpauth.Login
+	status string
+	failed string
+}
+
+// GCPView is what the page sees of the Google Cloud sign-in. Email names the person of the
+// sign-in that this machine holds, also from an earlier start or from `clanker gcp login`.
+type GCPView struct {
+	Status string `json:"status,omitempty"`
+	// URL is the page of Google where the person signs in, while the sign-in waits.
+	URL   string `json:"url,omitempty"`
+	Email string `json:"email,omitempty"`
+	// Where says where the tokens are.
+	Where string `json:"where"`
+	Error string `json:"error,omitempty"`
+}
+
+// gcpView returns the view of the Google Cloud sign-in. It reads account.json, never the
+// tokens.
+func (s *Server) gcpView() GCPView {
+	s.mu.Lock()
+	current := s.gcp
+	view := GCPView{Where: s.google.Secrets.Name()}
+	if current != nil {
+		view.Status, view.Error = current.status, current.failed
+		if current.status == gcpWaiting {
+			view.URL = current.login.URL
+		}
+	}
+	s.mu.Unlock()
+	if account, err := s.google.Account(); err == nil {
+		view.Email = account.Email
+	}
+	return view
+}
+
+// postGCPSignIn starts a sign-in with Google: the page of Google in the browser of the
+// person, and a wait for the answer at a loopback address in the background. A new sign-in
+// ends one that still waits.
+func (s *Server) postGCPSignIn(*http.Request) (any, error) {
+	if s.busy() {
+		return nil, errBusy
+	}
+	login, err := s.google.StartLogin(s.baseCtx)
+	if err != nil {
+		return nil, invalid("%v", err)
+	}
+	current := &gcpSignIn{login: login, status: gcpWaiting}
+	s.mu.Lock()
+	if s.gcp != nil && s.gcp.status == gcpWaiting {
+		s.gcp.login.Stop()
+	}
+	s.gcp = current
+	s.mu.Unlock()
+	if s.cfg.OpenURL != nil {
+		s.cfg.OpenURL(login.URL)
+	}
+	go s.awaitGCP(current)
+	return s.gcpView(), nil
+}
+
+// awaitGCP waits until the person signs in, refuses, or the sign-in ends.
+func (s *Server) awaitGCP(current *gcpSignIn) {
+	_, err := current.login.Wait(s.baseCtx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gcp != current {
+		return
+	}
+	if err != nil {
+		current.status, current.failed = gcpFailed, err.Error()
+		return
+	}
+	current.status = gcpApproved
+}
+
+// getGCPProjects lists the active projects that the person of the sign-in can see.
+func (s *Server) getGCPProjects(r *http.Request) (any, error) {
+	projects, err := s.gcpProjects(r)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"projects": projects}, nil
+}
+
+func (s *Server) gcpProjects(r *http.Request) ([]gcpauth.Project, error) {
+	source, err := s.google.TokenSource(r.Context())
+	if err != nil {
+		return nil, gcpError(err)
+	}
+	projects, err := s.google.Projects(r.Context(), source)
+	if err != nil {
+		return nil, gcpError(err)
+	}
+	return projects, nil
+}
+
+// gcpError marks a missing or ended sign-in as a need to sign in again.
+func gcpError(err error) error {
+	if errors.Is(err, gcpauth.ErrNotSignedIn) || errors.Is(err, gcpauth.ErrSignInEnded) {
+		return fmt.Errorf("%w: %v", ErrNeedsLogin, err)
+	}
+	return err
+}
+
+// postGCPProject chooses the Google Cloud project of the environment. It must be one that
+// the person can see.
+func (s *Server) postGCPProject(r *http.Request) (any, error) {
+	var body struct{ Project string }
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	project := strings.TrimSpace(body.Project)
+	if !gcpProjectPattern.MatchString(project) {
+		return nil, invalid("%q is not the ID of a Google Cloud project", project)
+	}
+	projects, err := s.gcpProjects(r)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(projects, func(p gcpauth.Project) bool { return p.ID == project }) {
+		return nil, invalid("you cannot see the project %s with this sign-in: choose one of "+
+			"the list", project)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Target != TargetGCP {
+		return nil, invalid("choose Google Cloud in the step Where to run first")
+	}
+	s.state.GCPProject = project
+	return s.state, s.save()
+}
+
+// gcpClientCheck checks that the OAuth client of S.R.C. is on this machine: the sign-in
+// needs it.
+func (s *Server) gcpClientCheck() Check {
+	check := Check{Name: "OAuth client of S.R.C.", Why: "lets you sign in to Google Cloud"}
+	if _, err := s.google.LoadClient(); err != nil {
+		check.Detail, check.Fix = "missing or not usable", err.Error()
+		return check
+	}
+	check.OK, check.Detail = true, s.google.ClientPath()
+	return check
+}
