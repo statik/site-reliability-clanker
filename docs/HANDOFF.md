@@ -975,8 +975,9 @@ the release before it uploads anything. It uploads the asset to a bucket with it
 which Cloud Storage checks. It calls `images.insert` with `rawDisk.source`, the
 architecture ARM64, the guest OS features `UEFI_COMPATIBLE` and `GVNIC` and the label
 `clanker_env`, and waits for the operation. Then it deletes the uploaded object, also after
-a failure. For now it signs in with `GOOGLE_OAUTH_ACCESS_TOKEN`, else with the
-application-default credentials of gcloud. The sign-in of the app is slice 2.
+a failure. It signs in with `GOOGLE_OAUTH_ACCESS_TOKEN` when a person sets it, else with
+the sign-in of `clanker gcp login`, else with the application-default credentials of
+gcloud.
 
 The clients are the REST clients of `google.golang.org/api` v0.317.0. `internal/gcptest`
 stands in for Cloud Storage and Compute Engine in the tests, through

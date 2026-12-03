@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/statik/site-reliability-clanker/internal/gcpauth/gcpauthtest"
 	"github.com/statik/site-reliability-clanker/internal/gcpimage"
 	"github.com/statik/site-reliability-clanker/internal/release"
 )
@@ -114,5 +115,49 @@ func TestGCPImportImageReturnsTheErrorOfTheSignInAndOfTheImport(t *testing.T) {
 		func(context.Context) (imageImporter, error) { return failing, nil })
 	if err == nil || err.Error() != "the operation failed" {
 		t.Errorf("error = %v", err)
+	}
+}
+
+// tokenOf returns the access token of the credentials that gcpTokens chooses.
+func tokenOf(ctx context.Context, t *testing.T, getenv func(string) string,
+	home string) string {
+	t.Helper()
+	tokens, err := gcpTokens(ctx, getenv, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := tokens.Token()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token.AccessToken
+}
+
+// The import signs in with the token that a person sets, else with the sign-in of `clanker
+// gcp login`, else with the application-default credentials of gcloud.
+func TestTheImportChoosesTheTokenOfThePersonThenTheSignInThenGcloud(t *testing.T) {
+	command, _, _ := gcpCommandFor(t)
+	ctx := context.Background()
+	home := os.Getenv("HOME")
+	noVariables := func(string) string { return "" }
+	_, err := gcpTokens(ctx, noVariables, home)
+	if err == nil || !strings.Contains(err.Error(), "no Google credentials") {
+		t.Fatalf("without any credentials: %v", err)
+	}
+	if err := runGCP(ctx, []string{"login"}, command); err != nil {
+		t.Fatal(err)
+	}
+	if token := tokenOf(ctx, t, noVariables, home); !strings.HasPrefix(token,
+		gcpauthtest.TokenPrefix) {
+		t.Errorf("with a sign-in the import used %q", token)
+	}
+	set := func(name string) string {
+		if name == gcpimage.AccessTokenEnv {
+			return "from-the-person"
+		}
+		return ""
+	}
+	if token := tokenOf(ctx, t, set, home); token != "from-the-person" {
+		t.Errorf("with GOOGLE_OAUTH_ACCESS_TOKEN the import used %q", token)
 	}
 }

@@ -11,6 +11,9 @@ import (
 	"os"
 	"slices"
 
+	"golang.org/x/oauth2"
+
+	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 	"github.com/statik/site-reliability-clanker/internal/gcpimage"
 	"github.com/statik/site-reliability-clanker/internal/release"
 )
@@ -101,16 +104,41 @@ func readImageInfo(path string) (release.CoreImage, error) {
 	return info, nil
 }
 
-// newGCPImporter returns the importer with the credentials of this machine
-// (gcpimage.TokenSource).
+// newGCPImporter returns the importer with the credentials of this machine (gcpTokens).
 func newGCPImporter(ctx context.Context) (imageImporter, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("find the home directory for the Google credentials: %w", err)
 	}
-	tokens, err := gcpimage.TokenSource(ctx, os.Getenv, home)
+	tokens, err := gcpTokens(ctx, os.Getenv, home)
 	if err != nil {
 		return nil, err
 	}
 	return gcpimage.New(ctx, tokens)
+}
+
+// gcpTokens chooses the credentials of an import: the access token of
+// GOOGLE_OAUTH_ACCESS_TOKEN when a person sets it, else the sign-in of `clanker gcp login`,
+// else the application-default credentials of gcloud (gcpimage.TokenSource).
+func gcpTokens(ctx context.Context, getenv func(string) string, home string) (
+	oauth2.TokenSource, error) {
+	if getenv(gcpimage.AccessTokenEnv) == "" {
+		tokens, err := gcpauth.Stored(ctx, home)
+		if !errors.Is(err, gcpauth.ErrNotSignedIn) {
+			return tokens, err
+		}
+	}
+	return gcpimage.TokenSource(ctx, getenv, home)
+}
+
+// gcpMain runs `clanker gcp`: import-image, or a command of the sign-in (runGCP).
+func gcpMain(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "import-image" {
+		return runGCPImport(ctx, args, os.Stdout, newGCPImporter)
+	}
+	google, err := gcpauth.Default()
+	if err != nil {
+		return err
+	}
+	return runGCP(ctx, args, gcpCommand{google: google, open: openBrowser, out: os.Stdout})
 }

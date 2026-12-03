@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/bundle"
-	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/setup"
@@ -109,6 +108,15 @@ Usage:
                                     its access token ends, never a token
   clanker gcp logout                revoke the Google Cloud sign-in at Google and remove it
                                     from this machine
+  clanker gcp import-image --project ID --bucket NAME --image NAME --env NAME --asset FILE
+          --info FILE               make an image of the core on Compute Engine from the
+                                    disk image of scripts/release/coreimage -cloud gcp: check
+                                    its SHA-256 against the JSON file of -info, upload it to
+                                    the bucket, make the ARM64 image with the label
+                                    clanker_env and delete the uploaded object. It needs no
+                                    gcloud. It signs in with GOOGLE_OAUTH_ACCESS_TOKEN when
+                                    it is set, else with the sign-in of clanker gcp login,
+                                    else with the application-default credentials of gcloud
   clanker eks token --cluster NAME --region NAME
                                     print the token of an EKS cluster as an ExecCredential,
                                     signed with the AWS credentials of the environment: the
@@ -122,14 +130,6 @@ Usage:
                                     delete the pods that still mount a claim, with their
                                     controllers, and wait until none does: the step that
                                     40-platform runs before it destroys the claim of a pack
-  clanker gcp import-image --project ID --bucket NAME --image NAME --env NAME --asset FILE
-          --info FILE               make an image of the core on Compute Engine from the
-                                    disk image of scripts/release/coreimage -cloud gcp: check
-                                    its SHA-256 against the JSON file of -info, upload it to
-                                    the bucket, make the ARM64 image with the label
-                                    clanker_env and delete the uploaded object. It needs no
-                                    gcloud. It signs in with GOOGLE_OAUTH_ACCESS_TOKEN, else
-                                    with the application-default credentials of gcloud
   clanker pack validate DIR         check the application pack in a directory
   clanker pack import URL --tag TAG copy a version of a pack from a git repository to the
                                     data directory; --dir NAME is its directory there
@@ -560,12 +560,7 @@ func run() error {
 	case "gcp":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		google, err := gcpauth.Default()
-		if err != nil {
-			return err
-		}
-		return runGCP(ctx, args[1:], gcpCommand{google: google, open: openBrowser,
-			out: os.Stdout})
+		return gcpMain(ctx, args[1:])
 	case "host":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -574,10 +569,6 @@ func run() error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return runClaim(ctx, args[1:], os.Stdout)
-	case "gcp":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runGCPImport(ctx, args[1:], os.Stdout, newGCPImporter)
 	case "password":
 		return runPassword(args[1:], os.Stdout)
 	case "git-credential":

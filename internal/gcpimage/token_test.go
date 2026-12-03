@@ -54,7 +54,7 @@ func TestTokenSourceTakesTheAccessTokenOfTheEnvironmentFirst(t *testing.T) {
 	home := t.TempDir()
 	userCredentials(t, filepath.Join(home, ".config", "gcloud"), "http://127.0.0.1:1/token")
 	tokens, err := TokenSource(context.Background(),
-		environment{accessTokenEnv: "from-the-environment"}.get, home)
+		environment{AccessTokenEnv: "from-the-environment"}.get, home)
 	if err != nil {
 		t.Fatal(err)
 	}
