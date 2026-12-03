@@ -181,6 +181,7 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 	}
 	add("Destroys or replaces", destroysText(e.Data["destroys"]))
 	add("Work item", e.WorkItem)
+	addProposal(add, e)
 	add("Environment", e.Env)
 	add("Layer", e.Layer)
 	for _, key := range []string{"tier", "rule", "decision", "identity", "expires", "reason"} {
@@ -206,6 +207,18 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 	}
 	add("Time", e.TS)
 	return m
+}
+
+// addProposal adds the author and the branch of a change that a person proposed with a push
+// to the facts of its request for approval.
+func addProposal(add func(label, value string), e audit.Event) {
+	if e.Type != "approval.requested" {
+		return
+	}
+	author, _ := e.Data["author"].(string)
+	branch, _ := e.Data["branch"].(string)
+	add("Proposed by", author)
+	add("Branch", branch)
 }
 
 // A message names at most maxDestroysShown destroyed or replaced resources, in at most

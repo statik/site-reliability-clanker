@@ -146,7 +146,8 @@ def program_token(person):
 
 
 def push_change(work, token):
-    """Push a branch that changes the number of api replicas, and return the branch."""
+    """Push a branch propose/... that changes the number of api replicas, and return the
+    branch and the title. The push opens the pull request and the work item."""
     def git(*args, cwd):
         subprocess.run(["git", "-c", "user.name=carol", "-c", "user.email=carol@example.com",
                         "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c",
@@ -154,15 +155,16 @@ def push_change(work, token):
                        cwd=cwd, check=True, capture_output=True)
 
     git("clone", "-q", BASE + "/git/platform-live.git", str(work), cwd=work.parent)
-    git("checkout", "-q", "-b", "human/chat-check", cwd=work)
+    branch = f"propose/chat-check-{int(time.time())}"
+    git("checkout", "-q", "-b", branch, cwd=work)
     path = work / VARS
     text = path.read_text()
     found = re.search(r"api_replicas(\s*)= (\d+)", text)
     replicas = 1 if found.group(2) == "2" else 2
     path.write_text(text.replace(found.group(0), f"api_replicas{found.group(1)}= {replicas}"))
     git("commit", "-q", "-am", f"Run {replicas} api replicas", cwd=work)
-    git("push", "-q", "origin", "human/chat-check", cwd=work)
-    return "human/chat-check", f"Run {replicas} api replicas"
+    git("push", "-q", "origin", branch, cwd=work)
+    return branch, f"Run {replicas} api replicas"
 
 
 def buttons(message):
@@ -205,8 +207,8 @@ def run(work):
     carol = Client().sign_in("carol@example.com")
     program = Client(program_token(carol))
     branch, title = push_change(work, program.token)
-    item = program.api("POST", "/forge/pulls", {"branch": branch, "title": title,
-                                                "body": "Check of approval in chat", "env": "local"})["work_item"]
+    item = next(pull["work_item"] for pull in program.api("GET", "/forge/pulls")
+                if pull["branch"] == branch and pull["state"] == "open")
     print(f"opened {item}: {title}", flush=True)
 
     def state():

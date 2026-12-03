@@ -343,6 +343,9 @@ export function decisionGate(detail: WorkItemDetail, role: Role | undefined,
   if (isRunbook(item) && item.state === "AwaitingApproval") {
     return runDecision(detail, open, name);
   }
+  if (detail.author !== undefined && item.state === "AwaitingApproval") {
+    return changeDecision(detail, open, name);
+  }
   if (item.state === "Scheduled") {
     return { open, form: "open", note: { title: sentence(waitNote(item)),
       subtitle: join(approvedText(detail) || "The change is approved.", "To cancel the " +
@@ -380,6 +383,29 @@ function runDecision(detail: WorkItemDetail, open: DecisionAction[],
   return { open, form: "open", note: { title: "This run waits for a decision.",
     subtitle: join(requesterText(detail), "Approve it to run the runbook with the inputs in " +
       "section 1, or reject it. A run has no change to request.") } };
+}
+
+/**
+ * The decision on a change that a person proposed with a push. At tier T3 the author may only
+ * reject it, unless the approval settings let one person approve alone.
+ */
+function changeDecision(detail: WorkItemDetail, open: DecisionAction[],
+  name: string | undefined): DecisionGate {
+  const author = detail.author;
+  if (author === undefined) {
+    return { open, form: "open", note: null };
+  }
+  const branch = detail.pull?.branch ?? "a branch";
+  if (author.name === name && !author.may_approve) {
+    return { open: ["reject"], form: "open", note: { title: "You proposed this change.",
+      subtitle: "A change of tier T3 needs other people to approve it. Ask other approvers " +
+        "or an admin to decide on this page. You can still reject it." } };
+  }
+  return { open, form: "open", note: { title: `${author.name} proposed this change with a ` +
+    `push to ${branch}.`,
+  subtitle: author.may_approve ? `${author.name} may approve it too.`
+    : `A change of tier T3 needs other people than ${author.name} to approve it. ` +
+      `${author.name} can still reject it.` } };
 }
 
 /** Lists the people whose approval was for an older plan of the work item and no longer counts. */

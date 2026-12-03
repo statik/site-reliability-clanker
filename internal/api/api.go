@@ -75,6 +75,9 @@ type Server struct {
 	Version string
 	// Releases knows whether a newer release of S.R.C. is out. Nil never says so.
 	Releases *release.Checker
+	// PublicURL is the address of the dashboard as a person opens it, with no slash at the
+	// end. The answer to a push links the work item with it. Empty links nothing.
+	PublicURL string
 	// Generated returns the value of a generated input of a pack, which the core makes from
 	// the signing key of its broker (internal/packinputs). Nil gives no value.
 	Generated func(name, input string) (string, error)
@@ -262,7 +265,7 @@ func (s *Server) Handler() (http.Handler, error) {
 		mux.HandleFunc(pattern, wrap(h))
 	}
 	mux.HandleFunc("GET /api/v1/events/stream", s.streamEvents)
-	gitHandler, err := s.Forge.HTTPHandler("/git/")
+	gitHandler, err := s.Forge.HTTPHandler("/git/", s.receiver())
 	if err != nil {
 		return nil, err
 	}
@@ -327,6 +330,18 @@ func gitPush(r *http.Request) bool {
 		r.URL.Query().Get("service") == "git-receive-pack"
 }
 
+// refusal writes the error of a refused request. git shows the text of an answer in plain
+// text to the person, as lines "remote: …"; the dashboard reads JSON.
+func refusal(w http.ResponseWriter, r *http.Request, status int, text string) {
+	if !strings.HasPrefix(r.URL.Path, "/git/") {
+		writeJSON(w, status, map[string]string{"error": text})
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	fmt.Fprintln(w, text)
+}
+
 // refuse answers a request that the gate does not let through.
 func refuse(w http.ResponseWriter, r *http.Request, err error) {
 	var se statusError
@@ -339,15 +354,18 @@ func refuse(w http.ResponseWriter, r *http.Request, err error) {
 				http.StatusFound)
 			return
 		}
+		text := "not signed in"
 		if git {
 			// With this header git asks its credential helper for the token.
 			w.Header().Set("WWW-Authenticate", `Basic realm="clanker"`)
+			text = "not signed in: give a token from Settings in the dashboard, or from " +
+				"clanker login, as the password"
 		}
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not signed in"})
+		refusal(w, r, http.StatusUnauthorized, text)
 	case errors.As(err, &se):
-		writeJSON(w, se.status, map[string]string{"error": err.Error()})
+		refusal(w, r, se.status, err.Error())
 	default:
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		refusal(w, r, http.StatusInternalServerError, err.Error())
 	}
 }
 
@@ -365,8 +383,8 @@ func (s *Server) gate(next http.Handler) http.Handler {
 			return
 		}
 		if gitPush(r) && user.Role != "approver" && user.Role != "admin" {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": user.Name +
-				" has role " + user.Role + "; a push needs one of: approver, admin"})
+			refusal(w, r, http.StatusForbidden, user.Name+" has role "+user.Role+
+				"; a push needs one of: approver, admin")
 			return
 		}
 		next.ServeHTTP(w, r)

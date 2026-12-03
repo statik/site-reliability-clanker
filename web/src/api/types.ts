@@ -282,6 +282,12 @@ export interface WorkItemDetail {
    * approve it, which only the settings of one person who approves alone allow.
    */
   requester?: { name: string; may_approve: boolean };
+  /**
+   * Only for a change that a person proposed with a push: that person, and whether that
+   * person may approve it. At tier T3 only the settings of one person who approves alone
+   * allow it.
+   */
+  author?: { name: string; may_approve: boolean };
   deferred_layers: string[] | null;
   /** What the configuration of each layer in deferred_layers declares. */
   layer_previews: LayerPreview[] | null;

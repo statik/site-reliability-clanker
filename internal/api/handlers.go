@@ -208,6 +208,9 @@ func (s *Server) addNextStep(detail map[string]any, wi orchestrator.WorkItem) er
 	detail["outcome"], detail["links"] = outcome, links
 	detail["run_again"] = offer{ActionCheck: again, Roles: runAgainRoles(wi.Kind)}
 	detail["verify_again"] = offer{ActionCheck: verify, Roles: verifyAgainRoles}
+	if err := s.addAuthor(detail, wi); err != nil {
+		return err
+	}
 	return s.addRequester(detail, wi)
 }
 
@@ -554,9 +557,10 @@ func (s *Server) getPull(r *http.Request) (any, error) {
 }
 
 // postPull opens a pull request for a branch that a human pushed, and puts it through the
-// same pipeline as a change from the agent.
+// same pipeline as a change from the agent. Only the demo takes it: with a sign-in, the push
+// of a branch propose/<name> opens the pull request.
 func (s *Server) postPull(r *http.Request) (any, error) {
-	if err := s.roleWhenSignedIn(r, "approver", "admin"); err != nil {
+	if err := s.postPullAllowed(); err != nil {
 		return nil, err
 	}
 	user, err := s.currentUser(r)

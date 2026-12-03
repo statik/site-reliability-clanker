@@ -13,6 +13,16 @@ const FAILED = { state: "Failed", from: "Applying", by: "runner",
   reason: "the apply of 20-cluster failed", at: "2026-11-21T02:10:00.000Z" };
 
 /** A run of restart-component that carol asked for and that waits for a decision. */
+/** A change of tier T3 that carol proposed with a push. */
+function pushedChange(mayApprove: boolean): WorkItemDetail {
+  return testDetail({ state: "AwaitingApproval", kind: "change", layers: ["10-network"],
+    tier: "T3" },
+  { author: { name: "carol", may_approve: mayApprove },
+    pull: { id: 4, repo: "platform-live", title: "Change the network", body: "",
+      branch: "propose/network", base: "main", head_commit: "", base_commit: "",
+      state: "open", author: "carol", work_item: "WI-0001", created_at: "", merged_at: "" } });
+}
+
 function run(mayApprove: boolean): WorkItemDetail {
   return testDetail({ state: "AwaitingApproval", kind: "runbook:restart-component", layers: [] },
     { requester: { name: "carol", may_approve: mayApprove } });
@@ -98,6 +108,21 @@ describe("decisionGate", () => {
     const alone = decisionGate(run(true), "admin", "carol");
     expect(alone.open).toEqual(["approve", "schedule", "reject"]);
     expect(alone.note?.subtitle).toMatch(/^carol asked for it\. The approval settings let one /);
+  });
+
+  it("lets the author of a pushed change of tier T3 only reject it, and names the author", () => {
+    const own = decisionGate(pushedChange(false), "admin", "carol");
+    expect(own.open).toEqual(["reject"]);
+    expect(own.note?.title).toBe("You proposed this change.");
+    expect(own.note?.subtitle).toContain("You can still reject it.");
+    const other = decisionGate(pushedChange(false), "approver", "alice");
+    expect(other.open).toEqual(["approve", "schedule", "request_changes", "reject"]);
+    expect(other.note?.title).toBe("carol proposed this change with a push to propose/network.");
+    expect(other.note?.subtitle).toBe("A change of tier T3 needs other people than carol to " +
+      "approve it. carol can still reject it.");
+    const alone = decisionGate(pushedChange(true), "admin", "carol");
+    expect(alone.open).toEqual(["approve", "schedule", "request_changes", "reject"]);
+    expect(alone.note?.subtitle).toBe("carol may approve it too.");
   });
 
   it("says whether a standing approval or a decision covered a run of a runbook", () => {
