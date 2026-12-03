@@ -317,8 +317,10 @@ function runbookNote(detail: WorkItemDetail): Note {
  * the form is hidden and the note says what happened to the work item and who decided.
  *
  * @param role The role of the person, or undefined while the users are not loaded.
+ * @param name The name of the person, to tell the person who asked for a run of a runbook.
  */
-export function decisionGate(detail: WorkItemDetail, role: Role | undefined): DecisionGate {
+export function decisionGate(detail: WorkItemDetail, role: Role | undefined,
+  name?: string): DecisionGate {
   const item = detail.work_item;
   if (planning(detail)) {
     return { open: [], form: "disabled", note: { title: "The plan is still running.",
@@ -336,9 +338,7 @@ export function decisionGate(detail: WorkItemDetail, role: Role | undefined): De
       subtitle: "Only an approver or an admin can decide. The server refuses a viewer." } };
   }
   if (isRunbook(item) && item.state === "AwaitingApproval") {
-    return { open, form: "open", note: { title: "This run waits for a decision.",
-      subtitle: "Approve it to run the runbook with the inputs in section 1, or reject it. A " +
-        "run has no change to request." } };
+    return runDecision(detail, open, name);
   }
   if (item.state === "Scheduled") {
     return { open, form: "open", note: { title: sentence(waitNote(item)),
@@ -346,6 +346,37 @@ export function decisionGate(detail: WorkItemDetail, role: Role | undefined): De
         "apply, an approver or an admin can reject it. The other decisions are off.") } };
   }
   return { open, form: "open", note: null };
+}
+
+/** Says who asked for a run of a runbook and who may approve it. */
+function requesterText(detail: WorkItemDetail): string {
+  const requester = detail.requester;
+  if (requester === undefined) {
+    return "";
+  }
+  return requester.may_approve
+    ? `${requester.name} asked for it. The approval settings let one person approve alone, ` +
+      `so ${requester.name} may approve it too.`
+    : `${requester.name} asked for it, so another approver decides. ${requester.name} can ` +
+      "still reject it.";
+}
+
+/**
+ * The decision of a run of a runbook: approve or reject, and no change to request. The person
+ * who asked for it may only reject it, unless the approval settings let one person approve
+ * alone.
+ */
+function runDecision(detail: WorkItemDetail, open: DecisionAction[],
+  name: string | undefined): DecisionGate {
+  const requester = detail.requester;
+  if (requester !== undefined && requester.name === name && !requester.may_approve) {
+    return { open: ["reject"], form: "open", note: { title: "You asked for this run.",
+      subtitle: "The approval settings need another person to approve it. Ask another " +
+        "approver or an admin to decide on this page. You can still reject it." } };
+  }
+  return { open, form: "open", note: { title: "This run waits for a decision.",
+    subtitle: join(requesterText(detail), "Approve it to run the runbook with the inputs in " +
+      "section 1, or reject it. A run has no change to request.") } };
 }
 
 /** Lists the people whose approval was for an older plan of the work item and no longer counts. */

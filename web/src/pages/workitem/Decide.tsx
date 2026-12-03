@@ -89,7 +89,7 @@ export function Decide({ detail, onDecided }: { detail: WorkItemDetail; onDecide
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  const gate = decisionGate(detail, user?.role);
+  const gate = decisionGate(detail, user?.role, user?.name);
 
   const start = (action: DecisionAction) => {
     setDone(null);

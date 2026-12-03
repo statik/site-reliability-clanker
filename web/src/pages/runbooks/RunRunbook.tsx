@@ -93,7 +93,7 @@ export function RunRunbook({ runbook, user, environments }: {
       <p className="app-secondary">
         {refusal !== "" ? refusal : runsAtOnce(runbook)
           ? `Runs at once on ${env} under the standing approval.`
-          : `Waits on ${env} for the decision of an approver on its page.`}
+          : `Waits on ${env} for a decision on its page, which says who may approve it.`}
       </p>
       {error !== null && <ErrorNote title="The run did not start." message={error} />}
     </div>

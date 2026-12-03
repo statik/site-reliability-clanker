@@ -283,10 +283,11 @@ func (o *Orchestrator) RunRunbook(ctx context.Context, req RunbookRequest) (Work
 }
 
 // runbookGrant issues the short-lived grant of one run and records it.
-func (o *Orchestrator) runbookGrant(wi WorkItem, name string, approvers []string) (
+func (o *Orchestrator) runbookGrant(wi WorkItem, name string, approval runApproval) (
 	broker.Grant, error) {
 	grant, err := o.Broker.Issue(broker.Request{WorkItem: wi.ID, Env: wi.Env, Layer: "runbook",
-		Kind: broker.KindRunbook, Commit: wi.Commit, Tier: wi.Tier, Approvers: approvers,
+		Kind: broker.KindRunbook, Commit: wi.Commit, Tier: wi.Tier,
+		Approvers: approval.approvers, Requester: approval.requester,
 		Duration: 15 * time.Minute})
 	if err != nil {
 		return broker.Grant{}, err
@@ -357,8 +358,8 @@ func writeSorted[V any](log io.Writer, label string, values map[string]V) {
 // execRunbook runs the job of a runbook under its own grant. It records the inputs, the
 // outputs and the result of the run in the audit log.
 func (o *Orchestrator) execRunbook(ctx context.Context, wi WorkItem,
-	definition runbook.Definition, spec jobspec.Job, approvers []string) error {
-	grant, err := o.runbookGrant(wi, definition.Name, approvers)
+	definition runbook.Definition, spec jobspec.Job, approval runApproval) error {
+	grant, err := o.runbookGrant(wi, definition.Name, approval)
 	if err != nil {
 		return err
 	}

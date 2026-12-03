@@ -113,7 +113,7 @@ environment chooses the number:
 
 | Where | How |
 |---|---|
-| The wizard | The choice "People who must approve a high-risk (T3) change" on the first page, for both targets. The default is 1: you approve a high-risk change alone. With 2, a second person must approve each one too |
+| The wizard | The choice "People who must approve a high-risk (T3) change" on the first page, for both targets. The default is 1: you approve a high-risk change alone, and a runbook run that you ask for. With 2, a second person must approve each one too, and another person approves each runbook run that you ask for |
 | `clanker install --cloud aws` | `--t3-approvers 1` or `--t3-approvers 2`. Without the flag the installer keeps the value of `home.tfvars`, or writes 1. The home stack makes the value the parameter `CLANKER_T3_APPROVERS` |
 | `clanker up` | The setting `CLANKER_T3_APPROVERS`: 1 or 2. Another value stops the start |
 

@@ -57,8 +57,8 @@ func TestARunbookRunsAtOnceUnderAStandingApprovalAndRunsAgainFromItsPage(t *test
 	}
 }
 
-// A run without a standing approval waits for one approver, who approves or rejects it; an
-// approval starts the run.
+// A run without a standing approval waits for one approver other than the person who asked
+// for it; an approval starts the run.
 func TestAnApprovalStartsARunThatWaitedForADecision(t *testing.T) {
 	handler, orch := withIncident(t)
 	t.Cleanup(orch.WaitForApplies)
@@ -67,21 +67,30 @@ func TestAnApprovalStartsARunThatWaitedForADecision(t *testing.T) {
 		t.Fatalf("run = %+v, want a run that waits for a decision", run)
 	}
 	var detail struct {
-		Required int `json:"approvers_required"`
+		Required  int `json:"approvers_required"`
+		Requester struct {
+			Name       string `json:"name"`
+			MayApprove bool   `json:"may_approve"`
+		} `json:"requester"`
 	}
 	answer := ask(handler, "GET", "/api/v1/work-items/"+run.ID)
-	if err := json.Unmarshal(answer.Body.Bytes(), &detail); err != nil || detail.Required != 1 {
-		t.Errorf("approvers_required = %d, %v; want 1", detail.Required, err)
+	if err := json.Unmarshal(answer.Body.Bytes(), &detail); err != nil || detail.Required != 1 ||
+		detail.Requester.Name != "alice" || detail.Requester.MayApprove {
+		t.Errorf("detail = %+v, %v; want 1 approver and alice, who may not approve", detail, err)
 	}
-	decide := func(body string) (int, string) {
-		answer := send(handler, "POST", "/api/v1/work-items/"+run.ID+"/decision", "alice", body)
+	decide := func(user, body string) (int, string) {
+		answer := send(handler, "POST", "/api/v1/work-items/"+run.ID+"/decision", user, body)
 		return answer.Code, answer.Body.String()
 	}
-	if code, body := decide(`{"decision":"request_changes","comment":"use api"}`); code !=
+	if code, body := decide("carol", `{"decision":"request_changes","comment":"use api"}`); code !=
 		http.StatusBadRequest || !strings.Contains(body, "approve or reject it") {
 		t.Errorf("request changes: %d %s, want 400", code, body)
 	}
-	if code, body := decide(`{"decision":"approve"}`); code != http.StatusOK {
+	if code, body := decide("alice", `{"decision":"approve"}`); code != http.StatusForbidden ||
+		!strings.Contains(body, "alice asked for "+run.ID) {
+		t.Errorf("approval by the person who asked: %d %s, want 403", code, body)
+	}
+	if code, body := decide("carol", `{"decision":"approve"}`); code != http.StatusOK {
 		t.Fatalf("approve: %d %s", code, body)
 	}
 	waitForEnd(t, orch, run.ID)
@@ -90,7 +99,7 @@ func TestAnApprovalStartsARunThatWaitedForADecision(t *testing.T) {
 		t.Fatalf("grants = %+v, want one for %s", grants, run.ID)
 	}
 	if approvers, _ := grants[0].Data["approvers"].([]any); len(approvers) != 1 ||
-		approvers[0] != "alice" {
-		t.Errorf("the grant names %v, want alice", grants[0].Data["approvers"])
+		approvers[0] != "carol" {
+		t.Errorf("the grant names %v, want carol", grants[0].Data["approvers"])
 	}
 }

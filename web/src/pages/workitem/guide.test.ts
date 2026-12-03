@@ -7,6 +7,12 @@ import { testApproval, testDetail, testJob, testPlan } from "@/pages/workitem/te
 const FAILED = { state: "Failed", from: "Applying", by: "runner",
   reason: "the apply of 20-cluster failed", at: "2026-11-21T02:10:00.000Z" };
 
+/** A run of restart-component that carol asked for and that waits for a decision. */
+function run(mayApprove: boolean): WorkItemDetail {
+  return testDetail({ state: "AwaitingApproval", kind: "runbook:restart-component", layers: [] },
+    { requester: { name: "carol", may_approve: mayApprove } });
+}
+
 describe("decisionGate", () => {
   it("turns every button off while the plan runs and says how far it is", () => {
     for (const state of ["Detected", "Drafting", "Planned"]) {
@@ -73,6 +79,20 @@ describe("decisionGate", () => {
     expect(gate.form).toBe("open");
     expect(gate.note?.title).toBe("This run waits for a decision.");
     expect(gate.note?.subtitle).toContain("A run has no change to request.");
+  });
+
+  it("lets the person who asked for a run only reject it, and says who decides", () => {
+    const own = decisionGate(run(false), "admin", "carol");
+    expect(own.open).toEqual(["reject"]);
+    expect(own.note).toEqual({ title: "You asked for this run.",
+      subtitle: "The approval settings need another person to approve it. Ask another " +
+        "approver or an admin to decide on this page. You can still reject it." });
+    const other = decisionGate(run(false), "approver", "alice");
+    expect(other.open).toEqual(["approve", "schedule", "reject"]);
+    expect(other.note?.subtitle).toMatch(/^carol asked for it, so another approver decides\. /);
+    const alone = decisionGate(run(true), "admin", "carol");
+    expect(alone.open).toEqual(["approve", "schedule", "reject"]);
+    expect(alone.note?.subtitle).toMatch(/^carol asked for it\. The approval settings let one /);
   });
 
   it("says whether a standing approval or a decision covered a run of a runbook", () => {

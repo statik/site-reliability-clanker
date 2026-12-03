@@ -584,6 +584,9 @@ Limits:
   the requested commit with the requested inputs. A failed run offers Run again on its page.
   `POST /runbooks/{name}` answers with the work item of the run, no longer 409 without a
   standing approval. This ran in the Go tests and the dashboard tests only.
+  Since #326 the person who asked for such a run does not count among its approvers unless
+  `{"t3_approvers": 1}` lets one person approve alone, the broker checks the approvers of
+  the grant of a decided run, and an incident records each run again of its runbook runs.
 - The failed blank slate of #305 stayed `Failed` after a later update of `40-platform` ended
   `Done` (#314). A failed work item now becomes `Superseded` when a later work item of its
   environment ends `Done` after it applied at least one of its layers and every layer that
