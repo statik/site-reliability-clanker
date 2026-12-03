@@ -323,8 +323,14 @@ type Orchestrator struct {
 	PackInputs func(p pack.Pack) error
 	// InputRevisions is the revision of the inputs of each pack from the settings of the
 	// core (packinputs.Revision), as the jobs get it. ApplyNewInputs compares it with the
-	// last apply of 40-platform. A pack with no inputs has none.
+	// last apply of 40-platform. A pack with no inputs has none, and a host pack has none:
+	// its revision is in the database (hostinputs.go).
 	InputRevisions map[string]uint32
+	// HostInputs writes the inputs of host packs into the parameters of their hosts, and
+	// InputSecrets makes their generated values and revisions. Nil: this core gives no host
+	// pack an input, as on the local target.
+	HostInputs   HostInputStore
+	InputSecrets InputSecrets
 	// DataDir is the data directory of the control plane. The API hides it in job logs.
 	DataDir string
 	Envs    map[string]EnvConfig
@@ -508,8 +514,16 @@ func (o *Orchestrator) setState(wi *WorkItem, state, actor, reason string) error
 		WorkItem: wi.ID, Summary: fmt.Sprintf("%s: %s → %s", wi.Title, from, state),
 		Data: map[string]any{"from": from, "to": state, "reason": reason, "tier": wi.Tier,
 			"kind": wi.Kind, "title": wi.Title}})
+	if ended := *wi; slices.Contains(endStates, state) {
+		// In the background: a caller can hold the lock of the start of work items.
+		o.applies.Go(func() { o.applyNewInputsAfter(context.Background(), ended) })
+	}
 	return nil
 }
+
+// endStates are the states in which a work item ends.
+var endStates = []string{StateDone, StateFailed, StateRolledBack, StateRejected,
+	StateSuperseded}
 
 // closeFindings marks the findings of a work item when the work item ends.
 func (o *Orchestrator) closeFindings(wi WorkItem) error {

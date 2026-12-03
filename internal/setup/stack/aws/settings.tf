@@ -11,6 +11,14 @@ locals {
   idp_parameter_path = "${local.parameter_path}/idp"
   parameter_arn      = "arn:${local.partition}:ssm:${local.arn_suffix}:parameter"
   ssm_service        = "ssm.${var.region}.amazonaws.com"
+
+  # The inputs of the host packs, such as a licence, which the core writes and the instance
+  # role of each host reads (docs/PACKS.md E.6): /clanker-host/<env>/<pack>/inputs/<key>.
+  host_inputs_arn = "${local.parameter_arn}/clanker-host/${var.env_name}/*/inputs/*"
+  # The instance roles of the hosts, which 40-platform makes below the path of the workload
+  # roles of 00-bootstrap.
+  host_role_arns = format("arn:%s:iam::%s:role/clanker-workload/%s/clanker-%s-*-host",
+  local.partition, local.account_id, var.env_name, var.env_name)
 }
 
 resource "random_password" "client_secret" {
@@ -189,6 +197,71 @@ data "aws_iam_policy_document" "settings_key" {
       test     = "StringLike"
       variable = "kms:EncryptionContext:PARAMETER_ARN"
       values   = ["${local.parameter_arn}${local.parameter_path}/*"]
+    }
+  }
+
+  # The core writes the inputs of the host packs with the key, and reads none of them.
+  statement {
+    sid       = "CoreWritesTheInputsOfTheHosts"
+    effect    = "Allow"
+    actions   = ["kms:Encrypt", "kms:GenerateDataKey"]
+    resources = ["*"]
+
+    principals {
+      type        = "AWS"
+      identifiers = [aws_iam_role.core.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = [local.ssm_service]
+    }
+
+    condition {
+      test     = "StringLike"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values   = [local.host_inputs_arn]
+    }
+  }
+
+  # The instance role of a host decrypts the inputs of the host packs through Systems
+  # Manager, and nothing else of the key. The roles do not exist when this stack is applied,
+  # so the statement names them by the pattern of their ARN; the policy of each role lets it
+  # read only the parameters of its own pack.
+  statement {
+    sid       = "HostsReadTheirInputs"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt"]
+    resources = ["*"]
+
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:PrincipalArn"
+      values   = [local.host_role_arns]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:CallerAccount"
+      values   = [local.account_id]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = [local.ssm_service]
+    }
+
+    condition {
+      test     = "StringLike"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values   = [local.host_inputs_arn]
     }
   }
 

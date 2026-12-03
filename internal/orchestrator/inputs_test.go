@@ -13,6 +13,10 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
+// noPacks is an orchestrator with no catalog, for the scope of a plan of packs that are not
+// host packs.
+var noPacks = &Orchestrator{}
+
 // inputsOrchestrator has the example pack and Posit Connect installed, the revisions of the
 // inputs of this start, and 40-platform applied with the revisions of its last apply.
 func inputsOrchestrator(t *testing.T, now map[string]uint32, applied map[string]any) *Orchestrator {
@@ -127,7 +131,7 @@ func TestThePlanOfNewInputsChangesOnlyTheirSecrets(t *testing.T) {
 		return planfacts.Facts{Resources: []planfacts.ResourceChange{{Address: address,
 			Action: "update"}}}
 	}
-	if err := checkScope(wi, pack.TargetsLayer, change(
+	if err := noPacks.checkScope(wi, pack.TargetsLayer, change(
 		`module.platform.module.pack["connect"].kubernetes_secret_v1.inputs[0]`)); err != nil {
 		t.Errorf("the Secret of the inputs: %v", err)
 	}
@@ -136,7 +140,7 @@ func TestThePlanOfNewInputsChangesOnlyTheirSecrets(t *testing.T) {
 		`module.platform.module.pack["connect"].kubernetes_namespace_v1.app`,
 		"module.platform.helm_release.gateway",
 	} {
-		if err := checkScope(wi, pack.TargetsLayer, change(address)); !errors.Is(err,
+		if err := noPacks.checkScope(wi, pack.TargetsLayer, change(address)); !errors.Is(err,
 			errOutsideScope) {
 			t.Errorf("%s: %v", address, err)
 		}

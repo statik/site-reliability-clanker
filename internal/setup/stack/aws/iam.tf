@@ -149,6 +149,28 @@ data "aws_iam_policy_document" "core" {
     resources = ["*"]
   }
 
+  # The core writes the inputs of the host packs, such as a licence that a person gives after
+  # the install, and removes them with the pack (docs/PACKS.md E.6 and E.12). It reads none.
+  statement {
+    sid       = "WriteTheInputsOfTheHosts"
+    effect    = "Allow"
+    actions   = ["ssm:PutParameter", "ssm:DeleteParameter"]
+    resources = [local.host_inputs_arn]
+  }
+
+  statement {
+    sid       = "EncryptTheInputsOfTheHosts"
+    effect    = "Allow"
+    actions   = ["kms:Encrypt", "kms:GenerateDataKey"]
+    resources = [aws_kms_key.settings.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = [local.ssm_service]
+    }
+  }
+
   # Converse needs bedrock:InvokeModel; the stream of an answer needs the second action.
   dynamic "statement" {
     for_each = var.bedrock_models == null ? [] : ["bedrock"]

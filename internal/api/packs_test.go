@@ -97,8 +97,8 @@ func checkHostPackNeeds(t *testing.T, vm catalogEntry) {
 	needs := strings.Join(vm.Needs, "; ")
 	for _, want := range []string{"a machine of its own on AWS (r7g.large) with a data " +
 		"volume of 100 GiB, and its own database", "a value that a person gives: Licence key " +
-		"(the setting CLANKER_PACK_CONNECT_VM_LICENSE_KEY) or Licence file (the setting " +
-		"CLANKER_PACK_CONNECT_VM_LICENSE_FILE); or none for now: Give it later"} {
+		"or Licence file, with the pack or later with \"Give a licence\" on the Overview " +
+		"(Give it later)"} {
 		if !strings.Contains(needs, want) {
 			t.Errorf("the needs of the host pack have no %q: %v", want, vm.Needs)
 		}

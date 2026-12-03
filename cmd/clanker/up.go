@@ -496,6 +496,7 @@ func build(ctx context.Context, o options, gate *startGate, model *ollama.Contro
 	c.generated = func(name, input string) (string, error) {
 		return packinputs.Generated(secret.signingKey, name, input)
 	}
+	giveHostInputs(c.orch, o, secret.signingKey)
 	if err := claimHealth(c.db, o.env, c.orch.App.Name); err != nil {
 		return nil, err
 	}

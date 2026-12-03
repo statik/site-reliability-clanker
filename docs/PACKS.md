@@ -1449,8 +1449,10 @@ in `new_inputs`.
 
 ### D.5 Not built
 
-- A form in the wizard or the dashboard that writes the setting. "Add an application"
-  (#315) shows the needs of a pack and refuses a pack whose settings are missing.
+- A form in the wizard or the dashboard that writes the setting of a pack on Kubernetes.
+  "Add an application" (#315) shows the needs of a pack and refuses a pack whose settings
+  are missing. A host pack has no setting: its inputs come with "Add" or later with "Give a
+  licence" (E.12).
 - Encryption on the local target: `secrets.env` is a plain file of the data directory
   with mode 0600, as the other secrets of the core there (`broker.key`,
   `database.password`). The core has no better store on the local target. The message of
@@ -1472,7 +1474,8 @@ section E.15. **Changed 2026-12-03 by the owner (#383):** Connect needs a licenc
 evaluate it, a person requests Posit's free 30-day trial licence and gives it like any
 other licence, at the install or later (E.12). Steps 1 to 5 of E.16 are built and ran: the
 rights, the manifest, the machine, the step `install` with the pack `packs/connect-vm`,
-and the first live run. Of step 7 the step `licence` is built.
+and the first live run. Of step 7 the step `licence` is built, and of step 8 the values
+for a host, the work item of a new licence and the state "Needs a licence".
 
 The owner asked for Posit Connect on a virtual machine of its own. In a container Connect
 needs a licence: on kind it logged "We were unable to start a trial on this machine" (#324).
@@ -1810,7 +1813,7 @@ addition shows it (B.4).
 | `debugger` | `ssm:SendCommand` with the documents `read` of its environment; `ssm:GetCommandInvocation` | The tag `clanker_env` of the instance |
 | `runbook` | `ssm:SendCommand` with `read`, `unit`, `backup` and `drill`; snapshots; a volume from a snapshot, attached to the host of the pack and deleted. Today the runbook role has no IAM policy at all | As above |
 | Instance role | The calls of the SSM agent (those of the AWS managed policy for Systems Manager, without `ssm:GetParameter` on each parameter); `ssm:GetParameter` on `/clanker-host/<env>/<name>/*`; `kms:Decrypt` through Systems Manager | Its policy names its own path. It has the boundary |
-| The role of the core | `ssm:PutParameter` and `ssm:DeleteParameter` below `/clanker-host/<env>/*/inputs/`; its KMS key lets the instance roles decrypt those parameters | A change of the home stack, which the installer applies |
+| The role of the core | `ssm:PutParameter` and `ssm:DeleteParameter` below `/clanker-host/<env>/*/inputs/`; its KMS key lets the instance roles decrypt those parameters | A change of the home stack, which the installer applies. **Built (#383):** the statements `WriteTheInputsOfTheHosts` and `EncryptTheInputsOfTheHosts` of the role of the core, and in the policy of the key of the settings `CoreWritesTheInputsOfTheHosts` (encrypt, only the parameters of the inputs) and `HostsReadTheirInputs` (decrypt through Systems Manager, only for the roles `clanker-workload/<env>/clanker-<env>-*-host` of the account and only the parameters of the inputs). Until the installer of the release applies them, "Give a licence" fails with the missing right |
 
 From the Service Authorization Reference:
 
@@ -1911,6 +1914,16 @@ The rules:
 7. **Hardware.** Not checked: whether a stop and start, a change of the instance type, or an
    automatic recovery keeps the activation of a key. The core does none of these by itself,
    and the approval page of a change of the type says so.
+
+Where the core keeps what a person gave: the values only in the parameters of the host;
+in its database the revision of the values (a keyed hash with the signing key of the
+broker) and the keys of the inputs, which `50-app` gets in `TF_VAR_host_inputs_revision`.
+The output `host_inputs_revision` of `50-app` is the revision that its last apply brought;
+the work item of new inputs opens when they differ, at each start, after "Give a licence",
+and when a work item on `40-platform` or `50-app` ends. The newest status of the licence
+manager comes from the log of each apply of `50-app`. The removal of a host pack removes
+its parameters and the record, so that a trial licence never reaches the machine of a later
+addition.
 
 Rules 1, 2, 3 (the days), 6 and the approval page of rule 7 are not built yet (E.16).
 
@@ -2016,7 +2029,10 @@ it change an account, and the runs on AWS are the owner's.
    (#383):** `licence`, the first user in the hook, and the install variables, with the
    container run `scripts/verify/host-app-check.sh`.
 8. **The core**: the values for a host, the generated password and "Copy password", the
-   work item of a new licence, the rules of E.12, and the finding of the 402.
+   work item of a new licence, the rules of E.12, and the finding of the 402. **Built
+   (#383):** the values for a host, the generated password, the work item of a new licence
+   and the state "Needs a licence" with its finding. Not yet: rules 1 and 2 of E.12, and the
+   finding of a 402 through the route.
 9. **The rest of the pack `connect-vm`**: the runbooks and `PACK.md`.
 10. **The collector on the host** (E.9, stage 2).
 

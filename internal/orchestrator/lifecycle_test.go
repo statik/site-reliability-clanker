@@ -301,33 +301,35 @@ func TestAPlanOfAPackThatChangesAnotherAddressFails(t *testing.T) {
 		}
 		return f
 	}
-	if err := checkScope(wi, AppLayer, facts("module.app_nginx.helm_release.app")); err != nil {
+	if err := noPacks.checkScope(wi, AppLayer,
+		facts("module.app_nginx.helm_release.app")); err != nil {
 		t.Errorf("a change of the module of the pack: %v", err)
 	}
-	err := checkScope(wi, AppLayer, facts("module.app_nginx.helm_release.app",
+	err := noPacks.checkScope(wi, AppLayer, facts("module.app_nginx.helm_release.app",
 		"module.app_paperboat.helm_release.app"))
 	if !errors.Is(err, errOutsideScope) || !strings.Contains(err.Error(), "module.app_paperboat") {
 		t.Errorf("a change of another pack: %v", err)
 	}
-	if err := checkScope(WorkItem{}, AppLayer, facts("module.app_paperboat.x")); err != nil {
+	if err := noPacks.checkScope(WorkItem{}, AppLayer,
+		facts("module.app_paperboat.x")); err != nil {
 		t.Errorf("a change of shared code checks nothing: %v", err)
 	}
 	add := WorkItem{Kind: KindPackAdd, Packs: []string{"nginx"}}
-	if err := checkScope(add, pack.TargetsLayer, facts(
+	if err := noPacks.checkScope(add, pack.TargetsLayer, facts(
 		`module.platform.module.pack["nginx"].kubernetes_namespace_v1.app`,
 		"module.platform.kubernetes_config_map_v1.collector[0]",
 		`kubernetes_role_v1.runbook["nginx"]`)); err != nil {
 		t.Errorf("an addition in 40-platform: %v", err)
 	}
-	if err := checkScope(add, pack.TargetsLayer, facts(
+	if err := noPacks.checkScope(add, pack.TargetsLayer, facts(
 		"module.platform.helm_release.gateway")); !errors.Is(err, errOutsideScope) {
 		t.Errorf("an addition that changes the gateway: %v", err)
 	}
-	if err := checkScope(add, pack.TargetsLayer, facts(
+	if err := noPacks.checkScope(add, pack.TargetsLayer, facts(
 		`module.host["nginx"].aws_instance.host`)); err != nil {
 		t.Errorf("the machine of the pack in 40-platform: %v", err)
 	}
-	if err := checkScope(add, pack.TargetsLayer, facts(
+	if err := noPacks.checkScope(add, pack.TargetsLayer, facts(
 		`module.host["other"].aws_instance.host`)); !errors.Is(err, errOutsideScope) {
 		t.Errorf("an addition that changes the machine of another pack: %v", err)
 	}

@@ -289,15 +289,26 @@ func (m *Monitor) Verify(ctx context.Context, wi orchestrator.WorkItem) (orchest
 // (docs/PACKS.md E.16): its URL output is empty, so no check reaches it through the gateway.
 // The step install checked the first check of the pack on the loopback address of its host
 // and the installed version before the apply ended, so the version output stands for them.
-func hostWithoutRoute(p pack.Pack, version string) orchestrator.VerifyResult {
+// A pack that needs a licence passes too, and the check says so: that is a finding for a
+// person, not a failure, an incident or a rollback (docs/PACKS.md E.12).
+func (m *Monitor) hostWithoutRoute(env, version string) (orchestrator.VerifyResult, error) {
+	p := m.App
 	if version == "" {
 		return orchestrator.VerifyResult{Reason: fmt.Sprintf("the layer %s has no output %s: "+
 			"the step install of %s on its host did not end", p.Layer, p.VersionVariable,
-			p.Title)}
+			p.Title)}, nil
 	}
-	return orchestrator.VerifyResult{OK: true, Checks: []string{fmt.Sprintf("%s has no route "+
-		"yet; the step install on its host checked %s on the loopback address and the "+
+	result := orchestrator.VerifyResult{OK: true, Checks: []string{fmt.Sprintf("%s has no "+
+		"route yet; the step install on its host checked %s on the loopback address and the "+
 		"version %s", p.Title, p.Checks[0].Path, version)}}
+	licence, takes, err := orchestrator.HostLicence(m.DB, env, p)
+	if err != nil || !takes || !licence.Needed {
+		return result, err
+	}
+	result.Checks = append(result.Checks, fmt.Sprintf("%s needs a licence: it runs, and "+
+		"answers 402 until a person gives one with \"Give a licence\" on the Overview",
+		p.Title))
+	return result, nil
 }
 
 // verifiedPacks returns the packs that the check after the apply of a work item checks: the
@@ -339,7 +350,7 @@ func (m *Monitor) verifyPack(ctx context.Context, wi orchestrator.WorkItem) (
 			Checks: []string{"the application layer is not applied; no application check"}}, nil
 	}
 	if base == "" && m.App.IsHost() {
-		return hostWithoutRoute(m.App, want), nil
+		return m.hostWithoutRoute(wi.Env, want)
 	}
 	if base == "" {
 		return orchestrator.VerifyResult{Reason: fmt.Sprintf("the layer %s has no output %s "+

@@ -186,12 +186,12 @@ func (o *Orchestrator) packsOfChange(wi WorkItem, paths []string) ([]string, err
 }
 
 // checkScope refuses a plan of a work item that changes an address outside its packs: in
-// the application layer the modules of its packs, and in 40-platform, for the addition or
-// the removal of a pack, the objects of that pack, the machine of a host pack and the
-// configuration of the collector, and for new inputs of packs, only the Secret
-// <name>-inputs of each.
-func checkScope(wi WorkItem, layer string, facts planfacts.Facts) error {
-	allowed := scopeAddresses(wi, layer)
+// the application layer the modules of its packs, and for new inputs of a host pack only
+// its step licence; in 40-platform, for the addition or the removal of a pack, the objects
+// of that pack, the machine of a host pack and the configuration of the collector, and for
+// new inputs of packs, only the Secret <name>-inputs of each.
+func (o *Orchestrator) checkScope(wi WorkItem, layer string, facts planfacts.Facts) error {
+	allowed := o.scopeAddresses(wi, layer)
 	if allowed == nil {
 		return nil
 	}
@@ -208,11 +208,13 @@ func checkScope(wi WorkItem, layer string, facts planfacts.Facts) error {
 
 // scopeAddresses returns the prefixes of the addresses that a plan of the layer of a work
 // item may change, or nil when the plan has the whole layer.
-func scopeAddresses(wi WorkItem, layer string) []string {
+func (o *Orchestrator) scopeAddresses(wi WorkItem, layer string) []string {
 	if len(wi.Packs) == 0 {
 		return nil
 	}
 	switch {
+	case layer == AppLayer && wi.Kind == KindPackInputs:
+		return o.hostInputsScope(wi.Packs)
 	case layer == AppLayer:
 		return appScope(wi.Packs)
 	case layer == pack.TargetsLayer && (wi.Kind == KindPackAdd || wi.Kind == KindPackRemove):

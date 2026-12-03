@@ -26,9 +26,13 @@ func (o *Orchestrator) previewLayers(wi WorkItem, layers []string) error {
 	files, filesErr := o.Forge.Files(PlatformRepo, wi.Commit, "platform")
 	for _, layer := range layers {
 		preview, err := layerpreview.Preview{}, filesErr
+		variables, inputsErr := o.layerInputs(env)
+		if err == nil {
+			err = inputsErr
+		}
 		if err == nil {
 			preview, err = layerpreview.Layer(files, path.Join("platform/stacks", env.Cloud,
-				layer), o.layerInputs(env))
+				layer), variables)
 		}
 		if err != nil {
 			preview = layerpreview.Preview{Layer: layer, Resources: []layerpreview.Resource{},

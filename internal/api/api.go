@@ -242,6 +242,7 @@ func (s *Server) Handler() (http.Handler, error) {
 
 		"DELETE /api/v1/environments/{env}/packs/{name}":           s.deleteEnvironmentPack,
 		"POST /api/v1/environments/{env}/packs/{name}/credentials": s.postPackCredentials,
+		"POST /api/v1/environments/{env}/packs/{name}/inputs":      s.postPackInputs,
 		"GET /api/v1/settings/model":                               s.getModelSettings,
 		"GET /api/v1/version":                                      s.getVersion,
 		"POST /api/v1/settings/model/local/start":                  s.postLocalModelStart,
