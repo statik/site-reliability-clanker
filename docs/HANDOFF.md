@@ -904,6 +904,20 @@ This ran only against a fake CloudTrail in the tests, never against AWS.
   sessions end.
 - The NLB comes from the in-tree service controller of the AWS cloud provider, not from the
   AWS Load Balancer Controller.
+- The removal ends the pods that an application started on the claim of a pack before
+  `40-platform`, and after it waits until the load balancers of the Services and the EFS
+  access points of released claims are gone (#191, `platform/stacks/aws/README.md`, "The
+  removal"). This ran on kind, not on EKS: there the step after `40-platform` found nothing
+  left, because kind has no Service of type `LoadBalancer` and the volume of the one claim
+  with the policy `Delete` was gone before the step. The EKS client, the waits for the NLB
+  and the EFS access points, and the new lists of the proof ran only against stand-ins. The
+  proof of the removal now also lists the load balancers and the target groups of the
+  cluster in the VPC.
+- An environment whose `40-platform` was applied before #191 has no module `claim` in its
+  state. Its removal with `clanker uninstall` still ends the pods first, because the
+  installer runs that step itself. The removal of one pack through the core gets the step
+  only after an apply of `40-platform` with this code, such as the platform update of a
+  release or the addition of a pack.
 - The runner image of a release has no AWS command line (#285). Until the platform update
   of that release merges, the platform repository of an environment still has layers 30 to
   50 with `command = "aws"`, and a plan of those files fails in the new image. The work item
@@ -1009,6 +1023,31 @@ of a removal takes them away with their standing approvals. Ran with this build:
   removal of nginx took its runbooks away and revoked the signature (`runbooks.removed`).
   The pods of Paperboat did not restart.
 
+A destroy with pods that an application started on the claim of its pack (#191,
+`platform/stacks/aws/README.md`, "The removal"). Ran on kind:
+
+- The layers of `main` from before #191, with JupyterHub 5.5.4, `workloads_namespaces =
+  ["jupyterhub"]`, a user server (`jupyter-1`, no owner), a Job pod and a Deployment pod on
+  `jupyterhub-shared`, and in `jupyterhub-workloads` a Deployment with a claim of its own
+  (storage class `standard`, policy `Delete`). With the code of `main` the destroy of
+  `40-platform` waited on the claim for more than ten minutes and did not end. With the
+  step before `40-platform` turned off, it waited again.
+- The same layers of `main`, removed in one run of `clanker destroy` of this branch: the
+  step deleted the Job, the Deployment and the pod of the user and waited for them, the
+  claim went in 1 s, the namespace `jupyterhub-workloads` with its workload and its claim in
+  43 s, the step after `40-platform` found no Service of type `LoadBalancer` and no released
+  volume, and kind, the network and the registry were gone.
+- `40-platform` applied with this branch: a plain `tofu destroy` of `50-app` and
+  `40-platform` ran the module `claim` before the claim (34 s), and the claim went in 0 s.
+  A scratch configuration showed that the removal of one key of `packs` with a saved plan
+  also runs the step before the claim.
+- A pod that a finalizer held made `clanker claim release --timeout 20s` fail with its
+  name, node and deletion time.
+- The login of JupyterHub through the gateway failed at random with "Login form invalid or
+  expired": the two Envoy pods reach the hub from two addresses, and the XSRF cookie of an
+  anonymous user is bound to the address. Through `kubectl port-forward` to `proxy-public`
+  it passed. Not fixed here.
+
 Not done:
 
 - A new version of a pack does not change its runbooks in the runbooks repository.
@@ -1075,7 +1114,6 @@ model of the Explainer and of the Reviewer.
 | #206 | `TestTheNumberOfT3ApproversIsOneUnlessThePersonChoosesTwo` depends on map order (flaky in CI) |
 | #179 | `TestTheNotifierGivesARequestForApprovalToTheApp` writes after the database closed (flaky in CI) |
 | #148 | The pack design. Only Open OnDemand is left |
-| #191 | A destroy waits on the shared claim while pods that the application started still mount it |
 | #194 | The eval check `no_invented_pods` misses pods of a deployment named after the pack |
 | #172 | The approval page looks for the action `delete`; the plan facts say `destroy` |
 | #51 | Scrub the input of the model roles before the JSON frame, and other findings of the Reviewer evals |
@@ -1089,7 +1127,7 @@ owner. Several are settled by later decisions; the owner closes them.
 2. Fix #162 if time allows.
 3. The owner runs the live AWS test. Help with the inputs, read the logs, and prove the
    removal. Do not create or change anything in an AWS account yourself.
-4. The small fixes: #206, #179, #172, #194, #191, #51.
+4. The small fixes: #206, #179, #172, #194, #51.
 5. Open OnDemand needs the runtime on hosts (`docs/PACKS.md` section B.14).
 6. To run the demo again from nothing: `make destroy`, `make clean-data`, `make demo`.
 

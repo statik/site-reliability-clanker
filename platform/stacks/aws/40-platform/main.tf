@@ -46,6 +46,20 @@ locals {
   }
 }
 
+# Before the destroy of the claim of a pack, `clanker claim release` ends the pods that
+# still mount it. It signs for the cluster with the AWS keys of the job, as the token command
+# of the providers does.
+locals {
+  claim_release = {
+    eks = {
+      cluster = local.cluster.cluster_name
+      region  = var.region
+      server  = local.cluster.cluster_endpoint
+      ca_data = local.cluster.cluster_certificate_authority_data
+    }
+  }
+}
+
 data "terraform_remote_state" "bootstrap" {
   backend = "s3"
 
@@ -151,6 +165,8 @@ module "platform" {
   pack_inputs_revision = var.pack_inputs_revision
 
   service_annotations = local.service_annotations
+
+  claim_release = local.claim_release
 }
 
 # Envoy Gateway makes the Envoy Service some seconds after the release of the Gateway, and

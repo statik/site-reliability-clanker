@@ -21,6 +21,11 @@ variables {
 run "the_targets_name_the_workloads_namespace_of_the_pack" {
   command = apply
 
+  # The destroy-time step of the claim runs `clanker claim release` against a cluster.
+  override_module {
+    target = module.platform.module.pack.module.claim
+  }
+
   variables {
     workloads_namespaces = ["coder"]
   }

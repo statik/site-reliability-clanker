@@ -29,6 +29,19 @@ variable "workloads_namespaces" {
   }
 }
 
+variable "claim_release" {
+  type = object({
+    eks = optional(object({
+      cluster = string
+      region  = string
+      server  = string
+      ca_data = string
+    }))
+  })
+  description = "How the step before the destroy of the claim of a pack reaches the cluster to end the pods that still mount the claim (`clanker claim release`, #191): the EKS cluster, or with no eks the kubeconfig in KUBE_CONFIG_PATH, as on the local target. Null: no such step, as on a target whose removal is not built."
+  default     = null
+}
+
 variable "public_port" {
   type        = number
   description = "Port of the public listener."

@@ -82,7 +82,9 @@ func TestTheProofFindsEachListOfTheEnvironment(t *testing.T) {
 				Status: "INACTIVE"}},
 		SecurityGroups: []awstest.SecurityGroup{{ID: "sg-1", VPC: "vpc-1",
 			Tags: map[string]string{"kubernetes.io/cluster/clanker-fixture": "owned"}}},
-		Buckets: []awstest.Bucket{{Name: "clanker-fixture-state-111122223333"}}})
+		LoadBalancers:   clusterBalancersFixture(),
+		TargetGroupList: clusterTargetGroupsFixture(),
+		Buckets:         []awstest.Bucket{{Name: "clanker-fixture-state-111122223333"}}})
 	left, err := proofRun().listedLeft(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +99,8 @@ func TestTheProofFindsEachListOfTheEnvironment(t *testing.T) {
 			"task-definition/clanker-fixture-runner:1", "inactive task definitions: " +
 			"arn:aws:ecs:us-west-2:1:task-definition/clanker-fixture-keycloak:1",
 		"security groups of the cluster: sg-1",
+		"load balancers and target groups of the cluster: " + clusterNLB,
+		"load balancers and target groups of the cluster: " + clusterTargets,
 		"records of the zone: src-fixture.example.org.",
 		"records of the zone: src-fixture-idp.example.org."} {
 		if !slices.Contains(left, want) {
@@ -107,6 +111,45 @@ func TestTheProofFindsEachListOfTheEnvironment(t *testing.T) {
 	want := []string{"bucket: clanker-fixture-state-111122223333"}
 	if err != nil || !slices.Equal(buckets, want) {
 		t.Errorf("buckets = %q, %v", buckets, err)
+	}
+}
+
+const (
+	balancerARN    = "arn:aws:elasticloadbalancing:us-west-2:111122223333:"
+	clusterNLB     = balancerARN + "loadbalancer/net/a1b2/1"
+	clusterTargets = balancerARN + "targetgroup/k8s-envoy/2"
+)
+
+// clusterBalancersFixture are the NLB that the service controller of the cluster made for
+// the Service of the gateway, which outlived the cluster, an NLB of another cluster in the
+// network, and one of the cluster in another network.
+func clusterBalancersFixture() []awstest.LoadBalancer {
+	owned := map[string]string{"kubernetes.io/cluster/clanker-fixture": "owned"}
+	return []awstest.LoadBalancer{
+		{Name: "a1b2", Type: "network", ARN: clusterNLB, VPC: "vpc-1", Tags: owned},
+		{Name: "other", Type: "network", ARN: balancerARN + "loadbalancer/net/other/3",
+			VPC: "vpc-1", Tags: map[string]string{"kubernetes.io/cluster/other": "owned"}},
+		{Name: "far", Type: "network", ARN: balancerARN + "loadbalancer/net/far/4",
+			VPC: "vpc-2", Tags: owned},
+	}
+}
+
+func clusterTargetGroupsFixture() []awstest.TargetGroup {
+	return []awstest.TargetGroup{{ARN: clusterTargets, VPC: "vpc-1",
+		Tags: map[string]string{"kubernetes.io/cluster/clanker-fixture": "owned"}},
+		{ARN: balancerARN + "targetgroup/core/5", VPC: "vpc-1"}}
+}
+
+func TestTheProofListsOnlyTheLoadBalancersOfTheClusterInItsNetwork(t *testing.T) {
+	awstest.Start(t, &awstest.Account{LoadBalancers: clusterBalancersFixture(),
+		TargetGroupList: clusterTargetGroupsFixture()})
+	found, err := proofRun().aws.clusterBalancers(context.Background(), "vpc-1",
+		"clanker-fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{clusterNLB, clusterTargets}; !slices.Equal(found, want) {
+		t.Errorf("found %q, want %q", found, want)
 	}
 }
 
