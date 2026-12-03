@@ -1488,7 +1488,7 @@ A new version plans only `module.app_<name>` of `50-app`, as in C.2.
 |---|---|
 | Image | Ubuntu 24.04 LTS of Canonical, from Canonical's public parameter in Parameter Store: the `ebs-gp3` image for the architecture of the type. A filter by the owner of the image needs an AWS account ID in the code. The machine ignores later images (`ignore_changes` on `ami`), so a new image never replaces it. Security updates come from apt (the unattended upgrades of Ubuntu); the package of the application is on hold |
 | Type | A setting, with the default of the pack. Chosen: `r7g.large` (Graviton, 2 vCPU, 16 GiB). E.13 has the others |
-| Subnet | A private subnet of `10-network`, the first one unless the setting names a zone. The volumes and the instance are in one zone. No public address |
+| Subnet | The first private subnet of `10-network`, so that a later change of the list does not move the host. The volumes and the instance are in its zone. No public address |
 | Volumes | A root volume of 30 GiB and a data volume of `data_gb` (default 100 GiB), both gp3 and encrypted with the default key of EBS. The data volume is a resource of its own: it survives a replacement of the instance, and its deletion makes a final snapshot |
 | Tags | The default tags of the layer, with the required tags of the organization, in the create request of the instance and of each volume. The AWS provider sends the default tags for the instance and for its root volume in the `RunInstances` request itself (provider v6.73.0, `ec2_instance.go`), so no launch template is needed |
 | Metadata | IMDSv2 only, with a hop limit of 1. A firewall rule on the host lets only root reach the metadata address, so content that Connect runs cannot take the credentials of the instance |
@@ -1613,11 +1613,12 @@ explicit version, and starts the units.
 | 4. The address of the host | People open the private address and the port of the host | No gateway | No host name, a firewall rule for the whole VPC, and a second path for the checks of the core |
 
 - The address is `http://<name>.<app_domain>:<public_port>`, as for every pack after the
-  first (C.3). AWS has no `app_domain` yet; step 4 of C.11 makes it. **Approved 2026-12-03
-  by the owner:** `app_domain` is `src-<env>-apps.<zone>`, in the public zone that the
-  installer uses for the names of the core (`src-<env>` and `src-<env>-idp`), so it follows
-  the same rules. The zone comes from the setting of the installer, never from the
-  repository. Until it exists, a host pack can have no route on AWS.
+  first (C.3). AWS has no `app_domain` yet; step 4 of C.11 makes it (#330). **Decided
+  2026-12-03 by the owner:** one wildcard record `*.src-<env>.<zone>` is an alias of the
+  internal NLB of the gateway, so `app_domain` is `src-<env>.<zone>` and a pack is at
+  `<name>.src-<env>.<zone>`. The zone is the public zone that the installer uses for the
+  names of the core; it comes from the setting of the installer, never from the
+  repository. Until the record exists, a host pack can have no route on AWS.
 - TLS is as for the other packs: plain HTTP on the internal load balancer (C.3). The network
   path into the VPC is the protection.
 - The dashboard shows the URL output of the pack (C.3).
@@ -1832,7 +1833,7 @@ with these choices:
 | The type | `r7g.large`, arm64: about 20.40 USD a week with its volumes. The owner approved this spend | `r7i.large`, x86-64 |
 | Access to a host on AWS | Run Command with documents of the core, and no shell for any agent role (E.10) | The SSH certificate of B.7, also on AWS |
 | Scripts of a pack on its host | Hooks of the pack, run as root on its own machine at fixed points, approved with the addition (T3) as a chart is | Only actions of the core |
-| Routing | A Service and an EndpointSlice through the gateway (E.8), with `app_domain` = `src-<env>-apps.<zone>` on AWS | The address of the host |
+| Routing | A Service and an EndpointSlice through the gateway (E.8), with `app_domain` = `src-<env>.<zone>` on AWS: one wildcard record `*.src-<env>.<zone>` aliases the NLB of the gateway | The address of the host |
 | The first administrator | `POST /__api__/v1/users` on the loopback address, before the firewall rule and the route; the password behind "Copy password" | Sign-in through OpenID Connect |
 | Values on a host | The core writes them with its KMS key, and OpenTofu never reads them | `40-platform` with a write-only argument |
 | The image | Canonical's public parameter, a new read of the planner | A filter by an AWS account ID |

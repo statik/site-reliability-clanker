@@ -17,3 +17,9 @@ output "shared_volume_claim" {
   value       = kubernetes_persistent_volume_claim_v1.shared.metadata[0].name
   description = "ReadWriteMany claim of the application."
 }
+
+output "database_password" {
+  value       = random_password.database.result
+  sensitive   = true
+  description = "Password of the database role of the pack. A host of the pack reads it from a parameter of its own (docs/PACKS.md E.6)."
+}
