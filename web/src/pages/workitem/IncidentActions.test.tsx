@@ -187,6 +187,7 @@ function event(seq: number, type: string, summary: string,
 describe("the steps taken for an incident", () => {
   it("lists each step with a link to its work item, and nothing else", () => {
     show(<IncidentSteps events={[
+      event(0, "incident.diagnosed", "Diagnosis: the api is stuck"),
       event(1, "incident.escalated", "Incident needs a human: not confirmed"),
       event(2, "incident.runbook_started", "Runbook restart-component started as WI-0002",
         { run: "WI-0002" }),
@@ -195,8 +196,9 @@ describe("the steps taken for an incident", () => {
       event(4, "incident.change_requested", "Alice Ng asked the Author to propose a change"),
       event(5, "agent.failed", "The Author proposed no change: no recording"),
     ]} />);
-    expect(host.querySelectorAll("li")).toHaveLength(4);
-    expect(host.textContent).not.toContain("not confirmed");
+    expect(host.querySelectorAll("li")).toHaveLength(5);
+    expect(host.textContent).toContain("Incident needs a human: not confirmed");
+    expect(host.textContent).not.toContain("the api is stuck");
     expect([...host.querySelectorAll("a")].map((link) => link.getAttribute("href")))
       .toEqual(["/work/WI-0002", "/work/WI-0003"]);
   });

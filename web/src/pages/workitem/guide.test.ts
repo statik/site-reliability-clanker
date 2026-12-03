@@ -488,13 +488,16 @@ describe("nextStep", () => {
           "environment. Nothing is left to decide." });
   });
 
-  it("offers a debug session for an incident that failed, and no dead link", () => {
-    const step = nextStep(testDetail({ state: "Failed", kind: "incident", layers: [] }, {
-      outcome: { ...FAILED, by: "investigator", from: "Drafting",
-        reason: "mitigation WI-0002 did not help" } }));
-    expect(step.action).toBe("debug-session");
-    expect(step.link).toBeUndefined();
-    expect(step.next).not.toContain("Runbooks page");
+  it("says what the investigator tried and why it did not help", () => {
+    const step = nextStep(testDetail({ state: "NeedsHuman", kind: "incident", layers: [] }, {
+      outcome: { state: "NeedsHuman", from: "Drafting", by: "investigator",
+        reason: "tried the mitigation runbook restart-component on api (WI-0002); it did not " +
+          "help: the error rate did not return to zero in 90 s. A person decides the next step",
+        at: AT } }));
+    expect(step.title).toBe("This incident needs a human decision.");
+    expect(step.happened).toContain("tried the mitigation runbook restart-component on api " +
+      "(WI-0002); it did not help: the error rate did not return to zero in 90 s");
+    expect(step.incident).toBe(true);
   });
 
   it("says what runs for a work item that has no plan", () => {

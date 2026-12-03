@@ -243,15 +243,16 @@ stateDiagram-v2
   Failed --> Superseded: later work verified its layers
   Verifying --> RolledBack
   Applying --> Planned: plan stale, re-plan
-  Drafting --> NeedsHuman: incident escalated
+  Drafting --> NeedsHuman: incident escalated or mitigation failed
   NeedsHuman --> Done: Resolve with a note
   Rejected --> [*]
   Done --> [*]
 ```
 
 An incident is a work item without layers. The Investigator diagnoses it in `Drafting`. When
-no routine runbook mitigates it, the incident waits in `NeedsHuman` for an approver or an
-admin, who can resolve it with a note, run a routine runbook under its standing approval,
+no routine runbook mitigates it, or when a step fails or does not help, such as a mitigation
+after which the error rate stays high, the incident waits in `NeedsHuman` and says what was
+tried and why it did not help. An approver or an admin can resolve it with a note, run a routine runbook under its standing approval,
 open a debug session, or ask the Author to propose a change. Each action is recorded on the
 incident. Only Resolve ends it.
 

@@ -576,6 +576,9 @@ Limits:
   routine runbook, Open a debug session and Propose a change (the Author). Only Resolve ends
   it. At start the core moves an incident that is `Failed` with an `incident.escalated`
   event to `NeedsHuman`. This ran in the Go tests and the dashboard tests only, not on AWS.
+  Since #320 an incident never ends `Failed`: a debug session, a diagnosis or a mitigation
+  that fails or does not help also hands it to a person, with what was tried and why it did
+  not help, and the start moves every `Failed` incident to `NeedsHuman`.
 - The failed blank slate of #305 stayed `Failed` after a later update of `40-platform` ended
   `Done` (#314). A failed work item now becomes `Superseded` when a later work item of its
   environment ends `Done` after it applied at least one of its layers and every layer that

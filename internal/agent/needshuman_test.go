@@ -5,11 +5,16 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
+	"github.com/statik/site-reliability-clanker/internal/broker"
 	"github.com/statik/site-reliability-clanker/internal/detect"
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
+	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 // incidentAgent has an agent with the platform repository of agentWithDataLayer, an audit
@@ -168,4 +173,108 @@ func mustState(t *testing.T, a *Agent, id string) string {
 		t.Fatal(err)
 	}
 	return wi.State
+}
+
+// openIssuer gives an empty credential, as the local target does.
+type openIssuer struct{}
+
+func (openIssuer) Issue(context.Context, broker.Grant, time.Duration) (broker.Credential,
+	error) {
+	return broker.Credential{}, nil
+}
+
+func (openIssuer) Withdraw(context.Context, broker.Grant) error { return nil }
+
+// mitigatingAgent has an incident agent whose runbooks repository has the runbooks of the
+// example pack, a signed standing approval for restart-component, the targets of the local
+// environment, and a runner that fails each job.
+func mitigatingAgent(t *testing.T) *Agent {
+	t.Helper()
+	a := incidentAgent(t, orchestrator.StateDrafting)
+	if err := a.Forge.Seed(orchestrator.RunbooksRepo, packtest.Runbooks(t),
+		"Seed runbooks"); err != nil {
+		t.Fatal(err)
+	}
+	key, err := broker.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Orch.Broker, err = broker.New(a.DB, a.Clock, key, openIssuer{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	a.App, a.Orch.App, a.Orch.Runners = packtest.Example(t), packtest.Example(t), failingRunners{}
+	if _, err := a.DB.Exec(`INSERT INTO users (name, display, role, email) VALUES
+		('carol', 'Carol Reyes', 'admin', 'carol@example.com')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Orch.SignStandingApproval("restart-component", "carol"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetLayerOutputs(a.DB, "local", pack.TargetsLayer,
+		map[string]any{pack.TargetsOutput: map[string]any{"application": "shop",
+			"data": "shop-data"}}, "2026-11-21T02:00:00.000Z"); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// A routine mitigation that fails goes to a person, and the incident says what was tried
+// and why it did not help.
+func TestAnIncidentWhoseMitigationFailedNeedsAHuman(t *testing.T) {
+	a := mitigatingAgent(t)
+	wi, err := a.Orch.Get("WI-0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := diagnosis{Diagnosis: "The api is stuck", Evidence: "no ready pod",
+		ProposedRunbook: "restart-component", Component: "api"}
+	err = a.mitigate(context.Background(), wi, detect.Finding{Env: "local", Title: "errors"},
+		incidentEnd{diagnosis: d, model: "test-model"})
+	if err != nil {
+		t.Fatalf("mitigate = %v, want no error: the incident records the failure", err)
+	}
+	incident, err := a.Orch.Get("WI-0001")
+	if err != nil || incident.State != orchestrator.StateNeedsHuman {
+		t.Fatalf("state = %s, %v; want NeedsHuman", incident.State, err)
+	}
+	escalated := incidentEvents(t, a, "incident.escalated")
+	tried := "the mitigation runbook restart-component on api (WI-0002)"
+	if len(escalated) != 1 || escalated[0].Data["tried"] != tried {
+		t.Fatalf("incident.escalated = %+v, want what was tried", escalated)
+	}
+	if why, _ := escalated[0].Data["reason"].(string); !strings.Contains(why,
+		"WI-0002 ended Failed") || !strings.Contains(why, "no runner in this test") {
+		t.Errorf("the reason is %q, want why the mitigation did not help", why)
+	}
+	outcome, err := a.Orch.Outcome(incident)
+	if err != nil || outcome.By != RoleInvestigator ||
+		!strings.HasPrefix(outcome.Reason, "tried "+tried+"; it did not help: ") {
+		t.Errorf("outcome = %+v, %v", outcome, err)
+	}
+	if incident.Explanation.Sentence != d.Diagnosis {
+		t.Errorf("explanation = %+v, want the diagnosis", incident.Explanation)
+	}
+}
+
+// A step before the diagnosis that fails goes to a person too, with a sentence that says
+// what was tried, for the lists that show it.
+func TestAnIncidentWhoseDebugSessionFailedNeedsAHuman(t *testing.T) {
+	a := incidentAgent(t, orchestrator.StateDrafting)
+	wi, err := a.Orch.Get("WI-0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.handOver(wi, detect.Finding{Env: "local", Title: "errors"},
+		attempt{tried: "a read-only debug session",
+			cause: errors.New("the runner task did not start in time")}); err != nil {
+		t.Fatal(err)
+	}
+	incident, err := a.Orch.Get("WI-0001")
+	if err != nil || incident.State != orchestrator.StateNeedsHuman {
+		t.Fatalf("state = %s, %v; want NeedsHuman", incident.State, err)
+	}
+	want := "The Investigator tried a read-only debug session, and it did not help."
+	if incident.Explanation.Sentence != want || incident.Explanation.Source != "template" {
+		t.Errorf("explanation = %+v, want %q", incident.Explanation, want)
+	}
 }
