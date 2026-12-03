@@ -65,6 +65,7 @@ var (
 	placeholderPattern  = regexp.MustCompile(`@@([A-Z][A-Z0-9_]{0,40})@@`)
 	runtimeNamePattern  = regexp.MustCompile(`^[a-z][a-z0-9]{0,15}$`)
 	runtimeVersion      = regexp.MustCompile(`^[0-9]+(\.[0-9]+){1,3}$`)
+	environmentPattern  = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 	packageURLPattern   = regexp.MustCompile(
 		`^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(/[A-Za-z0-9._~+-]+)+$`)
 )
@@ -83,6 +84,11 @@ type Host struct {
 	Files []HostFile `json:"files"`
 	// Hooks are scripts of the pack that the host runs as root at fixed points.
 	Hooks *HostHooks `json:"hooks,omitempty"`
+	// DatabasePasswordVariable is the variable of the environment of the units that holds
+	// the password of the database role of the pack. The host reads the password from its
+	// parameter and writes it into an environment file of the units; no file of the pack
+	// and no plan holds it. Without it the units get no password.
+	DatabasePasswordVariable string `json:"database_password_variable,omitempty"`
 }
 
 // HostData is the data volume of a host. It survives a new instance.
@@ -184,6 +190,11 @@ func checkHost(host Host) error {
 	}
 	if err := checkHostFiles(host.Files); err != nil {
 		return err
+	}
+	if host.DatabasePasswordVariable != "" &&
+		!environmentPattern.MatchString(host.DatabasePasswordVariable) {
+		return fmt.Errorf("deploy.host.database_password_variable is %q; it must match %s",
+			host.DatabasePasswordVariable, environmentPattern)
 	}
 	if host.Hooks != nil && !isHostSource(host.Hooks.AfterStart) {
 		return fmt.Errorf("deploy.host.hooks.after_start is %q; it must be a file below "+

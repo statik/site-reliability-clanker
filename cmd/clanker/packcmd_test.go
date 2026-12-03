@@ -92,7 +92,8 @@ var hostPackFiles = map[string]string{
       "data": {"path": "/var/lib/ledger", "size_gb": 100},
       "files": [{"source": "host/ledger.conf", "path": "/etc/ledger/ledger.conf",
         "mode": "0600"}],
-      "hooks": {"after_start": "host/after-start.sh"}},
+      "hooks": {"after_start": "host/after-start.sh"},
+      "database_password_variable": "LEDGER_DATABASE_PASSWORD"},
     "inputs": [{"key": "license-file", "title": "Licence file", "kind": "file",
       "group": "license"}],
     "optional_groups": [{"group": "license", "title": "Evaluate"}],
@@ -130,7 +131,8 @@ func TestPackValidateDescribesAHostPack(t *testing.T) {
 	}
 	for _, want := range []string{
 		"ok    host: ubuntu-24.04 on r7g.large (arm64), port 3939, data volume of 100 GiB",
-		"the hook host/after-start.sh as root after each start",
+		"the hook host/after-start.sh as root after each start, the database password in " +
+			"LEDGER_DATABASE_PASSWORD",
 		"ok    optional inputs: license-file (Licence file, file, " +
 			"CLANKER_PACK_LEDGER_LICENSE_FILE), or Evaluate with no value",
 		"ok    install: not yet, the layers for hosts are not built",

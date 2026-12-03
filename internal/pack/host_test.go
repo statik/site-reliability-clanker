@@ -26,7 +26,8 @@ func hostManifest() map[string]any {
 				"data": map[string]any{"path": "/var/lib/ledger", "size_gb": 100},
 				"files": []any{map[string]any{"source": "host/ledger.conf",
 					"path": "/etc/ledger/ledger.conf", "mode": "0600"}},
-				"hooks": map[string]any{"after_start": "host/after-start.sh"},
+				"hooks":                      map[string]any{"after_start": "host/after-start.sh"},
+				"database_password_variable": "LEDGER_DATABASE_PASSWORD",
 			},
 			"inputs": []any{
 				map[string]any{"key": "license-key", "title": "Licence key", "kind": "text",
@@ -97,8 +98,9 @@ func TestAHostPackLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !app.IsHost() || app.HostArch() != pack.ArchARM64 {
-		t.Fatalf("IsHost %v, arch %q", app.IsHost(), app.HostArch())
+	if !app.IsHost() || app.HostArch() != pack.ArchARM64 ||
+		app.Deploy.Host.DatabasePasswordVariable != "LEDGER_DATABASE_PASSWORD" {
+		t.Fatalf("IsHost %v, arch %q, host %+v", app.IsHost(), app.HostArch(), app.Deploy.Host)
 	}
 	record, found := app.Record("4.2.1")
 	if !found || len(record.Packages) != 1 || record.Runtimes[0].Executable != "/opt/R/4.6.2/bin/R" {
@@ -127,6 +129,12 @@ func TestLoadRefusesAHostOutsideItsBounds(t *testing.T) {
 			`deploy.host.os is "debian-13"`},
 		"the port of SSH": {change(func(_, _, h map[string]any) { h["port"] = 22 }),
 			"deploy.host.port is 22"},
+		"a password variable in lower case": {change(func(_, _, h map[string]any) {
+			h["database_password_variable"] = "password"
+		}), `deploy.host.database_password_variable is "password"`},
+		"a password variable with a value": {change(func(_, _, h map[string]any) {
+			h["database_password_variable"] = "PASSWORD=x"
+		}), "deploy.host.database_password_variable"},
 		"a type under 16 GiB": {change(func(_, _, h map[string]any) {
 			h["instance_type"] = "t4g.medium"
 		}), `deploy.host.instance_type is "t4g.medium"`},
