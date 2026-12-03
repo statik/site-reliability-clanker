@@ -312,6 +312,28 @@ func (d *Dispatcher) refuse(p *pending, w http.ResponseWriter, r *http.Request, 
 	}
 }
 
+// fetchJob answers the first fetch of a job with its specification and a new runner key,
+// when the fetch comes from the runner of the job.
+func (d *Dispatcher) fetchJob(w http.ResponseWriter, r *http.Request) {
+	p, token := d.open(w, r)
+	if p == nil {
+		return
+	}
+	if reason, status := d.origin(r, token); reason != "" {
+		d.refuse(p, w, r, status, reason)
+		return
+	}
+	runnerKey, given := p.bind()
+	if !given {
+		d.refuse(p, w, r, http.StatusConflict, "the job was given to a runner already")
+		return
+	}
+	p.touch(time.Now())
+	w.Header().Set(jobspec.RunnerKeyHeader, runnerKey)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(p.job.Spec)
+}
+
 // Handler serves the runners. Mount it at "/runner/v1/". A request carries the token of its
 // job as a bearer token, and reaches only that job. The first GET of the job specification
 // binds the job to its runner: the answer has a new runner key in the header
@@ -321,25 +343,7 @@ func (d *Dispatcher) refuse(p *pending, w http.ResponseWriter, r *http.Request, 
 // 403 Forbidden. A refused request does not count as a sign of life of the runner.
 func (d *Dispatcher) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /runner/v1/job", func(w http.ResponseWriter, r *http.Request) {
-		p, token := d.open(w, r)
-		if p == nil {
-			return
-		}
-		if reason, status := d.origin(r, token); reason != "" {
-			d.refuse(p, w, r, status, reason)
-			return
-		}
-		runnerKey, given := p.bind()
-		if !given {
-			d.refuse(p, w, r, http.StatusConflict, "the job was given to a runner already")
-			return
-		}
-		p.touch(time.Now())
-		w.Header().Set(jobspec.RunnerKeyHeader, runnerKey)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(p.job.Spec)
-	})
+	mux.HandleFunc("GET /runner/v1/job", d.fetchJob)
 	route := func(pattern string, handle func(p *pending, w http.ResponseWriter, r *http.Request)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			p, _ := d.open(w, r)
