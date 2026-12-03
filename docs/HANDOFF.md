@@ -344,14 +344,17 @@ Limits:
   sign-in that cleared the choices, still knows them. The step Network surveys that region,
   chooses that network, marks it "used by this environment" and says that the run keeps it.
   Another network or a new one would replace the core, the database and the load balancer:
-  the step disables its button and says to remove the environment first, and
-  `POST /api/aws/place` refuses it. The choice of that network keeps the subnets of
+  the step disables its button, says to remove the environment first and offers Remove…
+  (Back from there returns to the step), and `POST /api/aws/place` refuses it with the
+  command `clanker uninstall`. The choice of that network keeps the subnets of
   home.tfvars. After Remove the state holds no resource, and any network can be chosen. On
   the review, a state without the check of the account (`preflight`) while the plan is not
   blocked makes the page run the review once more, so the button follows the result without
   Back and Continue; while the check is missing, the page says that Create waits for it and
   offers Check the account. A task of the wizard that runs disables Create with a line that
-  says so.
+  says so. The page of the live run that had a review and no check was not reproduced: the
+  server sets both together, so this is a recovery, not a fix of a known cause. Tested with
+  the stand-ins and the browser walk, not yet on AWS.
 - **Page of the control plane (#270).** For an environment that is installed on AWS, the
   wizard and the app open on Done, the page of the control plane, with no AWS sign-in.
   `/api/state` then describes the control plane on AWS: `dashboard_url` is the address
