@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/bundle"
-	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/setup"
@@ -84,7 +83,10 @@ Usage:
                                     so that the console of a cloud instance keeps the error.
                                     On AWS, --instance-settings reads --env, the region and
                                     the path of the settings in Parameter Store from the
-                                    user data of the instance, which the home stack writes
+                                    user data of the instance, which the home stack writes.
+                                    With --cloud gcp the core on Compute Engine reads its
+                                    project and zone from the metadata server, checks DNS,
+                                    and stands by: it reads no settings there yet
   clanker destroy --env local       destroy every layer of an environment
   clanker destroy --cloud aws --env NAME --profile NAME --region NAME --broker-principal ARN
                                     check the state of each layer of an AWS environment,
@@ -106,6 +108,15 @@ Usage:
                                     its access token ends, never a token
   clanker gcp logout                revoke the Google Cloud sign-in at Google and remove it
                                     from this machine
+  clanker gcp import-image --project ID --bucket NAME --image NAME --env NAME --asset FILE
+          --info FILE               make an image of the core on Compute Engine from the
+                                    disk image of scripts/release/coreimage -cloud gcp: check
+                                    its SHA-256 against the JSON file of -info, upload it to
+                                    the bucket, make the ARM64 image with the label
+                                    clanker_env and delete the uploaded object. It needs no
+                                    gcloud. It signs in with GOOGLE_OAUTH_ACCESS_TOKEN when
+                                    it is set, else with the sign-in of clanker gcp login,
+                                    else with the application-default credentials of gcloud
   clanker eks token --cluster NAME --region NAME
                                     print the token of an EKS cluster as an ExecCredential,
                                     signed with the AWS credentials of the environment: the
@@ -549,12 +560,7 @@ func run() error {
 	case "gcp":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		google, err := gcpauth.Default()
-		if err != nil {
-			return err
-		}
-		return runGCP(ctx, args[1:], gcpCommand{google: google, open: openBrowser,
-			out: os.Stdout})
+		return gcpMain(ctx, args[1:])
 	case "host":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()

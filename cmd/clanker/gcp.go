@@ -14,7 +14,8 @@ import (
 const gcpUsage = `usage:
   clanker gcp login [--no-browser]   sign in to Google Cloud in the browser
   clanker gcp whoami                 show the person of the sign-in and the end of its token
-  clanker gcp logout                 revoke the sign-in at Google and remove it`
+  clanker gcp logout                 revoke the sign-in at Google and remove it
+  clanker gcp import-image ...       make an image of the core on Compute Engine (see clanker help)`
 
 // gcpCommand is `clanker gcp`: the sign-in to Google Cloud of this machine, with no gcloud.
 // open shows a page in the browser.

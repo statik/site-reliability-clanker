@@ -33,6 +33,9 @@ func startUp(ctx context.Context, o options) error {
 			return err
 		}
 	}
+	if o.cloud == "gcp" {
+		return newGCPStandby().run(ctx, o)
+	}
 	var err error
 	if o.aws, err = chooseAWSAPIs(o.fakeAWS, os.Getenv); err != nil {
 		return err

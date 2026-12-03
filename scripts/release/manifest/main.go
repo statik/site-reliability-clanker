@@ -1,12 +1,13 @@
 // Command manifest writes the manifest of a release (internal/release): the images that
 // scripts/release/push-images.sh pushed, the version, the commit, the SHA-256 of each
-// binary that it gets, and the disk image of the core that scripts/release/coreimage built.
-// It refuses a manifest that is not valid, so a release build cannot carry one.
+// binary that it gets, and the disk images of the core for AWS and for Google Cloud that
+// scripts/release/coreimage built. It refuses a manifest that is not valid, so a release
+// build cannot carry one.
 //
 // Usage:
 //
-//	go run ./scripts/release/manifest -images FILE -core-image FILE -version TAG \
-//	    -commit HASH -out FILE BINARY...
+//	go run ./scripts/release/manifest -images FILE -core-image FILE -core-image-gcp FILE \
+//	    -version TAG -commit HASH -out FILE BINARY...
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/statik/site-reliability-clanker/internal/release"
 )
@@ -37,19 +39,24 @@ func main() {
 func run(args []string) error {
 	flags := flag.NewFlagSet("manifest", flag.ContinueOnError)
 	imagesFile := flags.String("images", "", "the file of scripts/release/push-images.sh")
-	coreImageFile := flags.String("core-image", "", "the file of scripts/release/coreimage")
+	coreImageFile := flags.String("core-image", "", "the file of scripts/release/coreimage "+
+		"for aws")
+	coreImageGCPFile := flags.String("core-image-gcp", "", "the file of "+
+		"scripts/release/coreimage for gcp")
 	version := flags.String("version", "", "the tag of the release")
 	commit := flags.String("commit", "", "the full hash of the commit of the tag")
 	out := flags.String("out", "", "the manifest to write")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if *imagesFile == "" || *coreImageFile == "" || *out == "" || flags.NArg() == 0 {
-		return errors.New("give -images FILE, -core-image FILE, -version TAG, -commit HASH, " +
-			"-out FILE and the binaries")
+	given := []string{*imagesFile, *coreImageFile, *coreImageGCPFile, *out}
+	if slices.Contains(given, "") || flags.NArg() == 0 {
+		return errors.New("give -images FILE, -core-image FILE, -core-image-gcp FILE, " +
+			"-version TAG, -commit HASH, -out FILE and the binaries")
 	}
-	data, err := build(sources{images: *imagesFile, coreImage: *coreImageFile}, *version,
-		*commit, flags.Args())
+	files := sources{images: *imagesFile, coreImage: *coreImageFile,
+		coreImageGCP: *coreImageGCPFile}
+	data, err := build(files, *version, *commit, flags.Args())
 	if err != nil {
 		return err
 	}
@@ -61,23 +68,26 @@ func run(args []string) error {
 
 // sources are the files of the other release steps that the manifest takes.
 type sources struct {
-	images, coreImage string
+	images, coreImage, coreImageGCP string
 }
 
-// build makes the manifest of the images, the disk image of the core and the checksums of
+// build makes the manifest of the images, the disk images of the core and the checksums of
 // the binaries.
 func build(files sources, version, commit string, binaries []string) ([]byte, error) {
 	pushed, err := readImages(files.images)
 	if err != nil {
 		return nil, err
 	}
-	var coreImage release.CoreImage
+	var coreImage, coreImageGCP release.CoreImage
 	if err := readStrict(files.coreImage, &coreImage); err != nil {
+		return nil, err
+	}
+	if err := readStrict(files.coreImageGCP, &coreImageGCP); err != nil {
 		return nil, err
 	}
 	manifest := release.Manifest{Version: version, Commit: commit, Runner: pushed.Runner,
 		Applications: pushed.Applications, Binaries: map[string]string{},
-		CoreImage: coreImage}
+		CoreImage: coreImage, CoreImageGCP: coreImageGCP}
 	for _, binary := range binaries {
 		sum, err := release.FileSHA256(binary)
 		if err != nil {

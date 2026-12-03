@@ -66,6 +66,7 @@ ran on the local target.
 | iOS app | `ios/build.sh`: 105 tests passed and the app ran in the simulator with the device flow (2026-11-17). Never run on a real phone |
 | Site and video | https://statik.github.io/site-reliability-clanker/, built from the main branch. The video uses the owner's ElevenLabs voice |
 | Platform code of a new release | A start whose platform code differs from the branch `upstream` of the forge opens the pull request "Update the platform code to release X" and its work item (#258). See "Platform code of a new release" |
+| Core on Google Cloud | Built offline (#388, slice 1a): the disk image `clanker-core-gcp-arm64.tar.gz`, `clanker gcp import-image` and the core with `--cloud gcp`, which stands by. Tested with `internal/gcptest` and under QEMU. Not booted on Compute Engine yet. See "The core on Google Cloud" |
 
 `scripts/verify/README.md` describes each check and its result line.
 
@@ -940,6 +941,85 @@ This ran only against a fake CloudTrail in the tests, never against AWS.
   that is not interactive cannot renew them.
 - `clanker bootstrap` refuses Google Cloud and Azure. Their stacks only pass
   `tofu validate`; their broker paths are not built (issue #10).
+
+## The core on Google Cloud
+
+Issue #388 brings the control plane to Google Cloud in slices. Slice 1a is for the
+riskiest part: that the core boots as a Nanos unikernel on an Arm instance of Compute
+Engine. It was built and tested offline. The live boot is the next step.
+
+### The disk image of a release
+
+- `make release RELEASE_IMAGES=...` builds a second disk image of the core:
+  `dist/clanker-core-gcp-arm64.tar.gz`. `scripts/release/coreimage -cloud gcp` makes it with
+  `ops build`, the Nanos kernel `release.Nanos` (0.1.55) and `bootaa64.efi`. No klib is
+  added: the arm64 kernel of 0.1.55 has the drivers for gVNIC (`gve`) and NVMe, and finds
+  its serial console (PL011 or 16550) in the ACPI table SPCR. The `gcp` klib only sends
+  logs and metrics to Google, so it is not used.
+- The asset is a tar file in the GNU format (`tar --format=oldgnu`), compressed with gzip,
+  whose only member is `disk.raw`. That is the form that Compute Engine imports. Compute
+  Engine imports only a raw disk whose size is a whole number of GiB, so `disk.raw` is the
+  image of ops followed by zeros up to 1 GiB. The disk has an MBR partition table, and the
+  zeros come after its last partition. A local build gave an asset of about 32 MB.
+- The image runs `up --cloud gcp --demo=false --addr 0.0.0.0:7070 --exit-delay=2m`, and its
+  name server is 169.254.169.254, the metadata server, which answers DNS for each instance.
+  It boots with UEFI.
+- The release manifest pins the asset in `core_image_gcp`, as `core_image` pins the asset
+  for AWS, and `scripts/release/publish.sh` checks and uploads both.
+
+### The import
+
+`clanker gcp import-image` (package `internal/gcpimage`) makes the image without gcloud,
+ops or Docker. It checks the size and the SHA-256 of the asset against the description of
+the release before it uploads anything. It uploads the asset to a bucket with its CRC32C,
+which Cloud Storage checks. It calls `images.insert` with `rawDisk.source`, the
+architecture ARM64, the guest OS features `UEFI_COMPATIBLE` and `GVNIC` and the label
+`clanker_env`, and waits for the operation. Then it deletes the uploaded object, also after
+a failure. It signs in with `GOOGLE_OAUTH_ACCESS_TOKEN` when a person sets it, else with
+the sign-in of `clanker gcp login`, else with the application-default credentials of
+gcloud.
+
+The clients are the REST clients of `google.golang.org/api` v0.317.0. `internal/gcptest`
+stands in for Cloud Storage and Compute Engine in the tests, through
+`option.WithEndpoint`.
+
+### The core with `--cloud gcp`
+
+The core writes four lines to the serial console: `the core started` with `cloud=gcp`,
+`the metadata server answers` with the project, the zone, the machine type and the ID of
+the instance, `DNS answers` with the addresses of `metadata.google.internal` and
+`www.googleapis.com`, and `the control plane stands by`. It reads no settings and opens no
+database yet: Secret Manager is slice 1b. A check that fails is an error line and a part of
+the reason, not an exit, so the instance stays up and the console keeps the line.
+`/livez` answers 200, and `/healthz` answers 503 with the reason. The standby line comes
+again each minute.
+
+A local build of the image booted under QEMU on this Mac, with the kernel given directly
+to QEMU and a virtio disk and network. There the metadata server and DNS do not answer: the
+core stood by, logged both failures, and answered `/livez` with 200 for more than 3
+minutes. That proves the program path and the standby. It proves nothing about the UEFI
+boot with `bootaa64.efi`, NVMe, gVNIC or the SPCR console.
+
+### The live check
+
+`scripts/verify/gcp-core-boot-check.sh --project ID --zone ZONE --bucket NAME --yes-create`
+builds the image, imports it with `clanker gcp import-image`, and creates one instance with
+gcloud: `c4a-standard-1` (else `t2a-standard-1`), a boot disk of Hyperdisk Balanced (C4A)
+or Persistent Disk (T2A), no external address, no service account, vTPM and integrity
+monitoring without Secure Boot (`bootaa64.efi` is not signed). It waits for the lines of the
+core, prints them, and deletes the instance, the image and the object at the end. See
+`scripts/verify/README.md`.
+
+### Not verified yet
+
+- That Nanos 0.1.55 boots on C4A or T2A at all: the UEFI boot of Compute Engine, the SPCR
+  console and NVMe.
+- gVNIC on C4A. The `gve` driver of Nanos sets up only the queue format GQI-QPL. If C4A
+  offers only the DQO formats, the core starts, but the metadata server and DNS do not
+  answer. Then run the check again with `--machine-type t2a-standard-1`.
+- That Compute Engine accepts the padded `disk.raw`. ops uploads its image without padding,
+  and the documentation of Google asks for whole GiB.
+- That vTPM and integrity monitoring work on the Arm machine types.
 
 ## Application packs
 

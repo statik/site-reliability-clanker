@@ -23,7 +23,9 @@ func testRelease() *release.Manifest {
 			Tag: "v0.5.0", Digest: releaseRunner},
 		Binaries: map[string]string{release.CoreAsset: releaseCore},
 		CoreImage: release.CoreImage{SHA256: releaseCore, Size: 40 << 20, DiskSize: 120 << 20,
-			Nanos: release.Nanos}}
+			Nanos: release.Nanos},
+		CoreImageGCP: release.CoreImage{SHA256: releaseCore, Size: 41 << 20,
+			DiskSize: release.GCPDiskUnit, Nanos: release.Nanos}}
 }
 
 // releaseServer is a wizard of a release build after the choice of the network.

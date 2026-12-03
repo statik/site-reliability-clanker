@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publishes a release that `make dmg VERSION=<tag> RELEASE_IMAGES=dist/images.json` built:
 # it checks that dist/release.json is the manifest of the tag and that each binary in dist
-# and the disk image of the core have the SHA-256 of the manifest, writes the Sparkle
+# and the disk images of the core have the SHA-256 of the manifest, writes the Sparkle
 # appcast with scripts/macos/appcast.sh,
 # and uploads the assets to the GitHub release of the tag with gh. The release is a
 # draft until every asset is there, so that releases/latest never names a release without
@@ -27,8 +27,10 @@ for name in gh jq shasum; do
   command -v "$name" >/dev/null || fail "the program '$name' is not installed."
 done
 binaries=(clanker-darwin-arm64 clanker-darwin-amd64 clanker-linux-arm64 clanker-linux-amd64)
-core_image=clanker-core-arm64.img.gz
-for name in "${binaries[@]}" "${core_image}" checksums.txt release.json SRC.dmg; do
+# The disk images of the core, and the keys of their entries in the manifest.
+images=(clanker-core-arm64.img.gz clanker-core-gcp-arm64.tar.gz)
+image_keys=(core_image core_image_gcp)
+for name in "${binaries[@]}" "${images[@]}" checksums.txt release.json SRC.dmg; do
   [ -f "dist/$name" ] || fail "dist/$name is missing. Run 'make dmg VERSION=$tag" \
     "RELEASE_IMAGES=dist/images.json' first."
 done
@@ -48,18 +50,23 @@ for name in "${binaries[@]}"; do
   [ "$want" = "$got" ] || fail "dist/$name is not the binary of dist/release.json. Run" \
     "'make dmg VERSION=$tag RELEASE_IMAGES=dist/images.json' again."
 done
-# The installer streams the disk image of the core into an EBS snapshot and checks its
-# SHA-256 and its size against the manifest that the binaries carry.
-want="$(jq -r '"\(.core_image.sha256 // "") \(.core_image.size // "")"' dist/release.json)"
-size="$(wc -c <"dist/${core_image}" | tr -d ' ')"
-got="$(shasum -a 256 "dist/${core_image}" | cut -d ' ' -f 1) ${size}"
-[ "$want" = "$got" ] || fail "dist/${core_image} is not the disk image of dist/release.json." \
-  "Run 'make dmg VERSION=$tag RELEASE_IMAGES=dist/images.json' again."
+# The installer checks the SHA-256 and the size of a disk image of the core against the
+# manifest that the binaries carry: on AWS while it streams the image into an EBS snapshot,
+# on Google Cloud before it uploads the image to a bucket.
+for index in "${!images[@]}"; do
+  image="${images[$index]}"
+  want="$(jq -r --arg key "${image_keys[$index]}" \
+    '"\(.[$key].sha256 // "") \(.[$key].size // "")"' dist/release.json)"
+  size="$(wc -c <"dist/${image}" | tr -d ' ')"
+  got="$(shasum -a 256 "dist/${image}" | cut -d ' ' -f 1) ${size}"
+  [ "$want" = "$got" ] || fail "dist/${image} is not the disk image of dist/release.json." \
+    "Run 'make dmg VERSION=$tag RELEASE_IMAGES=dist/images.json' again."
+done
 (cd dist && shasum -a 256 -c checksums.txt >/dev/null) || fail "dist/checksums.txt does not" \
   "match the files in dist."
 
 assets=()
-for name in "${binaries[@]}" "${core_image}" checksums.txt release.json SRC.dmg; do
+for name in "${binaries[@]}" "${images[@]}" checksums.txt release.json SRC.dmg; do
   assets+=("dist/$name")
 done
 # A tag with a suffix such as v0.5.0-rc.1 is a prerelease: never the latest release, and
