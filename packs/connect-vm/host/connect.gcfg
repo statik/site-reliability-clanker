@@ -10,6 +10,12 @@ DataDir = "@@DATA_PATH@@"
 [HTTP]
 Listen = ":3939"
 
+; Nobody registers by themselves. Connect still allows the first account, which the hook
+; makes as the administrator; self_registration of the public settings is then true only
+; while no user exists, which is how the hook sees whether a first user exists.
+[Password]
+SelfRegistration = false
+
 [Database]
 Provider = "Postgres"
 

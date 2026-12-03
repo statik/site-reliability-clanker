@@ -182,7 +182,6 @@ Types use OpenTofu syntax. "Local" shows how the local target satisfies the row.
 | `backup_retention_days` | `number` | Retention for automatic backups |
 | `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`), and the steps of a host pack run for `host run`. Default `clanker`. The runner gives its own path (section 2) |
 | `required_tags` | `map(string)` | AWS only. The tags that the organization requires, in the `default_tags` of the AWS provider with the `clanker_*` tags. Default `{}`. The control plane gives it from its setting |
-| `pack_inputs_revision` | `map(number)` | AWS only. The revision of the inputs of each pack. The module of a host pack refuses a revision: the step that brings inputs to a host is not built yet. Default `{}` |
 
 | Output | Type | Meaning | Local |
 |---|---|---|---|
@@ -212,7 +211,6 @@ application. `40-platform` makes that database.
 | `pack_inputs_revision` | `map(number)` | For each pack with inputs, a keyed hash of the values from the control plane, 1 or more. Default `{}`. The layer writes the secret `<name>-inputs` again when it changes |
 | `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`), and the steps of a host pack run for `host run`. Default `clanker`. The runner gives its own path (section 2) |
 | `required_tags` | `map(string)` | AWS only. The tags that the organization requires, in the `default_tags` of the AWS provider with the `clanker_*` tags. Default `{}`. The control plane gives it from its setting |
-| `pack_inputs_revision` | `map(number)` | AWS only. The revision of the inputs of each pack. The module of a host pack refuses a revision: the step that brings inputs to a host is not built yet. Default `{}` |
 | `dns_zone_id` | `string` | AWS only. ID of the public Route 53 zone of the installation, in which the layer makes the record `*.<app_domain>`. Default empty: no record and no domain. The home stack gives it in `CLANKER_AWS_LAYER_VARIABLES` |
 | `app_domain` | `string` | AWS only. Domain of the host names of the packs, `src-<env>.<zone>`: the host name of the dashboard, whose own record is the installer's. Set with `dns_zone_id`, or neither. The home stack gives it in `CLANKER_AWS_LAYER_VARIABLES`, and the core does not scrub it |
 
@@ -361,7 +359,8 @@ A host pack (`deploy.kind` `host`, `docs/PACKS.md` part E) runs on a machine tha
 control plane refuses the pack on another target. The file calls
 `modules/aws/host-app` with the host fields of the manifest. That module writes the Run
 Command document `clanker-<env>-deploy-<name>` and runs its step `install` on the host with
-`clanker host run` from a `local-exec` provisioner. The file has no ID of the host: the plan
+`clanker host run` from a `local-exec` provisioner, and after it the step `licence` when
+`host_inputs_revision` has a revision for the pack. The file has no ID of the host: the plan
 of an addition is made before `40-platform` makes the machine, and `clanker host run` finds
 it by its name when it runs. The deploy files of a host pack also have `host/` of the
 pack. Its URL output is empty until the route of a host pack is built.
@@ -373,12 +372,13 @@ pack. Its URL output is empty until the route of a host pack is built.
 | `admin_token` | `string`, sensitive | Local only. The token for fault injection in demo mode. Default empty |
 | `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`), and the steps of a host pack run for `host run`. Default `clanker`. The runner gives its own path (section 2) |
 | `required_tags` | `map(string)` | AWS only. The tags that the organization requires, in the `default_tags` of the AWS provider with the `clanker_*` tags. Default `{}`. The control plane gives it from its setting |
-| `pack_inputs_revision` | `map(number)` | AWS only. The revision of the inputs of each pack. The module of a host pack refuses a revision: the step that brings inputs to a host is not built yet. Default `{}` |
+| `host_inputs_revision` | `map(number)` | AWS only. The revision of the inputs of each host pack that the control plane wrote into the parameters of its host below `/clanker-host/<env>/<name>/inputs/`, a keyed hash that tells nothing about a value. Default `{}`. A new revision runs the step `licence` of the pack (`docs/PACKS.md` E.12). The values never reach OpenTofu |
 
 | Output | Type | Meaning |
 |---|---|---|
 | `<url_output>` of each pack | `string` | URL that serves the application. Paperboat: `app_url` |
 | `<version_variable>` of each pack | `string` | Release that runs now |
+| `host_inputs_revision` | `map(number)` | AWS only. The input `host_inputs_revision` of this apply: the revision of the inputs of each host pack that its step `licence` brought to its host. The control plane compares it with the revision that it wrote, and opens the work item `pack-inputs` when they differ |
 
 `modules/shared/app` installs three Helm releases in the namespace of the pack, in this
 order:

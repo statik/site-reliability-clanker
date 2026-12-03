@@ -93,10 +93,11 @@ var hostPackFiles = map[string]string{
       "files": [{"source": "host/ledger.conf", "path": "/etc/ledger/ledger.conf",
         "mode": "0600"}],
       "hooks": {"after_start": "host/after-start.sh"},
-      "database_password_variable": "LEDGER_DATABASE_PASSWORD"},
+      "database_password_variable": "LEDGER_DATABASE_PASSWORD",
+      "install_environment": {"RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION": "1"}},
     "inputs": [{"key": "license-file", "title": "Licence file", "kind": "file",
       "group": "license"}],
-    "optional_groups": [{"group": "license", "title": "Evaluate"}],
+    "optional_groups": [{"group": "license", "title": "Give it later"}],
     "route": {"hostname": true}, "timeout_seconds": 1800},
   "components": [{"name": "server", "runtime": "systemd", "unit": "ledger.service"}],
   "checks": [{"name": "ping", "kind": "http", "path": "/ping", "primary": true}],
@@ -132,11 +133,12 @@ func TestPackValidateDescribesAHostPack(t *testing.T) {
 	for _, want := range []string{
 		"ok    host: ubuntu-24.04 on r7g.large (arm64), port 3939, data volume of 100 GiB",
 		"the hook host/after-start.sh as root after each start, the database password in " +
-			"LEDGER_DATABASE_PASSWORD",
+			"LEDGER_DATABASE_PASSWORD, install variables " +
+			"RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION=1",
 		"ok    optional inputs: license-file (Licence file, file, " +
-			"CLANKER_PACK_LEDGER_LICENSE_FILE), or Evaluate with no value",
-		"ok    install: on the target aws only; the route, the first user and the licence " +
-			"steps are not built yet",
+			"CLANKER_PACK_LEDGER_LICENSE_FILE), or Give it later with no value",
+		"ok    install: on the target aws only; the step licence brings a licence file or " +
+			"key that the core wrote into the parameters of the host; the route is not built",
 		"ok    version: layer, the version output of the layer",
 		"712e07c1ff3ab7049fd8f32b931112145aca25d45bbdad225dcfc9933061c61c, schema change",
 	} {

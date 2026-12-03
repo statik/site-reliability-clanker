@@ -3,6 +3,7 @@ package pack
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -58,6 +59,16 @@ var HostPlaceholders = []string{"SERVER_ADDRESS", "DATABASE_HOST", "DATABASE_POR
 // hostDataRoots are the directories below which the data volume of a host can be mounted.
 var hostDataRoots = []string{"/var/lib/", "/srv/", "/opt/"}
 
+// InstallEnvironment holds each variable that deploy.host.install_environment can set for
+// the install of the packages of a host, with its allowed values. The owner decided the
+// field and its only variable on #383. Posit's own image of Connect installs its package
+// with this variable, so that the package does not start a trial of its licence manager; the
+// step licence gives the licence. A variable of the list is the name of a vendor's package
+// installer, so it is in the core and not in a pack.
+var InstallEnvironment = map[string][]string{
+	"RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION": {"1"},
+}
+
 var (
 	absolutePathPattern = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
 	fileModePattern     = regexp.MustCompile(`^0[0-7][0-7][0-7]$`)
@@ -89,6 +100,9 @@ type Host struct {
 	// parameter and writes it into an environment file of the units; no file of the pack
 	// and no plan holds it. Without it the units get no password.
 	DatabasePasswordVariable string `json:"database_password_variable,omitempty"`
+	// InstallEnvironment sets variables of the environment of the install of the packages,
+	// each a name and a value of InstallEnvironment.
+	InstallEnvironment map[string]string `json:"install_environment,omitempty"`
 }
 
 // HostData is the data volume of a host. It survives a new instance.
@@ -171,7 +185,28 @@ func (p Pack) checkHostDeploy() error {
 	if err := checkInputs(deploy.Inputs, deploy.OptionalGroups); err != nil {
 		return err
 	}
+	if err := checkHostInputs(deploy.Inputs); err != nil {
+		return err
+	}
 	return checkHostRoute(deploy.Route)
+}
+
+// checkHostInputs checks that the inputs that a person gives to a host pack are a licence:
+// at most one file, which the step licence writes into the data directory, and at most one
+// text, a key that it activates (docs/PACKS.md E.12). A generated input goes to the hook.
+func checkHostInputs(inputs []Input) error {
+	seen := map[string]string{}
+	for _, input := range inputs {
+		if input.Kind == InputGenerated {
+			continue
+		}
+		if other, found := seen[input.Kind]; found {
+			return fmt.Errorf("the inputs %s and %s of a host have the kind %s: a host takes "+
+				"one licence file and one licence key", other, input.Key, input.Kind)
+		}
+		seen[input.Kind] = input.Key
+	}
+	return nil
 }
 
 // hasHelmFields reports whether a deployment has a field of the kind DeployHelm.
@@ -200,7 +235,30 @@ func checkHost(host Host) error {
 		return fmt.Errorf("deploy.host.hooks.after_start is %q; it must be a file below "+
 			"host/ of the pack", host.Hooks.AfterStart)
 	}
+	return checkInstallEnvironment(host.InstallEnvironment)
+}
+
+// checkInstallEnvironment refuses a variable or a value that InstallEnvironment does not
+// list.
+func checkInstallEnvironment(environment map[string]string) error {
+	for _, name := range slices.Sorted(maps.Keys(environment)) {
+		allowed, known := InstallEnvironment[name]
+		if !known || !slices.Contains(allowed, environment[name]) {
+			return fmt.Errorf("deploy.host.install_environment sets %s=%q; the core allows "+
+				"only %s", name, environment[name], installEnvironmentText())
+		}
+	}
 	return nil
+}
+
+// installEnvironmentText lists the variables of InstallEnvironment with their values.
+func installEnvironmentText() string {
+	allowed := []string{}
+	for _, name := range slices.Sorted(maps.Keys(InstallEnvironment)) {
+		allowed = append(allowed, fmt.Sprintf("%s=%s", name,
+			strings.Join(InstallEnvironment[name], " or ")))
+	}
+	return strings.Join(allowed, ", ")
 }
 
 // checkHostMachine checks the system, the port and the instance type of a host.

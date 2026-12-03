@@ -113,3 +113,19 @@ func TestAGeneratedInputGoesToTheJobsWithoutASetting(t *testing.T) {
 		t.Errorf("the inputs of the jobs are %v", inputs)
 	}
 }
+
+// The licence of a host pack never goes to a job: 40-platform would write it into a Secret
+// of the cluster. The core writes it into the parameters of the host instead (E.12).
+func TestTheInputsOfAHostPackGoToNoJob(t *testing.T) {
+	encoded := base64.StdEncoding.EncodeToString([]byte(markerFile))
+	orch := &orchestrator.Orchestrator{}
+	err := addPackInputs(orch, []pack.Pack{packtest.Example(t), packtest.Host(t)}, nil,
+		[]byte("k"), settings(map[string]string{"CLANKER_PACK_LEDGER_LICENSE_FILE": encoded}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orch.JobVariables) != 0 || len(orch.InputRevisions) != 0 {
+		t.Errorf("JobVariables = %v, InputRevisions = %v", orch.JobVariables,
+			orch.InputRevisions)
+	}
+}

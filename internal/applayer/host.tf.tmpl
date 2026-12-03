@@ -24,18 +24,25 @@ module "app_{{.Name}}" {
   pack_dir = "${path.root}/../../../../apps/{{.Name}}"
   database = local.host_database
   clanker_command = var.eks_token_command
-  inputs_revision = lookup(var.pack_inputs_revision, {{quote .Name}}, 0)
+  inputs_revision = lookup(var.host_inputs_revision, {{quote .Name}}, 0)
   deploy = {
     port = {{.Port}}
     data_path = {{quote .DataPath}}
     units = {{list .Units}}
     ping_path = {{quote .PingPath}}
+    primary_path = {{quote .PrimaryPath}}
     after_start = {{quote .AfterStart}}
     database_password_variable = {{quote .PasswordVariable}}
+    install_environment = {{.InstallEnvironment}}
     timeout_seconds = {{.TimeoutSeconds}}
     files = [
 {{- range .Files}}
       { source = {{quote .Source}}, path = {{quote .Path}}, mode = {{quote .Mode}} },
+{{- end}}
+    ]
+    inputs = [
+{{- range .Inputs}}
+      { key = {{quote .Key}}, kind = {{quote .Kind}} },
 {{- end}}
     ]
   }

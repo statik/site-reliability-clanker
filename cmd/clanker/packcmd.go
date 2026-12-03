@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -93,8 +94,9 @@ func packFacts(app pack.Pack) []string {
 	if app.IsHost() {
 		lines = append(lines, "host: "+hostFact(*app.Deploy.Host),
 			"optional inputs: "+optionalFact(app),
-			"install: on the target "+applayer.HostCloud+" only; the route, the first "+
-				"user and the licence steps are not built yet (docs/PACKS.md E.16)")
+			"install: on the target "+applayer.HostCloud+" only; the step licence brings a "+
+				"licence file or key that the core wrote into the parameters of the host; "+
+				"the route is not built yet (docs/PACKS.md E.16)")
 	}
 	for _, part := range app.CheckParts() {
 		lines = append(lines, part.Name+": "+part.Detail)
@@ -123,9 +125,14 @@ func hostFact(host pack.Host) string {
 	if host.DatabasePasswordVariable != "" {
 		password = "the database password in " + host.DatabasePasswordVariable
 	}
-	return fmt.Sprintf("%s on %s (%s), port %d, data volume of %d GiB at %s, files %s, %s, %s",
-		host.OS, host.InstanceType, pack.HostInstanceTypes[host.InstanceType], host.Port,
-		host.Data.SizeGB, host.Data.Path, strings.Join(files, "; "), hook, password)
+	variables := []string{}
+	for _, name := range slices.Sorted(maps.Keys(host.InstallEnvironment)) {
+		variables = append(variables, name+"="+host.InstallEnvironment[name])
+	}
+	return fmt.Sprintf("%s on %s (%s), port %d, data volume of %d GiB at %s, files %s, %s, "+
+		"%s, install variables %s", host.OS, host.InstanceType,
+		pack.HostInstanceTypes[host.InstanceType], host.Port, host.Data.SizeGB, host.Data.Path,
+		strings.Join(files, "; "), hook, password, listOrNone(variables))
 }
 
 // optionalFact names the groups of inputs that can stay empty, their inputs with the
@@ -235,6 +242,10 @@ func inputsFact(app pack.Pack) string {
 	}
 	if len(needs) == 0 {
 		return "none"
+	}
+	if app.IsHost() {
+		return strings.Join(needs, "; ") + "; into the parameters below " +
+			"/clanker-host/<env>/" + app.Name + "/inputs/, which the step licence reads"
 	}
 	return strings.Join(needs, "; ") + "; into the Secret " + app.Name + "-inputs"
 }

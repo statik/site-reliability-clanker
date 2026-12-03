@@ -2,6 +2,8 @@ package applayer
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -12,9 +14,11 @@ import (
 type hostLayer struct {
 	Name, Title, VersionVariable, URLOutput, ReleasePattern string
 	Port, TimeoutSeconds                                    int
-	DataPath, PingPath, AfterStart, PasswordVariable        string
+	DataPath, PingPath, PrimaryPath, AfterStart             string
+	PasswordVariable, InstallEnvironment                    string
 	Units                                                   []string
 	Files                                                   []pack.HostFile
+	Inputs                                                  []pack.Input
 }
 
 // HostTF returns app-<name>.tf of a host pack: the module app_<name> of
@@ -28,8 +32,9 @@ func HostTF(cloud string, app pack.Pack) ([]byte, error) {
 	values := hostLayer{Name: app.Name, Title: app.Title, VersionVariable: app.VersionVariable,
 		URLOutput: app.URLOutput, ReleasePattern: pack.ReleasePattern(), Port: host.Port,
 		TimeoutSeconds: app.Deploy.HelmTimeout(), DataPath: host.Data.Path,
-		PingPath: app.Checks[0].Path, PasswordVariable: host.DatabasePasswordVariable,
-		Files: host.Files}
+		PingPath: app.Checks[0].Path, PrimaryPath: app.PrimaryCheck().Path,
+		PasswordVariable: host.DatabasePasswordVariable, Files: host.Files,
+		InstallEnvironment: hclMap(host.InstallEnvironment), Inputs: app.Deploy.Inputs}
 	if host.Hooks != nil {
 		values.AfterStart = host.Hooks.AfterStart
 	}
@@ -43,6 +48,18 @@ func HostTF(cloud string, app pack.Pack) ([]byte, error) {
 		return nil, fmt.Errorf("write %s: %w", AppFile(app.Name), err)
 	}
 	return []byte(Align(out.String())), nil
+}
+
+// hclMap returns a map of strings as an HCL object on one line, with its keys in order.
+func hclMap(values map[string]string) string {
+	entries := []string{}
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		entries = append(entries, quote(key)+" = "+quote(values[key]))
+	}
+	if len(entries) == 0 {
+		return "{}"
+	}
+	return "{ " + strings.Join(entries, ", ") + " }"
 }
 
 // hostsValue returns the HCL value of the line hosts of 40-platform on AWS: the instance

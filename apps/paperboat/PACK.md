@@ -52,7 +52,7 @@ built.
 | `deploy.secrets` | Optional. 1 to 8 key names. The layer makes a secret with a random value for each key. The dashboard does not show these values: a password that a person needs to sign in is an input of the kind `generated` |
 | `deploy.inputs` | Optional. 1 to 4 values that a person gives when the pack is installed, such as a licence, or that the core makes. Each has a `key` (a name; the key in the Secret `<name>-inputs`), a `title` (one to three words for a form), a `kind` (`text`, one line that the person pastes; `file`, a text file; or `generated`, a password that the core makes) and optionally a `group`. Each input that a person gives needs a value, except that one input of a group is enough. A generated input has no group. See "Inputs" |
 | `deploy.route` | The route of the application on the gateway of the platform: the `service` and the `port` that get the requests; optionally 1 to 8 path prefixes in `paths` (with none, every path), `timeout_seconds` from 0 (no timeout) to 3600 (with none, the default of the gateway), `hostname` (a host name of its own) and `wildcard` (every name below that host name; needs `hostname`) |
-| `deploy.optional_groups` | Optional. Groups of `deploy.inputs` that can have no value at all. Each has the `group` and a `title` of one to three words for the choice without a value, such as `Evaluate` |
+| `deploy.optional_groups` | Optional. Groups of `deploy.inputs` that can have no value at all. Each has the `group` and a `title` of one to three words for the choice without a value, such as `Give it later` for a licence that a person gives after the install |
 | `deploy.timeout_seconds` | Optional. The Helm timeout of an apply, 60 to 1200 seconds. The default is 300. For `host`, the time limit of one step on the host, 60 to 3600 seconds |
 | `deploy.workloads_namespace` | Optional. `true` asks the platform for a second namespace, `<name>-workloads`, for the pods that the application starts. The pack name then has at most 21 characters |
 | `components` | The parts of the application that run. Each has a `name`, the `runtime` `kubernetes` with the `workload` (the name of its deployment), or for `host` the `runtime` `systemd` with the `unit` (a `.service` or `.timer`), and `required`. No code reads `required` yet |
@@ -212,6 +212,7 @@ and the port is `deploy.host.port`.
 | `deploy.host.files` | 1 to 8 configuration files: a `source` below `host/` of the pack, a `path` below `/etc/` on the host, and a `mode` such as `0600` (no setuid, setgid or sticky bit). A file can hold the placeholders `@@SERVER_ADDRESS@@`, `@@DATABASE_HOST@@`, `@@DATABASE_PORT@@`, `@@DATABASE_NAME@@`, `@@DATABASE_USER@@`, `@@DATABASE_SSLMODE@@`, `@@DATA_PATH@@`, and `@@RUNTIME_<NAME>@@` for the executable of a runtime; no other |
 | `deploy.host.hooks.after_start` | Optional. A script below `host/` that the host runs as root after each start of the units in a step |
 | `deploy.host.database_password_variable` | Optional. The variable of the environment of the units that holds the password of the database role of the pack, such as `APP_DATABASE_PASSWORD` (upper case, digits and `_`). The host reads the password from its parameter and writes it into an environment file of the units, mode 0600; no file of the pack and no plan holds it. Without it the units get no password |
+| `deploy.host.install_environment` | Optional. Variables of the environment of the install of the packages, as an object of names and values. The core allows only the names and values of its list (`pack.InstallEnvironment`), which the owner decides: today `RSTUDIO_INSTALL_NO_LICENSE_INITIALIZATION` with the value `1`, the variable with which Posit's own image of Connect installs the package, so that the package does not try to start a trial |
 
 The step install on the host (`docs/PACKS.md` E.6) mounts the data volume at
 `deploy.host.data.path`, writes the configuration files and the environment file, and only
@@ -219,8 +220,18 @@ then installs the packages: a package that starts its unit when it is installed 
 them. It waits until the first HTTP check of `checks` answers on `127.0.0.1` at
 `deploy.host.port`, and checks that each package of the record is installed with the
 version of the release or a Debian revision of it, such as `2026.11.1-1` for `2026.11.1`.
-On AWS the layers do not yet bring the inputs of a host pack to its host, so a host pack
-installs only without them.
+The inputs of a host pack (`deploy.inputs`) are its licence: at most one input of the kind
+`file`, a licence file, and one of the kind `text`, a licence key. A generated input, such
+as the password of a first administrator, goes to the hook. They never go through OpenTofu
+or into the cluster: the core writes them into the parameters below
+`/clanker-host/<env>/<name>/inputs/`, and 50-app gets only their revision. A new revision
+runs the step licence after the step install (`docs/PACKS.md` E.12): it puts the file into
+the data directory as `<name>.lic` (root, mode 0600) or activates the key with
+`bin/license-manager` of a package of the record, starts the units again, fails when the
+primary check answers 402, prints the status of the licence manager, and runs the hook with
+each generated input in `CLANKER_INPUT_<KEY>`. The steps print that status between the lines
+`--- licence status of <name>` and `--- end of the licence status of <name>`, with only
+the name of a line whose name has `key`.
 
 Each release of a host pack has a record with `packages` and optionally `runtimes`, and
 `schema_change`. A package has a `name`, an `arch` (`arm64` or `amd64`), an `https://` `url`
