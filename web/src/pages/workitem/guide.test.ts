@@ -123,7 +123,7 @@ describe("the note after the decision", () => {
         "again, use Run again at the top of the page."],
     ["approved, then failed, and already run again",
       decided("Failed", { outcome: APPLY_FAILED, run_again: CANNOT_RUN_AGAIN,
-        links: { retried_by: "WI-0002", rolled_back_by: "" } }),
+        links: { retried_by: "WI-0002", rolled_back_by: "", superseded_by: "" } }),
       "This work item was approved, then it failed.",
       "Approved by alice. It failed during Applying: the apply of 20-cluster failed. It runs " +
         "again as WI-0002."],
@@ -163,7 +163,8 @@ describe("the note after the decision", () => {
       "It failed. The top of the page says what to do next."],
     ["approved, then rolled back",
       decided("RolledBack", { outcome: outcome("RolledBack", "Verifying", "orchestrator",
-        "the canary check failed"), links: { retried_by: "", rolled_back_by: "WI-0003" } }),
+        "the canary check failed"),
+      links: { retried_by: "", rolled_back_by: "WI-0003", superseded_by: "" } }),
       "This work item was approved, then rolled back.",
       "Approved by alice. It was applied, but the verification failed. The change was rolled " +
         "back. The top of the page says what to do next."],
@@ -250,7 +251,7 @@ describe("the note after the decision", () => {
   it("never says that a work item no longer waits, or that the server refuses", () => {
     const states = ["Detected", "Drafting", "Planned", "AwaitingApproval", "ChangesRequested",
       "Approved", "Scheduled", "Applying", "Verifying", "Done", "Failed", "RolledBack",
-      "Rejected", "NeedsHuman"];
+      "Rejected", "NeedsHuman", "Superseded"];
     const histories: Partial<WorkItemDetail>[] = [{}, { approvals: [testApproval("alice")] },
       { outcome: APPLY_FAILED }, { outcome: PLAN_FAILED }];
     for (const state of states) {
@@ -355,7 +356,7 @@ describe("nextStep", () => {
 
   it("links a failed work item to the work item that runs it again", () => {
     const step = nextStep(testDetail({ state: "Failed" }, { outcome: FAILED,
-      links: { retried_by: "WI-0002", rolled_back_by: "" },
+      links: { retried_by: "WI-0002", rolled_back_by: "", superseded_by: "" },
       run_again: { possible: false, reason: "WI-0001 already runs again as WI-0002",
         blocker: "WI-0002", roles: ["admin"] } }));
     expect(step.action).toBeUndefined();
@@ -432,7 +433,7 @@ describe("nextStep", () => {
   it("links a rolled-back change to its rollback and offers a debug session", () => {
     const step = nextStep(testDetail({ state: "RolledBack", kind: "app-upgrade" }, {
       outcome: { ...FAILED, state: "RolledBack", from: "Verifying", by: "orchestrator" },
-      links: { retried_by: "", rolled_back_by: "WI-0003" } }));
+      links: { retried_by: "", rolled_back_by: "WI-0003", superseded_by: "" } }));
     expect(step.link?.to).toBe("/work/WI-0003");
     expect(step.action).toBe("debug-session");
   });
@@ -461,6 +462,29 @@ describe("nextStep", () => {
     expect(step.next).toMatch(/^Resolve it with a note when nothing more is needed\./);
     expect(step.incident).toBe(true);
     expect(step.action).toBeUndefined();
+  });
+
+  it("says which later work superseded a failed work item and links it", () => {
+    const failure = { seq: 4, ts: AT, wall_ts: AT, type: "workitem.state_changed",
+      actor: "verifier", summary: "", prev_hash: "", hash: "",
+      data: { from: "Verifying", to: "Failed", reason: "check ready got no answer" } };
+    const step = nextStep(testDetail({ state: "Superseded" }, {
+      events: [failure],
+      links: { retried_by: "", rolled_back_by: "", superseded_by: "WI-0009" },
+      outcome: outcome("Superseded", "Failed", "orchestrator", "WI-0009 ended Done: its " +
+        "verification checked the whole environment after it applied 40-platform") }));
+    expect(step.kind).toBe("info");
+    expect(step.title).toBe("Superseded by WI-0009.");
+    expect(step.happened).toBe("WI-0009 ended Done: its verification checked the whole " +
+      "environment after it applied 40-platform.");
+    expect(step.next).toBe("This work item failed before: check ready got no answer. Its " +
+      "failure needs no attention. Nothing more to do.");
+    expect(step.link).toEqual({ to: "/work/WI-0009", label: "Open WI-0009" });
+    expect(step.action).toBeUndefined();
+    expect(decisionGate(testDetail({ state: "Superseded" }, {
+      links: { retried_by: "", rolled_back_by: "", superseded_by: "WI-0009" } }), "admin").note)
+      .toEqual({ title: "This work item was superseded.",
+        subtitle: "WI-0009 applied and verified its layers later, so nothing is left to decide." });
   });
 
   it("offers a debug session for an incident that failed, and no dead link", () => {

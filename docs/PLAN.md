@@ -240,6 +240,7 @@ stateDiagram-v2
   Applying --> Failed
   Verifying --> Failed
   Failed --> Verifying: Verify again
+  Failed --> Superseded: later work verified its layers
   Verifying --> RolledBack
   Applying --> Planned: plan stale, re-plan
   Drafting --> NeedsHuman: incident escalated
@@ -253,6 +254,12 @@ no routine runbook mitigates it, the incident waits in `NeedsHuman` for an appro
 admin, who can resolve it with a note, run a routine runbook under its standing approval,
 open a debug session, or ask the Author to propose a change. Each action is recorded on the
 incident. Only Resolve ends it.
+
+A failed work item becomes `Superseded` when a later work item of its environment ends
+`Done` after it applied at least one of its layers, every layer that the failed one did not
+apply, and passed its verification. The verification checks the whole environment, so it
+also verifies the layers that the failed one applied. A superseded failure needs no
+attention, and the lists and the counts do not show it as a failure.
 
 ### 5.2 Agent design
 

@@ -14,8 +14,8 @@ log and the snapshots as of that time.
 | Method and path | Purpose |
 |---|---|
 | `GET /me`, `POST /me/seen`, `GET /users` | Current user; mark the visit for the catch-up panel; demo users |
-| `GET /overview` | Environments with health and versions, counts, waiting items, catch-up, chain status. `waiting` holds the work items that wait for a decision of a person: in `AwaitingApproval`, and incidents in `NeedsHuman`. The `waiting` count of the catch-up counts the same work items |
-| `GET /work-items`, `GET /work-items/{id}` | List; detail with plans, approvals, jobs, grants, pull request, diff and events. The field `approvers_required` of the detail is the number of different approvers that the tier of the work item needs now: for tier T3 the number of `policy/approvals.json` in the `runbooks` repository. `valid_approvers` are the people whose approval covers the current commit and plans. `outcome` is the last change of state: `state`, `from`, `by` (for a failed work item, the one that failed it), `reason` and `at`. `links` has `retried_by`, the work item that runs this one again, and `rolled_back_by`. `run_again` says whether the work item can run again now: `possible`, with a `reason` and a `blocker` when it cannot, and the `roles` that may run it again. The field `retry_of` of a work item names the work item that it runs again, or is `""`. The detail of an incident has `incident`: the fields of `run_again` (`possible` is true only in the state `NeedsHuman`), and `runbooks`, the definitions of the runbooks that can run for it now: tier T1 with a standing approval. The detail of another kind has no `incident` |
+| `GET /overview` | Environments with health and versions, counts, waiting items, catch-up, chain status. `waiting` holds the work items that wait for a decision of a person: in `AwaitingApproval`, and incidents in `NeedsHuman`. The `waiting` count of the catch-up counts the same work items. The `failed` count of the catch-up leaves out a failure of a work item that is now `Superseded` |
+| `GET /work-items`, `GET /work-items/{id}` | List; detail with plans, approvals, jobs, grants, pull request, diff and events. The field `approvers_required` of the detail is the number of different approvers that the tier of the work item needs now: for tier T3 the number of `policy/approvals.json` in the `runbooks` repository. `valid_approvers` are the people whose approval covers the current commit and plans. `outcome` is the last change of state: `state`, `from`, `by` (for a failed work item, the one that failed it), `reason` and `at`. `links` has `retried_by`, the work item that runs this one again, `rolled_back_by`, and `superseded_by`, the later work item that superseded this failed one. `run_again` says whether the work item can run again now: `possible`, with a `reason` and a `blocker` when it cannot, and the `roles` that may run it again. The field `retry_of` of a work item names the work item that it runs again, or is `""`. The detail of an incident has `incident`: the fields of `run_again` (`possible` is true only in the state `NeedsHuman`), and `runbooks`, the definitions of the runbooks that can run for it now: tier T1 with a standing approval. The detail of another kind has no `incident` |
 | `POST /work-items/{id}/run-again` | Run a work item that failed or has changes requested again, as a new work item with the same kind, environment, title and layers, and the same pull request when it has one, brought up to date with main. The new work item is planned in the background and needs a new approval. No body. The answer is the new work item. A work item that changes no layer, that did not stop, that already runs again, whose pull request is not open, or that failed during its verification answers 400 or 409 with the reason; so does one while an open work item of its environment changes one of its layers. A blank slate needs an admin, another kind an approver or an admin |
 | `POST /work-items/{id}/decision` | Body `{"decision": "approve" \| "reject" \| "request_changes", "comment": "", "scheduled_for": ""}`. A work item in the state `Scheduled` accepts only `reject`, which cancels the apply. The field `maintenance_window` of a work item is the start of the maintenance window that it waits for, or `""` |
 | `POST /work-items/{id}/resolve` | Resolve an incident in `NeedsHuman`. Body `{"note": ""}`; the note is required and says why, for example "transient during a deployment". The incident moves to `Done` with the note as the reason and records `incident.resolved` with `note`. The answer is the incident. An empty note answers 400. An approver or an admin |
@@ -102,9 +102,20 @@ database ended; …`, or with a connection that closes without an answer.
 
 `Detected`, `Drafting`, `Planned`, `AwaitingApproval`, `ChangesRequested`, `Approved`,
 `Scheduled`, `Applying`, `Verifying`, `Done`, `Failed`, `RolledBack`, `Rejected`,
-`NeedsHuman`.
+`NeedsHuman`, `Superseded`.
 
-A work item leaves `Failed` only with Verify again, which moves it to `Verifying`.
+A work item leaves `Failed` with Verify again, which moves it to `Verifying`, or when later
+work supersedes it, which moves it to `Superseded` (by `orchestrator`). A later work item
+supersedes a failed one of the same environment when it ends `Done` after it applied layers
+and passed its verification, the failure came before that end, it applied at least one layer
+of the failed work item, and it changed every layer that the failed work item did not apply
+(a layer without an apply that succeeded; none, when the failed work item failed in its
+verification). The verification checks the whole environment through the application, so
+its pass also verifies the layers that the failed work item applied. A work item without
+layers is never superseded. The failed work item records `workitem.superseded` with
+`superseded_by` and `layers`, and the reason of the change is "WI-… ended Done: its
+verification checked the whole environment after it applied <layers>". At start, the core
+marks the failures that earlier runs superseded in the same way.
 
 An incident that the Investigator cannot mitigate with a routine runbook moves from
 `Drafting` to `NeedsHuman` and records `incident.escalated`. It waits there until a person
@@ -131,7 +142,7 @@ that is `Failed` and has an `incident.escalated` event, from before this state e
 
 | Group | Types |
 |---|---|
-| Work items | `workitem.created` (with `retry_of` for a run again), `workitem.state_changed`, `workitem.run_again` (on the old work item, with `run_again_as`) |
+| Work items | `workitem.created` (with `retry_of` for a run again), `workitem.state_changed`, `workitem.run_again` (on the old work item, with `run_again_as`), `workitem.superseded` (on the failed work item, with `superseded_by` and `layers`) |
 | Pull requests | `pr.opened`, `pr.updated`, `pr.merged` (with `planned: false` for the pull request of a release that merged without a plan) |
 | Platform code | `platform.update_proposed` (the pull request of a release: `release`, `pr`, `branch`, `paths`, `layers`, `unplanned_layers`, `bootstrap`, `conflicts`), `platform.update_conflicts` (the files that main and the release both changed; the pull request keeps the version of main), `platform.update_failed` (the start could not bring the platform code of its release; also a finding of the detector `platform-update`) |
 | Plans and policy | `plan.created`, `plan.failed`, `plan.refused`, `plan.within_envelope`, `policy.evaluated` |

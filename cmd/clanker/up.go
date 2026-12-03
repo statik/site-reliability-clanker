@@ -738,8 +738,9 @@ func schedulerLoop(ctx context.Context, c *components) {
 }
 
 // reconcile ends the work that the last stop of the control plane interrupted, plans again
-// what was not yet in the apply, and moves the incidents that were escalated before the
-// state NeedsHuman existed to that state.
+// what was not yet in the apply, moves the incidents that were escalated before the state
+// NeedsHuman existed to that state, and marks the failed work items that later work
+// superseded.
 func reconcile(ctx context.Context, c *components) error {
 	ended, err := c.orch.Reconcile(ctx)
 	if err != nil {
@@ -756,6 +757,14 @@ func reconcile(ctx context.Context, c *components) error {
 	}
 	if len(moved) > 0 {
 		slog.Info("escalated incidents now need a human", "incidents", strings.Join(moved, ","))
+	}
+	superseded, err := c.orch.SupersedeFailures()
+	if err != nil {
+		return err
+	}
+	if len(superseded) > 0 {
+		slog.Info("later work superseded failed work items", "work_items",
+			strings.Join(superseded, ","))
 	}
 	// The plans run one after the other, as they did before the stop.
 	go func() {

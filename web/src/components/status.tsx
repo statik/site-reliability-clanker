@@ -11,6 +11,7 @@ import {
   InProgress,
   Misuse,
   Pending,
+  Renew,
   Security,
   Time,
   Undo,
@@ -46,6 +47,7 @@ const STATE_LOOK: Record<string, Look> = {
   RolledBack: { type: "magenta", icon: Undo, label: "Rolled back" },
   Rejected: { type: "warm-gray", icon: Misuse, label: "Rejected" },
   NeedsHuman: { type: "purple", icon: WarningAltFilled, label: "Needs a human" },
+  Superseded: { type: "cool-gray", icon: Renew, label: "Superseded" },
 };
 
 const TIER_LOOK: Record<string, Look> = {

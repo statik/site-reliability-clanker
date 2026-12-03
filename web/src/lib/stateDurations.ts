@@ -13,8 +13,9 @@ export const MAIN_PATH = [
   "Done",
 ];
 
-export const TERMINAL_STATES = ["Done", "Failed", "RolledBack", "Rejected"];
-const BRANCH_STATES = ["ChangesRequested", "NeedsHuman", "Failed", "RolledBack", "Rejected"];
+export const TERMINAL_STATES = ["Done", "Failed", "RolledBack", "Rejected", "Superseded"];
+const BRANCH_STATES = ["ChangesRequested", "NeedsHuman", "Failed", "RolledBack", "Rejected",
+  "Superseded"];
 
 export interface StateStep {
   state: string;

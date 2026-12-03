@@ -319,6 +319,26 @@ describe("a debug session from a rolled-back work item", () => {
   });
 });
 
+describe("a superseded work item", () => {
+  it("names the later work, links it, and offers no action", async () => {
+    show(<NextStep onChanged={vi.fn()} detail={testDetail({ state: "Superseded" }, {
+      links: { retried_by: "", rolled_back_by: "", superseded_by: "WI-0002" },
+      outcome: { state: "Superseded", from: "Failed", by: "orchestrator",
+        reason: "WI-0002 ended Done: its verification checked the whole environment after " +
+          "it applied 40-platform", at: "2026-11-21T02:10:00.000Z" } })} />);
+    expect(host.textContent).toContain("Superseded by WI-0002.");
+    expect(host.textContent).toContain("after it applied 40-platform.");
+    expect(host.textContent).toContain("Its failure needs no attention.");
+    expect(host.querySelectorAll("button")).toHaveLength(0);
+    const link = host.querySelector("a[href='/work/WI-0002']");
+    expect(link?.textContent).toBe("Open WI-0002");
+    await act(async () => {
+      link?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    expect(host.textContent).toContain("Page of WI-0002");
+  });
+});
+
 describe("the work item page", () => {
   it("turns Approve on when the plan ends, without a live event or a reload", async () => {
     vi.useFakeTimers();

@@ -81,7 +81,33 @@ func (s *Server) snapshotFor(env, asOf string) (monitor.Snapshot, error) {
 
 func isOpen(state string) bool {
 	return !slices.Contains([]string{orchestrator.StateDone, orchestrator.StateFailed,
-		orchestrator.StateRolledBack, orchestrator.StateRejected}, state)
+		orchestrator.StateRolledBack, orchestrator.StateRejected,
+		orchestrator.StateSuperseded}, state)
+}
+
+// catchUpCounts counts the changes applied, the failures, the rollbacks and the incidents
+// in the events of the catch-up. A failure that later work superseded needs no attention, so
+// it does not count.
+func catchUpCounts(events []audit.Event, items []orchestrator.WorkItem) map[string]int {
+	superseded := map[string]bool{}
+	for _, wi := range items {
+		superseded[wi.ID] = wi.State == orchestrator.StateSuperseded
+	}
+	counts := map[string]int{}
+	for _, e := range events {
+		switch {
+		case e.Type == "incident.opened":
+			counts["incidents"]++
+		case e.Data["to"] == orchestrator.StateDone && e.Data["tier"] != "T0" &&
+			e.Data["tier"] != "":
+			counts["applied"]++
+		case e.Data["to"] == orchestrator.StateFailed && !superseded[e.WorkItem]:
+			counts["failed"]++
+		case e.Data["to"] == orchestrator.StateRolledBack:
+			counts["rolled_back"]++
+		}
+	}
+	return counts
 }
 
 func (s *Server) catchUp(user orchestrator.User, items []orchestrator.WorkItem) (map[string]any, error) {
@@ -94,20 +120,7 @@ func (s *Server) catchUp(user orchestrator.User, items []orchestrator.WorkItem) 
 	if err != nil {
 		return nil, err
 	}
-	counts := map[string]int{}
-	for _, e := range events {
-		switch {
-		case e.Type == "incident.opened":
-			counts["incidents"]++
-		case e.Data["to"] == orchestrator.StateDone && e.Data["tier"] != "T0" &&
-			e.Data["tier"] != "":
-			counts["applied"]++
-		case e.Data["to"] == orchestrator.StateFailed:
-			counts["failed"]++
-		case e.Data["to"] == orchestrator.StateRolledBack:
-			counts["rolled_back"]++
-		}
-	}
+	counts := catchUpCounts(events, items)
 	waiting := 0
 	for _, wi := range items {
 		if orchestrator.WaitsForDecision(wi.State) {
