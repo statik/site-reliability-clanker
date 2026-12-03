@@ -272,6 +272,19 @@ Limits:
   behind an internal NLB in the private subnets (#150, #161, #176). The broker gives debug
   and runbook jobs a kubeconfig that uses `clanker eks token` (#176, #285). The debugger is
   bound to the Kubernetes role `view` (#180).
+- **EBS volumes are gp3 (#398).** Every volume that S.R.C. makes names gp3 in its code: the
+  root volume of the core (the image that the installer registers, and the launch template
+  of the core for `/dev/sda1`, which also covers an image that `ops` made with gp2), the
+  20 GiB root disk of each node (the launch template of the node group), the volumes of a
+  host (`modules/aws/host`) and RDS. `internal/setup/volumetype_test.go` fails when an AWS
+  layer or module, the home stack or the Go code makes a volume, a launch template mapping
+  or an image mapping without gp3, or a launch template or node group that leaves the type
+  to a default. `30-data` deletes the StorageClass `gp2` that EKS makes in a new cluster
+  (in-tree provisioner `kubernetes.io/aws-ebs`) with `clanker eks remove-gp2`, unless a
+  volume or a claim names it. The cluster has no EBS CSI driver, so that class could
+  provision nothing, and every pack uses `efs-rwx`; a gp3 class would need the driver and a
+  role that no pack uses. Not seen live yet: the first live run of the step, and whether
+  EKS makes the class again after its deletion (no AWS source says).
 - **Bootstrap and destroy.** `clanker bootstrap --cloud aws` and `clanker destroy --cloud aws`
   move the state of `00-bootstrap` into its bucket and out again (#164).
 - **Installer.** `clanker install --cloud aws --env NAME --profile NAME` runs ten steps:

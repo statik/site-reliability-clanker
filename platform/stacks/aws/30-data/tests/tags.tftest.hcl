@@ -44,6 +44,8 @@ override_data {
       cluster_endpoint       = "https://cluster.example.com"
       cluster_ca_certificate = "test-ca"
       node_security_group_id = "sg-0000000a"
+
+      cluster_certificate_authority_data = "dGVzdC1jYQ=="
     }
   }
 }

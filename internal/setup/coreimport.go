@@ -378,9 +378,10 @@ func (i imageImport) waitCompleted(ctx context.Context, snapshot string) error {
 	return nil
 }
 
-// register registers the snapshot as an arm64 image with the tags, as ops does: the root
-// device /dev/sda1 of gp2, deleted with the instance, and ENA. An arm64 image boots with
-// UEFI.
+// register registers the snapshot as an arm64 image with the tags, as ops does, but with
+// gp3 where ops gives gp2: the root device /dev/sda1 of gp3, deleted with the instance, and
+// ENA. An arm64 image boots with UEFI. The launch template of the core also names gp3 for
+// /dev/sda1, so an image that ops made gives the core a gp3 volume too.
 func (i imageImport) register(ctx context.Context, name, snapshot string,
 	tags map[string]string) (string, error) {
 	out, err := i.ec2.RegisterImage(ctx, &ec2.RegisterImageInput{
@@ -389,7 +390,7 @@ func (i imageImport) register(ctx context.Context, name, snapshot string,
 		BlockDeviceMappings: []ec2types.BlockDeviceMapping{{
 			DeviceName: aws.String(rootDevice),
 			Ebs: &ec2types.EbsBlockDevice{DeleteOnTermination: aws.Bool(true),
-				SnapshotId: aws.String(snapshot), VolumeType: ec2types.VolumeTypeGp2},
+				SnapshotId: aws.String(snapshot), VolumeType: ec2types.VolumeTypeGp3},
 		}},
 		Description:        aws.String("nanos image " + name),
 		RootDeviceName:     aws.String(rootDevice),

@@ -20,7 +20,7 @@ The stack uses an existing VPC and changes nothing in it.
 | Part | Resources |
 |---|---|
 | Load balancer | Internal Application Load Balancer in the private subnets. ACM certificate for `src-<env>.<zone>` and `src-<env>-idp.<zone>`, validated with DNS records in the zone. Alias records for the two names. HTTPS listener (TLS 1.3 and 1.2) with one host rule for each name, a rule that redirects the root of the Keycloak name to the dashboard, and an HTTP listener that redirects to HTTPS |
-| Core (phase 2) | Launch template (the Nanos image, `t4g.small`, IMDSv2 required, no key pair, the instance profile, the required tags on the instance and its volume) and an auto scaling group of one. Its health check is the health check of the load balancer on `/livez`, port 7070: the liveness of the core, 200 also while it waits for the writer lock or its database |
+| Core (phase 2) | Launch template (the Nanos image, `t4g.small`, a root volume `/dev/sda1` of gp3 with the size of the image, IMDSv2 required, no key pair, the instance profile, the required tags on the instance and its volume) and an auto scaling group of one. Its health check is the health check of the load balancer on `/livez`, port 7070: the liveness of the core, 200 also while it waits for the writer lock or its database |
 | Database | RDS for PostgreSQL 18 (the current minor version of RDS), `database_instance_class` (`db.t4g.micro` for a test environment, `db.t4g.small` for production), 20 GiB gp3 that RDS grows by itself up to 100 GiB, encrypted, private, in one zone or with a standby in a second zone (`database_multi_az`), automatic backups for `database_backup_days` (7 by default) with point-in-time restore, deletion protection. The destroy takes no final snapshot: the removal takes it before (see "Backups, snapshots and restore"). Its own parameter group (see "The parameters of the database") and four CloudWatch alarms. The URL has `sslmode=require` and a statement timeout of 5 minutes |
 | Settings | A customer KMS key (deletion window of 7 days) and SecureString parameters below `/src/<env>`. Keycloak's own parameters are below `/src/<env>/idp` |
 | Roles | The role of the core (the broker principal of `00-bootstrap`) with its instance profile. It may read why AWS denied a call of a failed job (`iam:GetRequestAuthorizationDetails`, `sts:DecodeAuthorizationMessage`), not the documents of the policies. Before an approval it asks the IAM simulator whether the applier role of a layer may make the calls of a plan (`iam:SimulatePrincipalPolicy` on the five applier roles of its environment only). After each apply it reads the calls of the session from the event history of CloudTrail (`cloudtrail:LookupEvents`, which has no resource type, so it reads the management events of the whole account). With `bedrock_models` it may invoke the chosen inference profiles of Amazon Bedrock and the foundation models that they route to. The execution roles of the runner and of Keycloak. No task role |
@@ -241,8 +241,9 @@ What a run deploys:
   EBS snapshot with the EBS direct APIs (`StartSnapshot`, `PutSnapshotBlock` with the
   SHA-256 of each block, `CompleteSnapshot` with the SHA-256 of the snapshot), and
   completes the snapshot only when the asset has the size and the SHA-256 of the manifest.
-  It then registers the image as `ops` does (arm64, root device `/dev/sda1` of gp2 deleted
-  with the instance, ENA, UEFI boot). The snapshot and the image carry `required_tags`,
+  It then registers the image as `ops` does (arm64, root device `/dev/sda1` deleted with the
+  instance, ENA, UEFI boot), but with a root volume of gp3 where `ops` gives gp2. The
+  snapshot and the image carry `required_tags`,
   `clanker_env = <env>` and `Name`. A download that does not match deletes the snapshot and
   registers nothing. A run that stops during the upload leaves the snapshot in the record
   (`unfinished_snapshots`), and the next run deletes it and uploads again from the start.
