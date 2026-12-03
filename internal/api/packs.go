@@ -84,21 +84,13 @@ func (s *Server) getPacks(r *http.Request) (any, error) {
 // makes for it, and the values that a person gives, such as a licence (deploy.inputs).
 func packNeeds(route applayer.Installed) []string {
 	p := route.Pack
-	needs := []string{"its own namespace, database and shared volume"}
-	switch {
-	case p.Deploy.Route != nil && p.Deploy.Route.Wildcard:
-		needs = append(needs, fmt.Sprintf("the host name %s and each name below it", p.Name))
-	case route.Hostname || p.Deploy.Route != nil && p.Deploy.Route.Hostname:
-		needs = append(needs, fmt.Sprintf("the host name %s", p.Name))
-	default:
-		needs = append(needs, "the address of the gateway")
-	}
+	needs := []string{"its own namespace, database and shared volume", routeNeed(route)}
 	if p.Deploy.WorkloadsNamespace {
 		needs = append(needs, fmt.Sprintf("the namespace %s-workloads for the pods that it "+
 			"starts", p.Name))
 	}
 	if n := len(p.Deploy.Secrets); n > 0 {
-		needs = append(needs, fmt.Sprintf("%d generated secrets", n))
+		needs = append(needs, counted(n, "generated secret", "generated secrets"))
 	}
 	for _, alternatives := range p.Deploy.InputNeeds() {
 		names := []string{}
@@ -109,6 +101,19 @@ func packNeeds(route applayer.Installed) []string {
 		needs = append(needs, "a value that a person gives: "+strings.Join(names, " or "))
 	}
 	return needs
+}
+
+// routeNeed says where a pack answers: at a host name, at a host name and each name below
+// it, or at the address of the gateway.
+func routeNeed(route applayer.Installed) string {
+	p := route.Pack
+	switch {
+	case p.Deploy.Route != nil && p.Deploy.Route.Wildcard:
+		return fmt.Sprintf("the host name %s and each name below it", p.Name)
+	case route.Hostname || p.Deploy.Route != nil && p.Deploy.Route.Hostname:
+		return fmt.Sprintf("the host name %s", p.Name)
+	}
+	return "the address of the gateway"
 }
 
 // getEnvironmentPacks lists the installed packs of an environment with their address,

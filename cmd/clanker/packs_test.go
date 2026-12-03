@@ -10,6 +10,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
+	"github.com/statik/site-reliability-clanker/internal/setup"
 	"github.com/statik/site-reliability-clanker/internal/store/storetest"
 )
 
@@ -44,6 +45,42 @@ func TestAnEnvironmentKeepsThePacksOfItsFirstStart(t *testing.T) {
 	later, err := environmentPacks(orch, repositoryStart(t, "packs/keycloak"))
 	if err != nil || len(later) != 2 || later[1].Pack.Name != "nginx" {
 		t.Errorf("a later start with another --pack: %+v, %v", later, err)
+	}
+}
+
+// The wizard offers the packs of the start first, then the others of the catalog. The packs
+// that a person chooses replace the packs of the start; a name that the catalog does not
+// have is refused.
+func TestTheWizardChoosesThePacksOfTheFirstStart(t *testing.T) {
+	o := repositoryStart(t, "packs/nginx")
+	choices := packChoices(o)
+	offered := func(c setup.PackChoice) bool { return c.Name == "paperboat" }
+	if len(choices) < 2 || choices[0].Name != "nginx" || choices[0].Title != "Nginx" ||
+		!slices.ContainsFunc(choices, offered) {
+		t.Fatalf("the choices: %+v", choices)
+	}
+	if err := startWith(&o, []string{"paperboat", "nginx"}); err != nil ||
+		!slices.Equal(o.starting, []string{"paperboat", "nginx"}) || o.app.Name != "paperboat" {
+		t.Errorf("start with two packs: %v, %v, %s", err, o.starting, o.app.Name)
+	}
+	if err := startWith(&o, nil); err != nil || len(o.starting) != 2 {
+		t.Errorf("no choice keeps the packs: %v, %v", err, o.starting)
+	}
+	if err := startWith(&o, []string{"harbor"}); err == nil ||
+		!strings.Contains(err.Error(), "no application pack harbor") ||
+		!slices.Equal(o.starting, []string{"paperboat", "nginx"}) {
+		t.Errorf("an unknown pack: %v, %v", err, o.starting)
+	}
+	t.Setenv("CLANKER_PACK_CONNECT_LICENSE_KEY", "")
+	t.Setenv("CLANKER_PACK_CONNECT_LICENSE_FILE", "")
+	if err := startWith(&o, []string{"paperboat", "connect"}); err == nil ||
+		!strings.Contains(err.Error(), "does not install without its inputs") ||
+		!slices.Equal(o.starting, []string{"paperboat", "nginx"}) {
+		t.Errorf("a pack whose inputs have no setting: %v, %v", err, o.starting)
+	}
+	t.Setenv("CLANKER_PACK_CONNECT_LICENSE_KEY", "a-licence-key-for-the-test")
+	if err := startWith(&o, []string{"paperboat", "connect"}); err != nil {
+		t.Errorf("a pack with its inputs: %v", err)
 	}
 }
 

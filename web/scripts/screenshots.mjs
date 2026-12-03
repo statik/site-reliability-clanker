@@ -252,6 +252,7 @@ async function run() {
   const pulls = (await api(page, "/forge/pulls")) ?? [];
 
   await visit(page, "overview", "/");
+  await visit(page, "add-application", "/applications/add");
   await timelineShots(page);
   await visit(page, "topology", "/topology");
   await visit(page, "upcoming", "/upcoming");

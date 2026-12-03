@@ -2,14 +2,21 @@ package api
 
 import (
 	"encoding/json"
+	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
+	"github.com/statik/site-reliability-clanker/internal/detect"
+	"github.com/statik/site-reliability-clanker/internal/monitor"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
+	"github.com/statik/site-reliability-clanker/internal/sim"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
@@ -70,6 +77,9 @@ func TestTheCatalogSaysWhatEachPackNeedsAndWhyItCannotBeAdded(t *testing.T) {
 		!strings.Contains(strings.Join(coder.Needs, "; "), "coder-workloads") {
 		t.Errorf("a pack on a target with no domain: %+v", coder)
 	}
+	if !slices.Contains(coder.Needs, "1 generated secret") {
+		t.Errorf("the count of the generated secrets: %v", coder.Needs)
+	}
 	if !strings.Contains(strings.Join(connect.Needs, "; "), "a value that a person gives: "+
 		"Licence key (the setting CLANKER_PACK_CONNECT_LICENSE_KEY) or Licence file") {
 		t.Errorf("the needs of a pack with a licence: %v", connect.Needs)
@@ -115,5 +125,65 @@ func TestOnlyAnApproverOrAnAdminAddsOrRemovesAPack(t *testing.T) {
 		"alice", "")
 	if last.Code != http.StatusBadRequest || !strings.Contains(last.Body.String(), "last pack") {
 		t.Errorf("the removal of the last pack: %d %s", last.Code, last.Body)
+	}
+}
+
+// The posture has a column for each pack of an environment, and the overview has each pack
+// with its version. The latest release of a pack comes from its own releases repository.
+func TestThePostureAndTheOverviewHaveEachPack(t *testing.T) {
+	_, orch := withPacks(t)
+	if err := orch.AddInstalledPack(orchestrator.InstalledPack{Env: "local",
+		Name: "nginx", Hostname: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetLayerOutputs(orch.DB, "local", orchestrator.AppLayer,
+		map[string]any{"app_url": "http://localhost:8088", "paperboat_version": "1.1.0",
+			"nginx_url": "http://nginx.example.test", "nginx_version": "1.30.5"},
+		"then"); err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.Forge.Seed("nginx", map[string]fs.FS{"releases": fstest.MapFS{
+		"1.30.5.md": {Data: []byte("# 1.30.5\n")}, "1.30.6.md": {Data: []byte("# 1.30.6\n")}}},
+		"Releases"); err != nil {
+		t.Fatal(err)
+	}
+	clock, err := sim.NewClock(orch.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{Forge: orch.Forge, Orch: orch, Audit: orch.Audit, Clock: clock,
+		Monitor: monitor.New(orch.DB, clock), Detector: &detect.Detector{DB: orch.DB}}
+
+	answer, err := server.getPosture(httptest.NewRequest(http.MethodGet, "/api/v1/posture", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	posture, _ := answer.(map[string]any)
+	components, _ := posture["components"].([]string)
+	labels, _ := posture["labels"].(map[string]string)
+	if !slices.Contains(components, "paperboat") || !slices.Contains(components, "nginx") ||
+		labels["nginx"] != "Nginx" {
+		t.Fatalf("components %v, labels %v", components, labels)
+	}
+	rows, _ := posture["rows"].([]map[string]any)
+	cells, _ := rows[0]["cells"].(map[string]any)
+	nginx, _ := cells["nginx"].(map[string]any)
+	paperboat, _ := cells["paperboat"].(map[string]any)
+	if nginx["current"] != "1.30.5" || nginx["latest"] != "1.30.6" || nginx["status"] != "behind" {
+		t.Errorf("the cell of nginx: %v", nginx)
+	}
+	if paperboat["current"] != "1.1.0" || paperboat["status"] != "current" {
+		t.Errorf("the cell of paperboat: %v", paperboat)
+	}
+
+	summary, err := server.environmentSummary("local", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, _ := summary["versions"].(map[string]string)
+	packs, _ := summary["packs"].([]installedEntry)
+	if found["nginx"] != "1.30.5" || found["paperboat"] != "1.1.0" || len(packs) != 2 ||
+		packs[1].Title != "Nginx" || packs[1].URL != "http://nginx.example.test" {
+		t.Errorf("versions %v, packs %+v", found, packs)
 	}
 }

@@ -25,7 +25,8 @@ async function pages(page) {
   const items = await api(page, "/work-items");
   const pulls = await api(page, "/forge/pulls");
   const routes = {
-    overview: "/", timeline: "/timeline", topology: "/topology", upcoming: "/upcoming",
+    overview: "/", "add-application": "/applications/add", timeline: "/timeline",
+    topology: "/topology", upcoming: "/upcoming",
     approvals: "/approvals", runbooks: "/runbooks", activity: "/activity", code: "/code",
     "code-repo": "/code/runbooks?ref=main&path=notifications/routes.json&file=1",
     access: "/access", audit: "/audit", notifications: "/notifications", ask: "/ask",

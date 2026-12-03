@@ -31,6 +31,17 @@ export function observationPath(env: string): string {
   return `/observation${query({ env })}`;
 }
 
+/** The path of the catalog of application packs for one environment, or for the first. */
+export function catalogPath(env: string): string {
+  return `/packs${query({ env })}`;
+}
+
+/** The path of the installed packs of one environment, or of one of them by name. */
+export function environmentPacksPath(env: string, name?: string): string {
+  const packs = `/environments/${encodeURIComponent(env)}/packs`;
+  return name === undefined ? packs : `${packs}/${encodeURIComponent(name)}`;
+}
+
 /** Builds a query string from the defined, non-empty parameters. */
 export function query(params: Record<string, string | number | undefined>): string {
   const search = new URLSearchParams();

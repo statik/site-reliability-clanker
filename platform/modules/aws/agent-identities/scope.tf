@@ -13,8 +13,10 @@
 # - scope-tags: EC2, Elastic Load Balancing, Auto Scaling, EFS, ECR and CloudWatch by the
 #   tag clanker_env, which every layer puts on what it creates (default_tags, the launch
 #   template of the nodes, the annotations of the load balancer).
+# - scope-hosts: the documents, commands, parameters and snapshots of the hosts that a layer
+#   makes (scope_hosts.tf, docs/PACKS.md E.11).
 #
-# Two policies, because a managed policy holds at most 6,144 characters.
+# Three policies, because a managed policy holds at most 6,144 characters.
 #
 # The names follow the layers: 20-cluster names its cluster clanker-<env>, 30-data names its
 # database and its subnet group clanker-<env> and its backup bucket
@@ -105,7 +107,7 @@ data "aws_iam_policy_document" "scope" {
       "iam:Reset*", "iam:Resync*", "iam:Set*", "iam:Tag*", "iam:Untag*", "iam:Update*",
       "iam:Upload*",
     ]
-    not_resources = [local.workload_role_arn, local.service_linked_arn]
+    not_resources = [local.workload_role_arn, local.workload_profile_arn, local.service_linked_arn]
   }
 
   statement {
@@ -265,8 +267,8 @@ data "aws_iam_policy_document" "scope_tags" {
       "ec2:Accept*", "ec2:Assign*", "ec2:Associate*", "ec2:Attach*", "ec2:Authorize*",
       "ec2:Cancel*", "ec2:CreateClientVpn*", "ec2:CreateCustomerGateway", "ec2:CreateFleet",
       "ec2:CreateFlowLogs", "ec2:CreateImage", "ec2:CreateLaunchTemplateVersion",
-      "ec2:CreateNetworkInterfacePermission", "ec2:CreateRoute", "ec2:CreateSnapshot",
-      "ec2:CreateSnapshots", "ec2:CreateTags", "ec2:CreateTrafficMirror*",
+      "ec2:CreateNetworkInterfacePermission", "ec2:CreateRoute", "ec2:CreateSnapshots",
+      "ec2:CreateTags", "ec2:CreateTrafficMirror*",
       "ec2:CreateTransitGateway*", "ec2:CreateVpcEndpoint*", "ec2:CreateVpcPeeringConnection",
       "ec2:CreateVpn*", "ec2:Delete*",
       "ec2:Deregister*", "ec2:Detach*", "ec2:Disable*", "ec2:Disassociate*", "ec2:Enable*",
@@ -418,9 +420,9 @@ resource "aws_iam_policy" "scope" {
 
   name        = each.value
   description = "Keeps the agent roles of ${var.env_name} to the resources of ${var.env_name}."
-  policy = (
-    each.key == "names"
-    ? data.aws_iam_policy_document.scope.json
-    : data.aws_iam_policy_document.scope_tags.json
-  )
+  policy = {
+    names = data.aws_iam_policy_document.scope.json
+    tags  = data.aws_iam_policy_document.scope_tags.json
+    hosts = data.aws_iam_policy_document.scope_hosts.json
+  }[each.key]
 }

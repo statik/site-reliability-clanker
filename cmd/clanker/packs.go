@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/packstore"
+	"github.com/statik/site-reliability-clanker/internal/setup"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
@@ -197,6 +199,47 @@ func installStarting(orch *orchestrator.Orchestrator, o options) (
 		}
 	}
 	return orch.InstalledPacks(o.env)
+}
+
+// packChoices returns the packs that the wizard offers for the first installation: the
+// packs of the start first, then the others of the catalog.
+func packChoices(o options) []setup.PackChoice {
+	choices := []setup.PackChoice{}
+	add := func(p pack.Pack) {
+		if !slices.ContainsFunc(choices, func(c setup.PackChoice) bool { return c.Name == p.Name }) {
+			choices = append(choices, setup.PackChoice{Name: p.Name, Title: p.Title,
+				Description: p.Description})
+		}
+	}
+	for _, name := range o.starting {
+		add(o.catalogPack(name).pack)
+	}
+	for _, entry := range o.catalog {
+		add(entry.pack)
+	}
+	return choices
+}
+
+// startWith makes the packs of the catalog with the names the packs that a new environment
+// starts with. No name keeps the packs of the start. A pack whose inputs have no setting is
+// refused here, before the core starts: the start of the core would stop on it.
+func startWith(o *options, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	starting := []string{}
+	for _, name := range names {
+		chosen := o.catalogPack(name).pack
+		if chosen.Name == "" {
+			return fmt.Errorf("the catalog has no application pack %s", name)
+		}
+		if _, err := packInputs(chosen, os.Getenv); err != nil {
+			return err
+		}
+		starting = append(starting, name)
+	}
+	o.starting, o.app = starting, o.catalogPack(starting[0]).pack
+	return nil
 }
 
 // catalogPlaced returns the packs of the catalog, with no route.

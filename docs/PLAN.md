@@ -471,6 +471,20 @@ Not built:
   centre. **Chosen 2026-11-20 by the owner:** the OpenTelemetry Collector gathers that
   data. The other parts of the proposal are not decided.
 
+**Decided 2026-12-03 by the owner (#328):** the runtime on hosts that a layer makes on
+AWS, with Posit Connect on a virtual machine as its first pack (`docs/PACKS.md` part E). A
+pack of the kind `host` brings packages pinned by URL and SHA-256, configuration files with
+fixed placeholders, and hooks; the core brings the layer code. `40-platform` makes one
+machine for each host pack (Ubuntu 24.04, `r7g.large`, a data volume that survives a new
+instance), and `50-app` installs and upgrades the software in place through AWS Systems
+Manager Run Command, with a database dump and a snapshot before each upgrade. The route
+goes through the gateway to a Service with an EndpointSlice. Debug sessions and runbooks use
+fixed documents of Run Command, and no agent role gets a shell. At the install the person
+chooses Evaluate or Use a licence; both modes are equal. While a host pack is in the mode
+Evaluate, no plan replaces its machine, and the core refuses a second copy. One host costs
+about 20.40 USD a week. For hosts on AWS this replaces the application layer that the pack
+brings and the SSH certificate of `docs/PACKS.md` B.7. Not built yet.
+
 ## 6. Permissions and just-in-time access
 
 ### 6.1 Identities

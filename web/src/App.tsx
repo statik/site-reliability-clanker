@@ -2,6 +2,7 @@ import { Route, Routes } from "react-router-dom";
 import { AppLink, PageHeader } from "@/components/common";
 import { Shell } from "@/components/Shell";
 import { AccessPage } from "@/pages/AccessPage";
+import { AddApplicationPage } from "@/pages/AddApplicationPage";
 import { AskPage, DemoPage } from "@/pages/AskDemoPages";
 import { AuditPage } from "@/pages/AuditPage";
 import { CodePage, PullPage, RepoPage } from "@/pages/CodePages";
@@ -31,6 +32,7 @@ export function App() {
         <Route path="/" element={<OverviewPage />} />
         <Route path="/timeline" element={<TimelinePage />} />
         <Route path="/topology" element={<TopologyPage />} />
+        <Route path="/applications/add" element={<AddApplicationPage />} />
         <Route path="/upcoming" element={<UpcomingPage />} />
         <Route path="/approvals" element={<ApprovalsPage />} />
         <Route path="/work/:id" element={<WorkItemPage />} />
