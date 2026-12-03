@@ -1,0 +1,5 @@
+apiVersion: v2
+name: connect-extras
+description: The objects of the Connect pack that the published Connect chart does not have. The layer installs it after the main chart.
+type: application
+version: 0.1.0
