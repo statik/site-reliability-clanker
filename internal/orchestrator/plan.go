@@ -18,6 +18,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/broker"
+	"github.com/statik/site-reliability-clanker/internal/drift"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
 	"github.com/statik/site-reliability-clanker/internal/planfacts"
@@ -42,6 +43,10 @@ func pathLayers(cloud string, paths []string) map[string]bool {
 			touched[AppLayer] = true
 		case packDeployFile(changed) != "":
 			touched[AppLayer] = true
+		case strings.HasPrefix(changed, drift.Dir):
+			for _, layer := range RulesLayers {
+				touched[layer] = true
+			}
 		}
 	}
 	return touched
@@ -475,6 +480,9 @@ func (o *Orchestrator) planLayer(ctx context.Context, wi WorkItem, layer string)
 	if err != nil {
 		return Plan{}, err
 	}
+	if err := o.inspection(wi, layer, &spec); err != nil {
+		return Plan{}, err
+	}
 	grant, cred, err := o.planCredential(ctx, wi, layer)
 	if err != nil {
 		return Plan{}, err
@@ -538,6 +546,9 @@ func (o *Orchestrator) runPlan(ctx context.Context, wi WorkItem, layer string,
 		Facts: facts, Policy: decision, CreatedAt: o.now(),
 		Rehearsal: o.rehearse(ctx, wi, layer, facts, logFile)}
 	if err := o.storePlan(&plan, result); err != nil {
+		return Plan{}, err
+	}
+	if err := o.storeObjects(plan, result); err != nil {
 		return Plan{}, err
 	}
 	o.emit(audit.Event{Type: "plan.created", Actor: "runner", Env: wi.Env, Layer: layer,
@@ -666,12 +677,22 @@ type planned struct {
 	deferred []string
 	// changes is set when a plan changes a resource or an output.
 	changes bool
+	// rules is set when the pull request changes the rules of drift of the environment. Its
+	// work item waits for approval also when its plans change nothing: the next plans keep
+	// or ignore what the rules say.
+	rules bool
 }
 
 // planLayers plans every layer of the work item that can be planned now, and stores a
-// preview of each layer that is planned at apply time.
+// preview of each layer that is planned at apply time. A change of the rules of drift
+// gets the floor of its tier (drift.Change.Floor).
 func (o *Orchestrator) planLayers(ctx context.Context, wi WorkItem) (planned, error) {
-	result := planned{tier: "T0", rule: "no-changes", deferred: []string{}}
+	change, err := o.rulesChange(wi)
+	if err != nil {
+		return planned{}, err
+	}
+	result := planned{tier: "T0", rule: "no-changes", deferred: []string{},
+		rules: change.Changed()}
 	for _, layer := range wi.Layers {
 		if !o.canPlan(wi.Env, layer) {
 			result.deferred = append(result.deferred, layer)
@@ -688,6 +709,9 @@ func (o *Orchestrator) planLayers(ctx context.Context, wi WorkItem) (planned, er
 	}
 	if len(result.deferred) > 0 && result.tier < "T3" {
 		result.tier, result.rule = "T3", "deferred-layers"
+	}
+	if tier, rule := change.Floor(); tier > result.tier {
+		result.tier, result.rule = tier, rule
 	}
 	return result, o.previewLayers(wi, result.deferred)
 }
@@ -725,7 +749,8 @@ func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, e
 // older updates of its environment.
 func (o *Orchestrator) endPlan(ctx context.Context, wi WorkItem, p planned) (WorkItem, error) {
 	tier, rule := p.tier, p.rule
-	if p.changes || len(p.deferred) > 0 {
+	reviewed := p.changes || len(p.deferred) > 0 || p.rules
+	if reviewed {
 		tier, rule = o.review(ctx, wi, tier, rule)
 	}
 	wi.Tier, wi.TierRule = tier, rule
@@ -736,7 +761,7 @@ func (o *Orchestrator) endPlan(ctx context.Context, wi WorkItem, p planned) (Wor
 		Summary: fmt.Sprintf("%s is tier %s by rule %s", wi.Title, tier, rule),
 		Data:    map[string]any{"tier": tier, "rule": rule, "deferred_layers": p.deferred}})
 	var err error
-	if !p.changes && len(p.deferred) == 0 {
+	if !reviewed {
 		wi, err = o.endUnchanged(wi)
 	} else {
 		wi, err = o.requestApproval(ctx, wi, false)

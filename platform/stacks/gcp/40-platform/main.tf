@@ -34,7 +34,17 @@ provider "google" {
 
 data "google_client_config" "current" {}
 
+# The rules of drift of the environment (docs/PLAN.md section 5.8): the Kubernetes provider
+# ignores the label and annotation keys that another tool owns.
+module "drift" {
+  source = "../../../modules/shared/drift"
+  file   = "${path.module}/../../../drift/${var.env_name}.json"
+}
+
 provider "kubernetes" {
+  ignore_labels      = module.drift.ignore_labels
+  ignore_annotations = module.drift.ignore_annotations
+
   host                   = data.terraform_remote_state.cluster.outputs.cluster_endpoint
   token                  = data.google_client_config.current.access_token
   cluster_ca_certificate = data.terraform_remote_state.cluster.outputs.cluster_ca_certificate
@@ -75,4 +85,5 @@ module "platform" {
 
   pack_inputs          = var.pack_inputs
   pack_inputs_revision = var.pack_inputs_revision
+  drift                = module.drift.platform
 }

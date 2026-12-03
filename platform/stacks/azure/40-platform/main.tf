@@ -1,9 +1,19 @@
 # This layer has no Azure resources, so it has no azurerm provider. subscription_id and
 # location are inputs of each Azure root and are not used here.
 
+# The rules of drift of the environment (docs/PLAN.md section 5.8): the Kubernetes provider
+# ignores the label and annotation keys that another tool owns.
+module "drift" {
+  source = "../../../modules/shared/drift"
+  file   = "${path.module}/../../../drift/${var.env_name}.json"
+}
+
 # kubelogin gets an Entra token for the AKS server application, whose ID is the same in
 # each tenant. The cluster has no local accounts.
 provider "kubernetes" {
+  ignore_labels      = module.drift.ignore_labels
+  ignore_annotations = module.drift.ignore_annotations
+
   host                   = local.cluster.cluster_endpoint
   cluster_ca_certificate = local.cluster.cluster_ca_certificate
 
@@ -80,4 +90,5 @@ module "platform" {
   collector_token         = var.collector_token
   pack_inputs             = var.pack_inputs
   pack_inputs_revision    = var.pack_inputs_revision
+  drift                   = module.drift.platform
 }

@@ -489,8 +489,7 @@ func build(ctx context.Context, o options, gate *startGate, model *ollama.Contro
 		return nil, err
 	}
 	c.orch.App = c.packs[0].Pack
-	if err := addPackInputs(c.orch, manifests(c.packs), manifests(o.catalogPlaced()),
-		secret.signingKey, os.Getenv); err != nil {
+	if err := givePackInputs(c, o, secret.signingKey); err != nil {
 		return nil, err
 	}
 	c.generated = func(name, input string) (string, error) {

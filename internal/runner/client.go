@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/statik/site-reliability-clanker/internal/drift"
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
 )
 
@@ -201,11 +202,7 @@ func (c *Client) execute(ctx context.Context, spec jobspec.Spec, log io.Writer) 
 		KubeConfig: spec.KubeConfig, AWS: spec.AWS, Backend: spec.Backend, Log: log}
 	switch spec.Kind {
 	case jobspec.KindPlan:
-		plan, err := c.Runner.Plan(ctx, job)
-		if err != nil {
-			return jobspec.Result{}, err
-		}
-		return jobspec.Result{Plan: plan.Plan, PlanJSON: plan.JSON, PlanSHA256: plan.SHA256}, nil
+		return c.plan(ctx, spec, job)
 	case jobspec.KindApply:
 		plan, err := c.call(ctx, http.MethodGet, "job/plan", nil)
 		if err != nil {
@@ -226,6 +223,50 @@ func (c *Client) execute(ctx context.Context, spec jobspec.Spec, log io.Writer) 
 	default:
 		return jobspec.Result{}, fmt.Errorf("the job kind %q does not exist", spec.Kind)
 	}
+}
+
+// plan runs a plan job. A job with Inspect then reads the objects of its layer.
+func (c *Client) plan(ctx context.Context, spec jobspec.Spec, job Job) (jobspec.Result, error) {
+	plan, err := c.Runner.Plan(ctx, job)
+	if err != nil {
+		return jobspec.Result{}, err
+	}
+	result := jobspec.Result{Plan: plan.Plan, PlanJSON: plan.JSON, PlanSHA256: plan.SHA256}
+	if spec.Inspect {
+		kubectl := func(args ...string) ([]byte, error) {
+			return c.Runner.Kubectl(ctx, spec.KubeConfig, spec.AWS, args...)
+		}
+		result.Objects, err = inspect(plan.JSON, spec.InspectMore, kubectl, job.Log)
+		result.Inspected = err == nil
+	}
+	return result, nil
+}
+
+// inspect reads the metadata of each Kubernetes object in the state of the plan and of each
+// object of more, for the report of a drift check (internal/drift). It prints and returns
+// no data of an object. A read that fails is in the object; only a plan that cannot be
+// read is an error, which the log of the job names.
+func inspect(planJSON []byte, more []jobspec.ObjectRef,
+	kubectl func(args ...string) ([]byte, error), log io.Writer) ([]jobspec.Object, error) {
+	objects, err := drift.ObjectsOfState(planJSON)
+	if err != nil {
+		fmt.Fprintf(log, "drift check: the objects of the layer were not read: %v\n", err)
+		return nil, err
+	}
+	for _, ref := range more {
+		objects = append(objects, jobspec.Object{ObjectRef: ref})
+	}
+	for i, object := range objects {
+		args, err := drift.ReadArgs(object.ObjectRef)
+		if err != nil {
+			objects[i].Failure = err.Error()
+			continue
+		}
+		printed, err := kubectl(args...)
+		objects[i] = drift.ParseRead(object, printed, err)
+	}
+	fmt.Fprintf(log, "drift check: read the metadata of %d objects\n", len(objects))
+	return objects, nil
 }
 
 // diagnose runs each read of a diagnose job with kubectl and returns one result for each,

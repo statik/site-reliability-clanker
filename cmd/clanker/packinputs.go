@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 
 	"github.com/statik/site-reliability-clanker/internal/awsparams"
@@ -41,6 +42,24 @@ func giveHostInputs(orch *orchestrator.Orchestrator, o options, key []byte) {
 	orch.InputSecrets = inputSecrets{key: key}
 	orch.HostInputs = awsparams.HostInputs{API: o.aws.writer(orch.Envs[o.env].Region),
 		KeyID: awsparams.SettingsKey(o.env)}
+}
+
+// givePackInputs gives the jobs the inputs of the packs of the catalog, except the packs
+// whose Secret <name>-inputs another tool supplies by the rules of drift of the
+// environment: the core asks for no value of such a pack.
+func givePackInputs(c *components, o options, key []byte) error {
+	rules, err := c.orch.RulesOrNone(o.env)
+	if err != nil {
+		return err
+	}
+	unsupplied := func(packs []pack.Pack) []pack.Pack {
+		return slices.DeleteFunc(packs, func(p pack.Pack) bool {
+			_, supplied := rules.InputsOwner(p.Name)
+			return supplied
+		})
+	}
+	return addPackInputs(c.orch, unsupplied(manifests(c.packs)),
+		unsupplied(manifests(o.catalogPlaced())), key, os.Getenv)
 }
 
 // addPackInputs reads the inputs of the installed packs, and of the other packs of the

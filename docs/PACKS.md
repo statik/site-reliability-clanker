@@ -1471,6 +1471,40 @@ a rollback, the start script that stops Connect on SIGTERM so that a licence key
 deactivated, the backup and restore of the database and the data directory together with a
 restore drill, and what needs a real licence.
 
+### D.7 Inputs from another owner
+
+**Built for #394.** A security team can keep the inputs of a pack in its own store, such as a
+vault that the External Secrets Operator or Sealed Secrets copies into the cluster. The
+rules of drift of the environment then delegate the Secret `<name>-inputs` to that tool
+(`docs/PLAN.md` section 5.8):
+
+```json
+{"delegate": [{"owner": "external-secrets", "secrets": ["connect/connect-inputs"],
+  "reason": "The licence comes from the vault of the security team",
+  "requested_by": "...", "work_item": "WI-0032"}]}
+```
+
+- `40-platform` makes no Secret `<name>-inputs` for the pack, also when the core gives
+  inputs. The chart reads the Secret of the other tool by the same name, so the tool must
+  write every key that the chart reads, the generated inputs too.
+- At its start the core asks for no inputs of the pack and gives the jobs none, and "Add an
+  application" does not refuse the pack for want of a setting. The catalog lists "the
+  Secret `<name>-inputs`, which `<owner>` supplies" in place of the values that a person
+  gives. The sign-in of the pack (`POST .../credentials`) answers 409: the value is where
+  the other tool keeps it.
+- No drift arises: the state has no such Secret. The drift report lists the Secret as owned
+  by the tool, says whether it exists, and names the field manager that wrote its data.
+- Make the delegation before the other tool writes the Secret. On an installed pack, the
+  plan of the delegation destroys the Secret that the platform made, and the approval page
+  shows it. Sealed Secrets and the External Secrets Operator do not take over a Secret that
+  another owner made, so the other tool writes its own Secret after the apply. A pod that
+  starts in between waits for the Secret.
+- Only the Secret of the inputs of a pack on Kubernetes can come from another owner. A host
+  pack keeps its inputs in the parameters of its machine. The other Secrets of the platform
+  hold values that the platform needs itself, such as the password of the database role.
+- Not built: the start check of the packs of `--pack` runs before the core reads the rules,
+  so it still asks for their inputs.
+
 ## Part E — The host runtime on AWS, with Posit Connect on a VM
 
 **Decided 2026-12-03 by the owner (#328):** the design of this part, with the choices of

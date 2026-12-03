@@ -294,6 +294,49 @@ export interface WorkItemDetail {
   pull?: PullRequest;
   diff?: string;
   grants: Grant[] | null;
+  /** Only for a drift check: its drift report and the approvers of each delegation. */
+  drift?: DriftDetail;
+}
+
+/** One line of a drift report (docs/PLAN.md section 5.8). */
+export interface DriftDifference {
+  id: string;
+  layer: string;
+  address?: string;
+  kind?: string;
+  namespace?: string;
+  name?: string;
+  /** "label", "annotation", "secret", "attribute", "object" or "output". */
+  field: string;
+  key?: string;
+  /** The value in the environment and in the code; an annotation of an object that is not a
+   * namespace has none. */
+  environment?: string;
+  code?: string;
+  detail?: string;
+  /** The field managers of Kubernetes that wrote the field, without OpenTofu. */
+  changed_by?: string[];
+  owner?: string;
+  reason?: string;
+  /** The work item that added the delegation of a delegated line. */
+  work_item?: string;
+  keepable?: boolean;
+}
+
+export interface DriftReport {
+  env: string;
+  work_item: string;
+  commit: string;
+  unexpected: DriftDifference[];
+  delegated: DriftDifference[];
+  notes?: string[];
+}
+
+export interface DriftDetail {
+  report: DriftReport;
+  /** The approvers of each delegation, by the work item that added it. */
+  approvers: Record<string, string[]>;
+  keepable: boolean;
 }
 
 export interface HealthSample {

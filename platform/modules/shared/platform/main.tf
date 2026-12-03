@@ -27,6 +27,10 @@ locals {
   gateway_namespace  = "clanker-gateway"
   envoy_namespace    = "envoy-gateway-system"
   envoy_service_name = "clanker-envoy"
+
+  # The labels and annotations that each namespace keeps by the rules of drift.
+  kept_labels      = var.drift.namespace_labels
+  kept_annotations = var.drift.namespace_annotations
 }
 
 # The entry point of the target. Envoy Gateway brings the CRDs of the Gateway API and of
@@ -35,8 +39,9 @@ locals {
 # exist before the apply of this layer.
 resource "kubernetes_namespace_v1" "gateway" {
   metadata {
-    name   = local.gateway_namespace
-    labels = local.labels
+    name        = local.gateway_namespace
+    labels      = merge(local.labels, lookup(local.kept_labels, local.gateway_namespace, {}))
+    annotations = lookup(local.kept_annotations, local.gateway_namespace, null)
   }
 }
 
@@ -192,8 +197,9 @@ resource "kubernetes_namespace_v1" "observe" {
   count = local.collector_count
 
   metadata {
-    name   = "clanker-observe"
-    labels = local.labels
+    name        = "clanker-observe"
+    labels      = merge(local.labels, lookup(local.kept_labels, "clanker-observe", {}))
+    annotations = lookup(local.kept_annotations, "clanker-observe", null)
   }
 }
 

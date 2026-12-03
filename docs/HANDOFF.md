@@ -68,6 +68,7 @@ ran on the local target.
 | Site and video | https://statik.github.io/site-reliability-clanker/, built from the main branch. The video uses the owner's ElevenLabs voice |
 | Platform code of a new release | A start whose platform code differs from the branch `upstream` of the forge opens the pull request "Update the platform code to release X" and its work item (#258). See "Platform code of a new release" |
 | Core on Google Cloud | Built offline (#388, slice 1a): the disk image `clanker-core-gcp-arm64.tar.gz`, `clanker gcp import-image` and the core with `--cloud gcp`, which stands by. Tested with `internal/gcptest` and under QEMU. Not booted on Compute Engine yet. See "The core on Google Cloud" |
+| Drift: reconcile, keep or delegate | `scripts/verify/drift_check.py --secret-pack gatehouse` passed on kind with real OpenTofu plans on 2026-12-03 (#394). See "Drift: reconcile, keep or delegate" |
 
 `scripts/verify/README.md` describes each check and its result line.
 
@@ -1306,6 +1307,60 @@ Not done:
 - The dashboard does not show the first-user password of Coder or the admin password of
   Keycloak: both are random values of `50-app` that each application stores in its
   database at its first start (#382, `docs/PACKS.md` D.1).
+
+## Drift: reconcile, keep or delegate
+
+Built for #394 (`docs/PLAN.md` section 5.8, `docs/PACKS.md` D.7). The rules of drift of an
+environment are the file `platform/drift/<env>.json` of the platform repository. `30-data`
+and `40-platform` give the delegated label and annotation keys to the Kubernetes provider as
+`ignore_labels` and `ignore_annotations`, and `40-platform` merges the kept labels and
+annotations into the namespaces and makes no Secret `<pack>-inputs` that another tool
+supplies. A drift check stores a drift report with the field managers of `managedFields`.
+Keep this change and Delegate open a pull request on the file (tier T2 and T3 at least).
+`POST /api/v1/environments/{env}/drift-check` runs a check now.
+
+What ran, on 2026-12-03, on kind with an environment name, network and ports of its own, in
+replay mode, with Paperboat and a test pack with one text input (a copy of `packs/nginx`
+outside the repository). `kubectl` with `--field-manager` stood in for the tools of a
+security team; no policy engine and no operator was installed:
+
+- Before the change, a spike with provider 3.5.0: a label that another field manager added
+  is an update in the plan; with an `ignore_labels` pattern the plan is empty, and an apply
+  that updates the same object keeps the label. When the code sets a key that a pattern
+  matches, the provider does not ignore it and the apply overwrites the value: the core
+  therefore refuses a delegation that matches a kept key or a key of the platform.
+- `drift_check.py --secret-pack gatehouse` on a new environment, with the final code:
+  - a label on the namespace of Paperboat was a difference "changed by policy-engine"; the
+    approval of the check (T2) removed it, and the next check ended `Done` (T0);
+  - the same label again, kept with Keep this change: the check ended `Rejected` with a
+    comment that names the new work item, the pull request (`drift-keep`, T2) ended `Done`,
+    the label stayed, and the next check found no difference;
+  - another label on two namespaces, delegated to `kyverno` (`drift-delegate`, T3, two
+    approvals): the next check ended `Done` (T0) with no finding, and its report listed both
+    labels as owned by `kyverno`, changed by `kyverno`, approved by both approvers;
+  - the Secret `gatehouse-inputs` delegated to `external-secrets`: the plan destroyed the
+    Secret that the platform made, `kubectl` wrote the Secret of the tool, and two checks,
+    before and after the tool changed its data, found no drift and listed the Secret as
+    owned by `external-secrets`;
+  - `GET /environments/{env}/drift` listed one kept and two delegated entries, each with its
+    approvers, and the audit chain verified. The log of the core had no error line.
+- After a restart of the core (which then gives no inputs of the test pack), one more check
+  ended `Done` with no difference, and no work item of new inputs opened.
+- On an earlier environment with four entries in its rules, a core of a newer commit opened
+  the update of the platform code. Its changed paths had nothing below `platform/drift/`,
+  its plan changed nothing, it merged without an approval, and the four entries stayed.
+- In the dashboard, Keep this change on a label and an annotation of a namespace opened the
+  pull request, which an approval through the API merged.
+- Break check: with the owner of a label looked up among the annotations, two tests of
+  `internal/drift` failed. Without the supersede after a merged change of the rules, the
+  orchestrator test of a waiting drift check failed.
+
+Not run: AWS, Google Cloud and Azure; a real Kyverno, Gatekeeper, Sealed Secrets or External
+Secrets Operator; the dashboard on a phone. Nothing runs the drift check each night: only
+the route above and the scene `drift` of the simulator call it. Keep works only for labels
+and annotations of the namespaces of `40-platform`. The start check of the packs of
+`--pack` still asks for the inputs of a pack whose Secret another tool supplies, so the run
+gave the test pack a placeholder setting.
 
 ## Google Cloud sign-in
 

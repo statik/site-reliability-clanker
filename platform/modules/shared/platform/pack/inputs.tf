@@ -17,11 +17,19 @@ variable "inputs_revision" {
   description = "Revision of the inputs: a keyed hash of the values from the core, 1 or more. The Secret is written again when it changes. 0: the pack has no inputs and no Secret <name>-inputs."
 }
 
+# Another tool can supply the Secret in place of the platform, such as the External Secrets
+# Operator from the vault of a security team (the rules of drift, modules/shared/drift). The
+# platform then makes no Secret, and the chart reads the Secret of that tool by its name.
+locals {
+  inputs_secret   = "${var.name}-inputs"
+  inputs_supplied = contains(var.drift.external_secrets, "${var.name}/${local.inputs_secret}")
+}
+
 resource "kubernetes_secret_v1" "inputs" {
-  count = var.inputs_revision > 0 ? 1 : 0
+  count = var.inputs_revision > 0 && !local.inputs_supplied ? 1 : 0
 
   metadata {
-    name      = "${var.name}-inputs"
+    name      = local.inputs_secret
     namespace = kubernetes_namespace_v1.app.metadata[0].name
     labels    = var.labels
   }

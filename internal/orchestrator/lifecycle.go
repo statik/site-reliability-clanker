@@ -188,11 +188,8 @@ func (o *Orchestrator) addable(env string, installed []applayer.Installed, name 
 	if err := o.checkTarget(env, entry.Pack); err != nil {
 		return applayer.Installed{}, err
 	}
-	if o.PackInputs != nil {
-		if err := o.PackInputs(entry.Pack); err != nil {
-			return applayer.Installed{}, fmt.Errorf("%w: %v; set it and start the control "+
-				"plane again", ErrInvalid, err)
-		}
+	if err := o.checkInputs(env, entry.Pack); err != nil {
+		return applayer.Installed{}, err
 	}
 	domain, err := o.appDomain(env)
 	if err != nil {
@@ -202,6 +199,22 @@ func (o *Orchestrator) addable(env string, installed []applayer.Installed, name 
 		return applayer.Installed{}, fmt.Errorf("%w: %v", ErrInvalid, errNoDomain)
 	}
 	return applayer.Next(installed, entry.Pack), nil
+}
+
+// checkInputs refuses a pack whose inputs the settings of the core do not give, unless
+// another tool supplies its Secret <name>-inputs by the rules of drift of the environment.
+func (o *Orchestrator) checkInputs(env string, p pack.Pack) error {
+	if o.PackInputs == nil {
+		return nil
+	}
+	owner, err := o.InputsOwner(env, p.Name)
+	if err != nil || owner != "" {
+		return err
+	}
+	if err := o.PackInputs(p); err != nil {
+		return fmt.Errorf("%w: %v; set it and start the control plane again", ErrInvalid, err)
+	}
+	return nil
 }
 
 // checkTarget refuses a host pack in an environment whose target makes no machine for it.
@@ -427,18 +440,32 @@ func (o *Orchestrator) removedFiles(p pack.Pack) ([]string, error) {
 func (o *Orchestrator) openPackPull(ctx context.Context, wi WorkItem, files map[string]string,
 	deletes []string, body string) (WorkItem, error) {
 	branch := fmt.Sprintf("%s/%s-%s", wi.Kind, wi.Packs[0], strings.ToLower(wi.ID))
-	if _, err := o.Forge.Commit(forge.CommitRequest{Repo: PlatformRepo, Branch: branch,
-		Base: "main", Author: packAuthor, Message: wi.Title, Files: files,
-		Deletes: deletes}); err != nil {
+	return o.openPull(ctx, wi, change{branch: branch, author: packAuthor, files: files,
+		deletes: deletes, body: body})
+}
+
+// change is the commit and the pull request of a work item that the core writes.
+type change struct {
+	branch, author, body string
+	files                map[string]string
+	deletes              []string
+}
+
+// openPull commits the files of a change on a new branch, opens its pull request, attaches
+// it to the work item and plans the work item in the background.
+func (o *Orchestrator) openPull(ctx context.Context, wi WorkItem, c change) (WorkItem, error) {
+	if _, err := o.Forge.Commit(forge.CommitRequest{Repo: PlatformRepo, Branch: c.branch,
+		Base: "main", Author: c.author, Message: wi.Title, Files: c.files,
+		Deletes: c.deletes}); err != nil {
 		return wi, o.fail(&wi, "forge", fmt.Errorf("commit the change of %s: %w", wi.ID, err))
 	}
-	pr, err := o.Forge.OpenPull(forge.PullRequest{Repo: PlatformRepo, Branch: branch,
-		Title: wi.Title, Body: body, Author: packAuthor}, o.now())
+	pr, err := o.Forge.OpenPull(forge.PullRequest{Repo: PlatformRepo, Branch: c.branch,
+		Title: wi.Title, Body: c.body, Author: c.author}, o.now())
 	if err != nil {
 		return wi, o.fail(&wi, "forge", fmt.Errorf("open the pull request of %s: %w", wi.ID,
 			err))
 	}
-	if wi, err = o.AttachPull(wi.ID, pr.ID, packAuthor); err != nil {
+	if wi, err = o.AttachPull(wi.ID, pr.ID, c.author); err != nil {
 		return wi, err
 	}
 	o.applies.Add(1)

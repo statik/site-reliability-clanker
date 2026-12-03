@@ -13,8 +13,12 @@ platform/
     <cloud>/<capability>/     cloud-specific building blocks (aws, gcp, azure, local)
     shared/platform/          cloud-agnostic layer 40, Kubernetes and Helm providers only
     shared/app/               cloud-agnostic layer 50, Helm and random providers only
+    shared/drift/             the rules of drift of an environment, no provider
   stacks/
     <cloud>/<layer>/          one root module per cloud and layer
+  drift/
+    <env>.json                the rules of drift of one environment; written by pull
+                              requests of the control plane, not part of a release
 ```
 
 Layers are `00-bootstrap`, `10-network`, `20-cluster`, `30-data`, `40-platform`, `50-app`.
@@ -45,6 +49,12 @@ Each root module has one OpenTofu state. A root module contains:
    and `helm` for `40-platform`, `helm` for `50-app`) and passes nothing cloud-specific
    into the shared module except the inputs in section 3.
 7. Use the smallest instance sizes that pass the conformance suite.
+8. Layers `30-data` and `40-platform` read the rules of drift of the environment with
+   `modules/shared/drift` from `drift/<env>.json` (`docs/PLAN.md` section 5.8). Their
+   Kubernetes provider sets `ignore_labels` and `ignore_annotations` to the outputs of that
+   module, and `40-platform` passes its output `platform` to `modules/shared/platform` as
+   `drift`: the labels and annotations that each namespace keeps, and the Secrets that another
+   tool supplies. A missing file means no rules; a file that is not JSON stops the plan.
 
 ### State backends
 
@@ -208,7 +218,7 @@ application. `40-platform` makes that database.
 | `collector_endpoint` | `string` | Address of the control plane for the data of the collector, for example `http://host:7070/otlp`. Default empty: no collector |
 | `collector_token` | `string`, sensitive | Token that the collector sends to the control plane. Default empty |
 | `pack_inputs` | `map(map(string))`, sensitive, ephemeral | The inputs of each pack (`deploy.inputs`), by the name of the pack and the key of the input. Default `{}`. The control plane gives it in each job from its settings `CLANKER_PACK_<NAME>_<KEY>`, and the value that it makes for each generated input. It is ephemeral: no plan file and no state holds it |
-| `pack_inputs_revision` | `map(number)` | For each pack with inputs, a keyed hash of the values from the control plane, 1 or more. Default `{}`. The layer writes the secret `<name>-inputs` again when it changes |
+| `pack_inputs_revision` | `map(number)` | For each pack with inputs, a keyed hash of the values from the control plane, 1 or more. Default `{}`. The layer writes the secret `<name>-inputs` again when it changes. It makes no such secret when the rules of drift say that another tool supplies it (rule 8 of section 2) |
 | `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`), and the steps of a host pack run for `host run`. Default `clanker`. The runner gives its own path (section 2) |
 | `required_tags` | `map(string)` | AWS only. The tags that the organization requires, in the `default_tags` of the AWS provider with the `clanker_*` tags. Default `{}`. The control plane gives it from its setting |
 | `dns_zone_id` | `string` | AWS only. ID of the public Route 53 zone of the installation, in which the layer makes the record `*.<app_domain>`. Default empty: no record and no domain. The home stack gives it in `CLANKER_AWS_LAYER_VARIABLES` |

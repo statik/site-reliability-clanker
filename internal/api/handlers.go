@@ -105,6 +105,9 @@ func (s *Server) getWorkItem(r *http.Request) (any, error) {
 	if err := s.addIncident(detail, wi); err != nil {
 		return nil, err
 	}
+	if err := s.addDrift(detail, wi); err != nil {
+		return nil, err
+	}
 	grants, err := s.Broker.List(false)
 	if err != nil {
 		return nil, err
