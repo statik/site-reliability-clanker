@@ -1,0 +1,9 @@
+{
+  "packages": [
+    {"name": "ledger", "arch": "arm64", "url": "https://packages.example.com/pool/ledger_4.2.2_arm64.deb", "sha256": "5555555555555555555555555555555555555555555555555555555555555555"}
+  ],
+  "runtimes": [
+    {"name": "python", "kind": "uv-python", "version": "3.14.10", "arch": "arm64", "url": "https://packages.example.com/uv.tar.gz", "sha256": "6666666666666666666666666666666666666666666666666666666666666666", "executable": "/opt/python/3.14.10/bin/python3"}
+  ],
+  "schema_change": true
+}

@@ -21,3 +21,20 @@ variable "eks_token_command" {
   type        = string
   default     = "clanker"
 }
+
+variable "required_tags" {
+  description = <<-EOT
+    Tags that the organization requires on what an account creates. The provider puts them
+    on each resource of this layer, with the clanker_* tags, which win on a clash. The core
+    gives them to each layer from its setting CLANKER_AWS_LAYER_VARIABLES. Never write them
+    into a file in the public repository.
+  EOT
+  type        = map(string)
+  default     = {}
+}
+
+variable "pack_inputs_revision" {
+  description = "Revision of the inputs of each pack from the core, by the name of the pack. The module of a host pack refuses a revision: the step that brings inputs to a host is not built yet."
+  type        = map(number)
+  default     = {}
+}
