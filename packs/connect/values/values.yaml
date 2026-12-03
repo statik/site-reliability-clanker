@@ -14,6 +14,13 @@ fullnameOverride: connect
 strategy:
   type: Recreate
 
+# The container starts start.sh of the ConfigMap connect-start (extraObjects below) in
+# place of the startup script of the image. prestart.bash of the chart runs first, as
+# without args, and then runs start.sh in its place.
+args:
+  - /scripts/prestart.bash
+  - /etc/connect-start/start.sh
+
 sharedStorage:
   # The ReadWriteMany claim of the platform holds the data directory. The content jobs
   # mount it too, and a claim is in one namespace only: so the jobs run in the namespace
@@ -68,10 +75,54 @@ pod:
         defaultMode: 0400
         items:
           - {key: license-file, path: license.lic}
+    - name: connect-start
+      configMap:
+        name: connect-start
+        defaultMode: 0555
   volumeMounts:
     - name: connect-inputs
       mountPath: /etc/connect-inputs
       readOnly: true
+    - name: connect-start
+      mountPath: /etc/connect-start
+      readOnly: true
+  # The time from SIGTERM to the kill. start.sh stops Connect at once; the startup script of
+  # the image then deactivates a licence key, with up to four calls to the licence service
+  # of Posit. A licence file needs no call.
+  terminationGracePeriodSeconds: 120
+
+# The startup script of the image runs Connect as its child and deactivates a licence key
+# in a trap when it exits. Bash is the first process of the container and has no handler
+# for SIGTERM, so it ignores the signal: Kubernetes then kills the pod at the end of the
+# grace period, and the trap never runs. start.sh runs the startup script as its child and
+# sends SIGTERM to the process connect when the pod stops. Connect stops, the startup
+# script ends and its trap deactivates the key. The chart has no value for a preStop hook.
+extraObjects:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: connect-start
+    data:
+      start.sh: |
+        #!/bin/bash
+        # Run the startup script of the image, and stop Connect when the pod stops.
+        set -euo pipefail
+
+        /usr/local/bin/startup.sh &
+        startup=$!
+
+        stop() {
+          echo "start.sh: the pod stops; stopping Connect" >&2
+          pkill -TERM -x connect || true
+        }
+        trap stop TERM INT
+
+        # wait returns early when a signal comes, so wait until the startup script ended.
+        status=0
+        while kill -0 "${startup}" 2>/dev/null; do
+          wait "${startup}" || status=$?
+        done
+        exit "${status}"
 
 config:
   Database:

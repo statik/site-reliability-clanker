@@ -53,11 +53,38 @@ How the value travels, and where it is not:
    none.
 5. The startup script of the image activates a key with the licence service of Posit (it
    needs outbound HTTPS), or copies the file into the data directory on the shared
-   storage. The script deactivates a key in a trap when it exits. On kind the server did
-   not stop on SIGTERM, and Kubernetes killed it at the end of the grace period of 120
-   seconds, so that trap probably does not run: a key can then use an activation at each
-   restart and upgrade. Posit recommends the file: it needs no network and no
-   deactivation.
+   storage. The script deactivates a key in a trap when it exits.
+
+### A licence key when the pod stops
+
+Each pod is a new machine for the licence service, so a key that is not deactivated when
+its pod stops keeps one activation in use. The startup script of the image
+(`posit-dev/images-connect`, `connect/2026.11/scripts/startup.sh`) runs Connect as its
+child and runs `license-manager deactivate`, up to four times, in a trap when it exits.
+In the chart that script is the first process of the container. Bash there has no handler
+for SIGTERM and ignores it, so Kubernetes killed the server at the end of its grace period
+and the trap never ran: in a container on Docker, the script did not stop on SIGTERM in 20
+seconds and was killed (exit status 137).
+
+The pack therefore starts `start.sh` of the ConfigMap `connect-start` (the chart value
+`extraObjects`) in place of the script of the image, after `prestart.bash` of the chart.
+`start.sh` runs the script of the image as its child and, on SIGTERM, sends SIGTERM to the
+process `connect`. Connect stops, the script of the image ends, and its trap deactivates
+the key. The chart has no value for a preStop hook, so the pack cannot add one. The grace
+period stays 120 seconds (`pod.terminationGracePeriodSeconds`), for the four calls to the
+licence service.
+
+- A clean stop deactivates the key: a delete of the pod, `restart-component`, an upgrade
+  (strategy `Recreate`), `data-backup` and `restore`, and a drain of the node.
+- When Connect crashes, the script of the image ends too and its trap deactivates the key;
+  the container then starts again and activates it again.
+- The key stays active when the container gets no SIGTERM or no time: a kill at the end
+  of the grace period, an out-of-memory kill of the container, or the loss of the node.
+  Posit support can then free the activation.
+
+Posit recommends the licence file for containers: "there is no need to worry about
+deactivation when the container is terminated", and the file needs no network. Give the
+file when you have one.
 
 A new licence: change the setting, start the core again, apply a change of `40-platform`,
 then restart the server with the runbook `restart-component`. The startup script reads the
@@ -125,20 +152,38 @@ upgrade.
 
 ## Backup and restore
 
-Posit says a backup has the database and the data directory, taken while Connect is
-stopped; the data directory holds the key without which the encrypted settings in the
-database cannot be read.
+Posit says a backup has the database and the data directory from the same time, taken
+while Connect is stopped ("Do not perform a back up operation while Posit Connect is
+running"). The data directory holds the key of the encrypted settings, `db/secret.key`:
+without it Connect cannot read the encrypted settings and records of its database.
 
-- The runbook `db-backup` (T1) dumps the database `connect` to the backup volume of the
-  database on the local target and checks the dump. It does not stop Connect. On a cloud
-  the database is outside the cluster and the runbook stops with a message: RDS keeps its
-  automatic backups.
-- No runbook backs up the data directory: the identity of the runbooks has no right on
-  the claim. On kind it is a directory of the node; on AWS it is EFS, and the platform has
-  no backup policy for it yet. Until then a person backs it up with the file system.
-- Restore, by a person: stop the server (`replicas` 0), restore the dump into the database
-  `connect`, restore the data directory of the same time, start the server with the
-  release that made the backup.
+The data pod `connect-data-0` (the StatefulSet `connect-data` of the extras chart) mounts
+the claim `connect-shared` at `/data` and runs no program of its own. It runs as root, to
+read and restore the files with their owners and modes, and has no token of a service
+account. The runbook identity may exec into this pod and into no other pod of the
+namespace (`platform/CONTRACT.md` section 4): not into the server, whose environment has
+the licence and the password of the database. So the runbooks reach the data directory
+also while the server is stopped.
+
+| Runbook | Tier | What it does |
+|---|---|---|
+| `db-backup` | T1 | Dumps the database `connect` to the backup volume of the database, while the server runs. For a quick dump before an upgrade |
+| `data-backup` | T1 | Stops the server, dumps the database to `/backups/connect-<time>.dump` and archives the data directory to `/backups/connect-data-<time>.tar.gz` with the same time, with its SHA-256 beside it, checks both, starts the server again (also when a step fails) and applies the retention policy of the backup volume |
+| `restore` | T2 | Restores the newest pair of `data-backup`, with the server stopped: it checks the SHA-256, unpacks the archive beside the data directory, restores the dump in one transaction (`DROP OWNED BY connect`, then the objects of the dump as the role `connect`), puts the unpacked files in place of the data directory and starts the server. A broken archive or a failed restore of the database changes nothing. Run it with the release of Connect that made the backup |
+| `restore-drill` | T1 | Proves that the newest pair restores, with no change to Connect: the dump into a scratch database, which must have the tables that the dump lists, and the archive into a scratch directory of the data pod, which must have the entries of the archive and the key `db/secret.key` of the server. Then it removes both |
+
+The archive holds the licence file and the key of the encrypted settings, so no runbook
+prints its file names; the outputs are paths and numbers. The backups are on the backup
+volume of the database of the local target, beside its dumps, and only root of the
+database pod can read an archive. On its way an archive passes through a file of the job,
+in a temporary directory that only the user of the runner can read, which the job removes.
+The runner needs free space for one archive there.
+
+On a cloud the three runbooks stop with a message before they change anything: the
+database is outside the cluster, and the platform has no backup volume. On AWS the data
+directory is on EFS, and no layer gives that file system a backup policy yet. An EFS backup
+(AWS Backup) costs money in the account, so it waits for the owner's approval. Until then
+RDS keeps the automatic backups of the database, and the data directory has none.
 
 ## What ran on kind, and what needs a real licence
 
@@ -159,7 +204,8 @@ random marker (`docs/HANDOFF.md`, "Application packs"):
 - The core read the version 2026.11.0 from the tag of the image. `ping` passed and the
   canary failed on the status 402 of `settings`, so the blank slate ended `Failed`. The
   incident that followed ran `restart-component`, which succeeded. The old pod did not
-  stop on SIGTERM: Kubernetes stopped it after the grace period of 120 seconds.
+  stop on SIGTERM: Kubernetes stopped it after the grace period of 120 seconds (this was
+  before `start.sh`).
 - `db-backup` dumped 889 objects. A restore of the dump into a scratch database had the
   107 tables of the live database.
 - The upgrade to 2026.11.1 installed chart 0.21.6, the new server ran and checked its
@@ -167,8 +213,36 @@ random marker (`docs/HANDOFF.md`, "Application packs"):
   and the work item ended `Failed` with `rollback.refused`, because the record says
   `schema_change: true`.
 
-These need a valid licence and did not run: the checks and the canary passing, a key
-(its activation calls the licence service of Posit, and whether the image deactivates it
-when the pod stops was not seen), the upgrade passing its canary, the first user, content
-that runs as a Job (with an execution environment), and a full restore with the data
-directory.
+These ran for issue #325 on 2026-12-03, on kind with the marker file and in Docker:
+
+- The image 2026.11.1 in Docker, unlicensed: `docker stop` with 20 seconds waited the 20
+  seconds and killed the script of the image (exit status 137). With `start.sh` as the
+  command, a licence key in `PCT_LICENSE` and a stand-in for `license-manager` that logs
+  its calls, `docker stop` took less than a second, the log had "Deactivating license
+  ...", and the stand-in got `deactivate` after `activate` and `verify`.
+- On kind `start.sh` is the first process of the pod, with the script of the image and
+  then `connect` below it. A delete of the pod took less than a second, where it took the
+  grace period of 120 seconds before; the log had the line of `start.sh`.
+- The data pod `connect-data-0` ran. The runbook identity could exec into it and not into
+  the server pod.
+- The core ran the first `data-backup`, which failed: kubectl exec lost the archive that
+  another kubectl exec wrote into its standard input through a pipe, so the scripts now
+  pass the archive through a file of the job. The fixed scripts then ran with the token
+  and the rights of the runbook identity, with the targets of the environment:
+  - `data-backup` stopped the server, dumped 889 objects, archived 22 entries with the key
+    of the encrypted settings and the licence file, started the server again and wrote
+    the outputs, in 15 seconds. The archive and its SHA-256 have mode 0600.
+  - With the data pod scaled to 0, `data-backup` failed after the dump, removed the dump
+    and started the server again.
+  - `restore-drill` restored the 107 tables of the dump into a scratch database and the 21
+    entries of the archive into the scratch directory, found `db/secret.key` equal to the
+    key of the server, and removed both. With a changed SHA-256 it failed.
+  - After a marker file in the data directory and a marker table of the role `connect`,
+    `restore` took 11 seconds: the marker file and the marker table were gone, the 107
+    tables and the owners and modes of the files were back, the key was the same, and the
+    server started.
+
+These need a valid licence and did not run: the checks and the canary passing, a real key
+(its activation and its deactivation call the licence service of Posit), the upgrade
+passing its canary, the first user, content that runs as a Job (with an execution
+environment), and a restore that brings back published content.

@@ -788,7 +788,7 @@ The packs:
 | `packs/keycloak` | Blank slate, upgrade 26.8.1 to 26.8.2, `--bad 26.8.3` ended `Failed` with `rollback.refused`; backup and restore drill; the admin console through the route in a browser (#196) |
 | `packs/jupyterhub` | Blank slate 5.5.4, upgrade to 5.5.5, `--bad 5.5.6` `RolledBack`; login, spawn and a kernel in a browser (#192) |
 | `packs/coder` | Blank slate 2.38.10, upgrade to 2.38.11, `--bad 2.38.12` `Failed`; backup; a workspace in `coder-workloads` with `coder ssh` through the relay; an incident with the database down (#200) |
-| `packs/connect` | No real licence (#316). With no licence the core refused to start. With a licence file that is a random marker: blank slate 2026.11.0 `Failed` on the canary (402 without a valid licence) after the server connected to its database, migrated it and read the file from `connect-inputs`; the marker was in no plan log, state, log, text of the core database, audit event or Helm release, and a plan of the module with a marker had it neither in `tofu show -json` nor in the plan file; the incident ran `restart-component`; `db-backup`; upgrade to 2026.11.1 `Failed` with `rollback.refused`. `packs/connect/PACK.md` lists what needs a licence |
+| `packs/connect` | No real licence (#316). With no licence the core refused to start. With a licence file that is a random marker: blank slate 2026.11.0 `Failed` on the canary (402 without a valid licence) after the server connected to its database, migrated it and read the file from `connect-inputs`; the marker was in no plan log, state, log, text of the core database, audit event or Helm release, and a plan of the module with a marker had it neither in `tofu show -json` nor in the plan file; the incident ran `restart-component`; `db-backup`; upgrade to 2026.11.1 `Failed` with `rollback.refused`. #325: the start script `start.sh` stops Connect on SIGTERM, so a pod stops in under a second and the script of the image deactivates a licence key (seen in Docker with a stand-in for `license-manager`); `data-backup`, `restore` and `restore-drill` of the database and the data directory together, through the data pod `connect-data-0`, ran with the rights of the runbook identity. `packs/connect/PACK.md` lists what needs a licence |
 
 To run a pack: `clanker destroy --env local`, then
 `CLANKER_AGENT_MODE=replay clanker up --pack packs/<name> --data <new directory>`, then
@@ -836,7 +836,9 @@ Not done:
 - Not run: two or three Keycloak replicas, the version warning of a drift plan, a Coder
   workspace across a restart of coderd.
 - Posit Connect with a valid licence: the canary, the upgrade, the first user, content as
-  a Job and a full restore wait for a licence from the owner. It goes only into the local
+  a Job, the deactivation of a real key and a restore of published content wait for a
+  licence from the owner. On AWS the data directory of Connect (EFS) has no backup: a
+  backup policy costs money and waits for the owner's approval. It goes only into the local
   `secrets.env` of the run (`packs/connect/PACK.md`).
 - No form writes the input of a pack; a person sets `CLANKER_PACK_<NAME>_<KEY>`
   (`docs/PACKS.md` part D).

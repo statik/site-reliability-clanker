@@ -16,7 +16,8 @@ func TestTheBindingsAreInTheNamespacesOfTheTargets(t *testing.T) {
 	inApp := strings.Count(text, "namespace: harbor}")
 	inData := strings.Count(text, "namespace: harbor-store}")
 	inWorkloads := strings.Count(text, "namespace: harbor-workloads}")
-	if inApp != strings.Count(string(appIdentitiesManifest), "{{namespace}}") || inApp == 0 ||
+	if inApp != strings.Count(string(appIdentitiesManifest), "namespace: {{namespace}}}") ||
+		inApp == 0 ||
 		inData != strings.Count(string(dataIdentitiesManifest), "{{data_namespace}}") ||
 		inData == 0 || inWorkloads != 1 {
 		t.Errorf("%d bindings in harbor, %d in harbor-store and %d in harbor-workloads:\n%s",
@@ -59,7 +60,9 @@ func TestOnlyTheApplierHasRightsInTheWorkloadsNamespace(t *testing.T) {
 
 func TestATargetWithNoDataNamespaceGetsNoBindingForOne(t *testing.T) {
 	text := string(appIdentities([]pack.Targets{{Namespace: "harbor"}}))
-	if strings.Contains(text, "{{") || strings.Contains(text, "pods/exec") ||
+	if strings.Contains(text, "{{") ||
+		strings.Count(text, "pods/exec") != strings.Count(string(appIdentitiesManifest),
+			"pods/exec") ||
 		strings.Count(text, "\nkind: ") != strings.Count(string(appIdentitiesManifest),
 			"\nkind: ") {
 		t.Errorf("the bindings have a placeholder or the rights of the data namespace:\n%s", text)
@@ -91,12 +94,28 @@ func TestEachPackGetsTheBindingsInItsNamespaces(t *testing.T) {
 		{Namespace: "paperboat", DataNamespace: "clanker-data"},
 		{Namespace: "coder", DataNamespace: "clanker-data", WorkloadsNamespace: "coder-workloads"},
 	}))
-	perApp := strings.Count(string(appIdentitiesManifest), "{{namespace}}")
+	perApp := strings.Count(string(appIdentitiesManifest), "namespace: {{namespace}}}")
 	perData := strings.Count(string(dataIdentitiesManifest), "{{data_namespace}}")
 	if strings.Count(text, "namespace: paperboat}") != perApp ||
 		strings.Count(text, "namespace: coder}") != perApp ||
 		strings.Count(text, "namespace: clanker-data}") != perData ||
 		strings.Count(text, "namespace: coder-workloads}") != 1 {
 		t.Errorf("the bindings of two packs:\n%s", text)
+	}
+}
+
+// The runbook identity may exec into the data pod <namespace>-data-0 of a pack, which mounts
+// the claim and runs no program of its own, and into no other pod of the namespace.
+func TestTheRunbookExecsOnlyIntoTheDataPodOfAPack(t *testing.T) {
+	text := string(appIdentities([]pack.Targets{{Namespace: "connect"}}))
+	exec := "  - apiGroups: [\"\"]\n    resources: [\"pods/exec\"]\n" +
+		"    resourceNames: [\"connect-data-0\"]\n    verbs: [\"create\", \"get\"]\n"
+	if strings.Count(text, "pods/exec") != 1 || !strings.Contains(text, exec) {
+		t.Errorf("the runbook role does not exec into connect-data-0 alone:\n%s", text)
+	}
+	runbook := strings.Split(text, "---\n")[1]
+	if !strings.Contains(runbook, "kind: Role\nmetadata: {name: clanker-runbook, "+
+		"namespace: connect}") || !strings.Contains(runbook, exec) {
+		t.Errorf("the exec rule is not in the runbook role of the namespace:\n%s", runbook)
 	}
 }
