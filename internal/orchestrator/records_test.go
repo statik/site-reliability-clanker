@@ -303,3 +303,63 @@ func TestAPlanThatLowersTheVersionWithNoRecordsHasNoWarning(t *testing.T) {
 		t.Fatalf("plans %+v, %v; want one with no warning", plans, err)
 	}
 }
+
+// modelExplanation is the text of the Explainer: it says that the change is rolled back.
+func modelExplanation(context.Context, WorkItem, []Plan) (Explanation, error) {
+	return Explanation{Sentence: "Upgrade Harbor", Rollback: "Automatic. The pull request is " +
+		"reverted", Source: "model"}, nil
+}
+
+func TestTheApprovalPageSaysWhenTheCoreWillNotRollBack(t *testing.T) {
+	refused := "No automatic rollback if the verification fails: release 3.5.0 of Harbor " +
+		"changed the database schema; the control plane does not roll back; restore the " +
+		"backup from before the apply (T3) or fix forward"
+	changed := map[string]string{"3.4.0": noSchemaChange, "3.5.0": schemaChange}
+	unchanged := map[string]string{"3.4.0": noSchemaChange, "3.5.0": noSchemaChange}
+	cases := map[string]struct {
+		records map[string]string
+		explain func(context.Context, WorkItem, []Plan) (Explanation, error)
+		want    string
+	}{
+		"template, schema change": {changed, nil, refused},
+		"model, schema change":    {changed, modelExplanation, refused},
+		"template, no schema change": {unchanged, nil,
+			"Revert the pull request and apply the previous commit"},
+		"model, no schema change": {unchanged, modelExplanation,
+			"Automatic. The pull request is reverted"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			o := recordsOrchestrator(t, "3.4.0", tc.records)
+			o.Hooks.Explain = tc.explain
+			wi := appliedChange(t, o, map[string]string{harborTfvars: harborVars("3.5.0", 2)})
+			o.explain(context.Background(), &wi)
+			if wi.Explanation.Rollback != tc.want {
+				t.Errorf("rollback %q; want %q", wi.Explanation.Rollback, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheTemplateRollbackFollowsTheRuleOfTheVerification(t *testing.T) {
+	cases := map[string]struct {
+		wi   WorkItem
+		want string
+	}{
+		"a change with a pull request": {WorkItem{PRID: 3},
+			"Revert the pull request and apply the previous commit"},
+		"a work item without a pull request": {WorkItem{},
+			"No automatic rollback if the verification fails: the work item has no pull " +
+				"request to revert. Fix forward"},
+		"a rollback": {WorkItem{PRID: 4, RollbackOf: "WI-0005"},
+			"No automatic rollback if the verification fails: the control plane does not " +
+				"roll back a rollback. Fix forward"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := TemplateExplanation(tc.wi, nil).Rollback; got != tc.want {
+				t.Errorf("rollback %q; want %q", got, tc.want)
+			}
+		})
+	}
+}

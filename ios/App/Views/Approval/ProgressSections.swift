@@ -15,12 +15,7 @@ struct ProgressSections: View {
   var body: some View {
     Section {
       if !progress.refusal.isEmpty {
-        Label {
-          Text("The runner refused the apply: \(progress.refusal)")
-        } icon: {
-          Image(systemName: "hand.raised.slash.fill").foregroundStyle(Palette.error)
-        }
-        .font(.callout)
+        RefusalLabel(text: progress.refusal)
       }
       ForEach(progress.layers) { layer in
         LayerProgressRow(layer: layer)
@@ -36,6 +31,20 @@ struct ProgressSections: View {
         StepRow(step: step)
       }
     }
+  }
+}
+
+/// What the runner, the plan guard or the control plane refused, and why.
+struct RefusalLabel: View {
+  let text: String
+
+  var body: some View {
+    Label {
+      Text(text)
+    } icon: {
+      Image(systemName: "hand.raised.slash.fill").foregroundStyle(Palette.error)
+    }
+    .font(.callout)
   }
 }
 
