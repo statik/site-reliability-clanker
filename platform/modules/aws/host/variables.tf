@@ -48,14 +48,9 @@ variable "subnet_id" {
   type        = string
 }
 
-variable "postgres_security_group_id" {
-  description = "Security group of PostgreSQL of 30-data. The host gets a rule there."
+variable "database_security_group_id" {
+  description = "Security group of 30-data whose members reach PostgreSQL. The host is a member."
   type        = string
-}
-
-variable "postgres_port" {
-  description = "Port of PostgreSQL."
-  type        = number
 }
 
 variable "database_password" {

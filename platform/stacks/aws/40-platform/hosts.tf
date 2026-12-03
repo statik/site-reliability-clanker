@@ -32,8 +32,7 @@ module "host" {
   # change of the list of subnets does not move the host.
   subnet_id = local.network.private_subnet_ids[0]
 
-  postgres_security_group_id = local.data.postgres_security_group_id
-  postgres_port              = local.data.postgres_port
+  database_security_group_id = local.data.postgres_hosts_security_group_id
   database_password          = module.platform.database_passwords[each.key]
 
   permissions_boundary_arn = local.bootstrap.permission_guard

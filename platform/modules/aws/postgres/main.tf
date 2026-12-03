@@ -24,6 +24,26 @@ resource "aws_vpc_security_group_ingress_rule" "clients" {
   to_port                      = local.port
 }
 
+# The hosts of host packs reach PostgreSQL as members of this group (docs/PACKS.md E.4). The
+# rule is on the group of the database, in this layer: the plan guard of the core refuses a
+# layer above that adds a rule to a group that it did not make.
+resource "aws_security_group" "hosts" {
+  name        = "${var.name}-postgres-hosts"
+  description = "Hosts of host packs that reach PostgreSQL for ${var.name}"
+  vpc_id      = var.vpc_id
+
+  tags = { Name = "${var.name}-postgres-hosts" }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "hosts" {
+  security_group_id            = aws_security_group.this.id
+  description                  = "PostgreSQL from the hosts of host packs"
+  referenced_security_group_id = aws_security_group.hosts.id
+  ip_protocol                  = "tcp"
+  from_port                    = local.port
+  to_port                      = local.port
+}
+
 resource "aws_db_instance" "this" {
   identifier = var.name
 

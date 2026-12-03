@@ -62,13 +62,13 @@ override_data {
   target = data.terraform_remote_state.data
   values = {
     outputs = {
-      postgres_host              = "db.example.com"
-      postgres_port              = 5432
-      postgres_sslmode           = "require"
-      postgres_admin_secret_ref  = "test-secret"
-      postgres_security_group_id = "sg-0000000d"
-      rwx_storage_class          = "efs-rwx"
-      shared_fs_capacity_gb      = 5
+      postgres_host                    = "db.example.com"
+      postgres_port                    = 5432
+      postgres_sslmode                 = "require"
+      postgres_admin_secret_ref        = "test-secret"
+      postgres_hosts_security_group_id = "sg-0000000d"
+      rwx_storage_class                = "efs-rwx"
+      shared_fs_capacity_gb            = 5
     }
   }
 }
