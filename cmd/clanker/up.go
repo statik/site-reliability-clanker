@@ -473,12 +473,19 @@ func build(ctx context.Context, o options, gate *startGate, model *ollama.Contro
 	if err := buildPipeline(ctx, c, o, &on, secret); err != nil {
 		return nil, err
 	}
+	c.orch.Catalog = o.catalogPacks()
+	if c.orch.PlatformSource, err = fs.Sub(o.source, "platform"); err != nil {
+		return nil, fmt.Errorf("open platform of the source files: %w", err)
+	}
 	if c.packs, err = environmentPacks(c.orch, o); err != nil {
 		return nil, err
 	}
 	c.orch.App = c.packs[0].Pack
-	if err := addPackInputs(c.orch, manifests(c.packs), secret.signingKey,
-		os.Getenv); err != nil {
+	if err := addPackInputs(c.orch, manifests(c.packs), manifests(o.catalogPlaced()),
+		secret.signingKey, os.Getenv); err != nil {
+		return nil, err
+	}
+	if err := claimHealth(c.db, o.env, c.orch.App.Name); err != nil {
 		return nil, err
 	}
 	if err := buildWatchers(ctx, c, o, on, approvals); err != nil {
@@ -572,6 +579,10 @@ func buildWatchers(ctx context.Context, c *components, o options, on target,
 	// Until each part of the core reads every pack, the parts that read one read the first.
 	first := c.packs[0].Pack
 	c.monitor.App = first
+	c.monitor.Packs = func(env string) ([]pack.Pack, error) {
+		placed, err := c.orch.Packs(env)
+		return manifests(placed), err
+	}
 	// The demo users have no way to sign in. They exist only for the user switcher.
 	if o.demo {
 		if err := seedUsers(c.db, localUsers(o.operator)); err != nil {
@@ -602,7 +613,8 @@ func buildWatchers(ctx context.Context, c *components, o options, on target,
 		Monitor: c.monitor, Clock: c.clock, LLM: llm, Models: models,
 		DailyBudgetUSD: 5, DailyBudgetTokens: agent.DefaultDailyTokens, App: first}
 	c.detector = &detect.Detector{DB: c.db, Audit: c.log, Orch: c.orch, Forge: c.forge,
-		Monitor: c.monitor, Clock: c.clock, OnFinding: c.agent.HandleFinding, App: first}
+		Monitor: c.monitor, Clock: c.clock, OnFinding: c.agent.HandleFinding, App: first,
+		Packs: c.monitor.Packs}
 	c.sim = &sim.Simulator{DB: c.db, Clock: c.clock, Audit: c.log, Forge: c.forge,
 		Detector: c.detector, Orch: c.orch, Monitor: c.monitor, Notifier: c.notifier,
 		AdminToken: demoAdminToken, ManualChange: on.manualChange,
@@ -616,17 +628,50 @@ func orchestratorHooks(c *components, o options) orchestrator.Hooks {
 	return orchestrator.Hooks{Explain: c.agent.Explain, Review: c.agent.Review,
 		Verify: c.monitor.Verify,
 		LayerApplied: func(ctx context.Context, wi orchestrator.WorkItem, layer string) error {
-			if !o.demo || o.cloud != "local" || layer != "10-network" {
+			if !o.demo || o.cloud != "local" {
 				return nil
 			}
-			return publishImages(ctx, c, o)
+			switch {
+			case layer == "10-network":
+				return publishImages(ctx, c, o, nil)
+			case wi.Kind == orchestrator.KindPackAdd && layer == pack.TargetsLayer:
+				return publishImages(ctx, c, o, wi.Packs)
+			}
+			return nil
 		},
 		Applied: func(ctx context.Context, wi orchestrator.WorkItem) {
 			if _, err := c.monitor.TakeSnapshot(ctx, wi.Env, "after "+wi.ID); err != nil {
 				slog.Error("take snapshot", "work_item", wi.ID, "error", err)
 			}
 		},
-		Denials: denialsHook(o, c.orch.Envs[o.env].Region)}
+		Denials:      denialsHook(o, c.orch.Envs[o.env].Region),
+		PacksChanged: func(_ context.Context, env string) error { return packsChanged(c, o, env) }}
+}
+
+// packsChanged follows a change of the packs of the environment: each pack gets its
+// releases repository, and the branch upstream of the platform repository gets the release
+// tree with the packs, so that the next release merges into their files without a conflict
+// (docs/PACKS.md C.8).
+func packsChanged(c *components, o options, env string) error {
+	packs, err := c.orch.Packs(env)
+	if err != nil {
+		return err
+	}
+	for _, p := range packs {
+		release, err := firstRelease(p.Pack)
+		if err != nil {
+			return err
+		}
+		if err := c.forge.Seed(p.Pack.Releases.Repository, release,
+			"Release "+p.Pack.Releases.First); err != nil {
+			return err
+		}
+	}
+	tree, err := platformRelease(o.source, packs)
+	if err != nil {
+		return err
+	}
+	return c.forge.RecordRelease(orchestrator.PlatformRepo, tree, version)
 }
 
 // denialsHook explains the access denials of AWS in the output of a failed job with the
@@ -639,12 +684,12 @@ func denialsHook(o options, region string) func(context.Context, string) []strin
 		Caller: "the role of the core"}.Explain
 }
 
-// publishImages builds the releases of each installed pack that has a build program and
-// pushes them to the registry of the local target. It stands in for the release pipeline of
-// the application, which the prototype does not have. It runs when the registry exists,
-// before the application layer needs it. A pack with no build program has its images in a
-// registry already.
-func publishImages(ctx context.Context, c *components, o options) error {
+// publishImages builds the releases of each installed pack that has a build program, or of
+// the packs that names gives, and pushes them to the registry of the local target. It stands
+// in for the release pipeline of the application, which the prototype does not have. It
+// runs when the registry exists, before the application layer needs it. A pack with no
+// build program has its images in a registry already.
+func publishImages(ctx context.Context, c *components, o options, names []string) error {
 	outputs, err := store.LayerOutputs(c.db, o.env, "10-network")
 	if err != nil {
 		return err
@@ -653,11 +698,21 @@ func publishImages(ctx context.Context, c *components, o options) error {
 	if registry == "" {
 		return fmt.Errorf("layer 10-network of %s has no image_registry output", o.env)
 	}
-	for _, p := range c.packs {
-		if p.Pack.Deploy.Build == "" {
+	if names == nil {
+		packs, err := c.orch.Packs(o.env)
+		if err != nil {
+			return err
+		}
+		for _, p := range packs {
+			names = append(names, p.Pack.Name)
+		}
+	}
+	for _, name := range names {
+		entry := o.catalogPack(name)
+		if entry.pack.Deploy.Build == "" {
 			continue
 		}
-		if err := buildImages(ctx, c, o, o.catalogPack(p.Pack.Name), registry); err != nil {
+		if err := buildImages(ctx, c, o, entry, registry); err != nil {
 			return err
 		}
 	}

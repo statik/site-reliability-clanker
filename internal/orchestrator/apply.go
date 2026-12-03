@@ -464,6 +464,9 @@ func (o *Orchestrator) Apply(ctx context.Context, id string) (WorkItem, error) {
 			wi.PRID)); err != nil {
 			return wi, o.setState(&wi, StateFailed, "forge", err.Error())
 		}
+		if err := o.packsMerged(ctx, wi); err != nil {
+			return wi, o.setState(&wi, StateFailed, "orchestrator", err.Error())
+		}
 	}
 	return o.verify(ctx, wi, approvers)
 }

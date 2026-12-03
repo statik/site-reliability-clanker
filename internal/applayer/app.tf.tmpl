@@ -59,7 +59,14 @@ module "app_{{.Name}}" {
     }
   }
   platform = local.app_platform
-  pack = local.packs[{{quote .Name}}]
+  # The objects that 40-platform makes for the pack have these names (platform/CONTRACT.md,
+  # 40-platform). The plan of the addition of a pack is made before 40-platform has them.
+  pack = {
+    namespace = {{quote .Name}}
+    workloads_namespace = {{quote .WorkloadsNamespace}}
+    secret_name = {{quote (printf "%s-db" .Name)}}
+    shared_volume_claim = {{quote (printf "%s-shared" .Name)}}
+  }
   pack_dir = "${path.root}/../../../../apps/{{.Name}}"
   admin_token = local.admin_token
 }

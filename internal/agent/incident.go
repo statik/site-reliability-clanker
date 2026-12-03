@@ -180,7 +180,8 @@ func (a *Agent) recovered(ctx context.Context, env string) (bool, string) {
 // openIncident creates the work item of an incident and links the finding to it.
 func (a *Agent) openIncident(f detect.Finding) (orchestrator.WorkItem, error) {
 	wi, err := a.Orch.Create(orchestrator.NewWorkItem{Title: "Incident: " + f.Title,
-		Kind: orchestrator.KindIncident, Env: f.Env, Trigger: f.Title, Actor: "detector:health"})
+		Kind: orchestrator.KindIncident, Env: f.Env, Trigger: f.Title, Actor: "detector:health",
+		Packs: []string{a.App.Name}})
 	if err != nil {
 		return orchestrator.WorkItem{}, err
 	}

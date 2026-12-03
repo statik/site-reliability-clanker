@@ -65,16 +65,4 @@ locals {
     app_domain        = data.terraform_remote_state.platform.outputs.app_domain
   }
   admin_token = ""
-
-  # The objects of each pack, from 40-platform. Until the update of the platform code to
-  # several packs applies 40-platform, its state has the outputs of its one pack instead,
-  # and the update plans this layer before that apply (docs/PACKS.md C.9).
-  packs = try(data.terraform_remote_state.platform.outputs.packs, {
-    (data.terraform_remote_state.platform.outputs.app_namespace) = {
-      namespace           = data.terraform_remote_state.platform.outputs.app_namespace
-      workloads_namespace = try(data.terraform_remote_state.platform.outputs.targets.workloads, "")
-      secret_name         = data.terraform_remote_state.platform.outputs.app_secret_name
-      shared_volume_claim = data.terraform_remote_state.platform.outputs.shared_volume_claim
-    }
-  })
 }

@@ -487,7 +487,7 @@ func TestTheTopologyTakesTheStatusOfAComponentFromTheObservation(t *testing.T) {
 		})
 	}
 	t.Run("no observation", func(t *testing.T) {
-		if _, err := c.db.Exec(`DELETE FROM observations`); err != nil {
+		if _, err := c.db.Exec(`DELETE FROM pack_observations`); err != nil {
 			t.Fatal(err)
 		}
 		c.wall = received

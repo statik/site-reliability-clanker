@@ -191,11 +191,13 @@ func names(packs []Installed) []string {
 // layer holds the values of app-<name>.tf.
 type layer struct {
 	Name, Title, VersionVariable, URLOutput, ReleasePattern string
-	Values, Extras, Records, First                          bool
-	TimeoutSeconds                                          int
-	Secrets                                                 []string
-	Settings                                                []setting
-	Route                                                   route
+	// WorkloadsNamespace is the namespace <name>-workloads, or "".
+	WorkloadsNamespace             string
+	Values, Extras, Records, First bool
+	TimeoutSeconds                 int
+	Secrets                        []string
+	Settings                       []setting
+	Route                          route
 }
 
 type setting struct {
@@ -233,6 +235,9 @@ func AppTF(p Installed, first bool) ([]byte, error) {
 			Wildcard: deploy.Route.Wildcard}}
 	if deploy.Route.TimeoutSeconds != nil {
 		values.Route.Timeout = strconv.Itoa(*deploy.Route.TimeoutSeconds)
+	}
+	if deploy.WorkloadsNamespace {
+		values.WorkloadsNamespace = app.Name + pack.WorkloadsSuffix
 	}
 	for _, s := range deploy.Settings {
 		entry := setting{Variable: s.Variable, Path: s.Value, Number: s.Type == pack.SettingNumber}

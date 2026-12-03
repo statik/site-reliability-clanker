@@ -399,14 +399,34 @@ func lastPart(text string) string {
 	return "(earlier output left out)\n" + cut
 }
 
-// Targets returns where the components of the application pack run on an environment: the
+// AllTargets returns where each pack of an environment runs, by the name of the pack: the
 // output of the layer of the platform, as the last apply of that layer wrote it.
+func (o *Orchestrator) AllTargets(env string) (map[string]pack.Targets, error) {
+	outputs, err := store.LayerOutputs(o.DB, env, pack.TargetsLayer)
+	if err != nil {
+		return nil, err
+	}
+	all, err := pack.ParseAllTargets(outputs)
+	if err != nil {
+		return nil, fmt.Errorf("environment %s: %w", env, err)
+	}
+	return all, nil
+}
+
+// Targets returns where the components of the first application pack run on an
+// environment: the output of the layer of the platform, as the last apply of that layer
+// wrote it.
 func (o *Orchestrator) Targets(env string) (pack.Targets, error) {
+	return o.PackTargets(env, o.App.Name)
+}
+
+// PackTargets returns where the components of a pack run on an environment.
+func (o *Orchestrator) PackTargets(env, name string) (pack.Targets, error) {
 	outputs, err := store.LayerOutputs(o.DB, env, pack.TargetsLayer)
 	if err != nil {
 		return pack.Targets{}, err
 	}
-	targets, err := pack.ParseTargets(outputs, o.App.Name)
+	targets, err := pack.ParseTargets(outputs, name)
 	if err != nil {
 		return pack.Targets{}, fmt.Errorf("environment %s: %w", env, err)
 	}
@@ -462,7 +482,8 @@ func writeTranscript(out io.Writer, namespace string, reads []jobspec.Read,
 // scrubbed transcript.
 func (o *Orchestrator) DebugSession(ctx context.Context, wi WorkItem, actor, reason string) (
 	string, error) {
-	targets, err := o.Targets(wi.Env)
+	app := o.packOf(wi)
+	targets, err := o.PackTargets(wi.Env, app.Name)
 	if err != nil {
 		return "", err
 	}
@@ -484,7 +505,7 @@ func (o *Orchestrator) DebugSession(ctx context.Context, wi WorkItem, actor, rea
 		return "", err
 	}
 	var transcript strings.Builder
-	reads := debugReads(o.App)
+	reads := debugReads(app)
 	runErr := func() error {
 		cred, err := o.Broker.Exchange(ctx, grant, broker.Presentation{})
 		if err != nil {

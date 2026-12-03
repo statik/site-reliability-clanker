@@ -149,13 +149,14 @@ func (o options) catalogPack(name string) catalogPack {
 	return catalogPack{}
 }
 
-// catalogManifests returns the manifests of the catalog by the names of the packs.
-func (o options) catalogManifests() map[string]pack.Pack {
-	manifests := map[string]pack.Pack{}
+// catalogPacks returns the catalog by the names of the packs, as the orchestrator reads it.
+func (o options) catalogPacks() map[string]orchestrator.CatalogPack {
+	packs := map[string]orchestrator.CatalogPack{}
 	for _, entry := range o.catalog {
-		manifests[entry.pack.Name] = entry.pack
+		packs[entry.pack.Name] = orchestrator.CatalogPack{Pack: entry.pack,
+			Origin: entry.origin.Source, SHA256: entry.origin.SHA256}
 	}
-	return manifests
+	return packs
 }
 
 // environmentPacks returns the installed packs of the environment of this start. An
@@ -172,7 +173,7 @@ func environmentPacks(orch *orchestrator.Orchestrator, o options) ([]applayer.In
 			return nil, err
 		}
 	}
-	return orchestrator.Placed(installed, o.catalogManifests())
+	return orchestrator.Placed(installed, o.catalogPacks())
 }
 
 // installStarting records the packs of the start as the packs of the environment, with the
@@ -198,6 +199,15 @@ func installStarting(orch *orchestrator.Orchestrator, o options) (
 	return orch.InstalledPacks(o.env)
 }
 
+// catalogPlaced returns the packs of the catalog, with no route.
+func (o options) catalogPlaced() []applayer.Installed {
+	placed := []applayer.Installed{}
+	for _, entry := range o.catalog {
+		placed = append(placed, applayer.Installed{Pack: entry.pack})
+	}
+	return placed
+}
+
 // manifests returns the manifests of placed packs.
 func manifests(placed []applayer.Installed) []pack.Pack {
 	packs := []pack.Pack{}
@@ -205,6 +215,16 @@ func manifests(placed []applayer.Installed) []pack.Pack {
 		packs = append(packs, p.Pack)
 	}
 	return packs
+}
+
+// claimHealth gives the health samples of an environment from before several packs, which
+// name no pack, the name of its first pack.
+func claimHealth(db *sql.DB, env, first string) error {
+	if _, err := db.Exec(`UPDATE health SET app = $1 WHERE env = $2 AND app = ''`, first,
+		env); err != nil {
+		return fmt.Errorf("give the health samples of %s the pack %s: %w", env, first, err)
+	}
+	return nil
 }
 
 // packLoadedKey holds, after a dot and the name of a pack, the pack that the last start

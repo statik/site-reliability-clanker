@@ -60,10 +60,44 @@ type Detector struct {
 	Forge   *forge.Forge
 	Monitor *monitor.Monitor
 	Clock   Clock
-	// App is the application pack of the environments.
+	// App is the application pack that the checks of releases and of health read.
+	// ForPack returns the detector of another pack.
 	App pack.Pack
+	// Packs returns the installed packs of an environment. The checks of releases and of
+	// health run for each one. Nil: the environment has App only.
+	Packs func(env string) ([]pack.Pack, error)
 	// OnFinding receives each new finding. The agent takes it from there.
 	OnFinding func(ctx context.Context, f Finding)
+}
+
+// ForPack returns a detector of the same environments for another pack.
+func (d *Detector) ForPack(p pack.Pack) *Detector {
+	other := *d
+	other.App = p
+	if d.Monitor != nil {
+		other.Monitor = d.Monitor.ForPack(p)
+	}
+	return &other
+}
+
+// eachPack runs a check of one pack for each installed pack of env, and returns the first
+// error after it ran them all.
+func (d *Detector) eachPack(ctx context.Context, env string,
+	check func(*Detector, context.Context, string) error) error {
+	packs := []pack.Pack{d.App}
+	if d.Packs != nil {
+		var err error
+		if packs, err = d.Packs(env); err != nil {
+			return err
+		}
+	}
+	var first error
+	for _, p := range packs {
+		if err := check(d.ForPack(p), ctx, env); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 func (d *Detector) open(ctx context.Context, f Finding) error {
@@ -154,10 +188,15 @@ func (d *Detector) runningVersion(env, layer, output string) string {
 // platform repository. It goes to a person: only a reviewed pull request adds a record.
 const ReleaseRecordKind = "release-record"
 
-// CheckReleases opens a finding when the releases repository of the application has a
-// release newer than the one that runs. For a pack with release records, a release whose
-// record is not in the platform repository gets a finding for a person instead.
+// CheckReleases opens a finding when the releases repository of a pack has a release newer
+// than the one that runs. For a pack with release records, a release whose record is not in
+// the platform repository gets a finding for a person instead. It checks each pack.
 func (d *Detector) CheckReleases(ctx context.Context, env string) error {
+	return d.eachPack(ctx, env, (*Detector).checkReleasesOfPack)
+}
+
+// checkReleasesOfPack is CheckReleases for the pack of the detector.
+func (d *Detector) checkReleasesOfPack(ctx context.Context, env string) error {
 	app := d.App
 	running := d.runningVersion(env, app.Layer, app.VersionVariable)
 	if running == "" || !d.Forge.Exists(app.Releases.Repository) {
@@ -186,9 +225,9 @@ func (d *Detector) openUpgrade(ctx context.Context, env, version, running string
 		return err
 	}
 	return d.open(ctx, Finding{Detector: "release", Env: env,
-		Key:   fmt.Sprintf("release:%s:%s", env, version),
+		Key:   fmt.Sprintf("release:%s:%s:%s", env, app.Name, version),
 		Title: fmt.Sprintf("%s %s is published; %s runs %s", app.Title, version, env, running),
-		Detail: map[string]any{"kind": "app-upgrade", "layer": app.Layer,
+		Detail: map[string]any{"kind": "app-upgrade", "layer": app.Layer, "pack": app.Name,
 			"variable": app.VersionVariable, "value": version, "running": running,
 			"release_note": app.ReleaseNote(version)}})
 }
@@ -199,10 +238,10 @@ func (d *Detector) openUpgrade(ctx context.Context, env, version, running string
 func (d *Detector) askForRecord(env, version, running string) error {
 	app := d.App
 	return d.OpenForPerson(Finding{Detector: "release", Env: env,
-		Key: fmt.Sprintf("release-record:%s:%s", env, version),
+		Key: fmt.Sprintf("release-record:%s:%s:%s", env, app.Name, version),
 		Title: fmt.Sprintf("%s %s is published; add its record %s in a pull request",
 			app.Title, version, app.RecordPath(version)),
-		Detail: map[string]any{"kind": ReleaseRecordKind, "version": version,
+		Detail: map[string]any{"kind": ReleaseRecordKind, "pack": app.Name, "version": version,
 			"running": running, "record": app.RecordPath(version),
 			"release_note": app.ReleaseNote(version)}})
 }
@@ -351,9 +390,14 @@ func (d *Detector) runningLayer(env, layer string) bool {
 	return err == nil && len(outputs) > 0
 }
 
-// CheckHealth opens an incident finding when the last three samples each have an error rate
-// over twenty percent and no change is in progress.
+// CheckHealth opens an incident finding for a pack when its last three samples each have
+// an error rate over twenty percent and no change is in progress. It checks each pack.
 func (d *Detector) CheckHealth(ctx context.Context, env string) error {
+	return d.eachPack(ctx, env, (*Detector).checkHealthOfPack)
+}
+
+// checkHealthOfPack is CheckHealth for the pack of the detector.
+func (d *Detector) checkHealthOfPack(ctx context.Context, env string) error {
 	samples, err := d.Monitor.History(env, "", "", 3)
 	if err != nil || len(samples) < 3 {
 		return err
@@ -379,13 +423,13 @@ func (d *Detector) CheckHealth(ctx context.Context, env string) error {
 	}
 	last := samples[len(samples)-1]
 	return d.open(ctx, Finding{Detector: "health", Env: env,
-		// One incident for each environment and hour, so an incident that waits for a human
-		// does not open again on every check.
-		Key: fmt.Sprintf("incident:%s:%s", env, last.TS[:13]),
+		// One incident for each pack, environment and hour, so an incident that waits for a
+		// human does not open again on every check.
+		Key: fmt.Sprintf("incident:%s:%s:%s", env, d.App.Name, last.TS[:13]),
 		Title: fmt.Sprintf("%s in %s fails %d of %d %s requests", d.App.Title, env,
 			last.Total-last.OK, last.Total, d.App.PrimaryCheck().Name),
-		Detail: map[string]any{"kind": "incident", "ok": last.OK, "total": last.Total,
-			"p95_ms": last.P95MS, "version": last.Version}})
+		Detail: map[string]any{"kind": "incident", "pack": d.App.Name, "ok": last.OK,
+			"total": last.Total, "p95_ms": last.P95MS, "version": last.Version}})
 }
 
 // Run executes the cheap checks on an interval until ctx ends. The drift check is not part of

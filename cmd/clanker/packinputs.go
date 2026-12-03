@@ -19,7 +19,7 @@ import (
 )
 
 // The job variables that carry the inputs of the packs to the layer of the platform, which
-// writes them into the Secret <name>-inputs (platform/modules/shared/platform/inputs.tf).
+// writes them into the Secret <name>-inputs (platform/modules/shared/platform/pack/inputs.tf).
 // The first is ephemeral in the layer, so no plan file and no state holds it.
 const (
 	packInputsVariable         = "TF_VAR_pack_inputs"
@@ -32,21 +32,28 @@ const (
 	maxFileInput = 64 << 10
 )
 
-// addPackInputs reads the inputs of the packs from the settings of the core and gives them
-// to the jobs of the layers. With no pack that has inputs, the jobs get no variable. A pack
-// that misses a value stops the start of the core: the application would not run without
-// it.
-func addPackInputs(orch *orchestrator.Orchestrator, packs []pack.Pack, key []byte,
+// addPackInputs reads the inputs of the installed packs, and of the other packs of the
+// catalog that can be added, from the settings of the core and gives them to the jobs of the
+// layers. With no pack that has inputs, the jobs get no variable. An installed pack that
+// misses a value stops the start of the core: the application would not run without it.
+// Another pack that misses one is left out, and the orchestrator refuses to add it.
+func addPackInputs(orch *orchestrator.Orchestrator, installed, others []pack.Pack, key []byte,
 	getenv func(string) string) error {
 	all, revisions := map[string]map[string]string{}, map[string]uint32{}
-	for _, app := range packs {
+	for _, app := range append(slices.Clone(installed), others...) {
 		values, err := packInputs(app, getenv)
-		if err != nil {
+		if err != nil && slices.ContainsFunc(installed, func(p pack.Pack) bool {
+			return p.Name == app.Name
+		}) {
 			return err
 		}
-		if len(values) > 0 {
+		if err == nil && len(values) > 0 {
 			all[app.Name], revisions[app.Name] = values, inputsRevision(key, values)
 		}
+	}
+	orch.PackInputs = func(app pack.Pack) error {
+		_, err := packInputs(app, getenv)
+		return err
 	}
 	if len(all) == 0 {
 		return nil

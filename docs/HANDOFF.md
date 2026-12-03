@@ -795,7 +795,29 @@ To run a pack: `clanker destroy --env local`, then
 `scripts/verify/pack_check.py packs/<name>`. A new environment with several packs starts
 with one `--pack` for each, in the order of installation (`docs/PACKS.md` part C).
 
+Several packs in one environment (#315, `docs/PACKS.md` part C). An approver adds a pack
+with `POST /api/v1/environments/{env}/packs` `{"name"}` and removes one with
+`DELETE /api/v1/environments/{env}/packs/{name}`; each is a T3 work item with a pull
+request. Ran on kind with Paperboat and nginx (one data directory, replay mode):
+
+- The core of `main` from before several packs deployed Paperboat; the new core on the same
+  data opened its update, whose plans were 1 to add in `40-platform` (the drop hook) and
+  nothing in `50-app`; the pods, the password and the Helm revisions stayed (#322).
+- A new environment with both packs: Paperboat at `http://localhost:8088`, nginx at
+  `http://nginx.127-0-0-1.sslip.io:8088` (#322).
+- Removal of nginx: the plans destroyed only `module.app_nginx` and the objects of nginx in
+  `40-platform`, the drop hook dropped its database and role, Paperboat kept its pods and
+  passed its check. Addition of nginx again: `Done`, its check passed (40 of 40). Upgrade of
+  nginx 1.30.5 to 1.30.6 and a bad 1.30.7 that ended `RolledBack`: each plan changed only
+  `module.app_nginx`, and the pods of Paperboat did not restart.
+
 Not done:
+
+- The runbooks of a pack that is added after the first start do not reach the runbooks
+  repository, and the runbooks are not yet in `jobs/<name>/`.
+- Host names on AWS: no layer of AWS has `app_domain`, so an environment on AWS can have one
+  pack (`docs/PACKS.md` C.3). It needs a DNS record in the zone of the account, which the
+  owner approves first.
 
 - Open OnDemand waits for the runtime on hosts (`docs/PACKS.md` section B.14, steps 4 to 6).
 - No pack other than Paperboat ran on a cloud. The AWS checks use fixture stacks.

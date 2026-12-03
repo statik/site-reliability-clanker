@@ -1,5 +1,5 @@
 # The inputs of the packs, such as a licence. The core gives both variables to each job from
-# its settings CLANKER_PACK_<NAME>_<KEY>; modules/shared/platform/inputs.tf has the rest.
+# its settings CLANKER_PACK_<NAME>_<KEY>; modules/shared/platform/pack/inputs.tf has the rest.
 
 variable "pack_inputs" {
   type        = map(map(string))
