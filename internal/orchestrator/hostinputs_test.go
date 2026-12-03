@@ -213,14 +213,14 @@ func TestALicenceOnTheHostNeedsNoWorkItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.WaitForApplies()
-	if err := o.setState(given.WorkItem, StateDone, "orchestrator", "verified"); err != nil {
-		t.Fatal(err)
-	}
 	record, err := o.hostRecord(sandbox.Name, "ledger")
 	if err != nil {
 		t.Fatal(err)
 	}
-	appOutputs(t, o, map[string]any{"ledger": float64(record.Revision)})
+	appliedBy(t, o, *given.WorkItem, map[string]any{"ledger": float64(record.Revision)})
+	if err := o.setState(given.WorkItem, StateDone, "orchestrator", "verified"); err != nil {
+		t.Fatal(err)
+	}
 	o.WaitForApplies()
 	licence, _, err = HostLicence(o.DB, sandbox.Name, p)
 	if err != nil || licence.Needed || !slices.Equal(licence.Given, []string{"license-key"}) ||
@@ -229,6 +229,82 @@ func TestALicenceOnTheHostNeedsNoWorkItem(t *testing.T) {
 	}
 	if wi, found, err := o.ApplyNewInputs(sandbox.Name); err != nil || found {
 		t.Errorf("ApplyNewInputs() = %+v, %t, %v", wi, found, err)
+	}
+	if n := inputItems(t, o); n != 1 {
+		t.Errorf("%d work items of new inputs, want 1", n)
+	}
+}
+
+// appliedBy records a successful apply of 50-app by a work item, with the revisions that
+// it brought to the hosts.
+func appliedBy(t *testing.T, o *Orchestrator, wi WorkItem, revisions map[string]any) {
+	t.Helper()
+	job, log, err := o.startJob(wi, AppLayer, "apply", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.endJob(job, log, nil)
+	appOutputs(t, o, revisions)
+}
+
+// inputItems counts the work items of new inputs.
+func inputItems(t *testing.T, o *Orchestrator) int {
+	t.Helper()
+	items, err := o.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, wi := range items {
+		if wi.Kind == KindPackInputs {
+			n++
+		}
+	}
+	return n
+}
+
+// A work item of new inputs that ended without an apply of 50-app, such as one whose plan
+// changed nothing, opens no new one: the same work item would open again and again.
+func TestNewInputsThatAppliedNothingOpenNoNewWorkItem(t *testing.T) {
+	o, _, _ := hostOrchestrator(t)
+	given, err := o.GiveInputs(context.Background(), sandbox.Name, "ledger",
+		map[string]string{"license-key": testLicenceKey}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.WaitForApplies()
+	if err := o.setState(given.WorkItem, StateDone, "orchestrator", "verified"); err != nil {
+		t.Fatal(err)
+	}
+	o.WaitForApplies()
+	if n := inputItems(t, o); n != 1 {
+		t.Errorf("%d work items of new inputs, want 1", n)
+	}
+}
+
+// A licence given while the work item of new inputs ran, after its plan, follows it: that
+// work item applied the revision before.
+func TestALicenceGivenDuringTheWorkItemOfInputsFollowsIt(t *testing.T) {
+	o, _, _ := hostOrchestrator(t)
+	first, err := o.GiveInputs(context.Background(), sandbox.Name, "ledger",
+		map[string]string{"license-key": testLicenceKey}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.WaitForApplies()
+	before, _ := o.hostRecord(sandbox.Name, "ledger")
+	second, err := o.GiveInputs(context.Background(), sandbox.Name, "ledger",
+		map[string]string{"license-file": encoded(testLicenceFile)}, "bob")
+	if err != nil || second.WorkItem != nil {
+		t.Fatalf("GiveInputs() = %+v, %v", second, err)
+	}
+	appliedBy(t, o, *first.WorkItem, map[string]any{"ledger": float64(before.Revision)})
+	if err := o.setState(first.WorkItem, StateDone, "orchestrator", "verified"); err != nil {
+		t.Fatal(err)
+	}
+	o.WaitForApplies()
+	if n := inputItems(t, o); n != 2 {
+		t.Errorf("%d work items of new inputs, want 2", n)
 	}
 }
 

@@ -64,28 +64,44 @@ func (o *Orchestrator) ApplyNewInputs(env string) (wi WorkItem, found bool, err 
 	return wi, err == nil, err
 }
 
-// applyNewInputsAfter opens and plans the work item of new inputs after a work item on the
-// layers of the inputs ended, such as an update of the platform code that was planned
-// before a person gave a licence. A work item of new inputs that did not end Done opens no
-// new one: Run again runs it again.
+// applyNewInputsAfter opens and plans the work item that brings the new inputs of host packs
+// to their hosts after a work item on 50-app ended, such as an update of the platform code
+// that was planned before a person gave a licence. A work item of new inputs opens a new
+// one only when it applied 50-app: one that ended without an apply, or failed, would open
+// the same work item again; Run again runs it again. The inputs of the packs on Kubernetes
+// keep their trigger at the start of the core (docs/PACKS.md D.4).
 func (o *Orchestrator) applyNewInputsAfter(ctx context.Context, ended WorkItem) {
-	if !slices.Contains(ended.Layers, AppLayer) && !slices.Contains(ended.Layers,
-		pack.TargetsLayer) {
+	if !slices.Contains(ended.Layers, AppLayer) {
 		return
 	}
-	if ended.Kind == KindPackInputs && ended.State != StateDone {
-		return
-	}
-	wi, found, err := o.ApplyNewInputs(ended.Env)
+	wi, found, err := o.newHostInputsAfter(ended)
 	if err != nil {
 		o.emit(audit.Event{Type: "inputs.compare_failed", Actor: "orchestrator",
 			Env: ended.Env, WorkItem: ended.ID, Summary: "The core could not compare the " +
-				"inputs of the packs with the last apply: " + err.Error()})
+				"inputs of the host packs with the last apply: " + err.Error()})
 		return
 	}
 	if found {
 		o.planInBackground(ctx, wi)
 	}
+}
+
+// newHostInputsAfter opens the work item of new inputs after the end of a work item, when
+// a host pack has inputs that the last apply of 50-app did not bring.
+func (o *Orchestrator) newHostInputsAfter(ended WorkItem) (WorkItem, bool, error) {
+	if ended.Kind == KindPackInputs {
+		var applies int
+		if err := o.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE work_item = $1 AND
+			layer = $2 AND kind = 'apply' AND status = 'succeeded'`, ended.ID,
+			AppLayer).Scan(&applies); err != nil || applies == 0 {
+			return WorkItem{}, false, err
+		}
+	}
+	hosts, err := o.changedHostInputs(ended.Env)
+	if err != nil || len(hosts) == 0 {
+		return WorkItem{}, false, err
+	}
+	return o.ApplyNewInputs(ended.Env)
 }
 
 // changedInputs returns the installed packs of the environment whose inputs have another
