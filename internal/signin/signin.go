@@ -39,6 +39,11 @@ const (
 // ErrNoSession means that the request has no session that is valid now.
 var ErrNoSession = errors.New("not signed in")
 
+// ErrDiscovery means that New could not read the discovery document of the provider: the
+// provider did not answer, answered with an error, or names another issuer. A start can try
+// again, because the provider may start later than the control plane.
+var ErrDiscovery = errors.New("read the discovery document of the identity provider")
+
 // Config is the registration of the control plane at the identity provider.
 type Config struct {
 	// Issuer is the address of the provider, as its discovery document gives it.
@@ -65,7 +70,8 @@ type Service struct {
 }
 
 // New reads the discovery document of the provider. It fails when the provider does not
-// answer, so that a wrong address stops the start and not the first sign-in.
+// answer, with ErrDiscovery, so that a wrong address stops the start and not the first
+// sign-in. The request has no time limit but the one of ctx.
 func New(ctx context.Context, db *sql.DB, cfg Config) (*Service, error) {
 	public, err := url.Parse(cfg.PublicURL)
 	if err != nil || public.Host == "" {
@@ -76,8 +82,7 @@ func New(ctx context.Context, db *sql.DB, cfg Config) (*Service, error) {
 	}
 	provider, err := oidc.NewProvider(ctx, cfg.Issuer)
 	if err != nil {
-		return nil, fmt.Errorf("read the discovery document of the identity provider %s: %w",
-			cfg.Issuer, err)
+		return nil, fmt.Errorf("%w %s: %w", ErrDiscovery, cfg.Issuer, err)
 	}
 	return &Service{
 		db:       db,

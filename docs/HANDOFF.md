@@ -205,6 +205,14 @@ Limits:
   and a core that exits as before. The load balancer also sends requests to a core that is
   not ready; it answers them with 503 and the reason. `/healthz` stays the readiness for
   people, the dashboard, the wizard and the last step of the installer.
+- **Identity provider at the start (#162).** A core whose identity provider does not answer
+  its discovery document, such as Keycloak that restarts or starts at the same time after an
+  outage, no longer stops. It tries again for up to 10 minutes (pauses of 2 s that double up
+  to 30 s, 20 s for each try), logs each failed try with the issuer and the error, and
+  `/healthz` answers 503 "waiting for the identity provider <issuer>; try <n> failed". Each
+  try is progress for `/livez`. After 10 minutes the start fails with the error of the last
+  try, so a wrong issuer still stops it. A setting of the sign-in that is not valid fails at
+  once.
 - **Runners.** `build/runner/Dockerfile` (#143). A runner is one Fargate task (#141). The
   state is in S3 (#149). A remote runner has a start grace of 5 minutes, and every runner
   route is bound to the runner key of the first fetch (#139, #185). A stopped job interrupts

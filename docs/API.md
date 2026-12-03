@@ -89,6 +89,7 @@ gets the status 503 and a line of text that says why:
 | `the control plane starts` | From the start of the program until the control plane is ready, also after it took the writer lock again |
 | `waiting for the writer lock; held by a session since <start>, last active <time>` | Another core holds the writer lock of the database |
 | `the database connection was lost; reconnecting` | The session that holds the writer lock ended, such as at a restart or a failover of the database, and the core cannot take the lock again yet |
+| `waiting for the identity provider <issuer>; try <n> failed` | The sign-in is on, and the identity provider did not answer its discovery document. The core tries again after 2 s, then after a pause that doubles up to 30 s, for up to 10 minutes; each try has a limit of 20 s. Then the start fails with the error of the last try |
 
 The core runs every statement on the session that holds its writer lock, so it neither
 writes nor reads while it does not hold the lock: reads also get 503. When that session
