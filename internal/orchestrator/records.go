@@ -21,10 +21,36 @@ import (
 // the version variable of the application to a release whose record says that it changed
 // the database schema: the old release can fail on the new schema, or damage the data. It
 // also refuses when it cannot read the change or the record, because it cannot tell, and
-// for an update of the platform code.
+// for the changes of changeRefusal.
 func (o *Orchestrator) rollbackRefusal(wi WorkItem) string {
 	const next = "the control plane does not roll back; restore the backup from before " +
 		"the apply (T3) or fix forward"
+	if refusal := o.changeRefusal(wi); refusal != "" {
+		return refusal
+	}
+	packs, err := o.checkedPacks(wi)
+	if err != nil {
+		return fmt.Sprintf("the control plane cannot tell whether the change altered the "+
+			"database schema (%v); %s", err, next)
+	}
+	for _, app := range packs {
+		if refusal := o.schemaRefusal(wi, app); refusal != "" {
+			return refusal + "; " + next
+		}
+	}
+	return ""
+}
+
+// changeRefusal returns why the core does not roll back a work item for what it changes,
+// or "": a change of the rules of drift, whose rollback would undo what they keep or
+// delegate under the old approvals, an update of the platform code, and the addition or the
+// removal of a pack.
+func (o *Orchestrator) changeRefusal(wi WorkItem) string {
+	if change, err := o.rulesChange(wi); err != nil || change.Changed() {
+		return "the control plane does not roll back a change of the rules of drift: the " +
+			"rollback would undo what the rules keep or delegate under the old approvals. Fix " +
+			"forward with a pull request"
+	}
 	switch wi.Kind {
 	case KindPlatformUpdate:
 		return "the control plane does not roll back an update of the platform code: its " +
@@ -37,16 +63,6 @@ func (o *Orchestrator) rollbackRefusal(wi WorkItem) string {
 	case KindPackRemove:
 		return "the control plane does not roll back the removal of an application: its " +
 			"database is dropped. Add the application again and restore its data"
-	}
-	packs, err := o.checkedPacks(wi)
-	if err != nil {
-		return fmt.Sprintf("the control plane cannot tell whether the change altered the "+
-			"database schema (%v); %s", err, next)
-	}
-	for _, app := range packs {
-		if refusal := o.schemaRefusal(wi, app); refusal != "" {
-			return refusal + "; " + next
-		}
 	}
 	return ""
 }

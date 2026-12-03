@@ -441,3 +441,27 @@ func TestRulesThatAreNotValidCountAsNoneAndStopEachAction(t *testing.T) {
 		t.Errorf("a delegation on rules that are not valid: %v", err)
 	}
 }
+
+func TestAFailedVerificationDoesNotRollBackAChangeOfTheRules(t *testing.T) {
+	o, _ := driftOrchestrator(t)
+	o.Hooks.Verify = func(context.Context, WorkItem) (VerifyResult, error) {
+		return VerifyResult{OK: false, Reason: "an application does not answer"}, nil
+	}
+	wi, err := o.Delegate(context.Background(), "local", "alice", kyverno)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.WaitForApplies()
+	if wi = approveAll(t, o, wi.ID, "alice", "bob"); wi.State != StateFailed {
+		t.Fatalf("the delegation is %s after a failed verification", wi.State)
+	}
+	if rules, err := o.Rules("local", "main"); err != nil || len(rules.Delegate) != 1 {
+		t.Errorf("main lost the delegation: %+v, %v", rules, err)
+	}
+	events, err := o.Audit.Query(audit.Filter{WorkItem: wi.ID,
+		Types: []string{"rollback.refused"}})
+	if err != nil || len(events) != 1 ||
+		!strings.Contains(events[0].Summary, "rules of drift") {
+		t.Errorf("the refusal of the rollback is %+v, %v", events, err)
+	}
+}

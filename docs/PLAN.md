@@ -534,6 +534,12 @@ commit, so the file cannot name them. Every change of the file is a pull request
   approvers. Each drift check of the environment that did not start its apply becomes
   `Superseded`: it planned with the old rules, so its apply could undo what the new rules
   keep or delegate. The next check plans again.
+- The person who asks for Keep this change or a delegation can approve it, as for the
+  addition of a pack: the rule for the author of a pushed proposal (`docs/GIT.md`) does
+  not apply to a pull request that the core writes.
+- A failed verification does not roll back a change of the rules: the rollback would
+  undo what they keep or delegate under the old approvals. Fix forward with a pull
+  request.
 
 **How a delegation reaches the plan.** The layers `30-data` and `40-platform` read the file
 (`platform/modules/shared/drift`) and give the delegated patterns to the Kubernetes provider
@@ -580,6 +586,11 @@ Not built:
   into the default tags of the provider.
 - The start check of the packs of `--pack` runs before the core reads the rules, so it still
   asks for the inputs of a pack whose Secret another tool supplies.
+- Only drift checks become `Superseded` after a change of the rules. Another open work item
+  with a plan of `30-data` or `40-platform` from before the change, such as a pull request
+  that a push opened, keeps its plan.
+- No control in the dashboard removes a delegation or delegates a Secret ahead: use the
+  API.
 
 ## 6. Permissions and just-in-time access
 

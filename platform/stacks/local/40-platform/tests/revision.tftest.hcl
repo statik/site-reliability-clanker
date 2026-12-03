@@ -55,8 +55,11 @@ run "a_pack_whose_secret_another_tool_supplies_has_no_revision" {
   command = apply
 
   variables {
-    packs                = ["connect", "harbor"]
-    pack_inputs          = { connect = { license-file = "fake-licence-text" }, harbor = { token = "fake" } }
+    packs = ["connect", "harbor"]
+    pack_inputs = {
+      connect = { license-file = "fake-licence-text" }
+      harbor  = { token = "fake" }
+    }
     pack_inputs_revision = { connect = 12345, harbor = 678 }
   }
 
