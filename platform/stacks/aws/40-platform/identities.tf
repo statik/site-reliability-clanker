@@ -20,10 +20,11 @@ resource "kubernetes_role_v1" "runbook" {
     }
   }
 
+  # kubectl rollout status watches the deployment.
   rule {
     api_groups = ["apps"]
     resources  = ["deployments"]
-    verbs      = ["get", "list", "patch"]
+    verbs      = ["get", "list", "watch", "patch"]
   }
 
   rule {

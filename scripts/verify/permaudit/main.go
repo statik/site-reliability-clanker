@@ -34,9 +34,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 )
-
-const defaultTable = "platform/stacks/aws/permissions.yaml"
 
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stdout); err != nil {
@@ -63,8 +62,8 @@ func runCheck(args []string, stdout io.Writer) error {
 	plan := flags.String("plan", "", "output of tofu test -json -verbose of "+
 		"00-bootstrap/tests/permissions.tftest.hcl")
 	runName := flags.String("run", "policies", "run block of the test whose plan to read")
-	tablePath := flags.String("table", defaultTable, "the table of needed actions")
-	vars := Vars{}
+	tablePath := flags.String("table", permtable.Path, "the table of needed actions")
+	vars := permtable.Vars{}
 	flags.StringVar(&vars.Env, "env", "test-env", "env_name of the test")
 	flags.StringVar(&vars.Account, "account", "000000000000", "account of the test")
 	flags.StringVar(&vars.Region, "region", "us-east-1", "region of the test")
@@ -104,10 +103,11 @@ func runCheck(args []string, stdout io.Writer) error {
 	return nil
 }
 
-func loadRequests(path string, vars Vars, tags map[string]string) (Table, []Request, error) {
-	table, err := LoadTable(path)
+func loadRequests(path string, vars permtable.Vars, tags map[string]string) (permtable.Table,
+	[]permtable.Request, error) {
+	table, err := permtable.LoadTable(path)
 	if err != nil {
-		return Table{}, nil, err
+		return permtable.Table{}, nil, err
 	}
 	requests, err := table.Requests(vars, tags)
 	return table, requests, err
@@ -131,7 +131,7 @@ func (t tagFlags) Set(value string) error {
 }
 
 type simulateOptions struct {
-	vars      Vars
+	vars      permtable.Vars
 	tablePath string
 	out       string
 	tags      tagFlags
@@ -145,7 +145,7 @@ func parseSimulate(args []string) (simulateOptions, error) {
 	flags.StringVar(&opts.vars.Account, "account", "", "AWS account ID of the environment")
 	flags.StringVar(&opts.vars.Region, "region", "", "AWS region of the environment")
 	flags.StringVar(&opts.vars.Partition, "partition", "aws", "AWS partition")
-	flags.StringVar(&opts.tablePath, "table", defaultTable, "the table of needed actions")
+	flags.StringVar(&opts.tablePath, "table", permtable.Path, "the table of needed actions")
 	flags.StringVar(&opts.out, "out", "", "report file, outside any git checkout")
 	flags.Var(opts.tags, "required-tag", requiredTagUsage)
 	flags.Var(opts.context, "context", "KEY=VALUE of a context key that every request has, "+
@@ -173,7 +173,7 @@ func runSimulate(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	requests = AddContext(requests, opts.context)
+	requests = permtable.AddContext(requests, opts.context)
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(opts.vars.Region))
 	if err != nil {
 		return fmt.Errorf("load the AWS credentials: %w", err)
@@ -181,7 +181,7 @@ func runSimulate(ctx context.Context, args []string, stdout io.Writer) error {
 	if err := checkAccount(ctx, sts.NewFromConfig(cfg), opts.vars.Account); err != nil {
 		return err
 	}
-	verdicts := Simulate(ctx, iam.NewFromConfig(cfg), opts.vars, table, requests)
+	verdicts := permtable.Simulate(ctx, iam.NewFromConfig(cfg), opts.vars, table, requests)
 	return writeLive(opts, table, requests, verdicts, stdout)
 }
 
@@ -205,8 +205,8 @@ func checkAccount(ctx context.Context, client callerIdentity, account string) er
 	return nil
 }
 
-func writeLive(opts simulateOptions, table Table, requests []Request, verdicts []LiveVerdict,
-	stdout io.Writer) error {
+func writeLive(opts simulateOptions, table permtable.Table, requests []permtable.Request,
+	verdicts []permtable.LiveVerdict, stdout io.Writer) error {
 	file, err := os.OpenFile(opts.out, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("write the report: %w", err)

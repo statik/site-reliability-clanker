@@ -5,29 +5,18 @@ import (
 	"io"
 	"slices"
 	"strings"
+
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 )
 
-// Outcome is the verdict of the check for one request.
-type Outcome string
-
-const (
-	// Pass: the call is allowed as the table expects.
-	Pass Outcome = "pass"
-	// Fail: the policies refuse a call that the table needs.
-	Fail Outcome = "FAIL"
-	// KnownGap: the policies refuse the call, and the entry names the gap.
-	KnownGap Outcome = "GAP"
-	// StaleGap: the entry names a gap, but the policies allow the call now.
-	StaleGap Outcome = "STALE"
-	// Unmodeled: the decision depends on a context key that the entry does not give.
-	Unmodeled Outcome = "MODEL"
-)
+// Unmodeled: the decision depends on a context key that the entry does not give.
+const Unmodeled permtable.Outcome = "MODEL"
 
 // Verdict is the outcome of one request, with the evaluation behind it.
 type Verdict struct {
-	Request Request
+	Request permtable.Request
 	Result  Result
-	Outcome Outcome
+	Outcome permtable.Outcome
 	// DirectCall is the decision of a call that an AWS service makes for the role
 	// (aws:ViaAWSService true) when it is made as a direct call. It is empty for direct calls
 	// and when both decisions agree.
@@ -39,15 +28,16 @@ type Verdict struct {
 }
 
 // passes tells whether a result meets the expectation of the entry.
-func passes(entry Entry, result Result) bool {
-	if entry.Expect == ExpectResourcePolicy {
+func passes(entry permtable.Entry, result Result) bool {
+	if entry.Expect == permtable.ExpectResourcePolicy {
 		return result.Decision != ExplicitDeny && result.BoundaryAllows
 	}
 	return result.Decision == Allowed
 }
 
 // CheckOffline evaluates each request against the rendered policies of its role.
-func CheckOffline(table Table, requests []Request, roles RenderedRoles) ([]Verdict, error) {
+func CheckOffline(table permtable.Table, requests []permtable.Request,
+	roles RenderedRoles) ([]Verdict, error) {
 	verdicts := make([]Verdict, 0, len(requests))
 	for _, request := range requests {
 		policies, found := roles[request.Role]
@@ -77,24 +67,25 @@ func CheckOffline(table Table, requests []Request, roles RenderedRoles) ([]Verdi
 	return verdicts, nil
 }
 
-func outcome(entry Entry, result Result) Outcome {
+func outcome(entry permtable.Entry, result Result) permtable.Outcome {
 	ok := passes(entry, result)
 	switch {
 	case len(result.Unmodeled) > 0:
 		return Unmodeled
 	case entry.Gap != "" && ok:
-		return StaleGap
+		return permtable.StaleGap
 	case entry.Gap != "":
-		return KnownGap
+		return permtable.KnownGap
 	case ok:
-		return Pass
+		return permtable.Pass
 	}
-	return Fail
+	return permtable.Fail
 }
 
 // directCall evaluates a call of a service again as a direct call of the role, and describes
 // the decision when it differs: the call then works only as long as the service makes it.
-func directCall(policies RolePolicies, request Request, viaService Result) (string, error) {
+func directCall(policies RolePolicies, request permtable.Request, viaService Result) (string,
+	error) {
 	context := map[string][]string{}
 	for key, values := range request.Context {
 		context[key] = values
@@ -122,8 +113,8 @@ func checkSimulated(policies RolePolicies, verdict *Verdict) error {
 		return err
 	}
 	verdict.Simulation = problem
-	if problem != "" && verdict.Outcome == Pass {
-		verdict.Outcome = Fail
+	if problem != "" && verdict.Outcome == permtable.Pass {
+		verdict.Outcome = permtable.Fail
 	}
 	return nil
 }
@@ -131,7 +122,8 @@ func checkSimulated(policies RolePolicies, verdict *Verdict) error {
 // simulationProblem checks the form of the call that the simulation gets: on the resource
 // of the simulation, the left-out policies must refuse the call (or the simulation would
 // need no change), and the other policies must decide as they decide the call itself.
-func simulationProblem(policies RolePolicies, request Request, real Result) (string, error) {
+func simulationProblem(policies RolePolicies, request permtable.Request, real Result) (string,
+	error) {
 	call := NewCall(request.Action, request.Simulated.Resource, request.Context,
 		request.Absent)
 	withAll, err := Evaluate(policies, call)
@@ -214,16 +206,16 @@ func describe(result Result) string {
 
 // WriteOfflineReport writes the verdicts by layer and role. It returns the number of
 // verdicts that fail the check: FAIL, STALE and MODEL.
-func WriteOfflineReport(w io.Writer, table Table, verdicts []Verdict) int {
+func WriteOfflineReport(w io.Writer, table permtable.Table, verdicts []Verdict) int {
 	failures := 0
 	for _, group := range groupVerdicts(table, verdicts) {
-		counts := map[Outcome]int{}
+		counts := map[permtable.Outcome]int{}
 		for _, verdict := range group.verdicts {
 			counts[verdict.Outcome]++
 		}
 		fmt.Fprintf(w, "\n== %s, %s: %d allowed, %d known gaps, %d failures\n", group.layer,
-			group.role, counts[Pass], counts[KnownGap],
-			counts[Fail]+counts[StaleGap]+counts[Unmodeled])
+			group.role, counts[permtable.Pass], counts[permtable.KnownGap],
+			counts[permtable.Fail]+counts[permtable.StaleGap]+counts[Unmodeled])
 		for _, verdict := range group.verdicts {
 			failures += writeVerdict(w, table.Entries[verdict.Request.Entry], verdict)
 		}
@@ -231,12 +223,12 @@ func WriteOfflineReport(w io.Writer, table Table, verdicts []Verdict) int {
 	return failures
 }
 
-func writeVerdict(w io.Writer, entry Entry, verdict Verdict) int {
+func writeVerdict(w io.Writer, entry permtable.Entry, verdict Verdict) int {
 	request := verdict.Request
-	if verdict.Outcome == Pass && verdict.DirectCall == "" {
+	if verdict.Outcome == permtable.Pass && verdict.DirectCall == "" {
 		return 0
 	}
-	if verdict.Outcome == Pass {
+	if verdict.Outcome == permtable.Pass {
 		fmt.Fprintf(w, "note  %s on %s: allowed only through the service; as a direct "+
 			"call: %s\n", request.Action, request.Resource, verdict.DirectCall)
 		return 0
@@ -244,13 +236,13 @@ func writeVerdict(w io.Writer, entry Entry, verdict Verdict) int {
 	fmt.Fprintf(w, "%-5s %s on %s\n", verdict.Outcome, request.Action, request.Resource)
 	fmt.Fprintf(w, "      entry: %s (%s)\n", entry.Title(), strings.Join(entry.Source, "; "))
 	fmt.Fprintf(w, "      %s\n", reason(entry, verdict))
-	if verdict.Outcome == KnownGap {
+	if verdict.Outcome == permtable.KnownGap {
 		return 0
 	}
 	return 1
 }
 
-func reason(entry Entry, verdict Verdict) string {
+func reason(entry permtable.Entry, verdict Verdict) string {
 	if verdict.Simulation != "" {
 		return "simulate of the entry does not stand for the call: " + verdict.Simulation
 	}
@@ -258,9 +250,9 @@ func reason(entry Entry, verdict Verdict) string {
 	case Unmodeled:
 		return "the decision depends on a key that the entry neither sets nor lists in " +
 			"absent: " + strings.Join(verdict.Result.Unmodeled, "; ")
-	case StaleGap:
+	case permtable.StaleGap:
 		return fmt.Sprintf("the policies allow it now: remove gap %q from the entry", entry.Gap)
-	case KnownGap:
+	case permtable.KnownGap:
 		return fmt.Sprintf("known gap (%s): %s", entry.Gap, describe(verdict.Result))
 	}
 	return describe(verdict.Result)
@@ -273,10 +265,10 @@ type verdictGroup struct {
 }
 
 // groupVerdicts orders the verdicts by layer, then by the roles of RolesOfLayer.
-func groupVerdicts(table Table, verdicts []Verdict) []verdictGroup {
+func groupVerdicts(table permtable.Table, verdicts []Verdict) []verdictGroup {
 	var groups []verdictGroup
-	for _, layer := range Layers {
-		for _, role := range RolesOfLayer(layer) {
+	for _, layer := range permtable.Layers {
+		for _, role := range permtable.RolesOfLayer(layer) {
 			group := verdictGroup{layer: layer, role: role}
 			for _, verdict := range verdicts {
 				if table.Entries[verdict.Request.Entry].Layer == layer &&
