@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -157,8 +158,9 @@ func TestAnInstalledAWSEnvironmentKeepsItsNumberAndTheLocalTargetChoosesAgain(t 
 	}
 }
 
-func TestTheWizardStartsTheLocalControlPlaneWithTheChosenNumber(t *testing.T) {
+func TestTheWizardStartsTheLocalControlPlaneWithTheChosenNumberAndPacks(t *testing.T) {
 	var started atomic.Int64
+	var packs atomic.Value
 	dashboard := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if started.Load() == 0 {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -172,10 +174,14 @@ func TestTheWizardStartsTheLocalControlPlaneWithTheChosenNumber(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "")
 	server, err := New(context.Background(), Config{DataDir: t.TempDir(),
 		DashboardURL: dashboard.URL,
-		StartLocal: func(_ context.Context, env, operator string, t3Approvers int) error {
+		Packs: []PackChoice{{Name: "paperboat", Title: "Paperboat"},
+			{Name: "nginx", Title: "Nginx"}, {Name: "coder", Title: "Coder"}},
+		StartLocal: func(_ context.Context, env, operator string, t3Approvers int,
+			chosen []string) error {
 			if env != "local" || operator != "Sam Lee" {
 				return errors.New("the start got another environment or operator")
 			}
+			packs.Store(strings.Join(chosen, " "))
 			started.Store(int64(t3Approvers))
 			return nil
 		}})
@@ -186,12 +192,25 @@ func TestTheWizardStartsTheLocalControlPlaneWithTheChosenNumber(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	token := server.Token()
+	if status, body := request(t, handler, token, http.MethodPost, "/api/target",
+		`{"target":"local","operator":"Sam Lee","packs":["nginx","nginx"]}`); status != 400 ||
+		!strings.Contains(fmt.Sprint(body), "chosen twice") {
+		t.Errorf("a pack chosen twice: %d %s", status, body)
+	}
+	if review := strings.Join(changeLines(server.localCreates()), "\n"); !strings.Contains(review,
+		"The applications Paperboat") {
+		t.Errorf("with no choice the review names the first pack:\n%s", review)
+	}
 	post(t, server, handler, "/api/target", `{"target":"local","operator":"Sam Lee",
-		"t3_approvers":2}`)
+		"t3_approvers":2,"packs":["paperboat","nginx"]}`)
 	post(t, server, handler, "/api/model", `{"choice":"live","key":"sk-or-v1-0123456789abcdef"}`)
 	deploy(t, server, handler)
 	if got := started.Load(); got != 2 {
 		t.Errorf("the control plane started with %d approvers of tier T3, want 2", got)
+	}
+	if got := packs.Load(); got != "paperboat nginx" {
+		t.Errorf("the control plane started with the packs %v", got)
 	}
 }
 
@@ -362,4 +381,13 @@ func TestASavedChoiceOfTheRecordedAnswersMakesThePersonChooseAgain(t *testing.T)
 	if status != 400 || !strings.Contains(body["error"].(string), "choose a language model") {
 		t.Fatalf("status %d, error %v", status, body["error"])
 	}
+}
+
+// changeLines returns the text of each change of a review.
+func changeLines(changes []Change) []string {
+	lines := []string{}
+	for _, c := range changes {
+		lines = append(lines, fmt.Sprintf("%v", c))
+	}
+	return lines
 }

@@ -1258,8 +1258,10 @@ on the same data, and check the plans of its update pull request.
 
 ### C.10 Wizard, dashboard and API
 
-- **Wizard.** The first install lists the catalog, and the person chooses one pack or more.
-  The first chosen pack that asks for no host name gets the address of the gateway.
+- **Wizard.** The first install of the local target lists the catalog, and the person
+  chooses one pack or more. The first chosen pack that asks for no host name gets the
+  address of the gateway. On AWS the core starts with the pack that it carries in `apps/`:
+  a target with no domain holds one pack (C.3).
 - **Dashboard.** "Add an application" lists the packs of the catalog that are not
   installed: the title, the description, the version of the pack, its first release, and
   what it needs: a host name of its own, a namespace for the pods that it starts, a
@@ -1286,7 +1288,7 @@ on the same data, and check the plans of its update pull request.
    is added after the first start, and the runbooks in `jobs/<name>/` (C.8); until then the
    runbooks repository has the runbooks of the first pack, and a mitigation of an incident
    of another pack is refused before it runs.
-3. The dashboard, the wizard and the API documents.
+3. The dashboard, the wizard and the API documents. Built (this step).
 4. Host names on AWS (C.3). It needs the approval of the owner for the DNS record.
 
 Not in this design:

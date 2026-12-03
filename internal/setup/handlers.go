@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -20,8 +21,47 @@ func (s *Server) localCreates() []Change {
 		{"Add", "PostgreSQL in the cluster", "CloudNativePG"},
 		{"Add", "A shared file system in the cluster", "NFS provisioner"},
 		{"Add", "A gateway on localhost:8088", "Envoy Gateway"},
-		{"Add", "The " + s.cfg.Application + " example application", "Helm release"},
+		{"Add", "The applications " + strings.Join(s.packTitles(), ", "), "Helm releases"},
 	}
+}
+
+// packTitles returns the titles of the packs that the local target starts with.
+func (s *Server) packTitles() []string {
+	titles := []string{}
+	for _, name := range s.chosenPacks() {
+		for _, choice := range s.cfg.Packs {
+			if choice.Name == name {
+				titles = append(titles, choice.Title)
+			}
+		}
+	}
+	return titles
+}
+
+// chosenPacks returns the packs that the person chose, or the first pack of the catalog.
+func (s *Server) chosenPacks() []string {
+	if len(s.state.Packs) > 0 || len(s.cfg.Packs) == 0 {
+		return s.state.Packs
+	}
+	return []string{s.cfg.Packs[0].Name}
+}
+
+// packsFor checks the packs that a person chose for the local target: one or more of the
+// catalog, each once. None chosen is the first pack of the catalog.
+func (s *Server) packsFor(chosen []string) ([]string, error) {
+	if len(chosen) == 0 {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	for _, name := range chosen {
+		known := slices.ContainsFunc(s.cfg.Packs, func(c PackChoice) bool { return c.Name == name })
+		if !known || seen[name] {
+			return nil, invalid("the application %q is not one that this wizard offers, or it "+
+				"is chosen twice", name)
+		}
+		seen[name] = true
+	}
+	return chosen, nil
 }
 
 // getState returns the state of the wizard. review holds the lines of the last review, each
@@ -47,6 +87,7 @@ func (s *Server) getState(r *http.Request) (any, error) {
 	dashboard := s.dashboard(r.Context(), state, r.URL.Query().Get("fresh") == "1")
 	return map[string]any{
 		"version":           s.cfg.Version,
+		"packs":             s.cfg.Packs,
 		"release_build":     s.cfg.Release != nil,
 		"core_version":      s.runningCore(state),
 		"state":             state,
@@ -104,7 +145,8 @@ func (s *Server) getChecks(r *http.Request) (any, error) {
 func (s *Server) postTarget(r *http.Request) (any, error) {
 	var body struct {
 		Target, Env, Operator string
-		T3Approvers           int `json:"t3_approvers"`
+		T3Approvers           int      `json:"t3_approvers"`
+		Packs                 []string `json:"packs"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -128,6 +170,10 @@ func (s *Server) postTarget(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, invalid("%v", err)
 	}
+	packs, err := s.packsFor(body.Packs)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Deployed && (s.state.Target != body.Target || s.state.Env != body.Env) {
@@ -142,6 +188,11 @@ func (s *Server) postTarget(r *http.Request) (any, error) {
 	}
 	if !s.state.Deployed && (body.Target != TargetAWS || !s.state.Installed) {
 		s.state.T3Approvers = approvers
+	}
+	// Only the local target starts with the packs of a person. On AWS the core starts with
+	// the pack that it carries in apps.
+	if !s.state.Deployed && body.Target == TargetLocal {
+		s.state.Packs = packs
 	}
 	s.review = nil
 	return s.state, s.save()
@@ -363,7 +414,7 @@ func (s *Server) deployLocal(ctx context.Context, log func(string)) error {
 	}
 	s.mu.Lock()
 	key, env, choice, chosen := s.key, s.state.Env, s.state.KeyChoice, s.modelChosen
-	operator, approvers := s.state.Operator, s.state.T3Approvers
+	operator, approvers, packs := s.state.Operator, s.state.T3Approvers, s.chosenPacks()
 	s.mu.Unlock()
 	if chosen {
 		if err := s.saveModelSettings(choice, key); err != nil {
@@ -375,7 +426,7 @@ func (s *Server) deployLocal(ctx context.Context, log func(string)) error {
 		log("The control plane already runs on this machine.")
 	} else {
 		log("Starting the control plane on this machine.")
-		if err := s.cfg.StartLocal(ctx, env, operator, approvers); err != nil {
+		if err := s.cfg.StartLocal(ctx, env, operator, approvers, packs); err != nil {
 			return err
 		}
 		if err := s.waitDashboard(ctx, 2*time.Minute); err != nil {
