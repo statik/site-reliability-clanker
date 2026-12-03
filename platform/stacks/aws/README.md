@@ -75,8 +75,8 @@ Who reaches it, on TCP 443, through rules of `20-cluster` on the cluster securit
 
 | Rule | Source | Callers |
 |---|---|---|
-| `api_from_network` | Each address range of the VPC | The runners (the `kubernetes` and `helm` providers of 30 to 50, debug sessions, runbooks), the core (the collector, the observation), a router in the VPC that brings people in |
-| `api_from_group` | The security groups of the core and the runners, and of the router when the installation has one | The same callers, by group |
+| `api_from_network` | Each address range of the VPC | The runners (the `kubernetes` and `helm` providers of 30 to 50, debug sessions and runbooks with the kubeconfig of the broker), and a router in the VPC that brings people in |
+| `api_from_group` | The security groups of the core and the runners, and of the router when the installation has one | The same callers, by group. The core itself calls the API server for nothing today: it gives the jobs their kubeconfig, and the collector in the cluster sends its data to the core |
 | `api_from_range` | Each access range of the installation that is not a range of the VPC | A person whose path ends outside the VPC: a VPN, a peering or a transit gateway |
 
 These are the paths that the internal load balancer of the home stack admits. A person's

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 	"github.com/statik/site-reliability-clanker/internal/teardown/kubetest"
 )
 
@@ -107,6 +108,23 @@ func TestClaimReleaseRefusesWhatItCannotDo(t *testing.T) {
 				t.Fatalf("error = %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+// The API server is private (#398): a machine that does not reach it destroys nothing. The
+// endpoint is an address of TEST-NET-1, which no route reaches.
+func TestDestroyOnAWSStopsWhenThisMachineDoesNotReachThePrivateAPIServer(t *testing.T) {
+	f := newOperatorFake(t)
+	withAllLayerStates(f)
+	f.account.EKSEndpoints = []awstest.EKSEndpoint{{Name: "clanker-test-env",
+		Endpoint: "https://192.0.2.1", VPC: "vpc-0000000a"}}
+	err := destroyAWS(context.Background(), f.options(), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "cannot reach the private API server of "+
+		"the EKS cluster clanker-test-env") {
+		t.Fatalf("error = %v, want the stop before the destroy", err)
+	}
+	if order, _, _, _ := destroyOrder(f.calls()); len(order) != 0 {
+		t.Errorf("destroyed %q, want nothing", order)
 	}
 }
 

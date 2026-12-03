@@ -172,7 +172,9 @@ func (p clusterProbe) text() string {
 	}
 	return "this machine does not reach the private endpoint of the API server of " +
 		p.cluster + ". The removal uses the public endpoint for now; once it is off, the " +
-		"removal needs this path"
+		"removal needs this path. The platform update that turns it off also admits the " +
+		"access ranges and the groups of the core, the runners and the router, so a path " +
+		"through one of them answers only after that update"
 }
 
 // lines returns the result as lines of a log.

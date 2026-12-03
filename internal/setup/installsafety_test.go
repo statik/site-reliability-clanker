@@ -130,7 +130,10 @@ func TestInstallReportsThePathToThePrivateEndpointAndGoesOn(t *testing.T) {
 	}
 	want := "The test from this machine to the API server of the cluster: this machine does " +
 		"not reach the private endpoint of the API server of clanker-fixture. The removal " +
-		"uses the public endpoint for now; once it is off, the removal needs this path."
+		"uses the public endpoint for now; once it is off, the removal needs this path. The " +
+		"platform update that turns it off also admits the access ranges and the groups of " +
+		"the core, the runners and the router, so a path through one of them answers only " +
+		"after that update."
 	if !slices.Contains(s.lines, want) {
 		t.Errorf("the log lacks %q:\n%s", want, strings.Join(s.lines, "\n"))
 	}
