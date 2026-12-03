@@ -134,7 +134,7 @@ func (c gcpCommand) survey(ctx context.Context, args []string) error {
 	if err := request.Check(); err != nil {
 		return fmt.Errorf("%w\n%s", err, gcpUsage)
 	}
-	report, err := surveyGCP(ctx, c.google, request)
+	report, err := gcpsurvey.Run(ctx, c.google, request)
 	if err != nil {
 		return err
 	}
@@ -144,19 +144,4 @@ func (c gcpCommand) survey(ctx context.Context, args []string) error {
 		return encoder.Encode(report)
 	}
 	return gcpsurvey.Write(c.out, report)
-}
-
-// surveyGCP runs the survey with the sign-in of this machine.
-func surveyGCP(ctx context.Context, google *gcpauth.Google, request gcpsurvey.Request) (
-	gcpsurvey.Report, error) {
-	source, err := google.TokenSource(ctx)
-	if err != nil {
-		return gcpsurvey.Report{}, err
-	}
-	services, err := gcpsurvey.NewServices(ctx, source, google.Client(source),
-		request.Project, google.Endpoints.APIs)
-	if err != nil {
-		return gcpsurvey.Report{}, err
-	}
-	return gcpsurvey.Survey(ctx, services, request)
 }

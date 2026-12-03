@@ -77,12 +77,13 @@ func TestEachConstraintSaysWhetherItBlocksThePlan(t *testing.T) {
 
 func TestTheEffectOfAPolicyIsInWords(t *testing.T) {
 	cases := map[string]*orgpolicy.GoogleCloudOrgpolicyV2Policy{
-		"not set":                        nil,
-		"enforced":                       policyOf(&rule{Enforce: true}),
-		"not enforced":                   policyOf(&rule{}),
-		"denies all":                     policyOf(&rule{DenyAll: true}),
-		"allows a, b":                    policyOf(allow("a", "b")),
-		"denies c; with conditions":      policyOf(&rule{Condition: &orgpolicy.GoogleTypeExpr{}}, deny("c")),
+		"not set":      nil,
+		"enforced":     policyOf(&rule{Enforce: true}),
+		"not enforced": policyOf(&rule{}),
+		"denies all":   policyOf(&rule{DenyAll: true}),
+		"allows a, b":  policyOf(allow("a", "b")),
+		"denies c; with conditions": policyOf(&rule{Condition: &orgpolicy.GoogleTypeExpr{}},
+			deny("c")),
 		"allows all; allows x; denies y": policyOf(&rule{AllowAll: true}, allow("x"), deny("y")),
 	}
 	for want, policy := range cases {

@@ -16,6 +16,8 @@ import (
 	"google.golang.org/api/option"
 	"google.golang.org/api/orgpolicy/v2"
 	"google.golang.org/api/serviceusage/v1"
+
+	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 )
 
 // VertexURL is the global endpoint of Vertex AI.
@@ -105,6 +107,27 @@ func (r Request) Check() error {
 			r.Region)
 	}
 	return nil
+}
+
+// Run surveys the project with the sign-in of g. It gets an access token first, so that a
+// sign-in that is missing or that Google refused ends it with the error of the sign-in,
+// which gcpauth.ErrNotSignedIn or gcpauth.ErrSignInEnded matches, before any call.
+func Run(ctx context.Context, g *gcpauth.Google, r Request) (Report, error) {
+	if err := r.Check(); err != nil {
+		return Report{}, err
+	}
+	source, err := g.TokenSource(ctx)
+	if err != nil {
+		return Report{}, err
+	}
+	if _, err := source.Token(); err != nil {
+		return Report{}, err
+	}
+	services, err := NewServices(ctx, source, g.Client(source), r.Project, g.Endpoints.APIs)
+	if err != nil {
+		return Report{}, err
+	}
+	return Survey(ctx, services, r)
 }
 
 // Survey reads the project. It reads the enabled APIs first, and does not call an API that

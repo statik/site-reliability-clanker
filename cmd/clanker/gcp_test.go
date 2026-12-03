@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"regexp"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 	"github.com/statik/site-reliability-clanker/internal/gcpauth/gcpauthtest"
+	"github.com/statik/site-reliability-clanker/internal/gcpsurvey"
+	"github.com/statik/site-reliability-clanker/internal/gcptest"
 )
 
 // gcpOutput is the output of a command, which a test reads while the command runs.
@@ -106,9 +109,72 @@ func TestGCPLoginWithoutABrowserPrintsTheAddress(t *testing.T) {
 func TestGCPRefusesUnknownCommandsAndFlags(t *testing.T) {
 	command, _, _ := gcpCommandFor(t)
 	for _, args := range [][]string{{}, {"survey-everything"}, {"whoami", "--no-browser"},
-		{"logout", "extra"}} {
+		{"logout", "extra"}, {"survey"}, {"survey", "--project", "beta-project", "extra"},
+		{"survey", "--project", "beta-project", "--region", "us central"}} {
 		if err := runGCP(context.Background(), args, command); err == nil {
 			t.Fatalf("%v was accepted", args)
 		}
+	}
+}
+
+// surveyCommand is `clanker gcp` with the fixture project of gcptest behind the stand-in.
+func surveyCommand(t *testing.T) (gcpCommand, *gcpOutput) {
+	t.Helper()
+	command, out, _ := gcpCommandFor(t)
+	project := gcptest.Start(t, &gcptest.Project{ID: "beta-project",
+		Survey: gcptest.FixtureSurvey()})
+	command.google.Endpoints.APIs = project.URL()
+	return command, out
+}
+
+func TestGCPSurveyNeedsASignIn(t *testing.T) {
+	command, _ := surveyCommand(t)
+	err := runGCP(context.Background(), []string{"survey", "--project", "beta-project"}, command)
+	if !errors.Is(err, gcpauth.ErrNotSignedIn) {
+		t.Fatalf("a survey without a sign-in gave %v", err)
+	}
+}
+
+func TestGCPSurveyPrintsTheReport(t *testing.T) {
+	command, out := surveyCommand(t)
+	ctx := context.Background()
+	if err := runGCP(ctx, []string{"login"}, command); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGCP(ctx, []string{"survey", "--project", "beta-project", "--check-model"},
+		command); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{"Survey of the project beta-project in us-central1",
+		"run.googleapis.com", "Cloud Run: run.jobs.create (missing)",
+		"Model claude-opus-5-5 on Vertex AI answers: yes"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the output has no %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, gcpauthtest.TokenPrefix) {
+		t.Fatalf("the output shows a token:\n%s", text)
+	}
+}
+
+func TestGCPSurveyPrintsJSON(t *testing.T) {
+	command, out := surveyCommand(t)
+	ctx := context.Background()
+	if err := runGCP(ctx, []string{"login"}, command); err != nil {
+		t.Fatal(err)
+	}
+	signedIn := len(out.String())
+	if err := runGCP(ctx, []string{"survey", "--project", "beta-project", "--region",
+		"us-central1", "--json"}, command); err != nil {
+		t.Fatal(err)
+	}
+	var report gcpsurvey.Report
+	if err := json.Unmarshal([]byte(out.String()[signedIn:]), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Project != "beta-project" || report.DenyGuard.OnOrganization != gcpsurvey.No ||
+		report.Model.Answers != "" {
+		t.Fatalf("report %+v", report)
 	}
 }

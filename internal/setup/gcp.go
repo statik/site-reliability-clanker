@@ -211,27 +211,12 @@ func (s *Server) postGCPSurvey(r *http.Request) (any, error) {
 	if err := request.Check(); err != nil {
 		return nil, invalid("%v", err)
 	}
-	report, err := s.surveyGCP(r, request)
+	report, err := gcpsurvey.Run(r.Context(), s.google, request)
 	if err != nil {
-		return nil, err
+		return nil, gcpError(err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state.GCPRegion = request.Region
 	return report, s.save()
-}
-
-// surveyGCP runs the survey with the Google Cloud sign-in of this machine.
-func (s *Server) surveyGCP(r *http.Request, request gcpsurvey.Request) (gcpsurvey.Report,
-	error) {
-	source, err := s.google.TokenSource(r.Context())
-	if err != nil {
-		return gcpsurvey.Report{}, gcpError(err)
-	}
-	services, err := gcpsurvey.NewServices(r.Context(), source, s.google.Client(source),
-		request.Project, s.google.Endpoints.APIs)
-	if err != nil {
-		return gcpsurvey.Report{}, err
-	}
-	return gcpsurvey.Survey(r.Context(), services, request)
 }

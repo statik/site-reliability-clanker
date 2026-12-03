@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 	"github.com/statik/site-reliability-clanker/internal/gcpauth/gcpauthtest"
+	"github.com/statik/site-reliability-clanker/internal/gcptest"
 )
 
 // gcpServer is a wizard whose Google Cloud sign-in goes to the stand-in, with the target
@@ -220,5 +222,59 @@ func TestGoogleCloudLeavesAnInstallationOnAWSAlone(t *testing.T) {
 	if code, answer := post(t, server, handler, "/api/target",
 		`{"target":"aws","env":"prod"}`); code != http.StatusOK {
 		t.Fatalf("aws again: status %d, %v", code, answer)
+	}
+}
+
+// gcpSurveyed is a wizard signed in to Google with the project beta-project chosen, whose
+// survey reaches the fixture project of gcptest.
+func gcpSurveyed(t *testing.T) (*Server, http.Handler, *gcpauthtest.Server, *gcptest.Project) {
+	t.Helper()
+	server, handler, fake, _ := gcpServer(t)
+	signInWithGoogle(t, server, handler)
+	if code, answer := post(t, server, handler, "/api/gcp/project",
+		`{"project":"beta-project"}`); code != http.StatusOK {
+		t.Fatalf("project: status %d, %v", code, answer)
+	}
+	project := gcptest.Start(t, &gcptest.Project{ID: "beta-project",
+		Survey: gcptest.FixtureSurvey()})
+	server.google.Endpoints.APIs = project.URL()
+	return server, handler, fake, project
+}
+
+func TestTheWizardSurveysTheChosenProject(t *testing.T) {
+	server, handler, _, project := gcpSurveyed(t)
+	code, report := post(t, server, handler, "/api/gcp/survey",
+		`{"region":"us-central1","check_model":true}`)
+	if code != http.StatusOK {
+		t.Fatalf("survey: status %d, %v", code, report)
+	}
+	apis := report["apis"].(map[string]any)
+	model := report["model"].(map[string]any)
+	if fmt.Sprint(apis["missing"]) != "[run.googleapis.com]" || model["answers"] != "yes" {
+		t.Fatalf("report %v", report)
+	}
+	if server.state.GCPRegion != "us-central1" {
+		t.Fatalf("region %q", server.state.GCPRegion)
+	}
+	if calls := project.Calls("aiplatform.endpoints.rawPredict"); len(calls) != 1 {
+		t.Fatalf("%d calls of the model", len(calls))
+	}
+}
+
+func TestTheWizardSurveysOnlyAChosenProjectInARegion(t *testing.T) {
+	server, handler, _, _ := gcpServer(t)
+	if code, _ := post(t, server, handler, "/api/gcp/survey",
+		`{"region":"us-central1"}`); code != http.StatusBadRequest {
+		t.Fatalf("a survey without a project: status %d", code)
+	}
+	server, handler, fake, _ := gcpSurveyed(t)
+	if code, _ := post(t, server, handler, "/api/gcp/survey",
+		`{"region":"us central"}`); code != http.StatusBadRequest {
+		t.Fatalf("a survey in a region that is not valid: status %d", code)
+	}
+	fake.RevokeAll()
+	if code, _ := post(t, server, handler, "/api/gcp/survey",
+		`{"region":"us-central1"}`); code != http.StatusConflict {
+		t.Fatalf("a survey after the sign-in ended: status %d, want 409", code)
 	}
 }
