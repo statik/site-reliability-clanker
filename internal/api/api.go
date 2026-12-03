@@ -59,6 +59,9 @@ type Server struct {
 	Identify func(r *http.Request) (orchestrator.User, error)
 	// SignIn serves the sign-in below /auth/. It is set together with Identify.
 	SignIn http.Handler
+	// Tokens makes, lists and revokes the tokens of programs. It is set together with
+	// Identify; nil answers that there are no tokens.
+	Tokens TokenStore
 	// Slack and Teams are the endpoints where a chat platform sends the clicks of people.
 	// No user is signed in there: each handler accepts only a request that its platform
 	// signed. Nil leaves the endpoint out.
@@ -250,6 +253,10 @@ func (s *Server) Handler() (http.Handler, error) {
 
 		"POST /api/v1/runbooks/{pack}/{name}/standing-approval":   s.postStandingApproval,
 		"DELETE /api/v1/runbooks/{pack}/{name}/standing-approval": s.deleteStandingApproval,
+
+		"GET /api/v1/tokens":         s.getTokens,
+		"POST /api/v1/tokens":        s.postToken,
+		"DELETE /api/v1/tokens/{id}": s.deleteToken,
 	}
 	for pattern, h := range routes {
 		mux.HandleFunc(pattern, wrap(h))
