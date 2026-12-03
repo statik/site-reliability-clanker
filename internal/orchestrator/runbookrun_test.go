@@ -27,7 +27,8 @@ func decisionOrchestrator(t *testing.T) (*Orchestrator, *fakeRunners) {
 
 func requestRestart(t *testing.T, o *Orchestrator) WorkItem {
 	t.Helper()
-	wi, err := o.RequestRunbook(RunbookRequest{Env: "local", Name: "restart-component",
+	wi, err := o.RequestRunbook(RunbookRequest{Pack: "paperboat",
+		Env: "local", Name: "restart-component",
 		Params: restartWorker, Actor: "carol", Trigger: "Started by Carol Reyes"})
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +45,8 @@ func TestARunWithoutAStandingApprovalWaitsForADecisionAndThenRuns(t *testing.T) 
 		t.Fatalf("request = %+v with %d jobs; want a decision before any job", wi,
 			len(runners.jobs))
 	}
-	if want := "Run the runbook restart-component on local with component=worker."; wi.
+	if want := "Run the runbook restart-component of paperboat on local with " +
+		"component=worker."; wi.
 		Explanation.Sentence != want {
 		t.Errorf("sentence = %q, want %q", wi.Explanation.Sentence, want)
 	}
@@ -64,7 +66,7 @@ func TestARunWithoutAStandingApprovalWaitsForADecisionAndThenRuns(t *testing.T) 
 	if state := storedState(t, o, wi.ID); state != StateDone {
 		t.Fatalf("the approved run ended %s, want Done", state)
 	}
-	if len(runners.jobs) != 1 || runners.jobs[0].Runbook != "restart-component" ||
+	if len(runners.jobs) != 1 || runners.jobs[0].Runbook != "paperboat/restart-component" ||
 		runners.jobs[0].Params["component"] != "worker" {
 		t.Errorf("runner jobs = %+v, want restart-component with component=worker",
 			runners.jobs)
@@ -99,13 +101,17 @@ func TestARunbookRequestIsCheckedBeforeAWorkItemExists(t *testing.T) {
 		request RunbookRequest
 		want    string
 	}{
-		"a value outside the set": {RunbookRequest{Env: "local", Name: "restart-component",
+		"a value outside the set": {RunbookRequest{Pack: "paperboat",
+			Env: "local", Name: "restart-component",
 			Params: map[string]string{"component": "postgres"}}, "is not one of"},
-		"a runbook that does not exist": {RunbookRequest{Env: "local", Name: "drop-it"},
+		"a runbook that does not exist": {RunbookRequest{Pack: "paperboat",
+			Env: "local", Name: "drop-it"},
 			"has no definition"},
-		"a definition without a script": {RunbookRequest{Env: "local", Name: "no-script"},
+		"a definition without a script": {RunbookRequest{Pack: "paperboat",
+			Env: "local", Name: "no-script"},
 			"no script"},
-		"an unknown environment": {RunbookRequest{Env: "moon", Name: "restart-component",
+		"an unknown environment": {RunbookRequest{Pack: "paperboat",
+			Env: "moon", Name: "restart-component",
 			Params: restartWorker}, "is not configured"},
 	}
 	for label, tc := range cases {
@@ -123,7 +129,8 @@ func TestAFailedRunOfARunbookRunsAgainWithTheSameInputs(t *testing.T) {
 	o, runners := decisionOrchestrator(t)
 	sign(t, o, "restart-component")
 	runners.err = errors.New("the rollout did not finish")
-	failed, err := o.RunRunbook(context.Background(), RunbookRequest{Env: "local",
+	failed, err := o.RunRunbook(context.Background(), RunbookRequest{Pack: "paperboat",
+		Env:  "local",
 		Name: "restart-component", Params: restartWorker, Actor: "carol",
 		Title: "Restart a component (worker)"})
 	if err != nil || failed.State != StateFailed {
@@ -155,11 +162,12 @@ func TestAFailedRunOfARunbookRunsAgainWithTheSameInputs(t *testing.T) {
 		!strings.Contains(err.Error(), "state Done") {
 		t.Errorf("run again of a run that is Done: %v, want a refusal", err)
 	}
-	if err := o.RevokeStandingApproval("restart-component", "carol"); err != nil {
+	if err := o.RevokeStandingApproval("paperboat", "restart-component", "carol"); err != nil {
 		t.Fatal(err)
 	}
 	runners.err = errors.New("the rollout did not finish")
-	second, err := o.RequestRunbook(RunbookRequest{Env: "local", Name: "restart-component",
+	second, err := o.RequestRunbook(RunbookRequest{Pack: "paperboat",
+		Env: "local", Name: "restart-component",
 		Params: restartWorker, Actor: "carol"})
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +186,7 @@ func TestAFailedRunOfARunbookRunsAgainWithTheSameInputs(t *testing.T) {
 
 func TestOnlyARunOfARunbookNeedsAtLeastOneApprover(t *testing.T) {
 	o, _ := runbookOrchestrator(t, nil)
-	for kind, want := range map[string]int{"runbook:db-backup": 1, "app-upgrade": 0} {
+	for kind, want := range map[string]int{"runbook:paperboat/db-backup": 1, "app-upgrade": 0} {
 		if need, err := o.ApproversNeeded(WorkItem{Kind: kind, Tier: "T1"}); err != nil ||
 			need != want {
 			t.Errorf("%s of tier T1 needs %d, %v; want %d", kind, need, err, want)

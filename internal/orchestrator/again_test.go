@@ -203,7 +203,7 @@ func TestOnlyAStoppedDeploymentOfLayersOrRunOfARunbookRunsAgain(t *testing.T) {
 		cause                   error
 		reason                  string
 	}{
-		{"WI-0001", "runbook:db-backup", StateFailed, `[]`, false, ErrConflict,
+		{"WI-0001", "runbook:paperboat/db-backup", StateFailed, `[]`, false, ErrConflict,
 			"no record of the inputs"},
 		{"WI-0002", KindBlankSlate, StateDone, `["10-network"]`, false, ErrConflict, "state Done"},
 		{"WI-0003", KindBlankSlate, StateRolledBack, `["20-cluster"]`, false, ErrConflict,

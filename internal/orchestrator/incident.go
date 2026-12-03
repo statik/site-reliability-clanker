@@ -85,25 +85,36 @@ func (o *Orchestrator) CheckIncidentRunbook(id string, actor User, name string,
 	if err != nil {
 		return WorkItem{}, err
 	}
-	if _, err := o.CheckRunbook(name, params); err != nil {
+	packName := o.IncidentPack(wi)
+	if _, err := o.CheckRunbook(packName, name, params); err != nil {
 		return WorkItem{}, err
 	}
-	approver, err := o.StandingApprover(name)
+	approver, err := o.StandingApprover(packName, name)
 	if err != nil {
 		return WorkItem{}, err
 	}
 	if approver == "" {
-		return WorkItem{}, fmt.Errorf("%w: runbook %s has no standing approval: an approver must "+
-			"sign one first on the Runbooks page", ErrConflict, name)
+		return WorkItem{}, fmt.Errorf("%w: runbook %s/%s has no standing approval: an approver "+
+			"must sign one first on the Runbooks page", ErrConflict, packName, name)
 	}
 	return wi, nil
 }
 
-// IncidentRunbookRequest is the run of a runbook for an incident: it runs on the
+// IncidentPack returns the pack of an incident: the pack whose health opened it. An incident
+// from before several packs names none, and was of the first pack of the core.
+func (o *Orchestrator) IncidentPack(incident WorkItem) string {
+	if len(incident.Packs) > 0 {
+		return incident.Packs[0]
+	}
+	return o.App.Name
+}
+
+// IncidentRunbookRequest is the run of a runbook of the pack of an incident: it runs on the
 // environment of the incident and names the incident.
-func IncidentRunbookRequest(incident WorkItem, actor User, name string,
+func (o *Orchestrator) IncidentRunbookRequest(incident WorkItem, actor User, name string,
 	params map[string]string) RunbookRequest {
-	return RunbookRequest{Env: incident.Env, Name: name, Params: params, Actor: actor.Name,
+	return RunbookRequest{Env: incident.Env, Pack: o.IncidentPack(incident), Name: name,
+		Params: params, Actor: actor.Name,
 		Trigger: fmt.Sprintf("For incident %s, by %s", incident.ID, actor.Display),
 		Title:   fmt.Sprintf("Runbook %s for %s", name, incident.ID), Incident: incident.ID}
 }
@@ -153,20 +164,20 @@ func (o *Orchestrator) RequestIncidentChange(id string, actor User, note string)
 	return wi, event, nil
 }
 
-// RoutineRunbooks returns the runbooks that can run for an incident now: tier T1, the tier
-// of a routine runbook, with a standing approval that a person signed. Each runs on the
-// environment of the incident.
-func (o *Orchestrator) RoutineRunbooks() ([]runbook.Definition, error) {
+// RoutineRunbooks returns the runbooks of a pack that can run for an incident of that pack
+// now: tier T1, the tier of a routine runbook, with a standing approval that a person
+// signed. Each runs on the environment of the incident.
+func (o *Orchestrator) RoutineRunbooks(packName string) ([]runbook.Definition, error) {
 	definitions, err := o.Runbooks()
 	if err != nil {
 		return nil, err
 	}
 	routine := []runbook.Definition{}
 	for _, definition := range definitions {
-		if definition.Tier != runbook.StandingTier {
+		if definition.Pack != packName || definition.Tier != runbook.StandingTier {
 			continue
 		}
-		approver, err := o.StandingApprover(definition.Name)
+		approver, err := o.StandingApprover(definition.Pack, definition.Name)
 		if err != nil {
 			return nil, err
 		}

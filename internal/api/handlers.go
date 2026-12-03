@@ -245,7 +245,7 @@ func (s *Server) postRunAgain(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, isRunbook := orchestrator.RunbookName(wi); isRunbook {
+	if _, _, isRunbook := orchestrator.RunbookOf(wi); isRunbook {
 		// A run of a runbook has no plan: it runs now, or it waits for a decision.
 		s.startApproved(wi)
 		return wi, nil
@@ -703,7 +703,7 @@ func (s *Server) getRunbooks(*http.Request) (any, error) {
 	}
 	rows := make([]row, 0, len(definitions))
 	for _, definition := range definitions {
-		standing, err := s.Orch.StandingApproval(definition.Name)
+		standing, err := s.Orch.StandingApproval(definition.Pack, definition.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -720,11 +720,11 @@ func (s *Server) postStandingApproval(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := r.PathValue("name")
-	if err := s.Orch.SignStandingApproval(name, user.Name); err != nil {
+	packName, name := r.PathValue("pack"), r.PathValue("name")
+	if err := s.Orch.SignStandingApproval(packName, name, user.Name); err != nil {
 		return nil, err
 	}
-	return s.Orch.StandingApproval(name)
+	return s.Orch.StandingApproval(packName, name)
 }
 
 // deleteStandingApproval revokes the standing approval of a runbook, and answers with the
@@ -734,11 +734,11 @@ func (s *Server) deleteStandingApproval(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := r.PathValue("name")
-	if err := s.Orch.RevokeStandingApproval(name, user.Name); err != nil {
+	packName, name := r.PathValue("pack"), r.PathValue("name")
+	if err := s.Orch.RevokeStandingApproval(packName, name, user.Name); err != nil {
 		return nil, err
 	}
-	return s.Orch.StandingApproval(name)
+	return s.Orch.StandingApproval(packName, name)
 }
 
 // postRunbook starts a run of a runbook and answers with its work item at once. Under a
@@ -758,7 +758,8 @@ func (s *Server) postRunbook(r *http.Request) (any, error) {
 		return nil, err
 	}
 	wi, err := s.Orch.RequestRunbook(orchestrator.RunbookRequest{Env: body.Env,
-		Name: r.PathValue("name"), Params: body.Params, Actor: user.Name,
+		Pack: r.PathValue("pack"), Name: r.PathValue("name"), Params: body.Params,
+		Actor:   user.Name,
 		Trigger: "Started by " + user.Display})
 	if err != nil {
 		return nil, err

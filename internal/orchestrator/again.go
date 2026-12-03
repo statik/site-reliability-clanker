@@ -125,7 +125,7 @@ var possible = ActionCheck{Possible: true}
 // every layer was applied: a new plan would change nothing, so the verification would not
 // run again. The error is for a failure to read the records.
 func (o *Orchestrator) CheckRunAgain(wi WorkItem) (ActionCheck, error) {
-	if _, isRunbook := RunbookName(wi); isRunbook {
+	if _, _, isRunbook := RunbookOf(wi); isRunbook {
 		return firstRefusal(wi, o.checkRunbookRun, o.checkFollowed)
 	}
 	return firstRefusal(wi, checkStopped, o.checkFollowed, o.checkVerified, o.checkDeployed,
@@ -248,7 +248,7 @@ func (o *Orchestrator) RunAgain(id string, actor User) (WorkItem, error) {
 	if !check.Possible {
 		return WorkItem{}, fmt.Errorf("%w: %s", check.cause, check.Reason)
 	}
-	if _, isRunbook := RunbookName(old); isRunbook {
+	if _, _, isRunbook := RunbookOf(old); isRunbook {
 		return o.runbookAgain(old, actor)
 	}
 	wi, err := o.Create(NewWorkItem{Title: old.Title, Kind: old.Kind, Env: old.Env,

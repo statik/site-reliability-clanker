@@ -150,7 +150,7 @@ func TestARestartUnderAStandingApprovalRunsWhileTheApplyHoldsTheLock(t *testing.
 		('carol', 'Carol', 'admin', 'carol@example.com')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.SignStandingApproval("restart-component", "carol"); err != nil {
+	if err := o.SignStandingApproval("paperboat", "restart-component", "carol"); err != nil {
 		t.Fatal(err)
 	}
 	unlock := o.lockEnv("local")
@@ -170,7 +170,7 @@ func TestARestartUnderAStandingApprovalRunsWhileTheApplyHoldsTheLock(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].Kind != "runbook:restart-component" || Active(items[0].State) {
+	if len(items) != 1 || items[0].Kind != "runbook:paperboat/restart-component" || Active(items[0].State) {
 		t.Errorf("the run did not end: %+v", items)
 	}
 }
@@ -186,7 +186,7 @@ func TestTheAppliedNewInputsAskForTheRestartOfTheirPack(t *testing.T) {
 		t.Fatal(err)
 	}
 	index := slices.IndexFunc(items, func(wi WorkItem) bool {
-		return wi.Kind == "runbook:restart-component"
+		return wi.Kind == "runbook:paperboat/restart-component"
 	})
 	if index < 0 {
 		t.Fatalf("no run of restart-component: %+v", items)
@@ -220,7 +220,7 @@ func TestTheRestartFollowsOnly40PlatformOfNewInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	if items, err := o.List(); err != nil || len(items) != 1 ||
-		items[0].Kind != "runbook:restart-component" {
+		items[0].Kind != "runbook:paperboat/restart-component" {
 		t.Errorf("no restart after 40-platform of new inputs: %+v, %v", items, err)
 	}
 }

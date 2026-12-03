@@ -60,6 +60,9 @@ type Field struct {
 type Definition struct {
 	// Name comes from the name of the file, not from its content.
 	Name string `json:"name"`
+	// Pack is the application pack of the runbook: the directory of the file, jobs/<pack>/.
+	// Two packs can each have a runbook with the same name.
+	Pack string `json:"pack"`
 	// Title names the action in the title of a work item, in one to five words. A mitigation
 	// for an incident must have one.
 	Title       string `json:"title,omitempty"`
@@ -89,9 +92,9 @@ func Parse(runbookName string, raw []byte) (Definition, error) {
 		return Definition{}, fmt.Errorf("decode the definition of runbook %s: %w", runbookName,
 			err)
 	}
-	if d.Name != "" {
-		return Definition{}, fmt.Errorf("the definition of runbook %s has a name: the name "+
-			"comes from the name of the file", runbookName)
+	if d.Name != "" || d.Pack != "" {
+		return Definition{}, fmt.Errorf("the definition of runbook %s has a name or a pack: "+
+			"they come from the name of the file and of its directory", runbookName)
 	}
 	d.Name = runbookName
 	if err := d.check(); err != nil {

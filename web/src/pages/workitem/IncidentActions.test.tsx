@@ -22,7 +22,8 @@ vi.mock("@/state/session", () => ({
   useSession: () => ({ user: { name: session.role, role: session.role }, asOf: null }),
 }));
 
-const RESTART: RunbookDefinition = { name: "restart-component", title: "Restart a component",
+const RESTART: RunbookDefinition = { name: "restart-component", pack: "paperboat",
+  title: "Restart a component",
   description: "Restart one component.", tier: "T1", incident_mitigation: true,
   inputs: { component: { type: "string", description: "The component.",
     values: ["api", "worker"] } } };

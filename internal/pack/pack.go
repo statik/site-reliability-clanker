@@ -342,6 +342,10 @@ func (p Pack) TopologyNodes() []string {
 // maxNameLength is the longest name that namePattern allows.
 const maxNameLength = 31
 
+// ValidName reports whether text can be the name of a pack, which names a directory of the
+// runbooks repository and of the platform repository.
+func ValidName(text string) bool { return namePattern.MatchString(text) }
+
 var (
 	namePattern = regexp.MustCompile(fmt.Sprintf(`^[a-z][a-z0-9-]{0,%d}$`, maxNameLength-1))
 	// A title is one to three words, with no punctuation that can make a sentence.

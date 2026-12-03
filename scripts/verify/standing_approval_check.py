@@ -31,8 +31,9 @@ SIGN_IN = {
     "CLANKER_OIDC_ISSUER": IDP, "CLANKER_OIDC_CLIENT_ID": "clanker",
     "CLANKER_OIDC_CLIENT_SECRET": "check", "CLANKER_PUBLIC_URL": BASE,
     "CLANKER_ADMIN_EMAIL": "carol@example.com"}
+PACK = "paperboat"
 RUNBOOK = "db-backup"
-APPROVAL = f"/runbooks/{RUNBOOK}/standing-approval"
+APPROVAL = f"/runbooks/{PACK}/{RUNBOOK}/standing-approval"
 
 failures = []
 
@@ -116,7 +117,8 @@ def start_control_plane(args, extra):
 
 
 def runbook_row(client):
-    return next(row for row in client.api("GET", "/runbooks") if row["name"] == RUNBOOK)
+    return next(row for row in client.api("GET", "/runbooks")
+                if row["name"] == RUNBOOK and row["pack"] == PACK)
 
 
 def refusals(alice, dave):
@@ -128,7 +130,7 @@ def refusals(alice, dave):
         answer = alice.api("DELETE", APPROVAL)
         check(answer["signer"] == "", f"alice revoked the signature of {before}")
     check(runbook_row(alice)["standing_approver"] == "", "the list shows no standing approval")
-    status, answer = alice.call("POST", f"/runbooks/{RUNBOOK}", {"env": "local"})
+    status, answer = alice.call("POST", f"/runbooks/{PACK}/{RUNBOOK}", {"env": "local"})
     waits = status == 200 and isinstance(answer, dict) and answer.get("state") == "AwaitingApproval"
     check(waits, f"a run with no standing approval waits for a decision: {status} {answer}")
     if waits:
@@ -148,11 +150,11 @@ def sign_and_run(alice):
           f"the list shows the signer and the time: {row['standing_approver']} "
           f"{row['standing_signed_at']}")
     known = {item["id"] for item in alice.api("GET", "/work-items")}
-    alice.api("POST", f"/runbooks/{RUNBOOK}", {"env": "local"})
+    alice.api("POST", f"/runbooks/{PACK}/{RUNBOOK}", {"env": "local"})
 
     def new_run():
         return [item for item in alice.api("GET", "/work-items")
-                if item["id"] not in known and item["kind"] == f"runbook:{RUNBOOK}"]
+                if item["id"] not in known and item["kind"] == f"runbook:{PACK}/{RUNBOOK}"]
 
     eventually("the run of the runbook starts", lambda: len(new_run()) == 1, limit=60)
     item = new_run()[0]["id"]

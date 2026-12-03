@@ -632,7 +632,7 @@ Limits:
 - The Runbooks page has Run for each runbook (#320): under a standing approval the run
   starts at once; without one it waits for the decision of an approver, and an approval runs
   the requested commit with the requested inputs. A failed run offers Run again on its page.
-  `POST /runbooks/{name}` answers with the work item of the run, no longer 409 without a
+  `POST /runbooks/{pack}/{name}` answers with the work item of the run, no longer 409 without a
   standing approval. This ran in the Go tests and the dashboard tests only.
   Since #326 the person who asked for such a run does not count among its approvers unless
   `{"t3_approvers": 1}` lets one person approve alone, the broker checks the approvers of
@@ -1005,6 +1005,24 @@ and `scripts/verify/aws-permissions-check.sh`, which also refuses a change with 
 record name. Not run on AWS: the record, the rights and an addition of JupyterHub or Coder
 wait for the next installer run and the platform update of the live installation.
 
+The runbooks of each pack (#334, `docs/PACKS.md` C.8): `jobs/<pack>/` of the runbooks
+repository, the routes `/runbooks/{pack}/{name}`, the kind `runbook:<pack>/<name>`. The pull
+request of an addition shows the runbooks of the pack, and its merge commits them; the merge
+of a removal takes them away with their standing approvals. Ran with this build:
+
+- The core of `main` on a new data directory, then this core on the same data: the four
+  runbooks of Paperboat moved to `jobs/paperboat/` with the signatures of the demo admin,
+  and a second start made no second move.
+- On kind (replay mode): a blank slate with Paperboat, then the addition of nginx
+  (`runbooks.added` with `jobs/nginx/restart-component.json` and `.sh`). After a person
+  signed `nginx/restart-component`, nginx scaled to zero opened an incident of nginx; the
+  Investigator ran `nginx/restart-component` with the target `application=nginx`, `Done`,
+  and handed the incident to a person, because no restart brings back a deployment scaled
+  to zero. With nginx back at one replica, the same runbook ran from the page of the
+  incident (`POST /work-items/{id}/runbook`), `Done`, and the incident was resolved. The
+  removal of nginx took its runbooks away and revoked the signature (`runbooks.removed`).
+  The pods of Paperboat did not restart.
+
 A destroy with pods that an application started on the claim of its pack (#191,
 `platform/stacks/aws/README.md`, "The removal"). Ran on kind:
 
@@ -1061,8 +1079,7 @@ through the gateway.
 
 Not done:
 
-- The runbooks of a pack that is added after the first start do not reach the runbooks
-  repository, and the runbooks are not yet in `jobs/<name>/` (#334).
+- A new version of a pack does not change its runbooks in the runbooks repository.
 
 - Open OnDemand waits for the runtime on hosts (`docs/PACKS.md` section B.14, steps 4 to 6).
 - No pack other than Paperboat ran on a cloud. The AWS checks use fixture stacks.

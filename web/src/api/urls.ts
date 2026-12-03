@@ -47,6 +47,11 @@ export function packCredentialsPath(env: string, name: string): string {
   return `${environmentPacksPath(env, name)}/credentials`;
 }
 
+/** The path of a runbook of a pack, below which it runs and has its standing approval. */
+export function runbookPath(pack: string, name: string): string {
+  return `/runbooks/${encodeURIComponent(pack)}/${encodeURIComponent(name)}`;
+}
+
 /** Builds a query string from the defined, non-empty parameters. */
 export function query(params: Record<string, string | number | undefined>): string {
   const search = new URLSearchParams();

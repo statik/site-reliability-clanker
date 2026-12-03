@@ -138,22 +138,26 @@ echo "== clone a seeded repository and push a branch"
 # git sends the session of the admin here. core-check.sh covers the device flow for git.
 git -c http.cookieFile="${jar}" clone -q "${base}/git/runbooks.git" "${work}/runbooks" 2>>"${work}/git.log"
 git -C "${work}/runbooks" fsck --strict --no-dangling >/dev/null || fail "fsck of runbooks"
-# The core seeds runbooks/ of its source files and, in jobs/, the runbooks of the one pack in
-# apps/ of the bundle, from the directory that the manifest of the pack names (seedForge in
-# cmd/clanker/up.go).
+# The core seeds runbooks/ of its source files and, in jobs/<pack>/, the runbooks of the one
+# pack in apps/ of the bundle, from the directory that the manifest of the pack names
+# (seedForge in cmd/clanker/up.go).
 manifest="$(tar -tzf "${repo}/internal/bundle/bundle.tar.gz" | grep -E '^apps/[^/]+/pack\.json$')"
+pack_name="$(git -C "${repo}" show "HEAD:${manifest}" |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')"
 pack_runbooks="$(git -C "${repo}" show "HEAD:${manifest}" |
   python3 -c 'import json, sys; print(json.load(sys.stdin).get("runbooks", ""))')"
 jobs_tree=""
 if [ -n "${pack_runbooks}" ]; then
-  jobs_tree="$(git -C "${repo}" rev-parse "HEAD:${manifest%/pack.json}/${pack_runbooks}")"
+  pack_tree="$(git -C "${repo}" rev-parse "HEAD:${manifest%/pack.json}/${pack_runbooks}")"
+  jobs_tree="$(printf '040000 tree %s\t%s\n' "${pack_tree}" "${pack_name}" |
+    git -C "${work}/runbooks" mktree --missing)"
 fi
 expected_runbooks="$({
   git -C "${repo}" ls-tree HEAD:runbooks
   if [ -n "${jobs_tree}" ]; then printf '040000 tree %s\tjobs\n' "${jobs_tree}"; fi
 } | git -C "${work}/runbooks" mktree --missing)"
 if [ "$(git -C "${work}/runbooks" rev-parse 'HEAD^{tree}')" != "${expected_runbooks}" ]; then
-  fail "the runbooks repository is not runbooks/ of the checkout with the pack runbooks in jobs/"
+  fail "the runbooks repository is not runbooks/ of the checkout with the pack runbooks in jobs/<pack>/"
 fi
 git -C "${work}/runbooks" checkout -q -b nanos-check
 echo "written through a unikernel" >"${work}/runbooks/nanos-check.txt"

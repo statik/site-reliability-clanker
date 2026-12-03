@@ -719,6 +719,8 @@ export interface RunbookField {
 /** A runbook of the runbooks repository, as `GET /runbooks` lists it. */
 export interface Runbook {
   name: string;
+  /** The application pack of the runbook: two packs can each have a runbook of one name. */
+  pack: string;
   title?: string;
   description: string;
   tier: string;
@@ -745,6 +747,7 @@ export interface IncidentOffer extends ActionCheck {
 
 /** The answer of a signature or a revocation of a standing approval. */
 export interface StandingApproval {
+  pack: string;
   runbook: string;
   signer: string;
   signed_at: string;

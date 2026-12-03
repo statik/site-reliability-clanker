@@ -109,7 +109,7 @@ func (o *Orchestrator) restartForInputs(ctx context.Context, wi WorkItem) {
 		if p.Incident.Runbook == "" {
 			continue
 		}
-		req := RunbookRequest{Env: wi.Env, Name: p.Incident.Runbook,
+		req := RunbookRequest{Env: wi.Env, Pack: name, Name: p.Incident.Runbook,
 			Params: map[string]string{"component": p.Incident.Component}, Actor: "orchestrator",
 			Trigger: fmt.Sprintf("%s applied new inputs of %s, which it reads when it starts",
 				wi.ID, p.Title),

@@ -27,7 +27,7 @@ func (s *Server) addIncident(detail map[string]any, wi orchestrator.WorkItem) er
 	offer := incidentOffer{ActionCheck: orchestrator.CheckIncident(wi),
 		Roles: orchestrator.IncidentRoles, Runbooks: []runbook.Definition{}}
 	if offer.Possible {
-		routine, err := s.Orch.RoutineRunbooks()
+		routine, err := s.Orch.RoutineRunbooks(s.Orch.IncidentPack(wi))
 		if err != nil {
 			return err
 		}
@@ -73,7 +73,7 @@ func (s *Server) postIncidentRunbook(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	req := orchestrator.IncidentRunbookRequest(incident, user, body.Runbook, body.Params)
+	req := s.Orch.IncidentRunbookRequest(incident, user, body.Runbook, body.Params)
 	s.background("runbook "+body.Runbook+" for "+incident.ID,
 		func(ctx context.Context) error {
 			_, err := s.Orch.RunRunbook(ctx, req)

@@ -122,11 +122,12 @@ func TestARoutineRunbookRunsForAnIncidentAndTheIncidentStillNeedsAHuman(t *testi
 		t.Fatal(err)
 	}
 	run, err := o.RunRunbook(context.Background(),
-		IncidentRunbookRequest(incident, carol, "restart-component", component))
+		o.IncidentRunbookRequest(incident, carol, "restart-component", component))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.ID == incident.ID || run.Env != "local" || run.Kind != "runbook:restart-component" ||
+	if run.ID == incident.ID || run.Env != "local" ||
+		run.Kind != "runbook:paperboat/restart-component" ||
 		run.Trigger != "For incident WI-0001, by Carol Reyes" || len(runners.jobs) != 1 {
 		t.Errorf("run = %+v with %d jobs; want a runbook work item for the incident", run,
 			len(runners.jobs))
@@ -143,12 +144,12 @@ func TestARoutineRunbookRunsForAnIncidentAndTheIncidentStillNeedsAHuman(t *testi
 
 func TestTheRoutineRunbooksAreTheSignedRunbooksOfTierT1(t *testing.T) {
 	o, _ := runbookOrchestrator(t, nil)
-	routine, err := o.RoutineRunbooks()
+	routine, err := o.RoutineRunbooks("paperboat")
 	if err != nil || len(routine) != 0 {
 		t.Fatalf("routine runbooks before a signature = %v, %v; want none", routine, err)
 	}
 	sign(t, o, "restart-component", "db-backup")
-	routine, err = o.RoutineRunbooks()
+	routine, err = o.RoutineRunbooks("paperboat")
 	if err != nil {
 		t.Fatal(err)
 	}

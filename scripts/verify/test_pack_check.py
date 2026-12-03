@@ -175,6 +175,7 @@ class RestartComponentsTest(unittest.TestCase):
         """Return a definition of the restart runbook with the given changes."""
         base: dict[str, object] = {
             "name": "restart-component",
+            "pack": "shop",
             "standing_approver": "carol",
             "inputs": {"component": {"type": "string", "values": ["api", "web"]}},
         }
@@ -182,20 +183,25 @@ class RestartComponentsTest(unittest.TestCase):
 
     def test_permitted_values(self) -> None:
         """The values of the input are the components, in their order."""
-        runbooks = [{"name": "db-backup"}, self.definition()]
-        self.assertEqual(pack_check.restart_components(runbooks), ["api", "web"])
+        runbooks = [
+            {"name": "db-backup", "pack": "shop"},
+            self.definition(pack="other", inputs={"component": {"values": ["x"]}}),
+            self.definition(),
+        ]
+        self.assertEqual(pack_check.restart_components(runbooks, "shop"), ["api", "web"])
 
     def test_refusals(self) -> None:
         """A missing runbook, approval or value stops the check with a reason."""
         cases = {
-            "no runbook": [{"name": "db-backup"}],
+            "no runbook": [{"name": "db-backup", "pack": "shop"}],
+            "a runbook of another pack": [self.definition(pack="other")],
             "no standing approval": [self.definition(standing_approver="")],
             "no value": [self.definition(inputs={"component": {"type": "string"}})],
             "no input": [self.definition(inputs=None)],
         }
         for name, runbooks in cases.items():
             with self.subTest(name), self.assertRaises(pack_check.CheckError):
-                pack_check.restart_components(runbooks)
+                pack_check.restart_components(runbooks, "shop")
 
 
 if __name__ == "__main__":

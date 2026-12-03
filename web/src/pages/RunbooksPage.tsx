@@ -10,6 +10,7 @@ import {
 } from "@carbon/react";
 import { Stamp, Undo } from "@carbon/icons-react";
 import { apiDelete, apiPost, errorMessage } from "@/api/client";
+import { runbookPath } from "@/api/urls";
 import type { Overview, Runbook, StandingApproval, User } from "@/api/types";
 import { ErrorNote, Loaded, PageHeader, ScrollRegion } from "@/components/common";
 import { StatusTag, TierTag } from "@/components/status";
@@ -71,7 +72,7 @@ function RunbookRow({ runbook, user, users, environments, busy, act }: {
     <StructuredListRow>
       <StructuredListCell>
         <p>{runbook.title ?? runbook.name}</p>
-        <p className="app-mono app-secondary">{runbook.name}</p>
+        <p className="app-mono app-secondary">{runbook.pack}/{runbook.name}</p>
       </StructuredListCell>
       <StructuredListCell noWrap><TierTag tier={runbook.tier} size="sm" /></StructuredListCell>
       <StructuredListCell>{runbook.description}</StructuredListCell>
@@ -116,16 +117,17 @@ export function RunbookList({ runbooks, user, users, environments, reload }: {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const act = (runbook: Runbook, action: "sign" | "revoke") => {
-    const path = `/runbooks/${runbook.name}/standing-approval`;
-    setBusy(runbook.name);
+    const path = `${runbookPath(runbook.pack, runbook.name)}/standing-approval`;
+    const ref = `${runbook.pack}/${runbook.name}`;
+    setBusy(ref);
     setError(null);
     setDone(null);
     const request = action === "sign" ? apiPost<StandingApproval>(path, {})
       : apiDelete<StandingApproval>(path);
     request.then(
       () => setDone(action === "sign"
-        ? `You signed the standing approval of ${runbook.name}.`
-        : `You revoked the standing approval of ${runbook.name}.`),
+        ? `You signed the standing approval of ${ref}.`
+        : `You revoked the standing approval of ${ref}.`),
       (failure: unknown) => setError(errorMessage(failure)),
     ).finally(() => {
       setBusy(null);
@@ -155,8 +157,8 @@ export function RunbookList({ runbooks, user, users, environments, reload }: {
           </StructuredListHead>
           <StructuredListBody>
             {runbooks.map((runbook) => (
-              <RunbookRow key={runbook.name} runbook={runbook} user={user} users={users}
-                environments={environments} busy={busy !== null} act={act} />
+              <RunbookRow key={`${runbook.pack}/${runbook.name}`} runbook={runbook} user={user}
+                users={users} environments={environments} busy={busy !== null} act={act} />
             ))}
           </StructuredListBody>
         </StructuredListWrapper>

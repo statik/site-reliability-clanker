@@ -272,6 +272,20 @@ func TestCommitDeletesAFile(t *testing.T) {
 	}
 }
 
+// A move keeps the number of files and their contents, and is still a change.
+func TestCommitMovesAFile(t *testing.T) {
+	f, _ := seeded(t)
+	script := read(t, f, "main", "platform/run.sh")
+	if _, err := f.Commit(CommitRequest{Repo: repo, Branch: "move", Base: "main", Author: "a",
+		Message: "Move the script", Files: map[string]string{"platform/bin/run.sh": script},
+		Deletes: []string{"platform/run.sh"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, f, "move", "platform/bin/run.sh"); got != script {
+		t.Fatalf("the moved script is %q", got)
+	}
+}
+
 func TestMergeCombinesChangesToDifferentLinesOfOneFile(t *testing.T) {
 	f, _ := seeded(t)
 	commit(t, f, "version", map[string]string{tfvars: "version  = \"1.1.0\"\nreplicas = 1\nregion   = \"local\"\n"})

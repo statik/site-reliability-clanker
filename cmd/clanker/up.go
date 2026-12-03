@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -197,7 +198,7 @@ func seedForge(f *forge.Forge, source fs.FS, packs []applayer.Installed,
 		"Seed platform code and the deploy files of "+strings.Join(titles(packs), ", ")); err != nil {
 		return err
 	}
-	if err := seedRunbooks(f, source, packs[0].Pack, approvals); err != nil {
+	if err := seedRunbooks(f, source, manifests(packs), approvals); err != nil {
 		return err
 	}
 	warnAboutApprovals(f, approvals)
@@ -224,9 +225,10 @@ func titles(packs []applayer.Installed) []string {
 }
 
 // seedRunbooks makes the runbooks repository: the policies and the notification routes of
-// the source files, and the runbooks of the first pack in the directory of the jobs. A pack
-// can put files only there, so it cannot bring a policy or a notification route.
-func seedRunbooks(f *forge.Forge, source fs.FS, app pack.Pack, approvals approvalSeed) error {
+// the source files, and the runbooks of each pack in jobs/<pack>/. A pack can put files only
+// there, so it cannot bring a policy or a notification route.
+func seedRunbooks(f *forge.Forge, source fs.FS, packs []pack.Pack,
+	approvals approvalSeed) error {
 	tree, err := fs.Sub(source, "runbooks")
 	if err != nil {
 		return fmt.Errorf("open runbooks of the source files: %w", err)
@@ -237,12 +239,14 @@ func seedRunbooks(f *forge.Forge, source fs.FS, app pack.Pack, approvals approva
 		}
 	}
 	runbooks := map[string]fs.FS{".": tree}
-	jobs, err := app.RunbookFiles()
-	if err != nil {
-		return fmt.Errorf("open the runbooks of the application pack: %w", err)
-	}
-	if jobs != nil {
-		runbooks[orchestrator.RunbookJobsDir] = jobs
+	for _, app := range packs {
+		jobs, err := app.RunbookFiles()
+		if err != nil {
+			return fmt.Errorf("open the runbooks of the application pack %s: %w", app.Name, err)
+		}
+		if jobs != nil {
+			runbooks[path.Join(orchestrator.RunbookJobsDir, app.Name)] = jobs
+		}
 	}
 	return f.Seed(orchestrator.RunbooksRepo, runbooks,
 		"Seed runbooks, policies and notification routes")
@@ -599,6 +603,11 @@ func buildWatchers(ctx context.Context, c *components, o options, on target,
 	if err := seedForge(c.forge, o.source, c.packs, approvals); err != nil {
 		return err
 	}
+	// A runbooks repository from before several packs has the runbooks of its one pack in
+	// jobs/: they move to jobs/<first pack>/ (docs/PACKS.md C.9).
+	if err := c.orch.MigrateRunbooks(first.Name); err != nil {
+		return err
+	}
 	channelAdapters, err := adapters(c, o)
 	if err != nil {
 		return err
@@ -765,7 +774,8 @@ func signDemoApprovals(orch *orchestrator.Orchestrator) error {
 		if definition.Tier != runbook.StandingTier {
 			continue
 		}
-		if err := orch.SignStandingApproval(definition.Name, "carol"); err != nil {
+		if err := orch.SignStandingApproval(definition.Pack, definition.Name,
+			"carol"); err != nil {
 			return err
 		}
 	}
