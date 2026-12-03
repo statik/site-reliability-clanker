@@ -259,6 +259,12 @@ func TestTheWizardSurveysTheChosenProject(t *testing.T) {
 	if calls := project.Calls("aiplatform.endpoints.rawPredict"); len(calls) != 1 {
 		t.Fatalf("%d calls of the model", len(calls))
 	}
+	for _, call := range project.Calls("") {
+		if !strings.HasPrefix(call.Token, gcpauthtest.TokenPrefix+"access-") {
+			t.Fatalf("%s carried the token %q, not the one of the sign-in", call.Method,
+				call.Token)
+		}
+	}
 }
 
 func TestTheWizardSurveysOnlyAChosenProjectInARegion(t *testing.T) {

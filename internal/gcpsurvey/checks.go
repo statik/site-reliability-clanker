@@ -102,8 +102,8 @@ func checkCapacity(ctx context.Context, service *compute.Service, p plan) Capaci
 func armZone(ctx context.Context, service *compute.Service, project, name string) (Zone,
 	error) {
 	zone := Zone{Name: name}
-	err := service.MachineTypes.List(project, name).Filter(`name eq "(c4a|t2a)-.*"`).Pages(
-		ctx, func(page *compute.MachineTypeList) error {
+	err := service.MachineTypes.List(project, name).Pages(ctx,
+		func(page *compute.MachineTypeList) error {
 			for _, machine := range page.Items {
 				zone.C4A = zone.C4A || strings.HasPrefix(machine.Name, "c4a-")
 				zone.T2A = zone.T2A || strings.HasPrefix(machine.Name, "t2a-")

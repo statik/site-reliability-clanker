@@ -118,17 +118,17 @@ func TestGCPRefusesUnknownCommandsAndFlags(t *testing.T) {
 }
 
 // surveyCommand is `clanker gcp` with the fixture project of gcptest behind the stand-in.
-func surveyCommand(t *testing.T) (gcpCommand, *gcpOutput) {
+func surveyCommand(t *testing.T) (gcpCommand, *gcpOutput, *gcptest.Project) {
 	t.Helper()
 	command, out, _ := gcpCommandFor(t)
 	project := gcptest.Start(t, &gcptest.Project{ID: "beta-project",
 		Survey: gcptest.FixtureSurvey()})
 	command.google.Endpoints.APIs = project.URL()
-	return command, out
+	return command, out, project
 }
 
 func TestGCPSurveyNeedsASignIn(t *testing.T) {
-	command, _ := surveyCommand(t)
+	command, _, _ := surveyCommand(t)
 	err := runGCP(context.Background(), []string{"survey", "--project", "beta-project"}, command)
 	if !errors.Is(err, gcpauth.ErrNotSignedIn) {
 		t.Fatalf("a survey without a sign-in gave %v", err)
@@ -136,7 +136,7 @@ func TestGCPSurveyNeedsASignIn(t *testing.T) {
 }
 
 func TestGCPSurveyPrintsTheReport(t *testing.T) {
-	command, out := surveyCommand(t)
+	command, out, project := surveyCommand(t)
 	ctx := context.Background()
 	if err := runGCP(ctx, []string{"login"}, command); err != nil {
 		t.Fatal(err)
@@ -156,10 +156,15 @@ func TestGCPSurveyPrintsTheReport(t *testing.T) {
 	if strings.Contains(text, gcpauthtest.TokenPrefix) {
 		t.Fatalf("the output shows a token:\n%s", text)
 	}
+	for _, call := range project.Calls("") {
+		if !strings.HasPrefix(call.Token, gcpauthtest.TokenPrefix+"access-") {
+			t.Fatalf("%s carried the token %q", call.Method, call.Token)
+		}
+	}
 }
 
 func TestGCPSurveyPrintsJSON(t *testing.T) {
-	command, out := surveyCommand(t)
+	command, out, _ := surveyCommand(t)
 	ctx := context.Background()
 	if err := runGCP(ctx, []string{"login"}, command); err != nil {
 		t.Fatal(err)

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"golang.org/x/oauth2"
 	crmv1 "google.golang.org/api/cloudresourcemanager/v1"
@@ -109,6 +110,9 @@ func (r Request) Check() error {
 	return nil
 }
 
+// surveyTime is how long a survey may take. It makes some 50 calls.
+const surveyTime = 2 * time.Minute
+
 // Run surveys the project with the sign-in of g. It gets an access token first, so that a
 // sign-in that is missing or that Google refused ends it with the error of the sign-in,
 // which gcpauth.ErrNotSignedIn or gcpauth.ErrSignInEnded matches, before any call.
@@ -116,6 +120,8 @@ func Run(ctx context.Context, g *gcpauth.Google, r Request) (Report, error) {
 	if err := r.Check(); err != nil {
 		return Report{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, surveyTime)
+	defer cancel()
 	source, err := g.TokenSource(ctx)
 	if err != nil {
 		return Report{}, err
@@ -148,7 +154,8 @@ func Survey(ctx context.Context, s Services, r Request) (Report, error) {
 			"survey enables nothing"
 	}
 	report.Permissions = Permissions{List: []Permission{}, Error: off(resourceManagerAPI)}
-	report.DenyGuard = DenyGuard{OnProject: Unknown, Error: off(resourceManagerAPI)}
+	report.DenyGuard = DenyGuard{OnProject: Unknown, OnOrganization: Unknown,
+		Error: off(resourceManagerAPI)}
 	if report.Permissions.Error == "" {
 		report.Permissions = checkPermissions(ctx, projectTester(s.ResourceManager, r.Project))
 		report.DenyGuard = checkDenyGuard(ctx, s.ResourceManager, s.Ancestry, r.Project)
@@ -188,9 +195,13 @@ func explain(err error) string {
 	}
 	text := strings.TrimSpace(fmt.Sprintf("HTTP %d %s", answer.Code, answer.Message))
 	for _, detail := range answer.Details {
-		info, ok := detail.(map[string]any)
-		if ok && info["reason"] == "SERVICE_DISABLED" {
+		info, _ := detail.(map[string]any)
+		switch info["reason"] {
+		case "SERVICE_DISABLED":
 			return text + " (enable the API in the project that the message names)"
+		case "USER_PROJECT_DENIED":
+			return text + " (the survey bills its calls to the project, which needs the " +
+				"permission serviceusage.services.use, as in the role Service Usage Consumer)"
 		}
 	}
 	if answer.Code == http.StatusUnauthorized {

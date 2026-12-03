@@ -200,3 +200,45 @@ func TestTheModelGetsOneCallOfOneToken(t *testing.T) {
 		t.Fatalf("a model that is not there gave %+v", other)
 	}
 }
+
+func TestWithoutResourceManagerTheGuardIsUnknown(t *testing.T) {
+	project, services := standIn(t, func(s *gcptest.Survey) {
+		s.Enabled = slices.DeleteFunc(s.Enabled, func(api string) bool {
+			return api == resourceManagerAPI
+		})
+	})
+	report := survey(t, services, "")
+	guard := report.DenyGuard
+	if guard.OnProject != Unknown || guard.OnOrganization != Unknown ||
+		!strings.Contains(guard.Error, "is not enabled") ||
+		!strings.Contains(report.Permissions.Error, "is not enabled") {
+		t.Fatalf("report %+v", report)
+	}
+	if text := reportText(t, report); strings.Contains(text, "no organization") ||
+		!strings.Contains(text, "on the organization: unknown") {
+		t.Fatalf("the report says:\n%s", text)
+	}
+	if calls := project.Calls("cloudresourcemanager.projects.getAncestry"); len(calls) != 0 {
+		t.Fatalf("%d calls of getAncestry", len(calls))
+	}
+}
+
+func reportText(t *testing.T, report Report) string {
+	t.Helper()
+	var out strings.Builder
+	if err := Write(&out, report); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+func TestARequestThatGoogleRefusesIsNotAListOfUnknownNames(t *testing.T) {
+	project, services := standIn(t, nil)
+	project.Fail("cloudresourcemanager.projects.testIamPermissions", gcptest.Error{
+		Status: 400, Reason: "badRequest", Message: "Request contains an invalid argument."})
+	report := survey(t, services, "")
+	if !strings.Contains(report.Permissions.Error, "invalid argument") ||
+		len(report.Permissions.List) != 0 || report.DenyGuard.OnProject != Unknown {
+		t.Fatalf("report %+v %+v", report.Permissions, report.DenyGuard)
+	}
+}

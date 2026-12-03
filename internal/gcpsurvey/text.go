@@ -66,11 +66,14 @@ func answerText(answer string) string {
 func denyLines(guard DenyGuard) []string {
 	lines := []string{"Deny guard: you can create IAM deny policies (" + denyPermission + "):"}
 	lines = append(lines, "  on the project: "+guard.OnProject)
-	if guard.Organization != "" {
+	switch {
+	case guard.Organization != "":
 		lines = append(lines, "  on the organization "+guard.Organization+": "+
 			guard.OnOrganization)
-	} else if guard.OnOrganization == "" {
+	case guard.OnOrganization == "":
 		lines = append(lines, "  the project has no organization")
+	default:
+		lines = append(lines, "  on the organization: "+guard.OnOrganization)
 	}
 	if guard.Error != "" {
 		lines = append(lines, "  "+guard.Error)

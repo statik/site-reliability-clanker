@@ -78,7 +78,8 @@ func organizationTester(service *crm.Service, organization string) tester {
 
 // has tests permissions and returns Yes, No or Unknown for each. When Google refuses the
 // names together, it tests each one alone: a name that Google does not accept for the
-// resource is Unknown, not No.
+// resource is Unknown, not No. When Google refuses every name of several, the request is
+// at fault, not the names, and has returns the refusal.
 func has(ctx context.Context, test tester, permissions []string) (map[string]string, error) {
 	answers := map[string]string{}
 	granted, err := test(ctx, permissions)
@@ -91,18 +92,33 @@ func has(ctx context.Context, test tester, permissions []string) (map[string]str
 	if !badRequest(err) {
 		return nil, err
 	}
+	answers, refused, eachErr := hasEach(ctx, test, permissions)
+	switch {
+	case eachErr != nil:
+		return nil, eachErr
+	case len(permissions) > 1 && refused == len(permissions):
+		return nil, err
+	}
+	return answers, nil
+}
+
+// hasEach tests each permission alone and returns the answers and the number of names that
+// Google refused.
+func hasEach(ctx context.Context, test tester, permissions []string) (map[string]string, int,
+	error) {
+	answers, refused := map[string]string{}, 0
 	for _, name := range permissions {
 		granted, err := test(ctx, []string{name})
 		switch {
 		case badRequest(err):
-			answers[name] = Unknown
+			answers[name], refused = Unknown, refused+1
 		case err != nil:
-			return nil, err
+			return nil, 0, err
 		default:
 			answers[name] = yesNo(slices.Contains(granted, name))
 		}
 	}
-	return answers, nil
+	return answers, refused, nil
 }
 
 // checkPermissions fills the permissions of the report.

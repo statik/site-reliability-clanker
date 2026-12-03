@@ -1061,7 +1061,8 @@ function denySection(guard) {
     el("ul", {},
       el("li", {}, `On the project: ${guard.on_project}`),
       guard.organization ? el("li", {}, `On the organization ${guard.organization}: ${guard.on_organization}`)
-        : guard.on_organization ? null : el("li", {}, "The project has no organization.")),
+        : guard.on_organization ? el("li", {}, `On the organization: ${guard.on_organization}`)
+          : el("li", {}, "The project has no organization.")),
     notChecked(guard.error),
   ];
 }

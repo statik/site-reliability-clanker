@@ -78,6 +78,12 @@ func TestADisabledAPISaysWhereToEnableIt(t *testing.T) {
 		!strings.Contains(got, "HTTP 403") {
 		t.Fatalf("explain %q", got)
 	}
+	billing := &googleapi.Error{Code: http.StatusForbidden, Message: "Caller does not have " +
+		"required permission to use project alpha-project.",
+		Details: []any{map[string]any{"reason": "USER_PROJECT_DENIED"}}}
+	if got := explain(billing); !strings.Contains(got, "serviceusage.services.use") {
+		t.Fatalf("explain %q", got)
+	}
 	signedOut := &googleapi.Error{Code: http.StatusUnauthorized, Message: "invalid"}
 	if got := explain(signedOut); !strings.Contains(got, "clanker gcp login") {
 		t.Fatalf("explain %q", got)

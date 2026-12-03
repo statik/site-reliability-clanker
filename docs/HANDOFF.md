@@ -1345,7 +1345,7 @@ creates nothing. The region is us-central1 when the person names none.
   and is not called.
 - Permissions: `projects.testIamPermissions` for 30 permissions of the home stack. When
   Google refuses the names together, each one is tested alone, and a name that Google does
-  not accept is "unknown".
+  not accept is "unknown". When Google refuses every name, the section shows the refusal.
 - Deny guard: whether the person has `iam.denypolicies.create` on the project, and on the
   organization from `getAncestry` when there is one. The guard of `agent-identities` is a
   deny policy on the project.
@@ -1355,8 +1355,10 @@ creates nothing. The region is us-central1 when the person names none.
   `CPUS`, `T2A_CPUS` and `C4A_CPUS`.
 - With `--check-model` only: one Messages call of one token to `claude-opus-5-5` through
   the global endpoint of Vertex AI (`rawPredict`), a fraction of a cent.
-- Each call names the chosen project as its quota project. A sign-in that Google refused
-  ends the survey before its first call.
+- Each call names the chosen project as its quota project, so the person needs
+  `serviceusage.services.use` there (the role Service Usage Consumer; an owner or an editor
+  has it). A sign-in that Google refused ends the survey before its first call, and the
+  survey ends after 2 minutes. `projects.search` of the sign-in names no quota project.
 - `internal/gcptest` answers the survey on `Project.Survey`, and `gcptest.FixtureSurvey`
   is the project of the tests and of the walk. `scripts/verify/fakegoogle` serves it
   behind the sign-in stand-in.
