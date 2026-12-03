@@ -110,7 +110,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 echo "== check the sign-in of gcloud and the machine type in ${zone}"
-token="$(gcloud auth print-access-token 2>"${work}/token.log")" || {
+gcloud auth print-access-token >/dev/null 2>"${work}/token.log" || {
   cat "${work}/token.log" >&2
   echo "RESULT: gcloud has no sign-in. Run 'gcloud auth login' first." >&2
   exit 1
@@ -147,7 +147,11 @@ if [ -z "${asset}" ]; then
     exit 1
   fi
   ops="$(command -v ops || echo "${HOME}/.ops/bin/ops")"
-  make bundle >"${work}/bundle.log" 2>&1
+  make bundle >"${work}/bundle.log" 2>&1 || {
+    tail -n 20 "${work}/bundle.log" >&2
+    echo "RESULT: make bundle failed" >&2
+    exit 1
+  }
   CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags bundle -trimpath \
     -o "${work}/clanker-linux-arm64" ./cmd/clanker
   asset="${work}/clanker-core-gcp-arm64.tar.gz"
@@ -158,6 +162,8 @@ fi
 go build -o "${work}/clanker" ./cmd/clanker
 
 echo "== import the image ${name} with clanker gcp import-image"
+# A token lives about an hour, so it is fetched after the build, just before the import.
+token="$(gcloud auth print-access-token)"
 GOOGLE_OAUTH_ACCESS_TOKEN="${token}" "${work}/clanker" gcp import-image --project "${project}" \
   --bucket "${bucket}" --image "${name}" --env "${env}" --asset "${asset}" --info "${info}"
 

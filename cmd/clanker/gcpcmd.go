@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/statik/site-reliability-clanker/internal/gcpimage"
 	"github.com/statik/site-reliability-clanker/internal/release"
@@ -69,8 +70,8 @@ func parseImageImport(args []string) (gcpimage.Asset, gcpimage.Target, error) {
 	if err := flags.Parse(args); err != nil {
 		return asset, target, err
 	}
-	if target.Project == "" || target.Bucket == "" || target.Image == "" || env == "" ||
-		asset.Path == "" || info == "" || flags.NArg() > 0 {
+	given := []string{target.Project, target.Bucket, target.Image, env, asset.Path, info}
+	if slices.Contains(given, "") || flags.NArg() > 0 {
 		return asset, target, errors.New(gcpImportUsage)
 	}
 	if !envNamePattern.MatchString(env) {

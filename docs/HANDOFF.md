@@ -992,9 +992,11 @@ the reason, not an exit, so the instance stays up and the console keeps the line
 `/livez` answers 200, and `/healthz` answers 503 with the reason. The standby line comes
 again each minute.
 
-A local build of the image booted under QEMU on this Mac. There the metadata server and DNS
-do not answer, and the core stood by, logged both failures and answered `/livez` with 200
-for more than 3 minutes.
+A local build of the image booted under QEMU on this Mac, with the kernel given directly
+to QEMU and a virtio disk and network. There the metadata server and DNS do not answer: the
+core stood by, logged both failures, and answered `/livez` with 200 for more than 3
+minutes. That proves the program path and the standby. It proves nothing about the UEFI
+boot with `bootaa64.efi`, NVMe, gVNIC or the SPCR console.
 
 ### The live check
 

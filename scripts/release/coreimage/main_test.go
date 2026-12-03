@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -114,6 +115,23 @@ func (s stage) read(t *testing.T, path string) string {
 	return string(data)
 }
 
+// checkConfig checks the configuration of ops of the build: it has each of want and none of
+// refused.
+func (s stage) checkConfig(t *testing.T, want, refused []string) {
+	t.Helper()
+	config := s.read(t, filepath.Join(s.work, "config"))
+	for _, text := range want {
+		if !strings.Contains(config, text) {
+			t.Errorf("the configuration of ops lacks %s:\n%s", text, config)
+		}
+	}
+	for _, text := range refused {
+		if strings.Contains(config, text) {
+			t.Errorf("the configuration of ops has %s:\n%s", text, config)
+		}
+	}
+}
+
 func TestTheDiskImageOfAReleaseIsBuiltWithOpsAndCompressed(t *testing.T) {
 	s := newStage(t, "aws")
 	if err := s.run(); err != nil {
@@ -127,12 +145,7 @@ func TestTheDiskImageOfAReleaseIsBuiltWithOpsAndCompressed(t *testing.T) {
 	if home := strings.TrimSpace(s.read(t, filepath.Join(s.work, "home"))); home != s.work {
 		t.Errorf("OPS_HOME = %q, want the directory of the build", home)
 	}
-	config := s.read(t, filepath.Join(s.work, "config"))
-	for _, want := range []string{`"--instance-settings"`, `"169.254.169.253"`, `"Uefi": true`} {
-		if !strings.Contains(config, want) {
-			t.Errorf("the configuration of ops lacks %s:\n%s", want, config)
-		}
-	}
+	s.checkConfig(t, []string{`"--instance-settings"`, `"169.254.169.253"`, `"Uefi": true`}, nil)
 	s.checkInfo(t, 3000000)
 	disk, err := gzip.NewReader(strings.NewReader(s.read(t, s.out)))
 	if err != nil {
@@ -156,17 +169,22 @@ func TestTheDiskImageForGoogleCloudIsDiskRawInATarFile(t *testing.T) {
 		"core-gcp.ops.json -i clanker-core-gcp --arch arm64 --nanos-version "+release.Nanos) {
 		t.Errorf("ops got %q", args)
 	}
-	config := s.read(t, filepath.Join(s.work, "config"))
-	for _, want := range []string{`"gcp"`, `"169.254.169.254"`, `"Uefi": true`} {
-		if !strings.Contains(config, want) {
-			t.Errorf("the configuration of ops lacks %s:\n%s", want, config)
-		}
-	}
-	if strings.Contains(config, "--instance-settings") {
-		t.Errorf("the image for Google Cloud reads the user data of EC2:\n%s", config)
-	}
+	s.checkConfig(t, []string{`"gcp"`, `"169.254.169.254"`, `"Uefi": true`},
+		[]string{"--instance-settings"})
 	s.checkInfo(t, release.GCPDiskUnit)
-	compressed, err := gzip.NewReader(strings.NewReader(s.read(t, s.out)))
+	members := openDiskRaw(t, s.read(t, s.out))
+	image := s.read(t, filepath.Join(s.work, ".ops", "images", "clanker-core-gcp"))
+	checkPadded(t, members, []byte(image))
+	if _, err := members.Next(); err != io.EOF {
+		t.Errorf("the archive has a second member: %v", err)
+	}
+}
+
+// openDiskRaw opens the archive of an asset for Google Cloud at its first member, which must
+// be the regular file disk.raw of 1 GiB in the GNU format.
+func openDiskRaw(t *testing.T, asset string) *tar.Reader {
+	t.Helper()
+	compressed, err := gzip.NewReader(strings.NewReader(asset))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,22 +193,36 @@ func TestTheDiskImageForGoogleCloudIsDiskRawInATarFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if header.Name != "disk.raw" || header.Size != release.GCPDiskUnit ||
-		header.Format != tar.FormatGNU || header.Typeflag != tar.TypeReg {
-		t.Errorf("member = %q of %d bytes, format %v, type %c", header.Name, header.Size,
-			header.Format, header.Typeflag)
+	want := tar.Header{Typeflag: tar.TypeReg, Name: "disk.raw", Size: release.GCPDiskUnit,
+		Format: tar.FormatGNU}
+	got := tar.Header{Typeflag: header.Typeflag, Name: header.Name, Size: header.Size,
+		Format: header.Format}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("member = %+v, want %+v", got, want)
 	}
-	raw, err := io.ReadAll(members)
-	if err != nil {
-		t.Fatal(err)
+	return members
+}
+
+// checkPadded reads a disk and checks that it is image followed by zeros only. It reads the
+// zeros a block at a time, so that the test does not hold a disk of 1 GiB.
+func checkPadded(t *testing.T, disk io.Reader, image []byte) {
+	t.Helper()
+	start := make([]byte, len(image))
+	if _, err := io.ReadFull(disk, start); err != nil || !bytes.Equal(start, image) {
+		t.Fatalf("disk.raw does not start with the image of ops: %v", err)
 	}
-	image := s.read(t, filepath.Join(s.work, ".ops", "images", "clanker-core-gcp"))
-	if !bytes.Equal(raw[:len(image)], []byte(image)) ||
-		!bytes.Equal(raw[len(image):], make([]byte, len(raw)-len(image))) {
-		t.Error("disk.raw is not the image of ops followed by zeros")
-	}
-	if _, err := members.Next(); err != io.EOF {
-		t.Errorf("the archive has a second member: %v", err)
+	block, zeros := make([]byte, 1<<20), make([]byte, 1<<20)
+	for {
+		n, err := disk.Read(block)
+		if !bytes.Equal(block[:n], zeros[:n]) {
+			t.Fatal("disk.raw has data after the image of ops")
+		}
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

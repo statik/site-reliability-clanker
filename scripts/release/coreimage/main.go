@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/release"
@@ -103,7 +104,7 @@ func parse(args []string) (paths, error) {
 	if err := flags.Parse(args); err != nil {
 		return paths{}, err
 	}
-	if p.work == "" || p.binary == "" || p.out == "" || p.info == "" || flags.NArg() > 0 {
+	if slices.Contains([]string{p.work, p.binary, p.out, p.info}, "") || flags.NArg() > 0 {
 		return paths{}, errors.New("give -cloud aws|gcp, -work DIR, -binary FILE, -out FILE " +
 			"and -info FILE")
 	}

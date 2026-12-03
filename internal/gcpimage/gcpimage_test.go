@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -90,16 +91,28 @@ func TestImportUploadsTheAssetAndMakesAnARM64Image(t *testing.T) {
 	if got := methods(project); !slices.Equal(got, want) {
 		t.Errorf("calls = %q, want %q", got, want)
 	}
+	checkTokens(t, project)
+	checkImageRequest(t, project, asset)
+	if _, found := project.Object(testBucket, testObject); found {
+		t.Error("the uploaded object stays after the import")
+	}
+}
+
+// checkTokens checks that each call carried the token of the token source.
+func checkTokens(t *testing.T, project *gcptest.Project) {
+	t.Helper()
 	for _, call := range project.Calls("") {
 		if call.Token != testToken {
 			t.Errorf("%s carried the token %q, want the token of the token source",
 				call.Method, call.Token)
 		}
 	}
-	checkImageRequest(t, project, asset)
-	if _, found := project.Object(testBucket, testObject); found {
-		t.Error("the uploaded object stays after the import")
-	}
+}
+
+// imageRequest is what the test checks of the image that images.insert asked for.
+type imageRequest struct {
+	Architecture, Source, Env string
+	Features                  []string
 }
 
 // checkImageRequest checks the image that images.insert asked for.
@@ -109,16 +122,22 @@ func checkImageRequest(t *testing.T, project *gcptest.Project, asset Asset) {
 	if err := json.Unmarshal(project.Calls("compute.images.insert")[0].Body, &image); err != nil {
 		t.Fatal(err)
 	}
-	features := []string{}
-	for _, feature := range image.GuestOsFeatures {
-		features = append(features, feature.Type)
+	got := imageRequest{Architecture: image.Architecture, Env: image.Labels["clanker_env"],
+		Features: []string{}}
+	if image.RawDisk != nil {
+		got.Source = image.RawDisk.Source
 	}
-	if image.Architecture != "ARM64" || !slices.Equal(features,
-		[]string{"UEFI_COMPATIBLE", "GVNIC"}) || image.RawDisk == nil ||
-		image.RawDisk.Source != "https://storage.googleapis.com/"+testBucket+"/"+testObject ||
-		image.Labels["clanker_env"] != "test" ||
-		!strings.Contains(image.Description, asset.Want.SHA256) {
-		t.Errorf("images.insert got %+v with the raw disk %+v", image, image.RawDisk)
+	for _, feature := range image.GuestOsFeatures {
+		got.Features = append(got.Features, feature.Type)
+	}
+	want := imageRequest{Architecture: "ARM64", Env: "test",
+		Source:   "https://storage.googleapis.com/" + testBucket + "/" + testObject,
+		Features: []string{"UEFI_COMPATIBLE", "GVNIC"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("images.insert got %+v, want %+v", got, want)
+	}
+	if !strings.Contains(image.Description, asset.Want.SHA256) {
+		t.Errorf("the description %q does not name the SHA-256 of the asset", image.Description)
 	}
 }
 
@@ -239,18 +258,28 @@ func TestImportReportsTheFailureOfEachStep(t *testing.T) {
 				project.FailOnce(c.fail, c.refusal)
 			}
 			_, err := importer.Import(context.Background(), writeAsset(t, 10<<10), testTarget())
-			for _, want := range c.want {
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("error = %v, want one with %q", err, want)
-				}
-			}
-			if got := methods(project); !slices.Equal(got, c.calls) {
-				t.Errorf("calls = %q, want %q", got, c.calls)
-			}
-			if _, found := project.Object(testBucket, testObject); found {
-				t.Error("the uploaded object stays")
-			}
+			checkFailure(t, project, err, c.want, c.calls)
 		})
+	}
+}
+
+// checkFailure checks the error of a failed import, which must hold each text of want, the
+// calls, and that the uploaded object is gone.
+func checkFailure(t *testing.T, project *gcptest.Project, err error, want, calls []string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("the import did not fail; calls %q", methods(project))
+	}
+	for _, text := range want {
+		if !strings.Contains(err.Error(), text) {
+			t.Errorf("error = %v, want one with %q", err, text)
+		}
+	}
+	if got := methods(project); !slices.Equal(got, calls) {
+		t.Errorf("calls = %q, want %q", got, calls)
+	}
+	if _, found := project.Object(testBucket, testObject); found {
+		t.Error("the uploaded object stays")
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/statik/site-reliability-clanker/internal/release"
 )
@@ -48,8 +49,8 @@ func run(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if *imagesFile == "" || *coreImageFile == "" || *coreImageGCPFile == "" || *out == "" ||
-		flags.NArg() == 0 {
+	given := []string{*imagesFile, *coreImageFile, *coreImageGCPFile, *out}
+	if slices.Contains(given, "") || flags.NArg() == 0 {
 		return errors.New("give -images FILE, -core-image FILE, -core-image-gcp FILE, " +
 			"-version TAG, -commit HASH, -out FILE and the binaries")
 	}

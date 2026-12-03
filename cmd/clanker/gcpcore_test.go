@@ -146,12 +146,18 @@ func TestTheCoreOnGoogleCloudReportsWhatItFindsAndStandsBy(t *testing.T) {
 		t.Errorf("/healthz = %d %q", status, body)
 	}
 	// The standby line comes again each period: each one is a step of the gate of /livez.
+	waitForLines(t, log, gcpStandbyLine, 3)
+}
+
+// waitForLines waits up to 5 seconds until the log has count lines with text.
+func waitForLines(t *testing.T, log *syncBuffer, text string, count int) {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for strings.Count(log.String(), gcpStandbyLine) < 3 && time.Now().Before(deadline) {
+	for strings.Count(log.String(), text) < count && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if count := strings.Count(log.String(), gcpStandbyLine); count < 3 {
-		t.Errorf("the standby line came %d times, want one each period", count)
+	if got := strings.Count(log.String(), text); got < count {
+		t.Errorf("the log has %d lines with %q, want %d:\n%s", got, text, count, log)
 	}
 }
 

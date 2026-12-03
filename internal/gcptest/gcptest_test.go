@@ -71,9 +71,8 @@ func TestAnImageNeedsANewNameAndItsObject(t *testing.T) {
 	}
 }
 
-// Fail fails every call of a method, FailOnce the next one only. A call to another project
-// or to a method that the stand-in does not know is refused.
-func TestFailuresAndRefusals(t *testing.T) {
+// Fail fails every call of a method, FailOnce the next one only.
+func TestFailOnceFailsOneCallAndFailEach(t *testing.T) {
 	project := Start(t, &Project{Images: map[string]*compute.Image{"i": {Name: "i"}}})
 	images := project.Compute(t, tokens)
 	project.FailOnce("compute.images.get", Error{Status: 503, Reason: "backendError"})
@@ -89,15 +88,21 @@ func TestFailuresAndRefusals(t *testing.T) {
 			t.Fatalf("error = %v", err)
 		}
 	}
+	if calls := project.Calls("compute.images.get"); len(calls) != 4 ||
+		calls[0].Token != "fixture-token" {
+		t.Fatalf("calls = %+v", calls)
+	}
+}
+
+// A call to another project or to a method that the stand-in does not know is refused.
+func TestACallOutsideTheProjectIsRefused(t *testing.T) {
+	project := Start(t, &Project{Images: map[string]*compute.Image{"i": {Name: "i"}}})
+	images := project.Compute(t, tokens)
 	if _, err := images.Images.Get("another-project", "i").Do(); code(t, err) != 404 {
 		t.Fatalf("a call to another project: %v", err)
 	}
 	if _, err := images.Instances.Get(DefaultID, "zone-a", "vm").Do(); code(t, err) !=
 		http.StatusNotImplemented {
 		t.Fatalf("a method that the stand-in does not know: %v", err)
-	}
-	if calls := project.Calls("compute.images.get"); len(calls) != 5 ||
-		calls[0].Token != "fixture-token" {
-		t.Fatalf("calls = %+v", calls)
 	}
 }

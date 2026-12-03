@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -57,15 +58,15 @@ func TestGCPImportImageImportsTheAssetOfTheDescription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := release.CoreImage{SHA256: testSum, Size: 41, DiskSize: release.GCPDiskUnit,
-		Nanos: "0.1.55"}
-	if importer.asset.Path != "disk.tar.gz" || importer.asset.Want != want {
-		t.Errorf("asset = %+v", importer.asset)
+	want := gcpimage.Asset{Path: "disk.tar.gz", Want: release.CoreImage{SHA256: testSum,
+		Size: 41, DiskSize: release.GCPDiskUnit, Nanos: "0.1.55"}}
+	if importer.asset != want {
+		t.Errorf("asset = %+v, want %+v", importer.asset, want)
 	}
-	if target := importer.target; target.Project != "fixture-project" || target.Bucket != "b" ||
-		target.Image != "clanker-check" || len(target.Labels) != 1 ||
-		target.Labels["clanker_env"] != "test" {
-		t.Errorf("target = %+v", target)
+	wantTarget := gcpimage.Target{Project: "fixture-project", Bucket: "b",
+		Image: "clanker-check", Labels: map[string]string{"clanker_env": "test"}}
+	if !reflect.DeepEqual(importer.target, wantTarget) {
+		t.Errorf("target = %+v, want %+v", importer.target, wantTarget)
 	}
 	if !strings.Contains(out.String(), "The image clanker-check (42) is ready") {
 		t.Errorf("output = %q", out.String())
