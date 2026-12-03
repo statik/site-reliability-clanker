@@ -48,7 +48,7 @@ func WriteLiveReport(w io.Writer, table Table, verdicts []LiveVerdict) int {
 	writeMissingKeys(w, verdicts)
 	failures := 0
 	for _, layer := range Layers {
-		for _, role := range []string{"planner", "applier-" + layer} {
+		for _, role := range RolesOfLayer(layer) {
 			failures += writeLiveGroup(w, table, layer, role, verdicts)
 		}
 	}

@@ -419,7 +419,7 @@ aws iam create-policy-version --policy-arn "${boundary}" --set-as-default \
 workaround "the boundary keeps its condition only for CreateRole and PutRolePermissionsBoundary"
 
 echo "== the size of each policy of 00-bootstrap, without white space (IAM allows 6144)"
-for name in boundary scope scope-tags; do
+for name in boundary scope scope-tags scope-hosts; do
   arn="arn:aws:iam::${account}:policy/clanker-${env_name}-${name}"
   size="$(aws iam get-policy-version --policy-arn "${arn}" --version-id "$(q iam get-policy \
     --policy-arn "${arn}" --query Policy.DefaultVersionId)" --query PolicyVersion.Document \

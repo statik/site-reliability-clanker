@@ -20,7 +20,7 @@ the contract. The next table lists them.
 
 | Layer | Resources |
 |---|---|
-| `00-bootstrap` | S3 state bucket and S3 evidence bucket (versioned, encrypted, no public access, TLS only; with `ttl_hours` above 0 a destroy removes them with their objects). One permission boundary policy and two scope policies (`clanker-<env>-scope`, `clanker-<env>-scope-tags`) that each agent role has. IAM roles `observer`, `planner`, `debugger`, `runbook` and `applier-<layer>` for layers 10 to 50 |
+| `00-bootstrap` | S3 state bucket and S3 evidence bucket (versioned, encrypted, no public access, TLS only; with `ttl_hours` above 0 a destroy removes them with their objects). One permission boundary policy and three scope policies (`clanker-<env>-scope`, `clanker-<env>-scope-tags`, `clanker-<env>-scope-hosts`) that each agent role has. IAM roles `observer`, `planner`, `debugger`, `runbook` and `applier-<layer>` for layers 10 to 50 |
 | `10-network` | VPC, one public and one private subnet in each of `zone_count` zones, internet gateway, one NAT gateway, route tables. With `existing_network_id`: nothing. The layer reads each subnet and stops the plan if a subnet is not in the VPC |
 | `20-cluster` | EKS control plane, one managed node group (Amazon Linux 2023, arm64 on `t4g.medium` by default) with a launch template that requires IMDSv2, names the cluster security group and tags each instance and volume, the EKS Pod Identity agent add-on, the EFS CSI driver add-on with its pod identity role, IAM roles for the cluster and the nodes, EKS access entries for the agent roles and the operator, a rule that lets the address ranges of the VPC reach the private endpoint of the API server on port 443 (the runners of the control plane run in the VPC) |
 | `30-data` | RDS for PostgreSQL (`db.t4g.micro`, one zone, gp3, encrypted, private, admin password in Secrets Manager), EFS file system with one mount target in each private subnet, `StorageClass` `efs-rwx`, S3 backup bucket (removed with its objects when `00-bootstrap` has a TTL) |
@@ -102,17 +102,24 @@ boundary and a maximum session of one hour.
 the environment, `Describe`, `List` and `Get` of the configuration of EC2, EKS, RDS, EFS, Elastic
 Load Balancing and IAM, `kms:DescribeKey`, the configuration of the buckets of the environment,
 and the admin secret of the database of the environment, which the plan of `40-platform`
-reads. It reads no object of another bucket, no parameter, no other secret and no log event.
+reads. Of the hosts that a layer makes (`docs/PACKS.md` part E) it reads the documents of
+Run Command and the database password parameter of each host, which is in the state of
+`40-platform` already. It reads no object of another bucket, no other parameter, no other
+secret and no log event.
 
-`runbook` has no IAM policy. Its session only signs the tokens of the cluster. `20-cluster`
+On Kubernetes the session of `runbook` only signs the tokens of the cluster. `20-cluster`
 gives it an access entry with the Kubernetes group `clanker-runbook` and no access policy, and
 `40-platform` binds that group to the rights of the runbook identity of the local target in
 the application namespace: `get`, `list` and `patch` on deployments, `get` and `list` on pods
-and their logs.
+and their logs. Its IAM policy is for the hosts: Run Command with the fixed documents of a
+host (`clanker-<env>-kit-*-read`, `-unit`, `-backup`, `-drill`), a snapshot of a data volume,
+and the volume of a restore drill, which carries the tag `clanker_purpose` = `drill` and is
+the only volume that it can detach or delete.
 
 `debugger` has the same kind of access entry, with the group `clanker-debugger`.
 `40-platform` binds that group to the `ClusterRole` `view` in the application namespace, as
-the local target does for its debugger.
+the local target does for its debugger. On a host it can send only the document
+`clanker-<env>-kit-*-read`.
 
 ### Debug sessions and runbooks
 
@@ -150,7 +157,9 @@ of them it serves the dashboard, proposes no deployment and logs the missing set
 The permission boundary allows only the services that the platform uses. It denies IAM users
 and access keys, roles without the boundary, changes to the boundary, to the scope policies and
 to the agent roles, changes to the configuration of the state and evidence buckets, and
-deletion of evidence. No layer reads a parameter, so the boundary allows no `ssm` action.
+deletion of evidence. It allows Systems Manager for the hosts that a layer makes, and it
+denies `ssm:StartSession` and `ssm:ResumeSession` to every role with the boundary: no agent
+role and no instance role opens a shell on a host.
 
 The boundary also denies these reads to every agent role, so that a plan of code from a pull
 request cannot get a secret of the control plane:
@@ -165,10 +174,11 @@ request cannot get a secret of the control plane:
 
 ### The scope of the agent roles
 
-The account can be shared with other teams. Two managed policies of `Deny` statements keep each
-agent role to the resources of its environment: a wrong or hostile plan cannot change, delete
-or read the data of a resource of another team or of another environment. Each agent role has
-both policies. They are two because a managed policy holds at most 6,144 characters.
+The account can be shared with other teams. Three managed policies of `Deny` statements keep
+each agent role to the resources of its environment: a wrong or hostile plan cannot change,
+delete or read the data of a resource of another team or of another environment. Each agent
+role has the three policies. They are three because a managed policy holds at most 6,144
+characters.
 
 `clanker-<env>-scope` works by name and path:
 
@@ -225,6 +235,22 @@ These calls are not scoped, and why that is acceptable:
   data of each launch template of the account. The observer keeps the AWS managed policies
   `ViewOnlyAccess` and `CloudWatchReadOnlyAccess`, inside the scope.
 - `sts:GetCallerIdentity` needs no permission.
+
+`clanker-<env>-scope-hosts` works on the hosts that a layer makes (`docs/PACKS.md` E.11):
+
+- Documents of Run Command: an agent role can make, change, delete or send only
+  `document/clanker-<env>-*`. `applier-40-platform` writes the fixed documents
+  `clanker-<env>-kit-*`, and `applier-50-app` writes only the deploy documents
+  `clanker-<env>-deploy-*`, so a step of an upgrade cannot change what the debugger and the
+  runbooks run.
+- `ssm:SendCommand` reaches only an instance with `clanker_env` = `<env>`.
+- No association, automation or change request of Systems Manager.
+- Parameters: no read and no write outside `parameter/clanker-host/<env>/*`, except the read
+  of the public parameters of Canonical with the images of Ubuntu.
+- `ec2:CreateSnapshot` names the volume, with its tags, and the new snapshot, with the tags of
+  the request only. The volume must have the tag of the environment, and the request must
+  carry it. A volume from a snapshot needs a snapshot with the tag of the environment.
+- No copy and no sharing of a snapshot or an image.
 
 ### The calls that the layers need
 

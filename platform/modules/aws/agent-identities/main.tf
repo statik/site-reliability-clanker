@@ -20,6 +20,7 @@ locals {
   scope_policy_names = {
     names = "${local.name_prefix}-scope"
     tags  = "${local.name_prefix}-scope-tags"
+    hosts = "${local.name_prefix}-scope-hosts"
   }
   scope_policy_arns = [
     for name in values(local.scope_policy_names) : "${local.iam_arn_prefix}:policy/${name}"
@@ -30,8 +31,8 @@ locals {
   applier_roles = { for layer in var.applier_layers : "applier-${layer}" => layer }
 
   # Roles with no standing use. The value is the layer that the session must name, or "" when
-  # the role is not tied to a layer. The runbook role has no IAM policy: its sessions only
-  # sign the tokens of the cluster, and 20-cluster gives it its rights in Kubernetes.
+  # the role is not tied to a layer. On Kubernetes the sessions of the runbook role only sign
+  # the tokens of the cluster; its IAM policy is for the hosts that a layer makes.
   gated_roles = merge(local.applier_roles, { debugger = "", runbook = "" })
 }
 
@@ -129,6 +130,12 @@ resource "aws_iam_role_policy" "debugger" {
   name   = "cluster-login"
   role   = aws_iam_role.gated["debugger"].id
   policy = data.aws_iam_policy_document.debugger.json
+}
+
+resource "aws_iam_role_policy" "runbook" {
+  name   = "hosts"
+  role   = aws_iam_role.gated["runbook"].id
+  policy = data.aws_iam_policy_document.runbook.json
 }
 
 resource "aws_iam_role_policy" "applier" {

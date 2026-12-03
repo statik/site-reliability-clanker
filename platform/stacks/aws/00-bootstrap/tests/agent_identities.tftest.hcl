@@ -164,7 +164,7 @@ run "bootstrap_plans_with_a_custom_parameter_path" {
 
 # The runbook role needs a grant like the debugger, and has no IAM policy: its session only
 # signs the tokens of the cluster.
-run "runbook_role_needs_a_grant_and_has_no_policy" {
+run "runbook_role_needs_a_grant_and_acts_only_on_hosts" {
   command = plan
 
   module {
@@ -188,6 +188,26 @@ run "runbook_role_needs_a_grant_and_has_no_policy" {
 
   assert {
     condition     = !contains(keys(aws_iam_role_policy.applier), "runbook")
-    error_message = "The runbook role must have no IAM policy."
+    error_message = "The runbook role must not get the policy of an applier."
+  }
+
+  # Its policy is for the hosts only: Run Command, snapshots and the volume of a drill.
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.runbook.statement : [
+        for action in s.actions : startswith(action, "ssm:") || startswith(action, "ec2:")
+      ]
+    ]))
+    error_message = "The runbook role may call only Systems Manager and EC2."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.runbook.statement : anytrue([
+        for c in s.condition :
+        c.variable == "aws:ResourceTag/clanker_purpose" && toset(c.values) == toset(["drill"])
+      ]) if contains(s.actions, "ec2:DeleteVolume")
+    ])
+    error_message = "The runbook role may delete only the volume of a drill."
   }
 }
