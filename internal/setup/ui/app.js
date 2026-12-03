@@ -866,7 +866,7 @@ const movesEnvironment = (found) => Boolean(view.used_place) &&
   (form.place !== view.used_place.network || found.region !== view.used_place.region);
 
 // usedBlock says where the home stack of the environment exists. The wizard keeps that network: another one would
-// replace the core, the database and the load balancer.
+// replace the core, the database and the load balancer. Remove… leads to the removal, which then leads back here.
 function usedBlock(found) {
   const used = view.used_place;
   if (!used) return null;
@@ -874,8 +874,9 @@ function usedBlock(found) {
   return el("div", { class: `notice notice-${moves ? "warning" : "success"}`, role: "status" },
     el("strong", {}, `The home stack of ${view.state.env} is in the network ${used.network} of ${used.region}. `),
     moves ? "Another network would replace the core, the database and the load balancer, so the wizard keeps this " +
-      "one. To move the environment, remove it first with Remove… on the last page, then create it again."
-      : `${runLabel()} keeps it, with its subnets ${used.subnets.join(", ")}.`);
+      "one. To move the environment, remove it first, then create it again."
+      : `${runLabel()} keeps it, with its subnets ${used.subnets.join(", ")}.`,
+    moves ? buttons(button("Remove…", "secondary", () => { removeBack = "where"; go("remove"); })) : null);
 }
 
 async function survey(region) {
@@ -1864,6 +1865,9 @@ function drawRemove() {
   ];
 }
 
+// removeBack is the step that Back on the confirmation of a removal leads to.
+let removeBack = "done";
+
 function drawRemoveConfirm() {
   const state = view.state;
   return [
@@ -1871,7 +1875,11 @@ function drawRemoveConfirm() {
     el("p", { class: "lead" }, `The control plane ${state.env} in the account ${state.account} goes away, with its ` +
       "dashboard. Its history goes too, unless you keep a final snapshot of the database. You cannot undo it."),
     notice(),
-    removeBlock(null, button("Back", "secondary", () => go("done"))),
+    removeBlock(null, button("Back", "secondary", () => {
+      const back = removeBack;
+      removeBack = "done";
+      go(back);
+    })),
   ];
 }
 

@@ -50,9 +50,9 @@ func (s *Server) keepUsedPlace(placed State, region string) (State, error) {
 		region != used.Region {
 		return State{}, invalid("the home stack of the environment %s is in the network %s "+
 			"of %s. Another network would replace the core, the database and the load "+
-			"balancer, so the wizard keeps %s. To move the environment, remove it first with "+
-			"Remove… on the last page, then create it again", s.state.Env, used.Network,
-			used.Region, used.Network)
+			"balancer, so the wizard keeps %s. To move the environment, remove it first "+
+			"(Remove… in the wizard, or clanker uninstall --cloud aws --env %s), then create "+
+			"it again", s.state.Env, used.Network, used.Region, used.Network, s.state.Env)
 	}
 	placed.Subnets = used.Subnets
 	return placed, nil

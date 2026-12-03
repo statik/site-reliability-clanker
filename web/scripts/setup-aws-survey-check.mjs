@@ -692,7 +692,15 @@ await press("Continue");
 await heading("This is what the run changes in your AWS account.", 60000);
 await page.getByText(nothing).waitFor({ timeout: 60000 });
 
-// The step Network of the installation chooses the network of its home stack, marks it and refuses another one (#227).
+// The step Network of the installation chooses the network of its home stack, also when the survey proposes another
+// one, marks it, and refuses another one with the way to the removal (#227). The walk makes the survey propose a new
+// network.
+await page.route("**/api/aws/discover", async (route) => {
+  const response = await route.fetch();
+  const body = await response.json();
+  body.placement = { ...body.placement, mode: "new", network_id: "" };
+  await route.fulfill({ response, json: body });
+});
 await press("Back");
 await heading("Choose the names and the tags.", 60000);
 await press("Back");
@@ -702,6 +710,9 @@ await heading("Choose the network of the control plane.", 60000);
 const usedChoice = page.getByRole("radio", { name: /used by this environment/ });
 await usedChoice.waitFor({ timeout: 60000 });
 if (!(await usedChoice.isChecked())) problems.push("the step Network does not choose the network of the installation");
+if (!(await page.getByRole("radio", { name: /^A new network.*proposed/ }).isVisible())) {
+  problems.push("the survey of the walk does not propose a new network");
+}
 if (!(await page.locator("main").textContent()).includes("The home stack of clanker is in the network vpc-f1c7e001 " +
   "of us-west-2. Apply changes keeps it")) {
   problems.push("the step Network does not say which network the installation uses");
@@ -714,8 +725,14 @@ if (await newNetwork.isEnabled()) {
       "the load balancer")) {
     problems.push("the step Network lets the installation move to a new network, or does not say why not");
   }
+  // Remove… leads to the removal, and Back from there to the step Network.
+  await press("Remove…");
+  await heading("Remove S.R.C. from your AWS account.");
+  await press("Back");
+  await heading("Choose the network of the control plane.", 60000);
   await usedChoice.check({ force: true });
 }
+await page.unroute("**/api/aws/discover");
 await shoot("network-of-the-installation");
 await page.getByText("Path from this machine:").waitFor({ timeout: 30000 });
 await page.getByRole("button", { name: /^Use this network/ }).click();

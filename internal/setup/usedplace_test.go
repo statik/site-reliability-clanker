@@ -68,9 +68,9 @@ func TestTheWizardRefusesAnotherNetworkForAnExistingEnvironment(t *testing.T) {
 		code, answer := post(t, server, handler, "/api/aws/place", body)
 		message, _ := answer["error"].(string)
 		if code != http.StatusBadRequest || !strings.Contains(message, "vpc-9") ||
-			!strings.Contains(message, "Remove") {
+			!strings.Contains(message, "clanker uninstall --cloud aws --env prod-1") {
 			t.Errorf("%s: status = %d, error = %q, want a refusal that names vpc-9 and "+
-				"Remove", body, code, message)
+				"the removal", body, code, message)
 		}
 	}
 	if server.state.Network != "" {
