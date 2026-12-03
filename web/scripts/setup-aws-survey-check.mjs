@@ -657,7 +657,7 @@ if (!installed.job.lines.some((line) => line.trim() === '~ access_cidrs = ["192.
   installed.job.lines.some((line) => line.includes("router_security_group_id"))) {
   problems.push("Create did not give the home stack the access range without a router");
 }
-if (installed.job.steps.length !== 12 || installed.job.status !== "done") {
+if (installed.job.steps.length !== 13 || installed.job.status !== "done") {
   problems.push(`the installation ended ${installed.job.status} with ${installed.job.steps.length} steps`);
 }
 checkPrivate("the log of Create", installed.job.lines.join("\n"));
@@ -916,7 +916,7 @@ console.log("RESULT: the wizard signed in with the region of --region and showed
   "Amazon Bedrock after one call of each model, blocked Create while a subnet had too few free addresses and " +
   "allowed it after Check again, stopped " +
   "Create at the image of the core with the reason of the access denial, went on from there, reached Keycloak through the stand-in of the load balancer, " +
-  "created the control plane with the stand-ins in 12 steps, " +
+  "created the control plane with the stand-ins in 13 steps, " +
   "kept Done after a reload, filled and copied the passwords of the two users there, showed that a second run of the same checkout changes nothing under Apply changes, " +
   "started again with no sign-in on the page of the control plane, said that the dashboard did not answer and found " +
   "it after Check again with its release, opened it, went on to the review after the sign-in of Change or upgrade… " +

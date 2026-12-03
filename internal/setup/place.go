@@ -223,6 +223,7 @@ var neededActions = []string{
 	"iam:CreateRole", "iam:PassRole", "iam:PutRolePolicy", "iam:DeleteRole",
 	"ec2:CreateVpc", "ec2:CreateSecurityGroup", "ec2:RunInstances", "ebs:StartSnapshot",
 	"ebs:PutSnapshotBlock", "ebs:CompleteSnapshot", "ec2:RegisterImage",
+	"ec2:DeregisterImage", "ec2:DeleteSnapshot", "ecr:PutLifecyclePolicy",
 	"autoscaling:CreateAutoScalingGroup", "rds:CreateDBInstance",
 	"ecs:RegisterTaskDefinition", "ecs:RunTask", "s3:CreateBucket", "ssm:PutParameter",
 	"logs:CreateLogGroup",

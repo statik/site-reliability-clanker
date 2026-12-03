@@ -290,6 +290,28 @@ func (r *installRun) removeCoreImages(ctx context.Context) error {
 			"after %d minutes without a block: run the removal again then",
 			strings.Join(kept, ", "), snapshotTimeout)
 	}
+	return r.removePrunedSnapshots(ctx)
+}
+
+// removePrunedSnapshots deletes the snapshots of images that the pruning removed and AWS
+// did not delete then. It fails when one stays.
+func (r *installRun) removePrunedSnapshots(ctx context.Context) error {
+	if len(r.record.PrunedSnapshots) == 0 {
+		return nil
+	}
+	client, err := sdkClient(ctx, r.aws, "", newEC2)
+	if err != nil {
+		return err
+	}
+	kept, err := r.deletePrunedSnapshots(ctx, client)
+	if err != nil {
+		return fmt.Errorf("delete the snapshots of removed images of the core: %w", err)
+	}
+	if len(kept) > 0 {
+		return fmt.Errorf("AWS did not delete the snapshots %s of removed images of the "+
+			"core, for the reason in the log: delete them, then run the removal again",
+			strings.Join(kept, ", "))
+	}
 	return nil
 }
 

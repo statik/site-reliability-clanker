@@ -47,6 +47,10 @@ t3_approvers = 1
 # A standby database in a second zone (Multi-AZ), which about doubles its price.
 # database_multi_az = true
 
+# The runner images of this many releases stay in the runner repository, 2 or more
+# (default 5). The installer keeps the value of this file.
+# runner_releases_kept = 8
+
 # Optional: the OpenRouter API key of the core. Without it, and without bedrock_models, the
 # core uses recorded answers.
 # model_api_key = "sk-or-..."

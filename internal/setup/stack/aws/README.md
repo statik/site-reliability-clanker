@@ -24,7 +24,7 @@ The stack uses an existing VPC and changes nothing in it.
 | Database | RDS for PostgreSQL 18 (the current minor version of RDS), `database_instance_class` (`db.t4g.micro` for a test environment, `db.t4g.small` for production), 20 GiB gp3 that RDS grows by itself up to 100 GiB, encrypted, private, in one zone or with a standby in a second zone (`database_multi_az`), automatic backups for `database_backup_days` (7 by default) with point-in-time restore, deletion protection. The destroy takes no final snapshot: the removal takes it before (see "Backups, snapshots and restore"). Its own parameter group (see "The parameters of the database") and four CloudWatch alarms. The URL has `sslmode=require` and a statement timeout of 5 minutes |
 | Settings | A customer KMS key (deletion window of 7 days) and SecureString parameters below `/src/<env>`. Keycloak's own parameters are below `/src/<env>/idp` |
 | Roles | The role of the core (the broker principal of `00-bootstrap`) with its instance profile. It may read why AWS denied a call of a failed job (`iam:GetRequestAuthorizationDetails`, `sts:DecodeAuthorizationMessage`), not the documents of the policies. Before an approval it asks the IAM simulator whether the applier role of a layer may make the calls of a plan (`iam:SimulatePrincipalPolicy` on the five applier roles of its environment only). After each apply it reads the calls of the session from the event history of CloudTrail (`cloudtrail:LookupEvents`, which has no resource type, so it reads the management events of the whole account). With `bedrock_models` it may invoke the chosen inference profiles of Amazon Bedrock and the foundation models that they route to. The execution roles of the runner and of Keycloak. No task role |
-| Registry | ECR repositories `clanker-<env>/runner` for the runner image and `clanker-<env>/<application_name>` for the images of the application (`image_registry` is `<registry>/clanker-<env>`) |
+| Registry | ECR repositories `clanker-<env>/runner` for the runner image and `clanker-<env>/<application_name>` for the images of the application (`image_registry` is `<registry>/clanker-<env>`), each with a lifecycle policy (see "Old images") |
 | Runners | ECS cluster, log group (7 days) and, in phase 2, the Fargate task definition (ARM64, 1 vCPU, 2 GiB) with the runner image by its digest |
 | Keycloak | Log group (7 days), Fargate task definition (ARM64, 1 vCPU, 2 GiB) and a service of one task behind the load balancer. Keycloak 26.8.2, pinned by digest, in production mode with `--db=dev-file` |
 | Security groups | Load balancer: 443 and 80 from each associated address range of the VPC, from each range of `access_cidrs` and, when `router_security_group_id` is set, from that group. Core: 7070 from the load balancer and the runners. Keycloak: 8080 from the load balancer. Database: 5432 from the core. The core, the runners and Keycloak send to any address through the NAT gateway |
@@ -151,6 +151,39 @@ The core can read them later with `cloudwatch:DescribeAlarms` on the names
   release of the snapshot (`--allow-downgrade` for an older one). The name of the database,
   and so `CLANKER_DATABASE_URL`, stays the same. Delete the old database when the core runs.
 
+### Old images
+
+- **Machine images of the core.** Each release that a run deploys registers its own image of
+  the core, with a snapshot of 1 GiB. After the check of the dashboard, the last step of
+  the run, "Remove the old machine images of the core", keeps the image that runs and the
+  image that passed the check before it, for a rollback. It deregisters the other images of
+  the environment and deletes their snapshots, and prints each one. It selects only the
+  images that this account owns (`Owners=self`), whose name starts with `clanker-<env>-`
+  and whose tag `clanker_env` is `<env>`: an image of the environment `<env>-eu`, an image
+  without the tag and an image that another account shares stay. It deletes only the
+  snapshot of the root volume of each image that it deregisters, never a snapshot by its
+  tag: the snapshots of the packs carry the tag of the environment too.
+- `install.json` keeps the two images that passed the check, the latest first
+  (`checked_core_images`). A record of an earlier version names none, so phase 2 takes the
+  image of its finished installation as the image before. Without an image before, such as
+  after a first installation, the step removes nothing.
+- A failure only warns, and the run passes. An image that was not deregistered stays for
+  the next run. A snapshot that AWS does not delete after its image was deregistered goes
+  into `install.json` (`pruned_snapshots`), and the next run and the removal delete it.
+- **Runner repository.** Its lifecycle policy has three rules, and ECR applies them within
+  24 hours. Rule 1 matches the exact tag of the release that phase 2 applied
+  (`runner_image_tag`), the image of the task definition of the runners. One image at most
+  has a tag, so the count of 1 never passes, and ECR never expires an image that a rule of a
+  higher priority matches: the image stays, also after a downgrade to an image that was
+  pushed long ago. Rule 2 keeps the tagged images of the last `runner_releases_kept`
+  releases (default 5) by the time of their push. Rule 3 expires untagged images one day
+  after their push, such as an image whose tag a new push of the same release took.
+- **Application repository.** Its tags are the versions of the application. Each release
+  copies them again, and the layer 50-app deploys a version by its tag, so no rule expires a
+  tagged image. One rule expires untagged images one day after their push: the images whose
+  tag a newer release took.
+- ECR never expires an image that an image index references before the index.
+
 ### Who can read the settings
 
 - The key policy lets the account manage the key, but not use it, so no IAM policy can
@@ -214,6 +247,8 @@ ignores.
 | `application_name` | Default `paperboat`. The name of the application pack, and of the repository of its images |
 | `t3_approvers` | 1 or 2: the number of people who must approve a T3 change, the parameter `CLANKER_T3_APPROVERS`. The installer always gives it: 1 unless the wizard, `--t3-approvers` or `home.tfvars` says 2. Default `null`: no parameter |
 | `runner_image_digest` | Phase 2 |
+| `runner_image_tag` | Phase 2. The tag of the runner image of `runner_image_digest`, its release. The lifecycle policy of the runner repository never expires the image with this tag. Default `null`: no such rule |
+| `runner_releases_kept` | Default 5, 2 or more: the releases whose runner images stay in the runner repository. The installer keeps the value of `home.tfvars` |
 | `core_image_id` | Phase 2. It needs `runner_image_digest` |
 | `core_launch_template_version` | Phase 1 of a run on an installation that exists: the version of the launch template that the group of the core runs, which the group keeps (see Upgrade below). Default `null`: the latest version |
 
@@ -436,8 +471,12 @@ The installer makes the image of the core outside the stack, with the same sessi
 the disk image of a release it calls `ebs:StartSnapshot`, `ebs:PutSnapshotBlock`,
 `ebs:CompleteSnapshot`, `ec2:DescribeSnapshots`, `ec2:RegisterImage` and `ec2:CreateTags`
 (the tags of the snapshot and of the image when they are made), and `ec2:DeleteSnapshot` for
-an upload that did not finish. It looks for the image with `ec2:DescribeImages`, and the
-removal calls `ec2:DeregisterImage` and `ec2:DeleteSnapshot`. `ops` calls the same EBS and
+an upload that did not finish. It looks for the image with `ec2:DescribeImages`. The last
+step of each run and the removal call `ec2:DeregisterImage` and `ec2:DeleteSnapshot` on the
+images of the environment and their snapshots, which carry the tag `clanker_env = <env>`:
+a role that an organization limits can allow both only with that resource tag. The
+lifecycle policies of the repositories need `ecr:PutLifecyclePolicy`,
+`ecr:GetLifecyclePolicy` and `ecr:DeleteLifecyclePolicy`. `ops` calls the same EBS and
 EC2 actions. No S3 bucket and no `vmimport` role are needed.
 
 ## Cost for one week
@@ -490,8 +529,10 @@ snapshots of upgrades. By hand:
    two repositories with their images, the parameters (with `CLANKER_AWS_BOOTSTRAP`), the
    log groups, the certificate, its validation records and the alias records, and schedules
    the deletion of the key (7 days).
-4. Delete what is outside the state: the image of the core and its snapshot, a snapshot
-   of an upload that did not finish, and the task definitions of the two families.
+4. Delete what is outside the state: the images of the core and their snapshots, a
+   snapshot of an upload that did not finish, a snapshot of an image that the last step of
+   a run deregistered and AWS did not delete then (`pruned_snapshots` of `install.json`),
+   and the task definitions of the two families.
    `tofu destroy` only deregisters a task definition, which stays `INACTIVE`:
    `aws ecs delete-task-definitions --task-definitions <ARN of each revision>`.
 5. Prove that nothing is left: the tagging API with the tag `clanker_env = <env>`, and lists
@@ -525,7 +566,10 @@ Validated:
   input for longer backups and the plan failure for fewer than 7 days, the standby in a
   second zone of `database_multi_az`, the settings that let
   a destroy remove
-  everything, and the plan failure for a realm variable that the container does not get.
+  everything, the plan failure for a realm variable that the container does not get, the
+  lifecycle policies of the two repositories with and without `runner_image_tag`, a
+  `runner_releases_kept` of 8, and the plan failures for fewer than 2 releases and for a
+  runner tag that is not a release.
 - `tofu test` with the real AWS provider (`tests/upgrade.tftest.hcl`), which reaches no AWS
   API: fake keys, no check of them, every endpoint a closed port of this machine, fixed
   values for the data sources and for every resource except the database and its
@@ -551,4 +595,8 @@ availability of PostgreSQL 18 on `db.t4g.micro` in the region, service quotas an
 rules of the organization are not tested. The parameter group, its restart and the alarms
 ran only against the stand-ins. The copy of the release images ran only between
 registries in memory in the tests of `internal/setup`, never from `ghcr.io` or into ECR, and
-no release with images exists yet.
+no release with images exists yet. The removal of old images of the core ran only against
+the stand-in of EC2 (`internal/setup/awstest`), with images of another environment, without
+the tag, of another owner and with another name, a downgrade and failed calls. ECR has not
+checked the lifecycle policies: OpenTofu applies them, and ECR validates a policy when it
+gets it.

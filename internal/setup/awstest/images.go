@@ -7,13 +7,16 @@ import (
 	"strconv"
 )
 
-// Image is a machine image of the account with the snapshot of its root volume.
+// Image is a machine image of the account with the snapshot of its root volume. Owner is
+// the account that owns it, when another account shares it with this one: a call with the
+// owner self does not see it.
 type Image struct {
 	Region     string
 	ID         string
 	Name       string
 	SnapshotID string
 	Tags       map[string]string
+	Owner      string
 }
 
 // Snapshot is an EBS snapshot of the account.
@@ -33,14 +36,14 @@ func init() {
 	})
 }
 
-// describeImages answers the images of the account. Each one is of the account, so the
-// owner of a call does not filter.
+// describeImages answers the images that the account owns or that another account shares
+// with it. The owner self of a call leaves out the shared ones.
 func (a *Account) describeImages(req *request) (any, error) {
 	given := filters(req.Params)
 	if err := checkFilters(given, "image-id", "name", "tag:", "tag-key"); err != nil {
 		return nil, err
 	}
-	ids := list(req.Params, "ImageId")
+	ids, owners := list(req.Params, "ImageId"), list(req.Params, "Owner")
 	type image struct {
 		ID       string   `xml:"imageId"`
 		Name     string   `xml:"name"`
@@ -50,9 +53,7 @@ func (a *Account) describeImages(req *request) (any, error) {
 	}
 	found := []image{}
 	for _, one := range a.Images {
-		if !inRegion(one.Region, req.Region) || !pass(given, "image-id", one.ID) ||
-			!pass(given, "name", one.Name) || !passTags(given, one.Tags) ||
-			(len(ids) > 0 && !slices.Contains(ids, one.ID)) {
+		if !inRegion(one.Region, req.Region) || !imageMatches(one, given, ids, owners) {
 			continue
 		}
 		found = append(found, image{ID: one.ID, Name: one.Name, State: "available",
@@ -64,6 +65,26 @@ func (a *Account) describeImages(req *request) (any, error) {
 		Images    []image  `xml:"imagesSet>item"`
 		NextToken string   `xml:"nextToken,omitempty"`
 	}{Images: items, NextToken: next}, err
+}
+
+// imageMatches reports whether an image passes the filters, the IDs and the owners of a
+// call.
+func imageMatches(one Image, given map[string][]string, ids, owners []string) bool {
+	return pass(given, "image-id", one.ID) && pass(given, "name", one.Name) &&
+		passTags(given, one.Tags) && (len(ids) == 0 || slices.Contains(ids, one.ID)) &&
+		ownedBy(one, owners)
+}
+
+// ownedBy reports whether an image has one of the owners of a call: self or an account ID.
+// A call without an owner sees every image.
+func ownedBy(one Image, owners []string) bool {
+	if len(owners) == 0 {
+		return true
+	}
+	if one.Owner == "" {
+		return slices.Contains(owners, "self")
+	}
+	return slices.Contains(owners, one.Owner)
 }
 
 // describeSnapshots answers the snapshots of the account.

@@ -225,7 +225,7 @@ func (i *Installer) Install(ctx context.Context, in InstallInput, report Report)
 	err = r.steps(ctx, report, InstallSteps, []func(context.Context) error{r.preflight,
 		r.checkInputs, r.phaseOne, r.checkIdentity, r.pushRunner, r.pushApplication,
 		r.buildCore, r.bootstrap, r.snapshotBeforeUpgrade, r.applyDatabaseParameters,
-		r.phaseTwo, r.checkHealth})
+		r.phaseTwo, r.checkHealth, r.pruneImages})
 	if err != nil {
 		return InstallResult{}, err
 	}
@@ -699,7 +699,8 @@ func (r *installRun) phaseTwo(ctx context.Context) error {
 		return errors.New("the runner image or the image of the core is missing: run the " +
 			"installation from its first step")
 	}
-	phase := phaseVars{RunnerDigest: r.record.Runner.Digest, CoreImage: image.ID}
+	phase := phaseVars{RunnerDigest: r.record.Runner.Digest, RunnerTag: r.record.Runner.Release,
+		CoreImage: image.ID}
 	settings, err := settingDigests(r.vars, r.record.Outputs)
 	if err != nil {
 		return err
@@ -710,6 +711,11 @@ func (r *installRun) phaseTwo(ctx context.Context) error {
 	}
 	if err := r.applyPhaseTwo(ctx, phase); err != nil {
 		return err
+	}
+	// A record of an earlier version names no image that passed the health check. The image
+	// of its finished installation did, and the pruning keeps it as the image before.
+	if len(r.record.CheckedImages) == 0 && r.record.finished() {
+		r.record.CheckedImages = []string{r.record.Applied.CoreImage}
 	}
 	r.record.Applied, r.record.Settings = phase, settings
 	if err := r.save(); err != nil {

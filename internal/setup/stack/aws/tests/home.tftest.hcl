@@ -1285,3 +1285,116 @@ run "the_core_image_needs_the_runner_image" {
 
   expect_failures = [aws_launch_template.core]
 }
+
+# ECR counts images. The runner repository keeps the exact tag of the release that runs by
+# a rule of its own, which no later rule can override, and the tagged images of the last
+# releases by their push. Each repository expires untagged images a day after their push.
+# No rule of the application matches a tagged image: the layer of the application deploys a
+# version by its tag.
+run "the_repositories_keep_the_images_that_run_and_expire_the_rest" {
+  command = plan
+
+  variables {
+    runner_image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    runner_image_tag    = "v0.5.0"
+    core_image_id       = "ami-0123456789abcdef0"
+  }
+
+  assert {
+    condition = jsondecode(aws_ecr_lifecycle_policy.runner.policy).rules == [
+      {
+        rulePriority = 1
+        description  = "Keep the runner image of the release that runs"
+        selection = {
+          tagStatus      = "tagged"
+          tagPatternList = ["v0.5.0"]
+          countType      = "imageCountMoreThan"
+          countNumber    = 1
+        }
+        action = { type = "expire" }
+      },
+      {
+        rulePriority = 2
+        description  = "Keep the runner images of the last 5 releases"
+        selection = {
+          tagStatus      = "tagged"
+          tagPatternList = ["*"]
+          countType      = "imageCountMoreThan"
+          countNumber    = 5
+        }
+        action = { type = "expire" }
+      },
+      {
+        rulePriority = 3
+        description  = "Expire untagged images one day after their push"
+        selection = {
+          tagStatus   = "untagged"
+          countType   = "sinceImagePushed"
+          countUnit   = "days"
+          countNumber = 1
+        }
+        action = { type = "expire" }
+      },
+    ]
+    error_message = "The runner repository must keep the release that runs and the last 5."
+  }
+
+  assert {
+    condition = (
+      aws_ecr_lifecycle_policy.runner.repository == "clanker-test/runner" &&
+      aws_ecr_lifecycle_policy.application.repository == "clanker-test/paperboat"
+    )
+    error_message = "Each repository of the environment must have its lifecycle policy."
+  }
+
+  assert {
+    condition = jsondecode(aws_ecr_lifecycle_policy.application.policy).rules == [{
+      rulePriority = 1
+      description  = "Expire untagged images one day after their push"
+      selection = {
+        tagStatus   = "untagged"
+        countType   = "sinceImagePushed"
+        countUnit   = "days"
+        countNumber = 1
+      }
+      action = { type = "expire" }
+    }]
+    error_message = "The application repository must expire only untagged images."
+  }
+}
+
+run "phase_one_keeps_the_last_releases_without_a_tag_that_runs" {
+  command = plan
+
+  variables {
+    runner_releases_kept = 8
+  }
+
+  assert {
+    condition = [
+      for rule in jsondecode(aws_ecr_lifecycle_policy.runner.policy).rules :
+      [rule.rulePriority, rule.selection.tagStatus, rule.selection.countNumber]
+    ] == [[2, "tagged", 8], [3, "untagged", 1]]
+    error_message = "Without runner_image_tag the runner must keep the last releases only."
+  }
+}
+
+run "the_runner_repository_keeps_two_releases_or_more" {
+  command = plan
+
+  variables {
+    runner_releases_kept = 1
+  }
+
+  expect_failures = [var.runner_releases_kept]
+}
+
+run "the_runner_tag_that_runs_is_a_release" {
+  command = plan
+
+  variables {
+    runner_image_tag = "*"
+  }
+
+  expect_failures = [var.runner_image_tag]
+}

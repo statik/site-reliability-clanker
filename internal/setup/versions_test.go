@@ -103,7 +103,7 @@ func TestAnOlderReleaseReplacesTheCoreOnlyWhenThePersonConfirms(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = s.install()
-	if err == nil || !strings.Contains(err.Error(), "step 1 of 12") ||
+	if err == nil || !strings.Contains(err.Error(), "step 1 of 13") ||
 		!strings.Contains(err.Error(), "v0.5.0, which is older than v0.6.0") ||
 		!strings.Contains(err.Error(), "--allow-downgrade") {
 		t.Fatalf("the run ended with %v, want a refusal of the downgrade", err)
@@ -133,7 +133,7 @@ func TestTheCheckOfTheCoreComparesTheReleaseThatItNames(t *testing.T) {
 	}
 	s.coreVersion.Store("v0.4.0")
 	err := s.install()
-	if err == nil || !strings.Contains(err.Error(), "step 12 of 12") ||
+	if err == nil || !strings.Contains(err.Error(), "step 12 of 13") ||
 		!strings.Contains(err.Error(), "as the core of v0.4.0, not of v0.5.0") {
 		t.Fatalf("the run ended with %v, want a refusal of the core of another release", err)
 	}
