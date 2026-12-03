@@ -179,6 +179,7 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 			m.Facts = append(m.Facts, [2]string{label, scrub.Text(value)})
 		}
 	}
+	add("Destroys or replaces", destroysText(e.Data["destroys"]))
 	add("Work item", e.WorkItem)
 	add("Environment", e.Env)
 	add("Layer", e.Layer)
@@ -202,6 +203,36 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 	}
 	add("Time", e.TS)
 	return m
+}
+
+// maxDestroysShown is the number of destroyed or replaced resources that a message names.
+// A teardown destroys many; the page of the work item lists them all.
+const maxDestroysShown = 10
+
+// destroysText returns the number and the first names of the resources that the plans of a
+// request for approval destroy or replace, or "" when they destroy nothing. The value is the
+// field destroys of the event: a []string, or a []any after a round trip through JSON.
+func destroysText(value any) string {
+	lines := []string{}
+	switch list := value.(type) {
+	case []string:
+		lines = list
+	case []any:
+		for _, item := range list {
+			if line, ok := item.(string); ok {
+				lines = append(lines, line)
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	shown := lines[:min(len(lines), maxDestroysShown)]
+	text := fmt.Sprintf("%d: %s", len(lines), strings.Join(shown, "; "))
+	if more := len(lines) - len(shown); more > 0 {
+		text += fmt.Sprintf("; %d more on the page of the work item", more)
+	}
+	return text
 }
 
 func severity(eventType string) string {

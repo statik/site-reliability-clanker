@@ -12,12 +12,59 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/scrub"
 )
 
+// Action is what a plan does to one resource or output. The approval page, the iOS app and
+// the policy read the same plan, so they must name an action the same way.
+type Action string
+
+// The actions that the core knows, from the list of actions of a change in the plan JSON.
+// A Read or a NoOp changes nothing, so the facts leave it out.
+const (
+	Create Action = "create" // ["create"]
+	Update Action = "update" // ["update"]
+	// Replace is ["delete","create"], or ["create","delete"] with create_before_destroy.
+	Replace Action = "replace"
+	Destroy Action = "destroy" // ["delete"]
+	Read    Action = "read"    // ["read"]: a data source that is read at apply time
+	NoOp    Action = "no-op"   // ["no-op"]
+)
+
+// actionLists maps a list of actions of the plan JSON, joined with commas, to its Action.
+var actionLists = map[string]Action{
+	"create":        Create,
+	"update":        Update,
+	"delete,create": Replace,
+	"create,delete": Replace,
+	"delete":        Destroy,
+	"read":          Read,
+	"no-op":         NoOp,
+}
+
+// Classify returns the Action of a list of actions of the plan JSON. A list that is not in
+// actionLists is an error, for example ["forget"] of a removed block: the core does not
+// apply a plan whose effect it cannot show to the approver.
+func Classify(list []string) (Action, error) {
+	joined := strings.Join(list, ",")
+	action, known := actionLists[joined]
+	if !known {
+		return "", fmt.Errorf("the plan has the actions [%s], which the core does not know. "+
+			"It applies a plan only when each change creates, updates, replaces, destroys or "+
+			"reads, or changes nothing", joined)
+	}
+	return action, nil
+}
+
+// Changes reports whether the action changes the resource or the output.
+func (a Action) Changes() bool { return a != Read && a != NoOp }
+
+// Destructive reports whether the action destroys the resource, also to replace it.
+func (a Action) Destructive() bool { return a == Destroy || a == Replace }
+
 // ResourceChange is one changed resource, taken from the plan JSON.
 type ResourceChange struct {
 	Address string   `json:"address"`
 	Type    string   `json:"type"`
 	Name    string   `json:"name"`
-	Action  string   `json:"action"`
+	Action  Action   `json:"action"`
 	Details []string `json:"details"`
 }
 
@@ -43,6 +90,32 @@ func (f Facts) HasChanges() bool {
 	return f.Add+f.Change+f.Destroy+f.Replace > 0 || len(f.Outputs) > 0
 }
 
+// Destructive returns the resources that the plan destroys or replaces.
+func (f Facts) Destructive() []ResourceChange {
+	destructive := []ResourceChange{}
+	for _, change := range f.Resources {
+		if change.Action.Destructive() {
+			destructive = append(destructive, change)
+		}
+	}
+	return destructive
+}
+
+// count adds one changed resource to the numbers.
+func (f *Facts) count(action Action) {
+	switch action {
+	case Create:
+		f.Add++
+	case Update:
+		f.Change++
+	case Destroy:
+		f.Destroy++
+	case Replace:
+		f.Replace++
+	case Read, NoOp:
+	}
+}
+
 type planJSON struct {
 	ResourceChanges []struct {
 		Address string `json:"address"`
@@ -61,65 +134,61 @@ type planJSON struct {
 	} `json:"output_changes"`
 }
 
-func actionName(actions []string) string {
-	joined := strings.Join(actions, ",")
-	switch joined {
-	case "create":
-		return "create"
-	case "update":
-		return "update"
-	case "delete":
-		return "destroy"
-	case "delete,create", "create,delete":
-		return "replace"
-	default:
-		return ""
-	}
-}
-
-// Parse extracts the facts from the JSON form of a plan.
+// Parse extracts the facts from the JSON form of a plan. A change with a list of actions
+// that Classify does not know is an error.
 func Parse(raw []byte) (Facts, error) {
 	var plan planJSON
 	if err := json.Unmarshal(raw, &plan); err != nil {
 		return Facts{}, fmt.Errorf("decode plan JSON: %w", err)
 	}
-	facts := Facts{Resources: []ResourceChange{}, Outputs: []string{}}
+	facts := Facts{Resources: []ResourceChange{}}
 	for _, rc := range plan.ResourceChanges {
-		action := actionName(rc.Change.Actions)
-		if action == "" {
+		action, err := Classify(rc.Change.Actions)
+		if err != nil {
+			return Facts{}, fmt.Errorf("resource %s: %w", rc.Address, err)
+		}
+		if !action.Changes() {
 			continue
 		}
-		switch action {
-		case "create":
-			facts.Add++
-		case "update":
-			facts.Change++
-		case "destroy":
-			facts.Destroy++
-		case "replace":
-			facts.Replace++
-		}
+		facts.count(action)
 		change := ResourceChange{Address: rc.Address, Type: rc.Type, Name: rc.Name,
 			Action: action, Details: []string{}}
 		registerSensitive(rc.Change.Before, rc.Change.BeforeSensitive)
 		registerSensitive(rc.Change.After, rc.Change.AfterSensitive)
-		if action == "update" || action == "replace" {
+		if action == Update || action == Replace {
 			sensitive := sensitivePaths(rc.Change.BeforeSensitive, rc.Change.AfterSensitive)
 			change.Details = diffAttributes(rc.Change.Before, rc.Change.After, sensitive)
 		}
 		facts.Resources = append(facts.Resources, change)
 	}
-	for name, oc := range plan.OutputChanges {
-		if action := actionName(oc.Actions); action != "" {
-			facts.Outputs = append(facts.Outputs, name)
-		}
+	outputs, err := changedOutputs(plan)
+	if err != nil {
+		return Facts{}, err
 	}
-	sort.Strings(facts.Outputs)
+	facts.Outputs = outputs
 	return facts, nil
 }
 
+// changedOutputs returns the sorted names of the outputs that the plan creates, updates or
+// removes.
+func changedOutputs(plan planJSON) ([]string, error) {
+	outputs := []string{}
+	for name, oc := range plan.OutputChanges {
+		action, err := Classify(oc.Actions)
+		if err != nil {
+			return nil, fmt.Errorf("output %s: %w", name, err)
+		}
+		if action.Changes() {
+			outputs = append(outputs, name)
+		}
+	}
+	sort.Strings(outputs)
+	return outputs, nil
+}
+
 // OutputChange returns the value of a string output before and after the plan. Both are
-// empty when the plan does not update the output, or when a value is not a string.
+// empty when the plan does not update the output, or when a value is not a string. A list
+// of actions of the output that Classify does not know is an error.
 func OutputChange(raw []byte, name string) (before, after string, err error) {
 	var plan struct {
 		OutputChanges map[string]struct {
@@ -131,10 +200,17 @@ func OutputChange(raw []byte, name string) (before, after string, err error) {
 	if err := json.Unmarshal(raw, &plan); err != nil {
 		return "", "", fmt.Errorf("decode plan JSON: %w", err)
 	}
-	change := plan.OutputChanges[name]
+	change, found := plan.OutputChanges[name]
+	if !found {
+		return "", "", nil
+	}
+	action, err := Classify(change.Actions)
+	if err != nil {
+		return "", "", fmt.Errorf("output %s: %w", name, err)
+	}
 	before, beforeOK := change.Before.(string)
 	after, afterOK := change.After.(string)
-	if actionName(change.Actions) != "update" || !beforeOK || !afterOK {
+	if action != Update || !beforeOK || !afterOK {
 		return "", "", nil
 	}
 	return before, after, nil

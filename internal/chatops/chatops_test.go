@@ -258,25 +258,32 @@ func TestTheNotifierGivesARequestForApprovalToTheApp(t *testing.T) {
 		w.eventually("the request is posted", func() bool {
 			if _, err := w.log.Append(audit.Event{Type: "approval.requested", Actor: "orchestrator",
 				WorkItem: "WI-0001", Summary: "Approval needed: Upgrade Paperboat",
-				Data: map[string]any{"tier": "T2", "sentence": "Upgrade Paperboat to 1.1.0."}}); err != nil {
+				Data: map[string]any{"tier": "T2", "sentence": "Upgrade Paperboat to 1.1.0.",
+					"destroys": []string{"destroy terraform_data.old in 50-app"}}}); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(50 * time.Millisecond)
 			return c.offers("WI-0001")
+		})
+		// The notifier records the request after the post, with its own context: stop it
+		// only after the record.
+		var content string
+		w.eventually("the request is recorded", func() bool {
+			return w.db.QueryRow(`SELECT content FROM chat_messages ORDER BY id LIMIT 1`).Scan(
+				&content) == nil
 		})
 		stop()
 		w.link(c, "alice", "WI-0001")
 		if answer := w.click(c, "alice", "WI-0001", "approve"); !strings.Contains(answer, "is recorded") {
 			t.Fatalf("the click on the request of the notifier: %s", answer)
 		}
-		var content string
-		if err := w.db.QueryRow(`SELECT content FROM chat_messages ORDER BY id LIMIT 1`).Scan(
-			&content); err != nil {
-			t.Fatal(err)
-		}
 		if !strings.Contains(content, "Upgrade Paperboat to 1.1.0.") ||
 			strings.Contains(content, "cannot approve from this message") {
 			t.Errorf("the request of the notifier: %s", content)
+		}
+		if !strings.Contains(content,
+			`["Destroys or replaces","1: destroy terraform_data.old in 50-app"]`) {
+			t.Errorf("the request does not name what the plans destroy: %s", content)
 		}
 	})
 }
