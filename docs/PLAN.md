@@ -241,6 +241,7 @@ stateDiagram-v2
   Verifying --> Failed
   Failed --> Verifying: Verify again
   Failed --> Superseded: later work verified its layers
+  AwaitingApproval --> Superseded: update of a newer release
   Verifying --> RolledBack
   Applying --> Planned: plan stale, re-plan
   Drafting --> NeedsHuman: incident escalated or mitigation failed
@@ -261,6 +262,11 @@ A failed work item becomes `Superseded` when a later work item of its environmen
 apply, and passed its verification. The verification checks the whole environment, so it
 also verifies the layers that the failed one applied. A superseded failure needs no
 attention, and the lists and the counts do not show it as a failure.
+
+An update of the platform code that did not start its apply also becomes `Superseded` when
+the update of a newer release of its environment waits for approval or ends `Done`. The newer
+update has the changes of the older one. The older update gets no decision: its pull request
+is closed, its plans are superseded, and it does not count as waiting.
 
 ### 5.2 Agent design
 

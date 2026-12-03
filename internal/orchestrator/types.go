@@ -58,9 +58,15 @@ const (
 	// StateNeedsHuman is the state of an incident that the Investigator could not mitigate
 	// with a routine runbook. It waits until a person resolves it.
 	StateNeedsHuman = "NeedsHuman"
-	// StateSuperseded is the state of a failed work item that later work covers: a later
-	// work item applied the layers that it did not apply, and at least one of its layers, and
-	// then passed its verification of the whole environment. Its failure needs no attention.
+	// StateSuperseded is the state of a work item that later work replaced, so it needs no
+	// attention (supersede.go). It comes in two ways:
+	//   - A failed work item: a later work item applied the layers that it did not apply,
+	//     and at least one of its layers, and then passed its verification of the whole
+	//     environment.
+	//   - An update of the platform code that did not start its apply: the update of a newer
+	//     release of the same environment waits for approval or ended Done. The newer one has
+	//     its changes. Its pull request is closed and its plans are superseded, so nobody can
+	//     approve it.
 	StateSuperseded = "Superseded"
 )
 
@@ -329,7 +335,8 @@ type Orchestrator struct {
 	envLocks sync.Map
 	// applies counts the applies that run in the background.
 	applies sync.WaitGroup
-	// decideLocks holds one lock for each work item that somebody decided on.
+	// decideLocks holds one lock for each work item that somebody decided on, or that a newer
+	// update of the platform code superseded (lockDecisions).
 	decideLocks sync.Map
 	idMu        sync.Mutex
 	// startMu makes the check for open work and the creation of a work item one step.
@@ -507,7 +514,8 @@ func (o *Orchestrator) setState(wi *WorkItem, state, actor, reason string) error
 // closeFindings marks the findings of a work item when the work item ends.
 func (o *Orchestrator) closeFindings(wi WorkItem) error {
 	outcome := map[string]string{StateDone: "resolved", StateRolledBack: "rolled back",
-		StateFailed: "failed", StateRejected: "rejected"}[wi.State]
+		StateFailed: "failed", StateRejected: "rejected",
+		StateSuperseded: "superseded"}[wi.State]
 	if outcome == "" {
 		return nil
 	}

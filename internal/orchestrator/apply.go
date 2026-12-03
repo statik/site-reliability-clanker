@@ -142,10 +142,8 @@ func (d Decision) record(data map[string]any) map[string]any {
 // in the audit log. Two decisions on one work item run one after the other, so that two
 // clicks at the same moment do not both find the work item waiting.
 func (o *Orchestrator) Decide(ctx context.Context, id string, d Decision) (WorkItem, error) {
-	value, _ := o.decideLocks.LoadOrStore(id, &sync.Mutex{})
-	mu, _ := value.(*sync.Mutex)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := o.lockDecisions(id)
+	defer unlock()
 	wi, err := o.decide(ctx, id, d)
 	if err != nil && (errors.Is(err, ErrForbidden) || errors.Is(err, ErrConflict) ||
 		errors.Is(err, ErrInvalid)) {
@@ -174,12 +172,8 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 	if err := o.checkScheduledFor(d.ScheduledFor); err != nil {
 		return WorkItem{}, err
 	}
-	// A person can end the wait of a scheduled work item: a reject is the one decision
-	// that it accepts.
-	endsWait := wi.State == StateScheduled && d.Decision == "reject"
-	if wi.State != StateAwaitingApproval && !endsWait {
-		return WorkItem{}, fmt.Errorf("%w: %s is in state %s and does not wait for approval",
-			ErrConflict, id, wi.State)
+	if err := o.checkWaits(wi, d); err != nil {
+		return WorkItem{}, err
 	}
 	plans, err := o.Plans(wi.ID, false)
 	if err != nil {
@@ -224,6 +218,36 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 		}
 		return o.afterApproval(ctx, wi, d)
 	}
+}
+
+// lockDecisions takes the lock of the decisions on one work item and returns its unlock.
+func (o *Orchestrator) lockDecisions(id string) func() {
+	value, _ := o.decideLocks.LoadOrStore(id, &sync.Mutex{})
+	mu, _ := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// checkWaits refuses a decision on a work item that does not wait for one. A person can end
+// the wait of a scheduled work item: a reject is the one decision that it accepts. The
+// refusal of a superseded work item names the work item that superseded it.
+func (o *Orchestrator) checkWaits(wi WorkItem, d Decision) error {
+	endsWait := wi.State == StateScheduled && d.Decision == "reject"
+	if wi.State == StateAwaitingApproval || endsWait {
+		return nil
+	}
+	if wi.State == StateSuperseded {
+		links, err := o.Links(wi.ID)
+		if err != nil {
+			return err
+		}
+		if links.SupersededBy != "" {
+			return fmt.Errorf("%w: %s does not wait for approval: %s superseded it",
+				ErrConflict, wi.ID, links.SupersededBy)
+		}
+	}
+	return fmt.Errorf("%w: %s is in state %s and does not wait for approval", ErrConflict,
+		wi.ID, wi.State)
 }
 
 // checkDecision refuses a person who is not an approver or an admin, a decision that is not

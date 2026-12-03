@@ -563,6 +563,28 @@ describe("nextStep", () => {
           "environment. Nothing is left to decide." });
   });
 
+  it("says which newer update superseded an update that waited, and links it", () => {
+    const detail = testDetail({ state: "Superseded", kind: "platform-update" }, {
+      links: { retried_by: "", rolled_back_by: "", superseded_by: "WI-0014" },
+      outcome: outcome("Superseded", "AwaitingApproval", "orchestrator", "WI-0014 updates " +
+        "the platform code to a newer release, which has the changes of this one. Pull " +
+        "request #7 is closed") });
+    const step = nextStep(detail);
+    expect(step.title).toBe("Superseded by WI-0014.");
+    expect(step.happened).toBe("WI-0014 updates the platform code to a newer release, which " +
+      "has the changes of this one. Pull request #7 is closed.");
+    expect(step.next).toBe("Nothing of this work item was applied, and its pull request is " +
+      "closed. The newer work item brings its changes. Nothing more to do here.");
+    expect(step.link).toEqual({ to: "/work/WI-0014", label: "Open WI-0014" });
+    expect(step.action).toBeUndefined();
+    const gate = decisionGate(detail, "admin");
+    expect(gate.open).toEqual([]);
+    expect(gate.form).toBe("hidden");
+    expect(gate.note).toEqual({ title: "This work item was superseded.",
+      subtitle: "WI-0014 brings a newer release of the platform code, with the changes of " +
+        "this one. Nothing is left to decide." });
+  });
+
   it("says why the verification failed when the core refused the rollback", () => {
     const refusal = "release 3.5.0 of Harbor changed the database schema; the control plane " +
       "does not roll back; restore the backup from before the apply (T3) or fix forward";

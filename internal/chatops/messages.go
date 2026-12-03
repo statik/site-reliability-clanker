@@ -97,11 +97,23 @@ func (s *Service) outcome(wi orchestrator.WorkItem, binding string) (string, err
 		}
 		return "The plan changed. A new request for approval replaces this one.", nil
 	}
+	if wi.State == orchestrator.StateSuperseded {
+		return s.supersededOutcome(wi)
+	}
+	decided, err := s.decisionOutcome(wi, binding)
+	if err != nil || decided != "" {
+		return decided, err
+	}
+	return "This change does not wait for approval any more. Its state is " + wi.State + ".", nil
+}
+
+// decisionOutcome says who decided on the plan that a request shows, and when: the newest
+// decision on that plan. It is empty when nobody decided on it.
+func (s *Service) decisionOutcome(wi orchestrator.WorkItem, binding string) (string, error) {
 	approvals, err := s.orch.Approvals(wi.ID)
 	if err != nil {
 		return "", err
 	}
-	// The newest decision on the plan that this request shows is the outcome.
 	for _, a := range slices.Backward(approvals) {
 		if orchestrator.Binding(a.Commit, a.PlanHashes) != binding {
 			continue
@@ -112,7 +124,21 @@ func (s *Service) outcome(wi orchestrator.WorkItem, binding string) (string, err
 		}
 		return fmt.Sprintf("%s by %s at %s.", decisionWords[a.Decision], name, formatTime(a.At)), nil
 	}
-	return "This change does not wait for approval any more. Its state is " + wi.State + ".", nil
+	return "", nil
+}
+
+// supersededOutcome says which work item superseded a work item. An approval that the work
+// item got before is not its outcome: nothing of it is applied.
+func (s *Service) supersededOutcome(wi orchestrator.WorkItem) (string, error) {
+	links, err := s.orch.Links(wi.ID)
+	if err != nil {
+		return "", err
+	}
+	by := links.SupersededBy
+	if by == "" {
+		by = "later work"
+	}
+	return fmt.Sprintf("Superseded by %s. Nothing is left to decide.", by), nil
 }
 
 // closeIfOver changes the message of one request when the request is over.

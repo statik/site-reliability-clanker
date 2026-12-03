@@ -178,8 +178,8 @@ private struct StateNoticeSection: View {
       "This incident needs a human decision. Resolve it, run a runbook or open a debug "
         + "session on the dashboard."
     case .superseded:
-      "Later work applied and verified the layers of this work item. Its failure needs no "
-        + "attention."
+      "Later work replaced this work item, so it needs no attention. It does not wait for a "
+        + "decision."
     default:
       "This work item is \(item.state.label.lowercased()). It does not wait for a decision."
     }

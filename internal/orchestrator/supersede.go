@@ -78,6 +78,11 @@ func (o *Orchestrator) covers(later, failed WorkItem, doneSeq int64) (bool, erro
 	return true, nil
 }
 
+// A work item becomes Superseded in two ways. A failed work item is superseded when later
+// work applied and verified what it did not (supersede). An update of the platform code that
+// did not start its apply is superseded when the update of a newer release of its
+// environment waits for approval or ended Done (supersedeOlderUpdates).
+
 // supersededReason says why a failed work item no longer needs attention.
 func supersededReason(later WorkItem) string {
 	return fmt.Sprintf("%s ended Done: its verification checked the whole environment after "+
@@ -148,4 +153,90 @@ func (o *Orchestrator) SupersedeFailures() ([]string, error) {
 		}
 	}
 	return marked, nil
+}
+
+// unappliedStates are the states of a work item that did not start its apply.
+var unappliedStates = []string{StateDetected, StateDrafting, StatePlanned,
+	StateAwaitingApproval, StateChangesRequested, StateApproved, StateScheduled}
+
+// olderUpdate reports whether a work item is an update of the platform code of the
+// environment of newer whose pull request came before the pull request of newer. The pull
+// requests of the releases open in the order of the releases on the branch upstream, and a
+// work item that runs again keeps the pull request of the old one, so the order of the pull
+// requests is the order of the releases.
+func olderUpdate(wi, newer WorkItem) bool {
+	return wi.Kind == KindPlatformUpdate && wi.Env == newer.Env && wi.PRID != 0 &&
+		wi.PRID < newer.PRID
+}
+
+// supersedes reports whether a work item supersedes the older updates of the platform code of
+// its environment: it is an update with a pull request that waits for approval, or that
+// ended Done because its plans change nothing.
+func supersedes(newer WorkItem) bool {
+	return newer.Kind == KindPlatformUpdate && newer.PRID != 0 &&
+		(newer.State == StateAwaitingApproval || newer.State == StateDone)
+}
+
+// supersedeOlderUpdates supersedes each older update of the platform code of the environment
+// of newer that did not start its apply, when newer supersedes them (see supersedes). The
+// pull request of newer merges the newer release with main, and main does not have the older
+// release, so newer has the changes of each older update. An older update that applies or
+// verifies now is left alone. Call it with the lock of the environment held, so that no
+// apply of an older update starts at the same time. It returns the work items that it
+// superseded.
+func (o *Orchestrator) supersedeOlderUpdates(newer WorkItem) ([]string, error) {
+	if !supersedes(newer) {
+		return nil, nil
+	}
+	items, err := o.List()
+	if err != nil {
+		return nil, err
+	}
+	marked := []string{}
+	for _, older := range items {
+		if !olderUpdate(older, newer) || !slices.Contains(unappliedStates, older.State) {
+			continue
+		}
+		superseded, err := o.supersedeUpdate(older.ID, newer)
+		if err != nil {
+			return marked, err
+		}
+		if superseded {
+			marked = append(marked, older.ID)
+		}
+	}
+	return marked, nil
+}
+
+// supersedeUpdate supersedes an older update of the platform code with newer when it did
+// not start its apply: it closes its pull request, marks its plans superseded, records
+// workitem.superseded and moves it to Superseded. It holds the lock of the decisions on the
+// older update, so that no decision changes it at the same time. An older update that runs
+// again as another work item is left alone: that work item has its pull request, and its
+// own state decides. It reports whether it superseded the work item.
+func (o *Orchestrator) supersedeUpdate(id string, newer WorkItem) (bool, error) {
+	unlock := o.lockDecisions(id)
+	defer unlock()
+	older, err := o.Get(id)
+	if err != nil || !slices.Contains(unappliedStates, older.State) {
+		return false, err
+	}
+	if links, err := o.followers(older.ID); err != nil || links.RetriedBy != "" {
+		return false, err
+	}
+	if err := o.Forge.ClosePull(older.PRID); err != nil {
+		return false, fmt.Errorf("close pull request #%d of %s: %w", older.PRID, older.ID, err)
+	}
+	if _, err := o.DB.Exec(`UPDATE plans SET superseded = 1 WHERE work_item = $1`,
+		older.ID); err != nil {
+		return false, fmt.Errorf("mark the plans of %s superseded: %w", older.ID, err)
+	}
+	o.emit(audit.Event{Type: "workitem.superseded", Actor: "orchestrator", Env: older.Env,
+		WorkItem: older.ID, Summary: fmt.Sprintf("%s is superseded by %s", older.ID, newer.ID),
+		Data: map[string]any{"superseded_by": newer.ID, "layers": newer.Layers,
+			"pr": older.PRID, "state": older.State}})
+	older.MaintenanceWindow = ""
+	reason := fmt.Sprintf("%s updates the platform code to a newer release, which has the "+
+		"changes of this one. Pull request #%d is closed", newer.ID, older.PRID)
+	return true, o.setState(&older, StateSuperseded, "orchestrator", reason)
 }
