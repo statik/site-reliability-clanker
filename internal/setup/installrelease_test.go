@@ -212,7 +212,7 @@ func TestAReleaseRefusesADiskImageWithAnotherChecksum(t *testing.T) {
 	if err == nil {
 		t.Fatal("the run with another disk image passed")
 	}
-	checkText(t, "the error", err.Error(), "step 7 of 12", "not the asset of the release",
+	checkText(t, "the error", err.Error(), "step 7 of 13", "not the asset of the release",
 		s.manifest.CoreImage.SHA256)
 	for operation, want := range map[string]int{"CompleteSnapshot": 0, "RegisterImage": 0,
 		"DeleteSnapshot": 1} {
@@ -327,7 +327,7 @@ func TestAReleaseRefusesACoreWithAnotherChecksum(t *testing.T) {
 	in := s.input()
 	in.Nanos = "0.1.56"
 	_, err := s.installer().Install(context.Background(), in, s.report())
-	if err == nil || !strings.Contains(err.Error(), "step 7 of 12") ||
+	if err == nil || !strings.Contains(err.Error(), "step 7 of 13") ||
 		!strings.Contains(err.Error(), "not the asset clanker-linux-arm64 of the release") ||
 		!strings.Contains(err.Error(), s.manifest.Binaries[release.CoreAsset]) {
 		t.Fatalf("the run ended with %v, want a refusal of the binary of the core", err)
@@ -350,7 +350,7 @@ func TestAReleaseStopsAtAnImageThatTheRegistryDoesNotHave(t *testing.T) {
 	s := newReleaseStage(t)
 	s.manifest.Runner.Digest = "sha256:" + strings.Repeat("2", 64)
 	err := s.install()
-	if err == nil || !strings.Contains(err.Error(), "step 5 of 12") ||
+	if err == nil || !strings.Contains(err.Error(), "step 5 of 13") ||
 		!strings.Contains(err.Error(), "HTTP 404") {
 		t.Fatalf("the run ended with %v, want a stop at the runner image", err)
 	}
@@ -366,7 +366,7 @@ func TestADevelopmentBuildNeedsACheckout(t *testing.T) {
 	in := s.input()
 	in.Source = ""
 	_, err := s.installer().Install(context.Background(), in, s.report())
-	if err == nil || !strings.Contains(err.Error(), "step 1 of 12") ||
+	if err == nil || !strings.Contains(err.Error(), "step 1 of 13") ||
 		!strings.Contains(err.Error(), "development build and brings no release") {
 		t.Fatalf("the run ended with %v, want a request for a checkout", err)
 	}

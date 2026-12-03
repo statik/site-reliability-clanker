@@ -71,7 +71,9 @@ func (r *installRun) imageLeftovers(name string, tagged ec2types.Filter) []lefto
 			return a.ownImageIDs(ctx, tagged)
 		}},
 		// ops names an image clanker-<env>-<release> and gives its snapshot that tag Name.
-		// A build that stopped before the installer tagged them leaves only the name.
+		// A build that stopped before the installer tagged them leaves only the name. An
+		// image or a snapshot with the tag of another environment, such as <env>-eu, is not
+		// listed.
 		{"machine images by name", func(ctx context.Context) ([]string, error) {
 			return a.ownImageIDs(ctx, ec2Filter("name", name+"-*"))
 		}},
