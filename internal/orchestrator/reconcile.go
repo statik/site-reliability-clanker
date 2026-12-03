@@ -13,6 +13,8 @@ type Reconciled struct {
 	Grants int
 	// Failed holds the work items that Reconcile failed.
 	Failed []string
+	// NeedsHuman holds the incidents that Reconcile handed to a person.
+	NeedsHuman []string
 	// Replan holds the work items that the caller must plan again with PlanWorkItem.
 	Replan []string
 }
@@ -83,8 +85,9 @@ func interrupted(wi WorkItem) (failure string, replan bool) {
 // A work item that was in the plan, or was approved and not yet in the apply, must be
 // planned again: Reconcile returns it in Replan. The new plan ends in a new request for
 // approval, so no apply starts after a restart without a new decision. A work item in
-// those states that has no layer to plan (a runbook, an incident, a debug session, a
-// change with no pull request yet) fails, because nothing can continue it.
+// those states that has no layer to plan (a runbook, a debug session, a change with no pull
+// request yet) fails, because nothing can continue it. An incident in those states waits in
+// NeedsHuman instead, for a person to decide.
 //
 // It leaves a work item alone that waits for a person or for its window.
 func (o *Orchestrator) Reconcile(ctx context.Context) (Reconciled, error) {
@@ -112,10 +115,21 @@ func (o *Orchestrator) Reconcile(ctx context.Context) (Reconciled, error) {
 		if failure == "" {
 			continue
 		}
-		if err := o.setState(&wi, StateFailed, "orchestrator", failure); err != nil {
+		if err := o.endInterrupted(&done, wi, failure); err != nil {
 			return done, err
 		}
-		done.Failed = append(done.Failed, wi.ID)
 	}
 	return done, nil
+}
+
+// endInterrupted ends a work item that a stop interrupted with the reason: an incident
+// waits for a person, because nothing continues the Investigator, and other work fails.
+func (o *Orchestrator) endInterrupted(done *Reconciled, wi WorkItem, failure string) error {
+	if wi.Kind == KindIncident {
+		done.NeedsHuman = append(done.NeedsHuman, wi.ID)
+		return o.setState(&wi, StateNeedsHuman, "orchestrator", failure+
+			"; a person decides the next step")
+	}
+	done.Failed = append(done.Failed, wi.ID)
+	return o.setState(&wi, StateFailed, "orchestrator", failure)
 }

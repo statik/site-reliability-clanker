@@ -204,9 +204,10 @@ func TestAChangeForAnIncidentIsRecordedWithTheNote(t *testing.T) {
 	}
 }
 
-// An incident that the Investigator escalated before the state NeedsHuman existed is Failed
-// with the event incident.escalated. At start it moves to NeedsHuman; nothing else moves.
-func TestAnIncidentEscalatedBeforeNowNeedsAHumanAfterTheStart(t *testing.T) {
+// An incident that ended Failed before a failed incident waited for a person moves to
+// NeedsHuman at start: one that the Investigator escalated, and one that failed for another
+// reason, which keeps that reason. Work of another kind does not move.
+func TestAFailedIncidentNeedsAHumanAfterTheStart(t *testing.T) {
 	o, _ := runbookOrchestrator(t, nil)
 	for _, item := range []struct{ id, kind string }{{"WI-0001", KindIncident},
 		{"WI-0002", KindIncident}, {"WI-0003", KindBlankSlate}} {
@@ -216,33 +217,37 @@ func TestAnIncidentEscalatedBeforeNowNeedsAHumanAfterTheStart(t *testing.T) {
 		o.emit(audit.Event{Type: "incident.escalated", Actor: "investigator", Env: "local",
 			WorkItem: id, Summary: "Incident needs a human: not confirmed"})
 	}
+	reasons := map[string]string{"WI-0001": "a human must decide",
+		"WI-0002": "mitigation WI-0009 did not help: the error rate did not return to zero",
+		"WI-0003": "the apply failed"}
 	for _, id := range []string{"WI-0001", "WI-0002", "WI-0003"} {
-		if _, err := o.Transition(id, StateFailed, "investigator", "a human must decide"); err != nil {
+		if _, err := o.Transition(id, StateFailed, "investigator", reasons[id]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	moved, err := o.MoveEscalatedIncidents()
-	if err != nil || strings.Join(moved, ",") != "WI-0001" {
-		t.Fatalf("moved %v, %v; want WI-0001 only", moved, err)
+	moved, err := o.MoveFailedIncidents()
+	if err != nil || strings.Join(moved, ",") != "WI-0002,WI-0001" {
+		t.Fatalf("moved %v, %v; want WI-0002 and WI-0001", moved, err)
 	}
-	for id, want := range map[string]string{"WI-0001": StateNeedsHuman, "WI-0002": StateFailed,
-		"WI-0003": StateFailed} {
+	for id, want := range map[string]string{"WI-0001": StateNeedsHuman,
+		"WI-0002": StateNeedsHuman, "WI-0003": StateFailed} {
 		if state := storedState(t, o, id); state != want {
 			t.Errorf("%s is %s, want %s", id, state, want)
 		}
 	}
-	incident, err := o.Get("WI-0001")
+	incident, err := o.Get("WI-0002")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if check := CheckIncident(incident); !check.Possible {
 		t.Errorf("the moved incident offers no action: %+v", check)
 	}
-	if got := strings.Join(stateChanges(t, o, "WI-0001"), "; "); !strings.HasSuffix(got,
-		"orchestrator: Failed → NeedsHuman") {
-		t.Errorf("state changes %s, want the move by the orchestrator last", got)
+	outcome, err := o.Outcome(incident)
+	if err != nil || outcome.By != "orchestrator" || outcome.From != StateFailed ||
+		!strings.Contains(outcome.Reason, reasons["WI-0002"]) {
+		t.Errorf("outcome = %+v, %v; want the move with the reason of the failure", outcome, err)
 	}
-	if again, err := o.MoveEscalatedIncidents(); err != nil || len(again) != 0 {
+	if again, err := o.MoveFailedIncidents(); err != nil || len(again) != 0 {
 		t.Errorf("a second start moved %v, %v; want nothing", again, err)
 	}
 }

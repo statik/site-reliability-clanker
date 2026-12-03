@@ -53,11 +53,17 @@ func TestReconcileEndsWhatAStopInterrupted(t *testing.T) {
 		{"WI-0007", StateDrafting, `[]`, StateFailed},
 		{"WI-0008", StateApproved, `[]`, StateFailed},
 		{"WI-0009", StateScheduled, `["50-app"]`, StateScheduled},
+		{"WI-0010", StateDrafting, `[]`, StateNeedsHuman},
+		{"WI-0011", StateNeedsHuman, `[]`, StateNeedsHuman},
 	}
 	for _, item := range items {
+		kind := "app-upgrade"
+		if item.id >= "WI-0010" {
+			kind = KindIncident
+		}
 		if _, err := db.Exec(`INSERT INTO work_items (id, title, kind, env, layers, state,
-			created_at, updated_at) VALUES ($1, 'A change', 'app-upgrade', 'local', $2, $3, 'then',
-			'then')`, item.id, item.layers, item.state); err != nil {
+			created_at, updated_at) VALUES ($1, 'A change', $4, 'local', $2, $3, 'then',
+			'then')`, item.id, item.layers, item.state, kind); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -84,6 +90,10 @@ func TestReconcileEndsWhatAStopInterrupted(t *testing.T) {
 	slices.Sort(done.Replan)
 	if got := strings.Join(done.Failed, " "); got != "WI-0001 WI-0002 WI-0007 WI-0008" {
 		t.Errorf("failed %s", got)
+	}
+	// An incident that the stop interrupted waits for a person; one that waited still does.
+	if got := strings.Join(done.NeedsHuman, " "); got != "WI-0010" {
+		t.Errorf("handed to a person: %s", got)
 	}
 	// The caller plans these again. Until then they keep their state.
 	if got := strings.Join(done.Replan, " "); got != "WI-0004 WI-0006" {
