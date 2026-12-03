@@ -1303,7 +1303,7 @@ on the same data, and check the plans of its update pull request.
    of another pack is refused before it runs.
 3. The dashboard, the wizard and the API documents. Built (#331).
 4. Host names on AWS (C.3, #330): the record `*.src-<env>.<zone>`, which the owner
-   approved on 2026-12-03, and the rights for that record only. Built (this step).
+   approved on 2026-12-03, and the rights for that record only. Built (#351).
 
 Not in this design:
 
