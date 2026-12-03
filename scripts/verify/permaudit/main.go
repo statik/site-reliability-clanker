@@ -68,6 +68,9 @@ func runCheck(args []string, stdout io.Writer) error {
 	flags.StringVar(&vars.Account, "account", "000000000000", "account of the test")
 	flags.StringVar(&vars.Region, "region", "us-east-1", "region of the test")
 	flags.StringVar(&vars.Partition, "partition", "aws", "partition of the test")
+	flags.StringVar(&vars.ZoneID, "zone-id", "Z00000000000TEST", "dns_zone_id of the test")
+	flags.StringVar(&vars.AppDomain, "app-domain", "src-test-env.example.test",
+		"app_domain of the test")
 	tags := tagFlags{}
 	flags.Var(tags, "required-tag", requiredTagUsage)
 	if err := flags.Parse(args); err != nil {
@@ -145,6 +148,10 @@ func parseSimulate(args []string) (simulateOptions, error) {
 	flags.StringVar(&opts.vars.Account, "account", "", "AWS account ID of the environment")
 	flags.StringVar(&opts.vars.Region, "region", "", "AWS region of the environment")
 	flags.StringVar(&opts.vars.Partition, "partition", "aws", "AWS partition")
+	flags.StringVar(&opts.vars.ZoneID, "zone-id", "", "ID of the Route 53 zone of the record "+
+		"of the applications (dns_zone_id of 00-bootstrap); without it and -app-domain the "+
+		"calls of the record are left out")
+	flags.StringVar(&opts.vars.AppDomain, "app-domain", "", "app_domain of 00-bootstrap")
 	flags.StringVar(&opts.tablePath, "table", permtable.Path, "the table of needed actions")
 	flags.StringVar(&opts.out, "out", "", "report file, outside any git checkout")
 	flags.Var(opts.tags, "required-tag", requiredTagUsage)
@@ -155,6 +162,10 @@ func parseSimulate(args []string) (simulateOptions, error) {
 	}
 	if opts.vars.Env == "" || opts.vars.Account == "" || opts.vars.Region == "" {
 		return simulateOptions{}, errors.New("simulate needs -env, -account and -region")
+	}
+	if (opts.vars.ZoneID == "") != (opts.vars.AppDomain == "") {
+		return simulateOptions{}, errors.New("give -zone-id and -app-domain together, or " +
+			"neither")
 	}
 	out, err := CheckOutputPath(opts.out)
 	if err != nil {

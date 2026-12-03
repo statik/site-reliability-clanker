@@ -179,19 +179,32 @@ func (e Entry) validateLists(c *checks) {
 	}
 }
 
-// Vars are the values of the placeholders of the table.
+// Vars are the values of the placeholders of the table. ZoneID and AppDomain are those of the
+// record of the applications of the packs (40-platform); an installation without the record
+// has none.
 type Vars struct {
 	Partition string
 	Account   string
 	Region    string
 	Env       string
+	ZoneID    string
+	AppDomain string
 }
 
-// expand replaces the placeholders {partition}, {account}, {region} and {env}. Any other
-// placeholder is an error.
+// errNoRecord means that an entry names the zone or the domain of the record of the
+// applications, and the installation has no record: the entry is left out.
+var errNoRecord = errors.New("the installation has no record of the applications")
+
+// expand replaces the placeholders {partition}, {account}, {region}, {env}, {zone_id} and
+// {app_domain}. Any other placeholder is an error.
 func (v Vars) expand(text string) (string, error) {
+	if (v.ZoneID == "" && strings.Contains(text, "{zone_id}")) ||
+		(v.AppDomain == "" && strings.Contains(text, "{app_domain}")) {
+		return "", errNoRecord
+	}
 	expanded := strings.NewReplacer("{partition}", v.Partition, "{account}", v.Account,
-		"{region}", v.Region, "{env}", v.Env).Replace(text)
+		"{region}", v.Region, "{env}", v.Env, "{zone_id}", v.ZoneID,
+		"{app_domain}", v.AppDomain).Replace(text)
 	if left := placeholders.FindString(expanded); left != "" {
 		return "", fmt.Errorf("unknown placeholder %s in %q", left, text)
 	}
@@ -223,19 +236,15 @@ type SimulatedCall struct {
 // organization requires, which the provider of each layer adds to its default tags: they
 // join the context of each entry that carries the default tags, and a clanker_* tag wins
 // over a required tag with the same key. Each request without aws:ViaAWSService gets the
-// value false, as each direct call has.
+// value false, as each direct call has. An entry of the record of the applications is left
+// out when vars have no zone or no domain.
 func (t Table) Requests(vars Vars, requiredTags map[string]string) ([]Request, error) {
 	var requests []Request
 	for i, entry := range t.Entries {
-		resource, err := vars.expand(entry.ARN)
-		if err != nil {
-			return nil, fmt.Errorf("entry %d (%s): %w", i+1, entry.Title(), err)
+		call, err := entry.resolve(vars, requiredTags)
+		if errors.Is(err, errNoRecord) {
+			continue
 		}
-		context, err := entry.resolveContext(vars, requiredTags)
-		if err != nil {
-			return nil, fmt.Errorf("entry %d (%s): %w", i+1, entry.Title(), err)
-		}
-		simulated, err := entry.resolveSimulation(vars)
 		if err != nil {
 			return nil, fmt.Errorf("entry %d (%s): %w", i+1, entry.Title(), err)
 		}
@@ -244,13 +253,32 @@ func (t Table) Requests(vars Vars, requiredTags map[string]string) ([]Request, e
 				role = "applier-" + entry.Layer
 			}
 			for _, action := range entry.Actions {
-				requests = append(requests, Request{Entry: i, Role: role, Action: action,
-					Resource: resource, Context: context, Absent: entry.Absent,
-					Simulated: simulated})
+				request := call
+				request.Entry, request.Role, request.Action = i, role, action
+				requests = append(requests, request)
 			}
 		}
 	}
 	return requests, nil
+}
+
+// resolve returns the request of the entry with its placeholders resolved, without its
+// entry, role and action.
+func (e Entry) resolve(vars Vars, requiredTags map[string]string) (Request, error) {
+	resource, err := vars.expand(e.ARN)
+	if err != nil {
+		return Request{}, err
+	}
+	context, err := e.resolveContext(vars, requiredTags)
+	if err != nil {
+		return Request{}, err
+	}
+	simulated, err := e.resolveSimulation(vars)
+	if err != nil {
+		return Request{}, err
+	}
+	return Request{Resource: resource, Context: context, Absent: e.Absent,
+		Simulated: simulated}, nil
 }
 
 func (e Entry) resolveSimulation(vars Vars) (*SimulatedCall, error) {

@@ -205,6 +205,14 @@ Limits:
   and a core that exits as before. The load balancer also sends requests to a core that is
   not ready; it answers them with 503 and the reason. `/healthz` stays the readiness for
   people, the dashboard, the wizard and the last step of the installer.
+- **Identity provider at the start (#162).** A core whose identity provider does not answer
+  its discovery document, such as Keycloak that restarts or starts at the same time after an
+  outage, no longer stops. It tries again for up to 10 minutes (pauses of 2 s that double up
+  to 30 s, 20 s for each try), logs each failed try with the issuer and the error, and
+  `/healthz` answers 503 "waiting for the identity provider <issuer>; try <n> failed". Each
+  try is progress for `/livez`. After 10 minutes the start fails with the error of the last
+  try, so a wrong issuer still stops it. A setting of the sign-in that is not valid fails at
+  once.
 - **Runners.** `build/runner/Dockerfile` (#143). A runner is one Fargate task (#141). The
   state is in S3 (#149). A remote runner has a start grace of 5 minutes, and every runner
   route is bound to the runner key of the first fetch (#139, #185). A stopped job interrupts
@@ -679,6 +687,9 @@ Two tools read it:
     -required-tag <key>=<value> -context aws:RequestedRegion=<region>
   ```
 
+  Add `-zone-id <zone> -app-domain <domain>` (the inputs `dns_zone_id` and `app_domain` of
+  `00-bootstrap`) to check the calls of the record of the packs; without them the audit
+  leaves those calls out.
   Give one `-required-tag` for each tag of `required_tags`, so that a service control policy
   that requires the tags on a create sees them on each create and tag call. Give each
   global key that the
@@ -875,13 +886,20 @@ Ran on kind with Paperboat and nginx (one data directory, replay mode):
   nginx 1.30.5 to 1.30.6 and a bad 1.30.7 that ended `RolledBack`: each plan changed only
   `module.app_nginx`, and the pods of Paperboat did not restart.
 
+Host names on AWS (#330, `docs/PACKS.md` C.3): `40-platform` makes the alias record
+`*.src-<env>.<zone>` for the load balancer of Envoy and outputs `app_domain`, so a pack after
+the first answers at `http://<name>.src-<env>.<zone>` inside the network. The home stack gives
+`dns_zone_id` and `app_domain` to the core, and the installer gives them to `00-bootstrap`.
+The boundary and the policy of `applier-40-platform` allow a change of that one record name
+only. Checked offline: the tofu tests of `00-bootstrap`, `40-platform` and the home stack,
+and `scripts/verify/aws-permissions-check.sh`, which also refuses a change with a second
+record name. Not run on AWS: the record, the rights and an addition of JupyterHub or Coder
+wait for the next installer run and the platform update of the live installation.
+
 Not done:
 
 - The runbooks of a pack that is added after the first start do not reach the runbooks
   repository, and the runbooks are not yet in `jobs/<name>/` (#334).
-- Host names on AWS (#330): no layer of AWS has `app_domain`, so an environment on AWS can
-  have one pack (`docs/PACKS.md` C.3). It needs a DNS record in the zone of the account,
-  which the owner approves first.
 
 - Open OnDemand waits for the runtime on hosts (`docs/PACKS.md` section B.14, steps 4 to 6).
 - No pack other than Paperboat ran on a cloud. The AWS checks use fixture stacks.
