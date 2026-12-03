@@ -1312,7 +1312,7 @@ secret, so the loader checks only the form of the field, not the values.
 
 | Step | Where the value is | Where it is not |
 |---|---|---|
-| Store | The setting `CLANKER_PACK_<NAME>_<KEY>`: `secrets.env` of the data directory on the local target (mode 0600), a SecureString parameter with the KMS key of the core on AWS. A file is in base64 | The repository, the forge |
+| Store | The setting `CLANKER_PACK_<NAME>_<KEY>`: `secrets.env` of the data directory on the local target, not encrypted (the wizard writes it with mode 0600); a SecureString parameter with the KMS key of the core on AWS. A file is in base64 | The repository, the forge |
 | Core | Its environment. At the start it checks each need and gives the value, its base64 form and each line of a file to the scrubber | An error message. The log of a job specification prints the names of its variables only |
 | Job | The variable `TF_VAR_pack_inputs`, which `40-platform` declares as ephemeral | The plan file, `tofu show`, the state. These hold `pack_inputs_revision`, an HMAC of the values with the signing key of the broker, which changes when a value changes |
 | Cluster | The Secret `<name>-inputs` in the namespace of the application, written with the write-only argument `data_wo` of `kubernetes_secret_v1` | The Helm releases: the chart reads the Secret by name |
@@ -1346,7 +1346,10 @@ In the layer, a revision without inputs stops the plan.
 - A form in the wizard or the dashboard that writes the setting. "Add an application"
   (#315) shows the needs of a pack and refuses a pack whose settings are missing.
 - A new value after the install reaches the Secret only at the next apply of
-  `40-platform`, and the application reads it when it starts again.
+  `40-platform`, and nothing plans that layer by itself. The application reads the value
+  when it starts again.
+- Encryption on the local target: `secrets.env` is a plain file of the data directory, as
+  for the other secrets of the core there.
 
 ### D.5 The Posit Connect pack
 

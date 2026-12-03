@@ -32,9 +32,10 @@ A person gives one of two inputs (`deploy.inputs`, one group):
 | Licence key | `CLANKER_PACK_CONNECT_LICENSE_KEY` | The key, one line |
 | Licence file | `CLANKER_PACK_CONNECT_LICENSE_FILE` | The `.lic` file in base64 on one line, for example `base64 < FILE \| tr -d '\n'` |
 
-On the local target the setting goes into `secrets.env` of the data directory. On AWS it is
-a SecureString parameter below the parameter path of the core, encrypted with its KMS key;
-a parameter of the standard tier holds 4 KB, one of the advanced tier 8 KB.
+On the local target the setting goes into `secrets.env` of the data directory, a file that
+only file permissions protect: it is not encrypted (the wizard writes it with mode 0600).
+On AWS it is a SecureString parameter below the parameter path of the core, encrypted with
+its KMS key; a parameter of the standard tier holds 4 KB, one of the advanced tier 8 KB.
 
 How the value travels, and where it is not:
 
@@ -51,9 +52,12 @@ How the value travels, and where it is not:
    of them is in the Secret. The chart gets no licence value, so the Helm release holds
    none.
 5. The startup script of the image activates a key with the licence service of Posit (it
-   needs outbound HTTPS; the script deactivates the key when it exits), or copies the file
-   into the data directory on the shared storage. Posit recommends the file: it needs no
-   network and no deactivation.
+   needs outbound HTTPS), or copies the file into the data directory on the shared
+   storage. The script deactivates a key in a trap when it exits. On kind the server did
+   not stop on SIGTERM, and Kubernetes killed it at the end of the grace period of 120
+   seconds, so that trap probably does not run: a key can then use an activation at each
+   restart and upgrade. Posit recommends the file: it needs no network and no
+   deactivation.
 
 A new licence: change the setting, start the core again, apply a change of `40-platform`,
 then restart the server with the runbook `restart-component`. The startup script reads the
@@ -143,9 +147,12 @@ random marker (`docs/HANDOFF.md`, "Application packs"):
 
 - With no setting, `clanker up --pack packs/connect` stopped before it started anything,
   with the message of `docs/PACKS.md` section D.3.
-- With the marker file, `40-platform` wrote `connect-inputs`, and the plan, the state, the
-  logs, the database of the core, the audit events and the Helm releases did not hold the
-  marker. The server read the file, copied it into the data directory and refused it.
+- With the marker file, `40-platform` wrote `connect-inputs`. The plan log showed
+  `data_wo = (write-only attribute)` and the revision. The state files, the logs, the text
+  columns of the database of the core, the audit events and the Helm releases did not
+  hold the marker. A plan of `modules/shared/platform` with a marker input had it neither
+  in `tofu show -json` (which the core keeps) nor in the plan file. The server read the
+  file, copied it into the data directory and refused it.
 - The server connected to its database with the role of the pack and the URL without a
   password, migrated the schema, used the claim for its data directory and the
   Kubernetes backend for content, and took its address from the route.
