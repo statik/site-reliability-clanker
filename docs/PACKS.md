@@ -1472,7 +1472,7 @@ The choice: where the instance, its volumes, its firewall and its identity are.
 | | 1. A host module in `40-platform` for each host pack (chosen) | 2. Everything in `50-app` | 3. A new layer `45-hosts` |
 |---|---|---|---|
 | What is where | `40-platform`: the machine, the data volume, the security group, the instance role, the fixed documents, the database password. `50-app`: the steps on the host, the snapshot before an upgrade, the route | Both parts in the module `app_<name>` | `45-hosts`: the machine and the fixed documents. `50-app` as in 1 |
-| New rights of `applier-40-platform` | Instances, launch templates, volumes, security groups, an instance role and profile below `/clanker-workload/<env>/`, documents, parameters below `/clanker-host/<env>/`. Today it reads one secret and describes load balancers | None | None |
+| New rights of `applier-40-platform` | Instances, volumes, security groups, an instance role and profile below `/clanker-workload/<env>/`, documents, parameters below `/clanker-host/<env>/`. Today it reads one secret and describes load balancers | None | None |
 | New rights of `applier-50-app` | An AWS provider: today it has none, and `platform/stacks/aws/README.md` says so. Its deploy documents (`clanker-<env>-deploy-*` only), commands with the documents of the environment, snapshots of the data volume, one rule of the security group | All of 1 | As in 1 |
 | What an upgrade can touch | The software on the host. It cannot make or end an instance or change a role | Instances and roles: each `50-app` grant has these rights, also an upgrade of Paperboat | As in 1 |
 | Work in the core | The targets of an addition (C.2) get `module.host["<name>"]` | Little | The list of layers is fixed in the code (`internal/orchestrator/types.go`): the orchestrator, the drift check, the state key, a new applier role, and a stub of the layer on the three other targets |
@@ -1490,7 +1490,7 @@ A new version plans only `module.app_<name>` of `50-app`, as in C.2.
 | Type | A setting, with the default of the pack. Chosen: `r7g.large` (Graviton, 2 vCPU, 16 GiB). E.13 has the others |
 | Subnet | A private subnet of `10-network`, the first one unless the setting names a zone. The volumes and the instance are in one zone. No public address |
 | Volumes | A root volume of 30 GiB and a data volume of `data_gb` (default 100 GiB), both gp3 and encrypted with the default key of EBS. The data volume is a resource of its own: it survives a replacement of the instance, and its deletion makes a final snapshot |
-| Tags | The default tags of the layer, with the required tags of the organization, in the create request of the instance and of each volume. The instance uses a launch template whose tag specifications copy the default tags, as the node group of `20-cluster` does |
+| Tags | The default tags of the layer, with the required tags of the organization, in the create request of the instance and of each volume. The AWS provider sends the default tags for the instance and for its root volume in the `RunInstances` request itself (provider v6.73.0, `ec2_instance.go`), so no launch template is needed |
 | Metadata | IMDSv2 only, with a hop limit of 1. A firewall rule on the host lets only root reach the metadata address, so content that Connect runs cannot take the credentials of the instance |
 | Security group | A group of its own. Inbound only the port of the pack, from the security group of the cluster nodes, where Envoy runs, and only after the first administrator exists (E.6). No SSH and no key pair. Outbound open. The network of the account can limit it; TCP 80 and 443 are enough for Posit, Ubuntu, Systems Manager and the licence service |
 | Database | One ingress rule on the security group of PostgreSQL of `30-data`, from the group of the host, made by the host module. `30-data` gets an output with the ID of its security group |
@@ -1682,7 +1682,7 @@ addition shows it (B.4).
 | Role | New rights | Kept inside the environment by |
 |---|---|---|
 | Boundary | `ssm`, `ssmmessages` and `ec2messages` in the list of the services that the platform uses | The denies of today on the parameters of the core and on reads by path stay. This ends the rule "no layer reads a parameter, so the boundary allows no `ssm` action" of `platform/stacks/aws/README.md` |
-| `applier-40-platform` | EC2 instances, launch templates, volumes, security groups and their rules; an instance role and profile; documents; parameters; the read of Canonical's public parameter | The names and the tags of the scope, and the third scope policy below |
+| `applier-40-platform` | EC2 instances, volumes, security groups and their rules; an instance role and profile; documents; parameters; the read of Canonical's public parameter | The names and the tags of the scope, and the third scope policy below |
 | `applier-50-app` | An AWS provider. Its deploy document; commands with the documents of its environment and their results; snapshots of the data volume; one ingress rule | The documents `clanker-<env>-*`, the instances with `clanker_env`, the snapshots with the tag in the request |
 | `planner` | The reads of a refresh: documents, instances, volumes, snapshots, the database password parameter of a host, and Canonical's public parameter | It reads the admin secret of RDS today, so the password of one role is no new kind of read |
 | `debugger` | `ssm:SendCommand` with the documents `read` of its environment; `ssm:GetCommandInvocation` | The tag `clanker_env` of the instance |
@@ -1702,8 +1702,8 @@ From the Service Authorization Reference:
   volume by its tag, the snapshot by the tag in the request.
 
 The scope gets a third managed policy, `clanker-<env>-scope-hosts`: a managed policy holds
-at most 6,144 characters, and the new statements may not fit into the two of today. Its
-statements:
+at most 6,144 characters without white space. Rendered for the environment `test-env`, the
+three have 4,441, 5,571 and 2,519 characters. Its statements:
 
 - Documents: no create, change, delete or send outside `document/clanker-<env>-*`. Only
   `applier-40-platform` writes `document/clanker-<env>-kit-*`, and `applier-50-app` writes
@@ -1889,10 +1889,6 @@ with the owner present, so it waits for the go-ahead for the live environment.
 - That Run Command accepts the parameters of each step within its size limits, and how much
   output `GetCommandInvocation` gives before it cuts.
 - That the role `admin` of Kubernetes 1.22 and later has no right to write EndpointSlices.
-- The size of the two scope policies of today, against the limit of 6,144 characters.
-- That the organization accepts the tags of a launch template in the create request of a
-  direct `RunInstances`. The node group of `20-cluster` launches through Auto Scaling, so
-  its live run does not prove it.
 - That `uv` checks the SHA-256 of the Python build that it downloads.
 - That Envoy Gateway v1.10.0 routes to the endpoints of a Service with no selector.
 - That an anonymous request to Connect can read its version, for the source `http-json`.

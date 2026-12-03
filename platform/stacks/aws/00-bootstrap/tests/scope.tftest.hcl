@@ -34,7 +34,7 @@ variables {
   evidence_bucket_arn = "arn:aws:s3:::clanker-test-env-evidence-000000000000"
 }
 
-run "every_agent_role_gets_both_scope_policies" {
+run "every_agent_role_gets_the_three_scope_policies" {
   command = plan
 
   module {
@@ -46,15 +46,16 @@ run "every_agent_role_gets_both_scope_policies" {
       for role in [
         "observer", "planner", "debugger", "runbook", "applier-10-network",
         "applier-20-cluster", "applier-30-data", "applier-40-platform", "applier-50-app",
-      ] : ["${role}/names", "${role}/tags"]
+      ] : ["${role}/names", "${role}/tags", "${role}/hosts"]
     ]))
-    error_message = "Each agent role must have the scope policy and the scope-tags policy."
+    error_message = "Each agent role must have the scope, scope-tags and scope-hosts policies."
   }
 
   assert {
     condition = (
       aws_iam_policy.scope["names"].policy == data.aws_iam_policy_document.scope.json &&
-      aws_iam_policy.scope["tags"].policy == data.aws_iam_policy_document.scope_tags.json
+      aws_iam_policy.scope["tags"].policy == data.aws_iam_policy_document.scope_tags.json &&
+      aws_iam_policy.scope["hosts"].policy == data.aws_iam_policy_document.scope_hosts.json
     )
     error_message = "The scope policies must be the rendered scope documents."
   }
@@ -66,6 +67,7 @@ run "every_agent_role_gets_both_scope_policies" {
         "arn:aws:iam::000000000000:policy/clanker-test-env-boundary",
         "arn:aws:iam::000000000000:policy/clanker-test-env-scope",
         "arn:aws:iam::000000000000:policy/clanker-test-env-scope-tags",
+        "arn:aws:iam::000000000000:policy/clanker-test-env-scope-hosts",
       ])
     ])
     error_message = "No agent role may edit the boundary or a scope policy."
@@ -102,10 +104,11 @@ run "names_and_paths_keep_the_roles_in_their_environment" {
       contains(s.actions, "iam:Create*") && contains(s.actions, "iam:Pass*") &&
       contains(s.actions, "iam:Attach*") && toset(s.not_resources) == toset([
         "arn:aws:iam::000000000000:role/clanker-workload/test-env/*",
+        "arn:aws:iam::000000000000:instance-profile/clanker-workload/test-env/*",
         "arn:aws:iam::000000000000:role/aws-service-role/*",
       ])
     ])
-    error_message = "IAM changes must be denied outside the workload roles of this environment."
+    error_message = "IAM changes must be denied outside the workload roles and profiles."
   }
 
   assert {
@@ -382,12 +385,25 @@ run "the_planner_reads_configuration_and_the_state_only" {
   assert {
     condition = alltrue(flatten([
       for s in data.aws_iam_policy_document.planner.statement : [
-        for action in s.actions : !contains(["s3:*", "*"], action) && !startswith(action, "ssm:") &&
+        for action in s.actions : !contains(["s3:*", "ssm:*", "*"], action) &&
         !startswith(action, "logs:") && !startswith(action, "dynamodb:") &&
         !startswith(action, "sqs:")
       ]
     ]))
-    error_message = "The planner must not read parameters, log events, queues or tables."
+    error_message = "The planner must not read log events, queues or tables."
+  }
+
+  # Of the parameters, the planner reads the database password of a host, which is in the
+  # state of 40-platform, and the image of Ubuntu. The values of a person stay closed.
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.planner.statement :
+      toset(s.resources) == toset([
+        "arn:aws:ssm:*:000000000000:parameter/clanker-host/test-env/*/database-password",
+        "arn:aws:ssm:*::parameter/aws/service/canonical/ubuntu/server/*",
+      ]) if contains(s.actions, "ssm:GetParameter")
+    ])
+    error_message = "The planner may read only host database passwords and the Ubuntu image."
   }
 
   assert {
@@ -450,12 +466,12 @@ run "applier_20_cluster_attaches_only_the_managed_policies_of_the_cluster" {
   }
 
   assert {
-    condition = alltrue(flatten([
-      for s in data.aws_iam_policy_document.boundary.statement : [
-        for action in s.actions : !startswith(action, "ssm:") if s.effect == "Allow"
-      ]
-    ]))
-    error_message = "No layer reads a parameter: the boundary must allow no ssm action."
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.boundary.statement :
+      s.sid == "NoSessionsOnHosts" && s.effect == "Deny" &&
+      toset(s.actions) == toset(["ssm:ResumeSession", "ssm:StartSession"])
+    ])
+    error_message = "No role with the boundary may open a session on a host."
   }
 }
 
@@ -494,7 +510,10 @@ run "appliers_read_only_the_service_linked_roles_of_their_layer" {
             ] : "arn:aws:iam::000000000000:role/aws-service-role/${role}"
           ]
         },
-        { doc = data.aws_iam_policy_document.layer_40_platform, arns = [] },
+        {
+          doc  = data.aws_iam_policy_document.layer_40_platform
+          arns = ["arn:aws:iam::000000000000:role/clanker-workload/test-env/*"]
+        },
         { doc = data.aws_iam_policy_document.layer_50_app, arns = [] },
         ] : toset(flatten([
           for s in layer.doc.statement : [
@@ -624,5 +643,125 @@ run "appliers_read_only_the_service_linked_roles_of_their_layer" {
       ])
     ])
     error_message = "The boundary must allow iam:GetRole."
+  }
+}
+
+# The hosts that a layer makes (docs/PACKS.md E.11): the documents, the commands, the
+# parameters and the snapshots of the hosts of this environment, and the documents that each
+# role may write or send.
+run "the_hosts_of_this_environment_only" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope_hosts.statement :
+      s.sid == "DocumentsOfThisEnvironmentOnly" && contains(s.actions, "ssm:SendCommand") &&
+      contains(s.actions, "ssm:CreateDocument") && toset(s.not_resources) == toset([
+        "arn:aws:ssm:*:000000000000:document/clanker-test-env-*",
+        "arn:aws:ec2:*:000000000000:instance/*",
+      ])
+    ])
+    error_message = "Documents and commands must stay with the documents of this environment."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope_hosts.statement :
+      s.sid == "CommandsOnlyToHostsOfThisEnvironment" &&
+      toset(s.resources) == toset(["arn:aws:ec2:*:000000000000:instance/*"]) && anytrue([
+        for c in s.condition :
+        c.test == "StringNotEquals" && c.variable == "aws:ResourceTag/clanker_env" &&
+        toset(c.values) == toset(["test-env"])
+      ])
+    ])
+    error_message = "A command may run only on an instance with the tag of this environment."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope_hosts.statement :
+      s.sid == "ParametersOfThisEnvironmentOnly" && contains(s.actions, "ssm:PutParameter") &&
+      contains(s.actions, "ssm:GetParameter") && toset(s.not_resources) == toset([
+        "arn:aws:ssm:*:000000000000:parameter/clanker-host/test-env/*",
+        "arn:aws:ssm:*::parameter/aws/service/canonical/ubuntu/server/*",
+      ])
+    ])
+    error_message = "Parameters must stay below /clanker-host/<env>/, with the image of Ubuntu."
+  }
+
+  # CreateSnapshot names the volume and the new snapshot, which has no resource tags.
+  assert {
+    condition = (
+      alltrue([
+        for s in data.aws_iam_policy_document.scope_tags.statement :
+        !contains(s.actions, "ec2:CreateSnapshot")
+      ]) &&
+      anytrue([
+        for s in data.aws_iam_policy_document.scope_hosts.statement :
+        s.sid == "SnapshotsOnlyOfVolumesOfThisEnvironment" &&
+        toset(s.resources) == toset(["arn:aws:ec2:*:000000000000:volume/*"])
+      ]) &&
+      anytrue([
+        for s in data.aws_iam_policy_document.scope_hosts.statement :
+        s.sid == "NewSnapshotsCarryTheTagOfThisEnvironment" &&
+        toset(s.resources) == toset(["arn:aws:ec2:*::snapshot/*"]) && anytrue([
+          for c in s.condition : c.variable == "aws:RequestTag/clanker_env"
+        ])
+      ])
+    )
+    error_message = "A snapshot must be of a volume of this environment and carry its tag."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope_hosts.statement :
+      s.sid == "NoCopyOrSharingOfSnapshotsAndImages" &&
+      contains(s.actions, "ec2:ModifySnapshotAttribute") && toset(s.resources) == toset(["*"])
+    ])
+    error_message = "No agent role may copy or share a snapshot or an image."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.layer_50_app.statement :
+      toset(s.resources) == toset(["arn:aws:ssm:*:000000000000:document/clanker-test-env-deploy-*"])
+      if contains(s.actions, "ssm:CreateDocument")
+    ])
+    error_message = "applier-50-app may write only the deploy documents."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.layer_40_platform.statement :
+      toset(s.resources) == toset(["arn:aws:ssm:*:000000000000:document/clanker-test-env-kit-*"])
+      if contains(s.actions, "ssm:CreateDocument")
+    ])
+    error_message = "applier-40-platform may write only the fixed documents of the hosts."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.debugger.statement :
+      toset(s.resources) == toset([
+        "arn:aws:ssm:*:000000000000:document/clanker-test-env-kit-*-read",
+        "arn:aws:ec2:*:000000000000:instance/*",
+      ]) if contains(s.actions, "ssm:SendCommand")
+    ])
+    error_message = "The debugger may send only the read document of a host."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.layer_40_platform.statement :
+      anytrue([
+        for c in s.condition :
+        c.variable == "iam:PassedToService" && toset(c.values) == toset(["ec2.amazonaws.com"])
+      ]) if contains(s.actions, "iam:PassRole")
+    ])
+    error_message = "applier-40-platform may pass a workload role only to EC2."
   }
 }

@@ -72,6 +72,28 @@ func TestPlaceholdersResolve(t *testing.T) {
 	}
 }
 
+// The debugger and the runbook roles keep their names: only applier gets the layer.
+func TestTheRolesOfAHostKeepTheirNames(t *testing.T) {
+	text := strings.Replace(oneEntry, "[planner, applier]", "[debugger, runbook]", 1)
+	table, err := LoadTable(writeTable(t, text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests, err := table.Requests(testVars, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roles []string
+	for _, request := range requests {
+		if !slices.Contains(roles, request.Role) {
+			roles = append(roles, request.Role)
+		}
+	}
+	if !reflect.DeepEqual(roles, []string{"debugger", "runbook"}) {
+		t.Fatalf("roles %v, want [debugger runbook]", roles)
+	}
+}
+
 func TestUnknownPlaceholderIsRefused(t *testing.T) {
 	table, err := LoadTable(writeTable(t, strings.Replace(oneEntry, "{account}", "{acount}", 1)))
 	if err != nil {

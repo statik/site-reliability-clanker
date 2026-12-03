@@ -65,6 +65,16 @@ func (e Entry) CarriesDefaultTags() bool {
 // Layers are the layers that the agent roles plan and apply.
 var Layers = []string{"10-network", "20-cluster", "30-data", "40-platform", "50-app"}
 
+// TableRoles are the roles that an entry can name. applier stands for the applier role of
+// the layer of the entry. debugger and runbook act on the hosts that a layer makes; their
+// entries name that layer.
+var TableRoles = []string{"planner", "applier", "debugger", "runbook"}
+
+// RolesOfLayer returns the roles of the entries of a layer in the order of a report.
+func RolesOfLayer(layer string) []string {
+	return []string{"planner", "applier-" + layer, "debugger", "runbook"}
+}
+
 var (
 	phases       = []string{"state", "data", "create", "read", "update", "delete"}
 	actionName   = regexp.MustCompile(`^[a-z0-9-]+:[A-Za-z0-9*]+$`)
@@ -138,8 +148,8 @@ func (e Entry) validateLists(c *checks) {
 			strings.Join(phases, ", "))
 	}
 	for _, role := range e.Roles {
-		c.require(slices.Contains([]string{"planner", "applier"}, role),
-			"role %q is not planner or applier", role)
+		c.require(slices.Contains(TableRoles, role), "role %q is not one of %s", role,
+			strings.Join(TableRoles, ", "))
 	}
 	for _, action := range e.Actions {
 		c.require(actionName.MatchString(action), "action %q is not service:Name", action)
