@@ -329,7 +329,8 @@ struct EventLookTests {
     "workitem.created", "workitem.state_changed", "workitem.run_again", "workitem.superseded",
     "workitem.resumed", "pr.opened", "pr.updated", "pr.merged", "platform.update_proposed",
     "platform.update_conflicts", "platform.update_failed", "plan.created", "plan.failed",
-    "plan.refused", "plan.within_envelope", "policy.evaluated", "review.completed",
+    "plan.refused", "plan.within_envelope", "plan.rehearsed", "policy.evaluated",
+    "review.completed",
     "preview.failed", "approval.requested", "approval.recorded", "approval.refused",
     "standing_approval.signed", "standing_approval.revoked", "grant.issued",
     "grant.debug_issued", "grant.revoked", "grant.expired", "grant.revoke_failed",
@@ -346,7 +347,7 @@ struct EventLookTests {
     "model.local_stopped", "core.database_reconnected", "pack.loaded", "packs.changed",
     "runner.refused", "task.failed", "sim.scene_started", "sim.clock_advanced",
     "sim.release_published", "sim.advisory_published", "sim.manual_change",
-    "sim.fault_injected", "sim.images_published",
+    "sim.fault_injected", "sim.images_published", "sim.volume_samples",
   ]
 
   @Test(arguments: types.filter { $0 != "workitem.state_changed" })
