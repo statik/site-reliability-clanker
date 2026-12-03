@@ -342,17 +342,6 @@ func TestThePacksOfAnEnvironmentDeployInOneLayer(t *testing.T) {
 	}
 }
 
-// The layers of a host pack are not built yet, so no generated file may install one with
-// the code of a Helm pack.
-func TestAHostPackGetsNoFileYet(t *testing.T) {
-	host := packtest.Example(t)
-	host.Deploy.Kind = pack.DeployHost
-	_, err := applayer.AppTF(applayer.Installed{Pack: host}, true)
-	if err == nil || !strings.Contains(err.Error(), "deploy.kind host are not built yet") {
-		t.Fatalf("error %v, want the host pack refused", err)
-	}
-}
-
 func TestThePlatformTreeHasTheGeneratedFilesInPlace(t *testing.T) {
 	source := platformWith("local")
 	source["modules/shared/app/run.sh"] = &fstest.MapFile{Data: []byte("#!/bin/sh\n"),

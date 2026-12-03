@@ -50,8 +50,9 @@ func packValidate(args []string, out io.Writer) error {
 		return fmt.Errorf("clanker pack validate needs one directory\n\n%s", packUsage)
 	}
 	app, err := packstore.LoadDir(args[0])
-	if err == nil && !app.IsHost() {
-		_, err = applayer.AppTF(applayer.Installed{Pack: app}, false)
+	if err == nil {
+		// The file of a Helm pack is the same on every target; a host pack runs on AWS only.
+		_, err = applayer.AppTF(applayer.HostCloud, applayer.Installed{Pack: app}, false)
 	}
 	if err != nil {
 		fmt.Fprintf(out, "FAIL  %v\n", err)
@@ -92,7 +93,8 @@ func packFacts(app pack.Pack) []string {
 	if app.IsHost() {
 		lines = append(lines, "host: "+hostFact(*app.Deploy.Host),
 			"optional inputs: "+optionalFact(app),
-			"install: not yet, the layers for hosts are not built (docs/PACKS.md E.16)")
+			"install: on the target "+applayer.HostCloud+" only; the route, the first "+
+				"user and the licence steps are not built yet (docs/PACKS.md E.16)")
 	}
 	for _, part := range app.CheckParts() {
 		lines = append(lines, part.Name+": "+part.Detail)
