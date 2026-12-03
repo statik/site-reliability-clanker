@@ -464,6 +464,23 @@ export interface VersionInfo {
   newer_release?: NewerRelease;
 }
 
+/** A token with which a program works as a person. A list never holds its secret. */
+export interface Token {
+  id: number;
+  name: string;
+  /** "personal": made in the dashboard; "device": made by clanker login. */
+  kind: "personal" | "device";
+  email: string;
+  created_at: string;
+  expires: string;
+}
+
+/** The answer to a new token: the secret is in it once. */
+export interface MadeToken {
+  token: Token;
+  secret: string;
+}
+
 /** The local inference: the model server on the machine of the control plane. */
 export interface LocalInference {
   /** False when this control plane cannot start or stop a model server. */

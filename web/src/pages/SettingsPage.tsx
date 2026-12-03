@@ -9,6 +9,7 @@ import { SimpleTable } from "@/components/SimpleTable";
 import type { Column } from "@/components/SimpleTable";
 import { StatusTag } from "@/components/status";
 import { useApi } from "@/hooks/useApi";
+import { TokensSection } from "@/pages/TokensSection";
 import { useSession } from "@/state/session";
 
 const MODE_MEANING: Record<string, string> = {
@@ -189,7 +190,7 @@ export function VersionSection({ info, user }: { info: VersionInfo; user: User |
 
 /** The settings of the control plane that a person can see and change from the dashboard. */
 export function SettingsPage() {
-  const { user } = useSession();
+  const { user, signIn } = useSession();
   const settings = useApi<ModelSettings>("/settings/model", {
     live: (event) => event.type.startsWith("model."),
     pollMs: 10_000,
@@ -200,11 +201,12 @@ export function SettingsPage() {
     <>
       <PageHeader title="Settings">
         What this control plane uses to write and to explain, the model server on this
-        machine, and the version of S.R.C.
+        machine, your tokens for git and scripts, and the version of S.R.C.
       </PageHeader>
       <Loaded state={settings} what="the settings">
         {(data) => <ModelSection data={data} user={user} reload={settings.reload} />}
       </Loaded>
+      {signIn && <TokensSection user={user} />}
       <Loaded state={version} what="the version">
         {(data) => <VersionSection info={data} user={user} />}
       </Loaded>

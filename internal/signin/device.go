@@ -146,15 +146,9 @@ func (s *Service) issue(r *http.Request, email string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	now := s.now()
-	if _, err := s.db.ExecContext(r.Context(), `DELETE FROM tokens WHERE expires <= $1`,
-		store.FormatTime(now)); err != nil {
-		return "", fmt.Errorf("remove old tokens: %w", err)
-	}
-	if _, err := s.db.ExecContext(r.Context(), `INSERT INTO tokens (id, email, expires, created_at)
-		VALUES ($1, $2, $3, $4)`, hash(token), email, store.FormatTime(now.Add(tokenLife)),
-		store.FormatTime(now)); err != nil {
-		return "", fmt.Errorf("record the token: %w", err)
+	if _, err := s.insertToken(r.Context(), token, email, deviceTokenName, KindDevice,
+		tokenLife); err != nil {
+		return "", err
 	}
 	return token, nil
 }

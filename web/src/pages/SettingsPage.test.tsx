@@ -13,6 +13,7 @@ const session = vi.hoisted(() => ({ user: null as unknown }));
 
 vi.mock("@/api/client", () => ({
   apiPost: post,
+  apiDelete: vi.fn(),
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 vi.mock("@/hooks/useApi", () => ({
