@@ -752,6 +752,40 @@ page shows as "not rehearsed in full".
 
 The rehearsal ran only against a fake IAM simulator in the tests, never against AWS.
 
+### What CloudTrail shows after an apply
+
+After each apply job on AWS, the core records a check in `trail_checks` that is due 15
+minutes after the end of the job (`orchestrator.TrailDelay`): CloudTrail delivers most events
+within 5 minutes, and some later. The detector reads the due checks each minute. For each,
+it calls `cloudtrail:LookupEvents` with the user name of the STS session of the grant
+(`WI-…-G-…`), from one minute before the job to one minute after it, page by page (50 events
+a page; the API answers two calls a second, so a throttled page waits 1 s, then twice as long
+each time). It looks in the region of the environment and in `us-east-1`, where CloudTrail
+records the calls of IAM. The event history has the management events of 90 days, not the
+data events, so the reads and writes of the state in S3 are not in it.
+
+Each event gives an IAM action: the event source without `.amazonaws.com` (`monitoring` is
+`cloudwatch`) and the event name. A call that a service made with the rights of the session
+(a forward access session) is under the same user name, with `userIdentity.invokedBy`. An
+action that no `applier` entry of the layer lists, in the table at the commit of the apply
+or on `main`, becomes a finding of the detector `permission-trail` for a person, with the
+first event, its `invoked_by` and its error code. `sts:GetCallerIdentity` needs no permission
+and is left out. A table action that ends in `*` covers the actions that it matches. The
+finding of an action of a layer opens once (`permission-table-gap:<env>:<layer>:<action>`).
+It names the apply in its title and detail, and has no work item: the work item that handles
+it is the change that adds the action to the table. So it stays on the list of open findings.
+
+A lookup that fails, or that finds no call yet, runs again 15 minutes later, three times at
+most; then the check ends as `failed` with the event `trail.check_failed`. A check that ran
+writes `trail.checked` with the number of calls and the unlisted actions.
+
+The role of the core gets `cloudtrail:LookupEvents` in the home stack (statement
+`ReadTheCallsOfTheApplies`). The action has no resource type, so it cannot be limited to the
+sessions of the appliers: it reads the management events of the whole account. The next run
+of the installer applies it; until then each check fails with AccessDenied.
+
+This ran only against a fake CloudTrail in the tests, never against AWS.
+
 ### Before the first live apply
 
 - #182 is open: the first fetch of a job needs only the job token, which `RunTask` carries.

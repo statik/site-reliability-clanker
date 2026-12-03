@@ -9,8 +9,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds"
+	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 
+	"github.com/statik/site-reliability-clanker/internal/awstarget"
+	"github.com/statik/site-reliability-clanker/internal/broker"
+	"github.com/statik/site-reliability-clanker/internal/detect"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/permtable"
 	"github.com/statik/site-reliability-clanker/internal/store"
@@ -98,4 +102,38 @@ func requiredTags(variables map[string]string) (map[string]string, error) {
 			"strings: %w", err)
 	}
 	return tags, nil
+}
+
+// newCloudTrail returns a client of CloudTrail in a region with the credentials of the role
+// of this instance.
+func newCloudTrail(region string) permtable.TrailAPI {
+	return cloudtrail.New(cloudtrail.Options{Region: region,
+		Credentials: aws.NewCredentialsCache(ec2rolecreds.New())})
+}
+
+// trailHook reads the calls of the STS session of an apply grant from the event history of
+// CloudTrail, in the region of the environment and in the region where CloudTrail records
+// the global services, such as IAM. The local target has no hook.
+func trailHook(o options, region string) func(context.Context, detect.TrailQuery) (
+	[]permtable.Call, error) {
+	if o.cloud != "aws" {
+		return nil
+	}
+	regions := []string{region}
+	if global := permtable.GlobalRegion(region); global != region {
+		regions = append(regions, global)
+	}
+	return func(ctx context.Context, q detect.TrailQuery) ([]permtable.Call, error) {
+		session := awstarget.SessionName(broker.Grant{ID: q.Grant, WorkItem: q.WorkItem})
+		var calls []permtable.Call
+		for _, name := range regions {
+			found, err := permtable.Trail{CloudTrail: o.aws.cloudtrail(name)}.Calls(ctx,
+				session, q.From, q.To)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+			calls = append(calls, found...)
+		}
+		return calls, nil
+	}
 }

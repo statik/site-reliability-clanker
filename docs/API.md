@@ -34,7 +34,7 @@ log and the snapshots as of that time.
 | `GET /health?env=` | Health samples of the first pack of the environment. Each sample has `app`, the name of its pack |
 | `GET /observation?env=` | The newest observation of the first pack of one environment (`docs/PACKS.md` section B.6) with two more fields: `age_seconds`, the seconds since the data arrived, and `stale`, true after 60 seconds. A stale record has each state `unknown`. With no data yet, each component is `unknown`, `stale` is true and `age_seconds` is -1 |
 | `GET /access` | Identities, active grants, grant history |
-| `GET /findings` | Detector findings |
+| `GET /findings` | Detector findings. A finding of the detector `permission-trail` (detail `kind` `permission-table-gap`) is an action that the apply of a layer on AWS called and that the permission table does not list: `layer`, `action`, `work_item`, `job`, `grant` and `commit` of the apply, `calls` (how many calls of the action) and `event`, the first call (`action`, `event_source`, `event_name`, `event_id`, `time`, `region`, `invoked_by`, the service that made a call with the rights of the applier, and `error_code`). Its `work_item` is empty: the change that adds the action to the table handles it |
 | `GET /notifications`, `POST /notifications/digest` | Channels, routing rules, delivery history; send pending digests |
 | `GET /forge/repos`, `/forge/repos/{repo}/tree`, `/blob`, `/log` | Code browsing. `ref` and `path` are query parameters |
 | `GET /forge/pulls`, `GET /forge/pulls/{id}`, `POST /forge/pulls` | Pull requests. `POST` body `{"branch", "title", "body", "env"}` opens one for a branch and starts the pipeline |
@@ -160,7 +160,7 @@ moves each incident that is `Failed`, from before this rule, to `NeedsHuman` (by
 | Applies | `apply.started`, `apply.succeeded`, `apply.failed`, `apply.refused`, `apply.error` |
 | Verification | `verify.requested` (Verify again, by the person who asked), `verify.passed`, `verify.failed`, `verify.error` (Verify again could not record its end), `rollback.authorized`, `rollback.failed`, `rollback.refused` |
 | Runbooks | `runbook.requested` (on the work item of the run, with `runbook`, `params`, `commit` and `standing_approver`, empty without a standing approval), `runbook.succeeded`, `runbook.failed` |
-| Detectors | `finding.opened`, `detector.failed` |
+| Detectors | `finding.opened`, `detector.failed`, `trail.checked` (the calls of an apply on AWS read from CloudTrail: `job`, `grant`, `calls`, `unlisted`, the actions that the permission table does not list), `trail.check_failed` (the calls of an apply could not be read: `error`) |
 | Incidents | `incident.opened`, `incident.diagnosed`, `incident.escalated` (the incident moves to `NeedsHuman`; with `tried` and `reason` when a step failed or did not help), `incident.resolved` (by the Investigator after a mitigation, or by a person with `note`), `incident.runbook_started` (a run of a runbook for the incident, also the mitigation of the Investigator and each run again of such a run, with `retry_of`), `incident.debug_session_opened`, `incident.change_requested`, `incident.change_proposed` |
 | Agent | `agent.drafted`, `agent.explained`, `agent.answered`, `agent.failed`, `agent.budget_reached` |
 | Notifications | `notify.sent`, `notify.failed`, `notify.skipped` |

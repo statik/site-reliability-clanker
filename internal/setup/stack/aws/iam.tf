@@ -138,6 +138,17 @@ data "aws_iam_policy_document" "core" {
     resources = local.applier_role_arns
   }
 
+  # After each apply the core reads the calls of the session of its grant from the event
+  # history of CloudTrail, and records each action that the permission table does not list.
+  # LookupEvents has no resource type, so it cannot be limited to the sessions of the
+  # appliers: it reads the management events of the account in each region.
+  statement {
+    sid       = "ReadTheCallsOfTheApplies"
+    effect    = "Allow"
+    actions   = ["cloudtrail:LookupEvents"]
+    resources = ["*"]
+  }
+
   # Converse needs bedrock:InvokeModel; the stream of an answer needs the second action.
   dynamic "statement" {
     for_each = var.bedrock_models == null ? [] : ["bedrock"]
