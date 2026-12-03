@@ -86,9 +86,15 @@ Posit recommends the licence file for containers: "there is no need to worry abo
 deactivation when the container is terminated", and the file needs no network. Give the
 file when you have one.
 
-A new licence: change the setting, start the core again, apply a change of `40-platform`,
-then restart the server with the runbook `restart-component`. The startup script reads the
-licence only when the server starts.
+A new licence: change the setting and start the core again. At its start the core sees
+that the revision of the inputs of Connect is not the one that the last apply of
+`40-platform` wrote, and opens the work item "Apply the new inputs of Posit Connect"
+(`docs/PACKS.md` D.4). It needs the approvals of its tier. It applies `40-platform`, where its
+plan may change only the Secret `connect-inputs`; then it runs `restart-component` for the
+server, because the startup script reads the licence only when the server starts; then it
+applies `50-app`, where its plan may change only the module of Connect; then it verifies
+Connect. Without a standing approval of `restart-component` the run waits for a decision,
+and the work item goes on before the restart.
 
 ## How content runs
 
@@ -161,8 +167,10 @@ So the pack makes the first user itself, before the route has a backend:
    then the route has no backend, and the gateway answers each request with 500.
 
 Without a valid licence Connect answers 402, the Job fails at once, the apply of `50-app`
-fails, and the route keeps no backend. The next apply of `50-app` runs the Job again: for
-example Run again of the failed work item after the licence is valid.
+fails, the extras release is uninstalled (it is atomic), and the route keeps no backend.
+When the person then gives a valid licence and starts the core again, the work item of the
+new inputs writes it, restarts the server and applies `50-app`, which installs the extras
+again and runs the Job with the valid licence (`docs/PACKS.md` D.4).
 
 A pod in the namespace `connect` can reach the Service `connect` before the Job ran. Only
 the pods of this pack run there: the server, its content Jobs and the data pod.

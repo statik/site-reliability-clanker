@@ -1,0 +1,55 @@
+{
+  "packages": [
+    {
+      "name": "rstudio-connect",
+      "arch": "arm64",
+      "url": "https://dl.posit.co/public/pro/deb/ubuntu/pool/noble/main/r/rs/rstudio-connect_2026.11.1-1/rstudio-connect_2026.11.1.ubuntu24_arm64.deb",
+      "sha256": "712e07c1ff3ab7049fd8f32b931112145aca25d45bbdad225dcfc9933061c61c"
+    },
+    {
+      "name": "rstudio-connect",
+      "arch": "amd64",
+      "url": "https://dl.posit.co/public/pro/deb/ubuntu/pool/noble/main/r/rs/rstudio-connect_2026.11.1-1/rstudio-connect_2026.11.1.ubuntu24_amd64.deb",
+      "sha256": "21eae79fac3c64ade38ff0826dceeea249a6e1d70005d9aefc46401afff74438"
+    }
+  ],
+  "runtimes": [
+    {
+      "name": "r",
+      "kind": "deb",
+      "version": "4.6.2",
+      "arch": "arm64",
+      "url": "https://dl.posit.co/public/open/deb/ubuntu/pool/noble/main/r/r-/r-4.6.2_1/r-4.6.2_1_arm64.deb",
+      "sha256": "81debc63f924e4456955ca7e1df5199de598b8e5b2f783d1217792607f3fcdb4",
+      "executable": "/opt/R/4.6.2/bin/R"
+    },
+    {
+      "name": "r",
+      "kind": "deb",
+      "version": "4.6.2",
+      "arch": "amd64",
+      "url": "https://dl.posit.co/public/open/deb/ubuntu/pool/noble/main/r/r-/r-4.6.2_1/r-4.6.2_1_amd64.deb",
+      "sha256": "9cd22ded77ab8097a939ef4d8205f23404657879b30ef6ab8ceaedbb761bc4d7",
+      "executable": "/opt/R/4.6.2/bin/R"
+    },
+    {
+      "name": "quarto",
+      "kind": "deb",
+      "version": "1.11.9",
+      "arch": "arm64",
+      "url": "https://dl.posit.co/public/open/deb/ubuntu/pool/any-version/main/q/qu/quarto_1.11.9/quarto-1.11.9-linux-arm64.deb",
+      "sha256": "17aef0c6b02c93a295483063571b5db3315095fe76f4274f286f1f9e44cdac9e",
+      "executable": "/opt/quarto/bin/quarto"
+    },
+    {
+      "name": "quarto",
+      "kind": "deb",
+      "version": "1.11.9",
+      "arch": "amd64",
+      "url": "https://dl.posit.co/public/open/deb/ubuntu/pool/any-version/main/q/qu/quarto_1.11.9/quarto-1.11.9-linux-amd64.deb",
+      "sha256": "64078d1623d9ab89da766591f3410a0756f3737a37efb0897c7e84b863bf092a",
+      "executable": "/opt/quarto/bin/quarto"
+    }
+  ],
+  "schema_change": true
+}

@@ -80,6 +80,10 @@ func TestTheLicenceFileGoesToTheJobsAsTextAndTheScrubberHidesIt(t *testing.T) {
 		&revision); err != nil || revision["harbor"] < 1 || revision["harbor"] > 1<<31 {
 		t.Errorf("the revision is %v (%v)", revision, err)
 	}
+	// The core compares the same revision with the last apply of 40-platform.
+	if orch.InputRevisions["harbor"] != revision["harbor"] {
+		t.Errorf("InputRevisions = %v, the jobs get %v", orch.InputRevisions, revision)
+	}
 	for _, form := range []string{markerFile, encoded, "marker-line-that-is-secret-7f3a"} {
 		if got := scrub.Text("log: " + form); strings.Contains(got, "7f3a") ||
 			strings.Contains(got, encoded) {

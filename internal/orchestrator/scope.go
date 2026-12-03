@@ -188,7 +188,8 @@ func (o *Orchestrator) packsOfChange(wi WorkItem, paths []string) ([]string, err
 // checkScope refuses a plan of a work item that changes an address outside its packs: in
 // the application layer the modules of its packs, and in 40-platform, for the addition or
 // the removal of a pack, the objects of that pack, the machine of a host pack and the
-// configuration of the collector.
+// configuration of the collector, and for new inputs of packs, only the Secret
+// <name>-inputs of each.
 func checkScope(wi WorkItem, layer string, facts planfacts.Facts) error {
 	allowed := scopeAddresses(wi, layer)
 	if allowed == nil {
@@ -211,23 +212,37 @@ func scopeAddresses(wi WorkItem, layer string) []string {
 	if len(wi.Packs) == 0 {
 		return nil
 	}
-	prefixes := []string{}
 	switch {
 	case layer == AppLayer:
-		for _, name := range wi.Packs {
-			prefixes = append(prefixes, "module.app_"+name+".")
-		}
+		return appScope(wi.Packs)
 	case layer == pack.TargetsLayer && (wi.Kind == KindPackAdd || wi.Kind == KindPackRemove):
-		prefixes = append(prefixes, "module.platform.kubernetes_config_map_v1.collector",
-			"module.platform.kubernetes_deployment_v1.collector")
-		for _, name := range wi.Packs {
-			key := `["` + name + `"]`
-			prefixes = append(prefixes, "module.platform.module.pack"+key+".",
-				"module.host"+key+".", "kubernetes_role_v1.runbook"+key,
-				"kubernetes_role_binding_v1.runbook"+key, "kubernetes_role_binding_v1.debugger"+key)
-		}
-	default:
-		return nil
+		return packChangeScope(wi.Packs)
+	case layer == pack.TargetsLayer && wi.Kind == KindPackInputs:
+		return inputsScope(wi.Packs)
+	}
+	return nil
+}
+
+// appScope returns the addresses of the modules of the packs in the application layer.
+func appScope(packs []string) []string {
+	prefixes := []string{}
+	for _, name := range packs {
+		prefixes = append(prefixes, "module.app_"+name+".")
+	}
+	return prefixes
+}
+
+// packChangeScope returns the addresses in 40-platform that the addition or the removal of
+// the packs changes: their objects, the machine of a host pack, the rights of the identities
+// in their namespaces and the configuration of the collector.
+func packChangeScope(packs []string) []string {
+	prefixes := []string{"module.platform.kubernetes_config_map_v1.collector",
+		"module.platform.kubernetes_deployment_v1.collector"}
+	for _, name := range packs {
+		key := `["` + name + `"]`
+		prefixes = append(prefixes, "module.platform.module.pack"+key+".",
+			"module.host"+key+".", "kubernetes_role_v1.runbook"+key,
+			"kubernetes_role_binding_v1.runbook"+key, "kubernetes_role_binding_v1.debugger"+key)
 	}
 	return prefixes
 }

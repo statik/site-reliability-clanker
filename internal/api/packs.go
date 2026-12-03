@@ -95,7 +95,12 @@ func (s *Server) getPacks(r *http.Request) (any, error) {
 // makes for it, and the values that a person gives, such as a licence (deploy.inputs).
 func packNeeds(route applayer.Installed) []string {
 	p := route.Pack
-	needs := []string{"its own namespace, database and shared volume", routeNeed(route)}
+	place := "its own namespace, database and shared volume"
+	if p.IsHost() {
+		place = fmt.Sprintf("a machine of its own on AWS (%s) with a data volume of %d GiB, "+
+			"and its own database", p.Deploy.Host.InstanceType, p.Deploy.Host.Data.SizeGB)
+	}
+	needs := []string{place, routeNeed(route)}
 	if p.Deploy.WorkloadsNamespace {
 		needs = append(needs, fmt.Sprintf("the namespace %s-workloads for the pods that it "+
 			"starts", p.Name))
@@ -111,7 +116,24 @@ func packNeeds(route applayer.Installed) []string {
 		}
 		needs = append(needs, "a value that a person gives: "+strings.Join(names, " or "))
 	}
+	for _, group := range p.Deploy.OptionalGroups {
+		needs = append(needs, optionalNeed(p, group))
+	}
 	return needs
+}
+
+// optionalNeed says which values a person can give for an optional group of inputs, and
+// the choice without a value, such as a licence or Evaluate (docs/PACKS.md E.12).
+func optionalNeed(p pack.Pack, group pack.OptionalGroup) string {
+	names := []string{}
+	for _, input := range p.Deploy.Inputs {
+		if input.Group == group.Group {
+			names = append(names, fmt.Sprintf("%s (the setting %s)", input.Title,
+				input.Setting(p.Name)))
+		}
+	}
+	return fmt.Sprintf("a value that a person gives: %s; or none, to choose %s",
+		strings.Join(names, " or "), group.Title)
 }
 
 // routeNeed says where a pack answers: at a host name, at a host name and each name below

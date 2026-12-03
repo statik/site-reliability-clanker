@@ -483,7 +483,9 @@ fixed documents of Run Command, and no agent role gets a shell. At the install t
 chooses Evaluate or Use a licence; both modes are equal. While a host pack is in the mode
 Evaluate, no plan replaces its machine, and the core refuses a second copy. One host costs
 about 20.40 USD a week. For hosts on AWS this replaces the application layer that the pack
-brings and the SSH certificate of `docs/PACKS.md` B.7. Not built yet.
+brings and the SSH certificate of `docs/PACKS.md` B.7. Steps 1 to 4 of its build order are
+built: the rights, the manifest, the machine, and the step `install` with the pack
+`packs/connect-vm`. The first live run waits for the owner.
 
 ## 6. Permissions and just-in-time access
 

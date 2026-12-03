@@ -37,6 +37,7 @@ func addPackInputs(orch *orchestrator.Orchestrator, installed, others []pack.Pac
 			all[app.Name], revisions[app.Name] = values, packinputs.Revision(key, values)
 		}
 	}
+	orch.InputRevisions = revisions
 	orch.PackInputs = func(app pack.Pack) error {
 		_, err := packinputs.Given(app, getenv)
 		return err

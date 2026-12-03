@@ -855,7 +855,30 @@ func startWork(ctx context.Context, c *components, o options) error {
 		go c.detector.RunTrails(ctx, time.Minute)
 	}
 	updatePlatformCode(ctx, c, o)
+	applyNewInputs(ctx, c, o)
 	return firstRun(ctx, c, o)
+}
+
+// applyNewInputs opens and plans the work item that applies the inputs of the packs, such as
+// a licence, when the settings of this start have other values than the last apply of
+// 40-platform wrote (docs/PACKS.md D.4).
+func applyNewInputs(ctx context.Context, c *components, o options) {
+	wi, found, err := c.orch.ApplyNewInputs(o.env)
+	if err != nil {
+		slog.Error("compare the inputs of the packs with the last apply", "error", err)
+		return
+	}
+	if !found {
+		return
+	}
+	slog.Info("the inputs of packs changed; a work item applies them", "work_item", wi.ID,
+		"packs", wi.Packs)
+	go func() {
+		if _, err := c.orch.PlanWorkItem(context.WithoutCancel(ctx), wi.ID); err != nil {
+			slog.Error("plan the work item of the new inputs", "work_item", wi.ID,
+				"error", err)
+		}
+	}()
 }
 
 func schedulerLoop(ctx context.Context, c *components) {

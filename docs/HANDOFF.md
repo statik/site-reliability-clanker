@@ -960,7 +960,7 @@ The packs:
 | `packs/keycloak` | Blank slate, upgrade 26.8.1 to 26.8.2, `--bad 26.8.3` ended `Failed` with `rollback.refused`; backup and restore drill; the admin console through the route in a browser (#196) |
 | `packs/jupyterhub` | Blank slate 5.5.4, upgrade to 5.5.5, `--bad 5.5.6` `RolledBack`; login, spawn and a kernel in a browser (#192) |
 | `packs/coder` | Blank slate 2.38.10, upgrade to 2.38.11, `--bad 2.38.12` `Failed`; backup; a workspace in `coder-workloads` with `coder ssh` through the relay; an incident with the database down (#200) |
-| `packs/connect` | No real licence (#316). With no licence the core refused to start. With a licence file that is a random marker: blank slate 2026.11.0 `Failed` on the canary (402 without a valid licence) after the server connected to its database, migrated it and read the file from `connect-inputs`; the marker was in no plan log, state, log, text of the core database, audit event or Helm release, and a plan of the module with a marker had it neither in `tofu show -json` nor in the plan file; the incident ran `restart-component`; `db-backup`; upgrade to 2026.11.1 `Failed` with `rollback.refused`. #325: the start script `start.sh` stops Connect on SIGTERM, so a pod stops in under a second and the script of the image deactivates a licence key (seen in Docker with a stand-in for `license-manager`); `data-backup`, `restore` and `restore-drill` of the database and the data directory together, through the data pod `connect-data-0`, ran with the rights of the runbook identity. The first administrator `admin` gets a generated password (input kind `generated`, from the signing key) in a pre-install hook before the route has a backend: unlicensed, the hook failed on 402, the route answered 500 (`BackendNotFound`), the blank slate failed at the apply, and Run again installed the extras again (atomic); `clanker password --pack connect` printed the value of `connect-inputs`, which no log, state, Helm release or database held. `packs/connect/PACK.md` lists what needs a licence |
+| `packs/connect` | No real licence (#316). With no licence the core refused to start. With a licence file that is a random marker: blank slate 2026.11.0 `Failed` on the canary (402 without a valid licence) after the server connected to its database, migrated it and read the file from `connect-inputs`; the marker was in no plan log, state, log, text of the core database, audit event or Helm release, and a plan of the module with a marker had it neither in `tofu show -json` nor in the plan file; the incident ran `restart-component`; `db-backup`; upgrade to 2026.11.1 `Failed` with `rollback.refused`. #325: the start script `start.sh` stops Connect on SIGTERM, so a pod stops in under a second and the script of the image deactivates a licence key (seen in Docker with a stand-in for `license-manager`); `data-backup`, `restore` and `restore-drill` of the database and the data directory together, through the data pod `connect-data-0`, ran with the rights of the runbook identity. The first administrator `admin` gets a generated password (input kind `generated`, from the signing key) in a pre-install hook before the route has a backend: unlicensed, the hook failed on 402, the route answered 500 (`BackendNotFound`), the blank slate failed at the apply, and Run again installed the extras again (atomic); `clanker password --pack connect` printed the value of `connect-inputs`, which no log, state, Helm release or database held. A start with a renewed licence opens the work item `pack-inputs` for `40-platform` (plan limited to `connect-inputs`), `restart-component` on the server, then `50-app` (plan limited to the module of Connect). On kind, with a new marker file, the plans changed only `connect-inputs` and created the extras release, the restart ran between the two applies and the server used the new file; `50-app` then failed on the 402 of the marker, and Run again kept the pack. `packs/connect/PACK.md` lists what needs a licence |
 
 To run a pack: `clanker destroy --env local`, then
 `CLANKER_AGENT_MODE=replay clanker up --pack packs/<name> --data <new directory>`, then
@@ -1044,9 +1044,38 @@ A destroy with pods that an application started on the claim of its pack (#191,
 - A pod that a finalizer held made `clanker claim release --timeout 20s` fail with its
   name, node and deletion time.
 - The login of JupyterHub through the gateway failed at random with "Login form invalid or
-  expired": the two Envoy pods reach the hub from two addresses, and the XSRF cookie of an
-  anonymous user is bound to the address. Through `kubectl port-forward` to `proxy-public`
-  it passed. Not fixed here.
+  expired" (#373). JupyterHub 5.5.4 binds the XSRF token of the login form to the address
+  that it sees and the User-Agent. Its proxy adds the address of the Envoy pod to
+  `X-Forwarded-For`, the hub takes the last entry, and the gateway has two Envoy pods.
+  `packs/jupyterhub` now sets `JUPYTERHUB_XSRF_ANONYMOUS_IP_CIDRS` to the private networks,
+  also as IPv4-mapped IPv6, so the hub uses the network in place of the address of either
+  pod. On kind with two Envoy pods, 30 sign-ins in a row without it: 13 passed and 17 were
+  refused; with it: 60 of 60 passed.
+
+The runtime on hosts (`docs/PACKS.md` part E), steps 1 to 4 of E.16:
+
+| Step | What | PR |
+|---|---|---|
+| 1 | The rights of the agent roles for hosts, the third scope policy | #332 |
+| 2 | The manifest of `deploy.kind` `host` | #335 |
+| 3 | The machine of a host pack in `40-platform` | #337 |
+| 4 | `clanker host run`; the deploy document and the step `install` in `50-app`; the files of a host pack on AWS; `packs/connect-vm` | #349, #362, #366, #372 |
+
+Checked offline:
+
+- The tofu tests of `40-platform` and `50-app` on AWS, among them a document rendered
+  from `packs/connect-vm`.
+- The Go tests with fakes of Systems Manager and EC2, and `scripts/verify/aws-permissions-check.sh`.
+- A container run of the step: Ubuntu 24.04 with systemd, and fakes of the instance
+  metadata, of Systems Manager (it checked the SigV4 of curl) and of a package server
+  with stub packages. The volume was a file on a loop device. A second run kept the file
+  system and the data.
+
+Not run on AWS: the first live slice (E.16 step 5) needs an installer run for the rights
+of 00-bootstrap, a runner image with `clanker host run`, and an addition of
+`connect-vm` on an environment with `app_domain`. Until steps 6 to 9 the pack has no route,
+no first user, no licence step, no debug reads and no runbooks, and its checks fail
+through the gateway.
 
 Not done:
 

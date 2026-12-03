@@ -6,8 +6,8 @@ observability data, so that a pack can describe a legacy application that does n
 Kubernetes, also on servers in a data centre. Section B.13 has what is decided and what is
 open. Part C is the design of several packs in one environment. Part D is built: the values
 that a person gives when a pack is installed, such as the licence of Posit Connect. Part E
-is decided and not built yet: the runtime on hosts that AWS makes, with Posit Connect on a
-virtual machine as its first pack.
+is decided, and its steps 1 to 4 are built: the runtime on hosts that AWS makes, with Posit
+Connect on a virtual machine as its first pack.
 
 `docs/PLAN.md` section 5.7 has the rules of a pack. `apps/paperboat/PACK.md` has the fields
 of the manifest and the commands.
@@ -1393,19 +1393,47 @@ below the parameter path of the control plane
 
 In the layer, a revision without inputs stops the plan.
 
-### D.4 Not built
+### D.4 A new value
+
+`40-platform` has the output `pack_inputs_revision`, the revisions that its last apply wrote
+into the Secrets. At each start, after it read its settings, the core compares the revision
+of each installed pack with that output (`Orchestrator.ApplyNewInputs`, which a form that
+saves a value can call too). When one differs, for example after a person renewed the
+licence of Connect and started the core again, the core opens the work item of the kind
+`pack-inputs`, "Apply the new inputs of <title>", for `40-platform` and `50-app` and the packs
+whose inputs changed:
+
+- It plans and waits for approvals like any other work item; the policy gives its tier.
+- Its plan of `40-platform` may change only the Secret `<name>-inputs` of its packs, and its
+  plan of `50-app` only the modules of its packs. A plan that changes another address, such
+  as drift of the gateway, fails.
+- After the apply of `40-platform` and before the apply of `50-app`, the core runs the
+  incident runbook of each of its packs (`incident.runbook` with `incident.component`, such
+  as `restart-component` on `server`), because an application reads its inputs when it
+  starts. A runbook without a standing approval waits for a decision, and the work item goes
+  on before the restart.
+- The apply of `50-app` changes nothing when the packs are installed. After a first install
+  that failed for want of a valid value, such as the first administrator of Connect, which
+  fails closed on 402, it installs what is missing with the new value.
+- The verification checks the packs of the work item. When `50-app` was never applied, it
+  has no application to check.
+- A failed work item of new inputs runs again for the same packs (Run again).
+
+It opens no work item when the layer has no such output yet (a layer that was never
+applied, or one from before the output, which gets it at its next apply), when the
+revisions are equal, or when an open work item changes `40-platform`: that apply writes the
+new values too, but no restart follows it.
+
+### D.5 Not built
 
 - A form in the wizard or the dashboard that writes the setting. "Add an application"
   (#315) shows the needs of a pack and refuses a pack whose settings are missing.
-- A new value after the install reaches the Secret only at the next apply of
-  `40-platform`, and nothing plans that layer by itself. The application reads the value
-  when it starts again.
 - Encryption on the local target: `secrets.env` is a plain file of the data directory
   with mode 0600, as the other secrets of the core there (`broker.key`,
   `database.password`). The core has no better store on the local target. The message of
   D.3 and "Add an application" say so where a person puts the value.
 
-### D.5 The Posit Connect pack
+### D.6 The Posit Connect pack
 
 `packs/connect/PACK.md` has the details: the pinned chart and images, the licence, content
 that runs as Kubernetes Jobs in the namespace of the application (the Jobs mount the
@@ -1418,7 +1446,9 @@ restore drill, and what needs a real licence.
 
 **Decided 2026-12-03 by the owner (#328):** the design of this part, with the choices of
 section E.15. The two licence modes are equal: a person evaluates Connect, or uses a
-licence from the install on (E.12). Nothing of Part E is built yet; E.16 is the order.
+licence from the install on (E.12). Steps 1 to 4 of E.16 are built: the rights, the
+manifest, the machine, and the step `install` with the pack `packs/connect-vm`. Step 5 is the
+first live run.
 
 The owner asked for Posit Connect on a virtual machine of its own. In a container Connect
 needs a licence: on kind it logged "We were unable to start a trial on this machine" (#324).
@@ -1559,6 +1589,15 @@ Why Run Command and not cloud-init: user data runs once, at the first boot. A ch
 replaces the machine or does nothing, and its output and its result do not reach the apply.
 A step of Run Command runs at each apply that needs it, and its failure fails the apply.
 
+**Built in step 4:** the plan of the addition of a pack is made before `40-platform` makes
+the machine, so the plan of `50-app` cannot hold the ID of the instance or of the data
+volume. `clanker host run --env <env> --pack <name>` finds them when it runs, by their Name
+tags `clanker-<env>-<name>-host` and `clanker-<env>-<name>-data` with the tag `clanker_env`,
+and gives the ID of the volume to the document as the parameter `volume`. Each value that
+a later step needs from the machine, such as the private address for the EndpointSlice of
+the route (E.8), has the same limit: it is read when the step runs, or the addition plans
+`50-app` after the apply of `40-platform`.
+
 ### E.6 Install and configuration
 
 The first apply of `50-app` for the pack:
@@ -1582,6 +1621,17 @@ The first apply of `50-app` for the pack:
 3. **The ingress rule** of the security group from the cluster nodes, and the route (E.8).
    Until step 2 has passed, the port of the host takes no connection from outside the host,
    so nobody else can make the first account.
+
+**Built in step 4:** the step `install` without `uv`, Python and the PostgreSQL client. It
+writes the configuration files, the environment file and a drop-in of each unit before it
+installs the packages, because the package of Connect starts its unit when it is
+installed. The drop-in makes the unit need the mount of the data volume and the guard of
+the metadata address. The manifest names the variable of the password
+(`deploy.host.database_password_variable`); for Connect it is `CONNECT_POSTGRES_PASSWORD`.
+The step waits for the first check of the manifest on the loopback address, and accepts a
+Debian revision of the release (`2026.11.1-1` for `2026.11.1`). A host pack with a value of
+Part D does not install yet: the module of the steps refuses the revision of its inputs
+until the step `licence` exists, so that a licence never leaves an evaluation running.
 
 The configuration file `rstudio-connect.gcfg` comes from the pack with placeholders of a
 fixed list: `@@SERVER_ADDRESS@@` (the URL output), `@@DATABASE_HOST@@`, `@@DATABASE_PORT@@`,

@@ -315,6 +315,10 @@ type Orchestrator struct {
 	// PackInputs says why a pack cannot run with the settings of the core, for example a
 	// licence that no setting has (deploy.inputs), or returns nil. Nil: every pack can.
 	PackInputs func(p pack.Pack) error
+	// InputRevisions is the revision of the inputs of each pack from the settings of the
+	// core (packinputs.Revision), as the jobs get it. ApplyNewInputs compares it with the
+	// last apply of 40-platform. A pack with no inputs has none.
+	InputRevisions map[string]uint32
 	// DataDir is the data directory of the control plane. The API hides it in job logs.
 	DataDir string
 	Envs    map[string]EnvConfig

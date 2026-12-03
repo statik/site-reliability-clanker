@@ -86,6 +86,25 @@ func TestTheCatalogSaysWhatEachPackNeedsAndWhyItCannotBeAdded(t *testing.T) {
 		"Licence key (the setting CLANKER_PACK_CONNECT_LICENSE_KEY) or Licence file") {
 		t.Errorf("the needs of a pack with a licence: %v", connect.Needs)
 	}
+	checkHostPackNeeds(t, found["connect-vm"])
+}
+
+// checkHostPackNeeds checks the add page of the host pack connect-vm on the local target:
+// its machine, both licence modes, and the refusal of a host pack on another target.
+func checkHostPackNeeds(t *testing.T, vm catalogEntry) {
+	t.Helper()
+	needs := strings.Join(vm.Needs, "; ")
+	for _, want := range []string{"a machine of its own on AWS (r7g.large) with a data " +
+		"volume of 100 GiB, and its own database", "a value that a person gives: Licence key " +
+		"(the setting CLANKER_PACK_CONNECT_VM_LICENSE_KEY) or Licence file (the setting " +
+		"CLANKER_PACK_CONNECT_VM_LICENSE_FILE); or none, to choose Evaluate"} {
+		if !strings.Contains(needs, want) {
+			t.Errorf("the needs of the host pack have no %q: %v", want, vm.Needs)
+		}
+	}
+	if !strings.Contains(vm.Blocked, "only the layers of the target aws make") {
+		t.Errorf("a host pack on the local target: %q", vm.Blocked)
+	}
 }
 
 func TestTheInstalledPacksHaveTheirAddressAndRelease(t *testing.T) {
