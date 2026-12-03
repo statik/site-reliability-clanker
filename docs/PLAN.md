@@ -401,7 +401,9 @@ own format:
 5. **A standing approval runs it at once; otherwise a person decides.** A run of a tier T1
    runbook with a signed standing approval starts at once. Any other run waits for the
    decision of the approvers of its tier, at least one, and then runs the script of the
-   requested commit with the requested inputs. A failed run runs again with the same inputs.
+   requested commit with the requested inputs. The person who asked for the run counts
+   among them only when one person approves alone (section 6.3). A failed run runs again
+   with the same inputs.
 
 Not built: a change to a runbook cannot go through a pull request. Pull requests work only on
 the platform repository, so the main branch of the `runbooks` repository does not change

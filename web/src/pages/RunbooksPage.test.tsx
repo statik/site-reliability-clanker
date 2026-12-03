@@ -236,7 +236,8 @@ describe("the button Run", () => {
   it("asks for a decision without a standing approval, with the chosen inputs", async () => {
     post.mockResolvedValue({ id: "WI-0010", state: "AwaitingApproval" });
     show([RESTART], "admin", () => undefined, ["local", "staging"]);
-    expect(host.textContent).toContain("Waits on local for the decision of an approver");
+    expect(host.textContent).toContain("Waits on local for a decision on its page, which " +
+      "says who may approve it.");
     choose("run-restart-component-env", "staging");
     choose("run-restart-component-component", "worker");
     await click(button("Run"));
