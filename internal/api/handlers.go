@@ -254,7 +254,7 @@ func (s *Server) postRunAgain(r *http.Request) (any, error) {
 		// The pull request could not be attached. The new work item says why.
 		return wi, nil
 	}
-	go s.background("plan "+wi.ID, func(ctx context.Context) error {
+	s.background("plan "+wi.ID, func(ctx context.Context) error {
 		_, err := s.Orch.PlanWorkItem(ctx, wi.ID)
 		return err
 	})
@@ -586,22 +586,29 @@ func (s *Server) postPull(r *http.Request) (any, error) {
 	if _, err := s.Orch.AttachPull(wi.ID, pr.ID, user.Name); err != nil {
 		return nil, badRequest("%v", err)
 	}
-	go s.background("plan "+wi.ID, func(ctx context.Context) error {
+	s.background("plan "+wi.ID, func(ctx context.Context) error {
 		_, err := s.Orch.PlanWorkItem(ctx, wi.ID)
 		return err
 	})
 	return map[string]any{"work_item": wi.ID, "pull": pr}, nil
 }
 
-// background runs a long task that outlives the request and records a failure.
+// background runs a long task that outlives the request in a goroutine of its own, and
+// records a failure. WaitForBackground waits for it.
 func (s *Server) background(name string, task func(ctx context.Context) error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
-	defer cancel()
-	if err := task(ctx); err != nil {
-		s.Audit.MustAppend(audit.Event{Type: "task.failed", Actor: "orchestrator",
-			Summary: fmt.Sprintf("Background task %q failed: %v", name, err)})
-	}
+	s.tasks.Go(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
+		defer cancel()
+		if err := task(ctx); err != nil {
+			s.Audit.MustAppend(audit.Event{Type: "task.failed", Actor: "orchestrator",
+				Summary: fmt.Sprintf("Background task %q failed: %v", name, err)})
+		}
+	})
 }
+
+// WaitForBackground waits until every task that a request started in the background has
+// ended, with its record. A test calls it before its database closes.
+func (s *Server) WaitForBackground() { s.tasks.Wait() }
 
 func (s *Server) getChat(r *http.Request) (any, error) {
 	return s.Agent.History(r.URL.Query().Get("work_item"))
@@ -654,7 +661,7 @@ func (s *Server) postSimScene(r *http.Request) (any, error) {
 		return nil, err
 	}
 	name := r.PathValue("name")
-	go s.background("scene "+name, func(ctx context.Context) error {
+	s.background("scene "+name, func(ctx context.Context) error {
 		return s.Sim.RunScene(ctx, name)
 	})
 	return map[string]string{"started": name}, nil
@@ -766,7 +773,7 @@ func (s *Server) startApproved(wi orchestrator.WorkItem) {
 	if wi.State != orchestrator.StateApproved {
 		return
 	}
-	go s.background("apply "+wi.ID, func(ctx context.Context) error {
+	s.background("apply "+wi.ID, func(ctx context.Context) error {
 		_, err := s.Orch.Apply(ctx, wi.ID)
 		return err
 	})
@@ -802,7 +809,7 @@ func (s *Server) postDebugSession(r *http.Request) (any, error) {
 // who asked for it, and ends the work item Done, or Failed with the reason.
 func (s *Server) runDebugSession(wi orchestrator.WorkItem, user orchestrator.User,
 	reason string) {
-	go s.background("debug session "+wi.ID, func(ctx context.Context) error {
+	s.background("debug session "+wi.ID, func(ctx context.Context) error {
 		_, err := s.Orch.DebugSession(ctx, wi, user.Name, reason)
 		// The person asked for the session. A failure comes from the session itself.
 		state, actor, why := orchestrator.StateDone, user.Name, "session ended"
@@ -841,7 +848,7 @@ func (s *Server) startEnvironmentWork(r *http.Request, kind, title, trigger stri
 	if err != nil {
 		return nil, badRequest("%v", err)
 	}
-	go s.background("plan "+wi.ID, func(ctx context.Context) error {
+	s.background("plan "+wi.ID, func(ctx context.Context) error {
 		_, err := s.Orch.PlanWorkItem(ctx, wi.ID)
 		return err
 	})

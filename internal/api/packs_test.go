@@ -48,7 +48,9 @@ func withPacks(t *testing.T) (http.Handler, *orchestrator.Orchestrator) {
 		"then"); err != nil {
 		t.Fatal(err)
 	}
-	handler, err := (&Server{Forge: orch.Forge, Orch: orch, Audit: orch.Audit}).Handler()
+	server := &Server{Forge: orch.Forge, Orch: orch, Audit: orch.Audit}
+	t.Cleanup(server.WaitForBackground)
+	handler, err := server.Handler()
 	if err != nil {
 		t.Fatal(err)
 	}
