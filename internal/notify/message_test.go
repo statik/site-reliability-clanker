@@ -34,3 +34,25 @@ func TestAnApprovalRequestCarriesThePermissionWarnings(t *testing.T) {
 		}
 	}
 }
+
+// A request for approval of a change that a person proposed with a push names the author
+// and the branch, so that the chat and the email show who proposed it.
+func TestAnApprovalRequestNamesTheAuthorAndTheBranchOfAProposal(t *testing.T) {
+	n := New(nil, nil, nil, "https://src.example.com", nil, nil)
+	m := n.message(audit.Event{Type: "approval.requested", WorkItem: "WI-0007",
+		Data: map[string]any{"tier": "T2", "author": "Carol Reyes",
+			"branch": "propose/replicas", "pr": 4}}, Route{})
+	for _, want := range [][2]string{{"Proposed by", "Carol Reyes"},
+		{"Branch", "propose/replicas"}} {
+		if !slices.Contains(m.Facts, want) {
+			t.Errorf("facts %v, want %v", m.Facts, want)
+		}
+	}
+	other := n.message(audit.Event{Type: "approval.requested", WorkItem: "WI-0008",
+		Data: map[string]any{"tier": "T2"}}, Route{})
+	for _, fact := range other.Facts {
+		if fact[0] == "Proposed by" || fact[0] == "Branch" {
+			t.Errorf("a request of the core has the fact %v", fact)
+		}
+	}
+}

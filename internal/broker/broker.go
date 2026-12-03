@@ -122,8 +122,9 @@ type Request struct {
 	PlanSHA256 string
 	Tier       string
 	Approvers  []string
-	// Requester is the person who asked for a run of a runbook. The approvers of a run that
-	// a decision covers count without that person, unless one person approves alone.
+	// Requester is the person who asked for a run of a runbook, or the author of a change
+	// proposed by a push. The approvers of a run that a decision covers count without that
+	// person, unless one person approves alone; so do the approvers of an apply of tier T3.
 	Requester string
 	NotBefore time.Time
 	Duration  time.Duration
@@ -248,6 +249,22 @@ func (b *Broker) checkRun(req Request, approvers []string) error {
 	return nil
 }
 
+// checkAuthor refuses an apply grant of tier T3 that has too few approvers besides the
+// author of the change, unless one person approves alone.
+func checkAuthor(req Request, approvals policy.Approvals, approvers []string) error {
+	if req.Requester == "" || req.Tier != "T3" || approvals.OnePersonAlone() {
+		return nil
+	}
+	others := slices.DeleteFunc(slices.Clone(approvers), func(name string) bool {
+		return name == req.Requester
+	})
+	if need := approvals.Required(req.Tier); len(others) < need {
+		return fmt.Errorf("tier %s needs %d approvers besides %q, who proposed the change; "+
+			"got %d", req.Tier, need, req.Requester, len(others))
+	}
+	return nil
+}
+
 // checkApply refuses an apply grant that has too few approvers for its tier, or that names
 // no commit or no plan.
 func (b *Broker) checkApply(req Request, approvers []string) error {
@@ -255,7 +272,11 @@ func (b *Broker) checkApply(req Request, approvers []string) error {
 	if err != nil {
 		return err
 	}
-	if need := approvals.Required(req.Tier); len(approvers) < need {
+	need := approvals.Required(req.Tier)
+	if err := checkAuthor(req, approvals, approvers); err != nil {
+		return err
+	}
+	if len(approvers) < need {
 		return fmt.Errorf("tier %s needs %d approvers, got %d", req.Tier, need, len(approvers))
 	}
 	if req.Commit == "" || req.PlanSHA256 == "" {

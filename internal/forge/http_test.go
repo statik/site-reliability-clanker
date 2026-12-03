@@ -31,7 +31,7 @@ func TestTheGitClientCanCloneAndPush(t *testing.T) {
 	}
 	f, _ := seeded(t)
 	commit(t, f, "feature", map[string]string{"notes.txt": "from the forge\n"})
-	handler, err := f.HTTPHandler("/git/")
+	handler, err := f.HTTPHandler("/git/", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestTheGitClientCanCloneAndPush(t *testing.T) {
 
 func TestTheHandlerRefusesWhatItDoesNotServe(t *testing.T) {
 	f, _ := seeded(t)
-	handler, err := f.HTTPHandler("/git/")
+	handler, err := f.HTTPHandler("/git/", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

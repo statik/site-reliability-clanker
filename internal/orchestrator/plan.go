@@ -794,6 +794,7 @@ func (o *Orchestrator) requestApproval(ctx context.Context, wi WorkItem, again b
 	if warnings := o.permissionWarnings(wi.ID); len(warnings) > 0 {
 		data["permission_warnings"] = warnings
 	}
+	o.proposalFacts(wi, data)
 	o.emit(audit.Event{Type: "approval.requested", Actor: "orchestrator", Env: wi.Env,
 		WorkItem: wi.ID, Summary: summary, Data: data})
 	return wi, nil

@@ -112,7 +112,7 @@ func (o *Orchestrator) validApprovers(wi WorkItem) ([]string, error) {
 		}
 		approvers = append(approvers, a.Approver)
 	}
-	return o.runApprovers(wi, approvers)
+	return o.countedApprovers(wi, approvers)
 }
 
 // Decision is what an approver submits.
@@ -167,6 +167,9 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 		return WorkItem{}, err
 	}
 	if err := o.checkRunDecision(wi, user, d); err != nil {
+		return WorkItem{}, err
+	}
+	if err := o.checkProposalDecision(wi, user, d); err != nil {
 		return WorkItem{}, err
 	}
 	if err := o.checkScheduledFor(d.ScheduledFor); err != nil {
@@ -597,9 +600,13 @@ func (o *Orchestrator) applyPlan(ctx context.Context, wi WorkItem, plan Plan,
 		return err
 	}
 	layer := plan.Layer
+	author, err := o.grantRequester(wi)
+	if err != nil {
+		return err
+	}
 	grant, err := o.Broker.Issue(broker.Request{WorkItem: wi.ID, Env: wi.Env, Layer: layer,
 		Kind: broker.KindApply, Commit: wi.Commit, PlanSHA256: plan.SHA256, Tier: wi.Tier,
-		Approvers: approvers, Duration: o.Envs[wi.Env].ApplyWindow()})
+		Approvers: approvers, Requester: author, Duration: o.Envs[wi.Env].ApplyWindow()})
 	if err != nil {
 		return err
 	}
