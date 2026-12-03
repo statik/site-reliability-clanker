@@ -142,6 +142,25 @@ func newWorld(t *testing.T) *world {
 // settle waits until every apply that an approval started has ended.
 func (w *world) settle() { w.orch.WaitForApplies() }
 
+// runLoop runs loop in a goroutine until the returned halt is called, or until the test
+// ends. halt cancels the context of loop and waits until loop returns: a loop can be in a
+// write when it is stopped, and that write must end before the database of the test closes.
+func runLoop(t *testing.T, loop func(context.Context)) (halt func()) {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		loop(ctx)
+	}()
+	halt = func() {
+		stop()
+		<-ran
+	}
+	t.Cleanup(halt)
+	return halt
+}
+
 func (w *world) eventually(what string, condition func() bool) {
 	w.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)

@@ -27,9 +27,9 @@ now:
 - The AWS path is built: the home stack, the core image, bootstrap and destroy, the core in
   AWS mode, the Fargate runners, the EKS layers, the installer, the wizard, Amazon Bedrock
   and the setting for the number of T3 approvers. It ran against stand-ins on one
-  machine. Since 2026-11-30 the installer has also run in a real AWS account: the home
-  stack, `00-bootstrap`, `10-network` and part of `20-cluster`. See "The AWS installer and
-  the live run".
+  machine. Since 2026-11-30 it has also run in a real AWS account: the installer and its
+  upgrades, the home stack, `00-bootstrap`, and the layers `10-network` to `50-app` with
+  Paperboat verified. See "The AWS installer and the live run".
 - `scripts/verify/aws-emulator-check.sh` (#208) runs the AWS path against AWS Emulator, a
   local stand-in for the AWS APIs. It applies the home stack, `00-bootstrap`, `10-network`
   and `20-cluster`, and removes everything again.
@@ -205,6 +205,14 @@ Limits:
   and a core that exits as before. The load balancer also sends requests to a core that is
   not ready; it answers them with 503 and the reason. `/healthz` stays the readiness for
   people, the dashboard, the wizard and the last step of the installer.
+- **Identity provider at the start (#162).** A core whose identity provider does not answer
+  its discovery document, such as Keycloak that restarts or starts at the same time after an
+  outage, no longer stops. It tries again for up to 10 minutes (pauses of 2 s that double up
+  to 30 s, 20 s for each try), logs each failed try with the issuer and the error, and
+  `/healthz` answers 503 "waiting for the identity provider <issuer>; try <n> failed". Each
+  try is progress for `/livez`. After 10 minutes the start fails with the error of the last
+  try, so a wrong issuer still stops it. A setting of the sign-in that is not valid fails at
+  once.
 - **Runners.** `build/runner/Dockerfile` (#143). A runner is one Fargate task (#141). The
   state is in S3 (#149). A remote runner has a start grace of 5 minutes, and every runner
   route is bound to the runner key of the first fetch (#139, #185). A stopped job interrupts
@@ -599,20 +607,25 @@ Limits:
   the failed one did not apply, and passed its verification. The catch-up does not count it
   as a failure, and its page links the later work item. At start the core marks the failures
   of earlier runs the same way. This ran in the Go tests and the dashboard tests only.
-- Liveness (#308) ran only in tests on this machine, not on AWS. `cmd/clanker` with a clock
-  of the test: `/livez` stays 200 through 5 minutes of tries to connect every 5 seconds and 5
-  reports of a holder of the lock 1 minute apart, answers 503 "the core made no progress for
-  2m0s" 2 minutes after the last step, and follows the checks of the watch while a control
-  plane serves (fails without the steps or without the watch). The outage test of the core
-  above: `/livez` 200 before the outage, during it and during the wait for the lock.
-  `tofu test` of the home stack: the target group of the core checks `/livez` (fails with
-  `/healthz`). `internal/setup`: the health step passes once `/healthz` answers 200 behind a
-  healthy target, and fails with the reason of a core that stays not ready.
-- Ran in a real account since 2026-11-30: the installer, the home stack, `00-bootstrap`,
-  `10-network` and part of `20-cluster`. Not tested in AWS itself: IAM and the key policy (only in
-  the emulator), trust policies and session tags, Fargate start times, the network between a task and the core, the tag rule
-  of the organization for launches by Auto Scaling and EKS, PostgreSQL 18 on `db.t4g.micro`
-  in the region.
+- Liveness (#308) ran in tests on this machine, and on AWS through one restart of the
+  database (next item). `cmd/clanker` with a clock of the test: `/livez` stays 200 through 5
+  minutes of tries to connect every 5 seconds and 5 reports of a holder of the lock 1 minute
+  apart, answers 503 "the core made no progress for 2m0s" 2 minutes after the last step, and
+  follows the checks of the watch while a control plane serves (fails without the steps or
+  without the watch). The outage test of the core above: `/livez` 200 before the outage,
+  during it and during the wait for the lock. `tofu test` of the home stack: the target
+  group of the core checks `/livez` (fails with `/healthz`). `internal/setup`: the health
+  step passes once `/healthz` answers 200 behind a healthy target, and fails with the reason
+  of a core that stays not ready.
+- Ran in a real account since 2026-11-30: the installer and its upgrades, the home stack,
+  `00-bootstrap`, and the layers `10-network` to `50-app` with Paperboat verified. Also a
+  work item of a platform update, an incident with a read-only debug session, and a snapshot
+  of the database before an upgrade. On 2026-12-03 the database restarted, and the core rode
+  it out: `/healthz` answered 503 "the database connection was lost; reconnecting", `/livez`
+  answered 200, and the core was not replaced. Not tested in AWS itself: IAM and the key
+  policy (only in the emulator), trust policies and session tags, Fargate start times, the
+  network between a task and the core, the tag rule of the organization for launches by Auto
+  Scaling and EKS, PostgreSQL 18 on `db.t4g.micro` in the region.
 
 ### The AWS Emulator check
 
@@ -678,6 +691,9 @@ Two tools read it:
     -required-tag <key>=<value> -context aws:RequestedRegion=<region>
   ```
 
+  Add `-zone-id <zone> -app-domain <domain>` (the inputs `dns_zone_id` and `app_domain` of
+  `00-bootstrap`) to check the calls of the record of the packs; without them the audit
+  leaves those calls out.
   Give one `-required-tag` for each tag of `required_tags`, so that a service control policy
   that requires the tags on a create sees them on each create and tag call. Give each
   global key that the
@@ -705,6 +721,51 @@ cluster ARN with no matched statement. #284 puts the required tags on every laye
 them to each create and tag call of the audit, and adds `simulate` to the entry of
 `eks:CreateCluster`. The live audit has not run again since #284, and the exclusion of a
 policy (`PolicyExclusionList`) of that entry has not run live.
+
+### The rehearsal of a plan
+
+Before an approval on AWS, the core rehearses each plan that changes something (#273). It
+reads `platform/stacks/aws/permissions.yaml` from the forge at the commit of the plan and
+takes the entries of `applier` of the layer: the state calls, and for each changed resource
+type the entries of the phases of its action (create: create and read; update: update and
+read; destroy: delete; replace: all three). Each create and tag call gets the required tags
+of `required_tags` in `CLANKER_AWS_LAYER_VARIABLES`, and each call gets
+`aws:RequestedRegion` with the region of the environment. An entry with `simulate` gets its
+simulated form, so `eks:CreateCluster` and the add-on calls on the path ARNs of #300 go to
+the simulator as `*` without the scope policy and give no false refusal. The core then calls
+`iam:SimulatePrincipalPolicy` for the role `applier-<layer>` of the output `identities` of
+`00-bootstrap`, in batches (one role, resource, context and left-out policies each). A call
+that IAM throttles waits 1 s, then twice as long each time, six calls at most; the whole
+rehearsal stops after 3 minutes, because the plan holds the lock of the environment.
+
+What it shows:
+
+- The plan keeps the result (`rehearsal` of the plan in the API). The approval page shows
+  each refusal under "What changes" and over the decision buttons, as "This apply would be
+  refused: <action> on <resource> by <what refuses it>": the denying statement (line and
+  column of its policy), a service control policy of the organization, the permission
+  boundary, or no statement that allows it. A refusal whose result lacked a context key
+  says so. Approving stays possible.
+- The request for approval (`approval.requested`) has the texts in
+  `permission_warnings`; each notification shows them as facts `Warning`.
+- The log of the plan job and the event `plan.rehearsed` have the numbers and the texts.
+- A rehearsal that could not run, or not in full (no table at the commit, a table that is
+  not valid, a role that `00-bootstrap` does not name, a call that IAM refused or still
+  throttled), says so on the same page and in the same warnings. It never fails a plan.
+- Resource types of the plan with no entry of the applier are listed as not rehearsed.
+  The entries of the commands of the core (`clanker host run` and the others) have no
+  resource type in a plan and are not rehearsed yet; the host steps of 50-app will have the
+  address `terraform_data.host_step["<step>"]` to map on.
+- The local target, and a plan that changes nothing, have no rehearsal. Layers that are
+  planned at apply time are rehearsed when they are planned, after the approval: their
+  warnings are in the log of the plan job only.
+
+The role of the core gets `iam:SimulatePrincipalPolicy` on the five applier roles of its own
+environment in the home stack (statement `RehearseTheAppliesOfThisEnvironment`); the next
+run of the installer applies it. Until then each rehearsal ends with AccessDenied, which the
+page shows as "not rehearsed in full".
+
+The rehearsal ran only against a fake IAM simulator in the tests, never against AWS.
 
 ### Before the first live apply
 
@@ -829,13 +890,20 @@ Ran on kind with Paperboat and nginx (one data directory, replay mode):
   nginx 1.30.5 to 1.30.6 and a bad 1.30.7 that ended `RolledBack`: each plan changed only
   `module.app_nginx`, and the pods of Paperboat did not restart.
 
+Host names on AWS (#330, `docs/PACKS.md` C.3): `40-platform` makes the alias record
+`*.src-<env>.<zone>` for the load balancer of Envoy and outputs `app_domain`, so a pack after
+the first answers at `http://<name>.src-<env>.<zone>` inside the network. The home stack gives
+`dns_zone_id` and `app_domain` to the core, and the installer gives them to `00-bootstrap`.
+The boundary and the policy of `applier-40-platform` allow a change of that one record name
+only. Checked offline: the tofu tests of `00-bootstrap`, `40-platform` and the home stack,
+and `scripts/verify/aws-permissions-check.sh`, which also refuses a change with a second
+record name. Not run on AWS: the record, the rights and an addition of JupyterHub or Coder
+wait for the next installer run and the platform update of the live installation.
+
 Not done:
 
 - The runbooks of a pack that is added after the first start do not reach the runbooks
   repository, and the runbooks are not yet in `jobs/<name>/` (#334).
-- Host names on AWS (#330): no layer of AWS has `app_domain`, so an environment on AWS can
-  have one pack (`docs/PACKS.md` C.3). It needs a DNS record in the zone of the account,
-  which the owner approves first.
 
 - Open OnDemand waits for the runtime on hosts (`docs/PACKS.md` section B.14, steps 4 to 6).
 - No pack other than Paperboat ran on a cloud. The AWS checks use fixture stacks.
@@ -897,9 +965,7 @@ the same request once for each start.
 | #148 | The pack design. Only Open OnDemand is left |
 | #191 | A destroy waits on the shared claim while pods that the application started still mount it |
 | #194 | The eval check `no_invented_pods` misses pods of a deployment named after the pack |
-| #171 | The rollback text and the iOS progress do not know `rollback.refused` |
 | #172 | The approval page looks for the action `delete`; the plan facts say `destroy` |
-| #159 | The runbook identity cannot watch deployments |
 | #51 | Scrub the input of the model roles before the JSON frame, and other findings of the Reviewer evals |
 
 The issues with the label `needs-owner-review` (#6 to #26, #40, #45, #49, #148) wait for the
@@ -911,7 +977,7 @@ owner. Several are settled by later decisions; the owner closes them.
 2. Fix #182 before the first live apply. Fix #162 if time allows.
 3. The owner runs the live AWS test. Help with the inputs, read the logs, and prove the
    removal. Do not create or change anything in an AWS account yourself.
-4. The small fixes: #206, #179, #172, #171, #194, #159, #191, #51.
+4. The small fixes: #206, #179, #172, #194, #191, #51.
 5. Open OnDemand needs the runtime on hosts (`docs/PACKS.md` section B.14).
 6. To run the demo again from nothing: `make destroy`, `make clean-data`, `make demo`.
 

@@ -1,13 +1,12 @@
 package main
 
 import (
-	"context"
-	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/iam/types"
+	"github.com/statik/site-reliability-clanker/internal/permtable"
+	"github.com/statik/site-reliability-clanker/internal/permtable/permtabletest"
 )
 
 // clusterTable has the create of the cluster as AWS authorizes it (on the cluster ARN) and
@@ -26,36 +25,12 @@ entries:
     source: [test]
 `
 
-func clusterRequests(t *testing.T, text string) (Table, []Request) {
-	t.Helper()
-	table, err := LoadTable(writeTable(t, text))
-	if err != nil {
-		t.Fatal(err)
-	}
-	requests, err := table.Requests(testVars, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return table, requests
-}
-
-func TestTheSimulatorGetsTheSimulatedFormOfTheCall(t *testing.T) {
-	table, requests := clusterRequests(t, clusterTable)
-	client := &fakeIAM{decide: func(role, action, resource string) types.EvaluationResult {
-		return denied(types.PolicyEvaluationDecisionTypeImplicitDeny, true)
+func TestTheReportSaysWhatTheSimulatorGot(t *testing.T) {
+	table, requests := tableRequests(t, clusterTable)
+	client := &permtabletest.IAM{Decide: func(_, action, _ string) types.EvaluationResult {
+		return permtabletest.Result(types.PolicyEvaluationDecisionTypeImplicitDeny, true)
 	}}
-	verdicts := Simulate(context.Background(), client, testVars, table, requests)
-	if len(client.calls) != 1 {
-		t.Fatalf("%d simulations, want 1", len(client.calls))
-	}
-	call := client.calls[0]
-	want := []types.PolicyIdentifier{&types.PolicyIdentifierMemberPolicyArn{
-		Value: "arn:aws:iam::000000000000:policy/scope"}}
-	if !reflect.DeepEqual(call.ResourceArns, []string{"*"}) ||
-		!reflect.DeepEqual(call.PolicyExclusionList, want) {
-		t.Fatalf("resources %v, left out %v; want * without the scope policy",
-			call.ResourceArns, call.PolicyExclusionList)
-	}
+	verdicts := simulate(client, table, requests)
 	var report strings.Builder
 	WriteLiveReport(&report, table, verdicts)
 	for _, line := range []string{
@@ -70,13 +45,13 @@ func TestTheSimulatorGetsTheSimulatedFormOfTheCall(t *testing.T) {
 }
 
 func TestAnAllowedSimulatedCallIsANote(t *testing.T) {
-	table, requests := clusterRequests(t, clusterTable)
-	client := &fakeIAM{decide: func(role, action, resource string) types.EvaluationResult {
-		return denied(types.PolicyEvaluationDecisionTypeAllowed, true)
+	table, requests := tableRequests(t, clusterTable)
+	client := &permtabletest.IAM{Decide: func(_, action, _ string) types.EvaluationResult {
+		return permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true)
 	}}
 	var report strings.Builder
 	failures := WriteLiveReport(&report, table,
-		Simulate(context.Background(), client, testVars, table, requests))
+		simulate(client, table, requests))
 	want := "note  eks:CreateCluster on arn:aws:eks:us-east-1:000000000000:cluster/mine: " +
 		"allowed; the simulator got the resource *"
 	if failures != 0 || !strings.Contains(report.String(), want) {
@@ -95,7 +70,7 @@ func clusterRole(t *testing.T, allowed string) RolePolicies {
 
 func checkCluster(t *testing.T, text string, role RolePolicies) Verdict {
 	t.Helper()
-	table, requests := clusterRequests(t, text)
+	table, requests := tableRequests(t, text)
 	verdicts, err := CheckOffline(table, requests, RenderedRoles{"applier-20-cluster": role})
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +80,7 @@ func checkCluster(t *testing.T, text string, role RolePolicies) Verdict {
 
 func TestTheOfflineCheckAcceptsASimulatedFormThatStandsForTheCall(t *testing.T) {
 	verdict := checkCluster(t, clusterTable, clusterRole(t, "*"))
-	if verdict.Outcome != Pass || verdict.Simulation != "" {
+	if verdict.Outcome != permtable.Pass || verdict.Simulation != "" {
 		t.Fatalf("outcome %s, simulation %q; want a pass", verdict.Outcome, verdict.Simulation)
 	}
 }
@@ -132,36 +107,9 @@ func TestTheOfflineCheckRefusesASimulatedFormThatDoesNotStandForTheCall(t *testi
 	}
 	for name, c := range cases {
 		verdict := checkCluster(t, c.text, c.role)
-		if verdict.Outcome != Fail || !strings.Contains(verdict.Simulation, c.want) {
+		if verdict.Outcome != permtable.Fail || !strings.Contains(verdict.Simulation, c.want) {
 			t.Errorf("%s: outcome %s, simulation %q; want a failure with %q", name,
 				verdict.Outcome, verdict.Simulation, c.want)
 		}
 	}
-}
-
-// The table of the repository gives the create of the cluster the cluster ARN, which the
-// scope policy of the environment allows, and the simulated form "*" without that policy.
-func TestTheTableCreatesTheClusterOnItsARN(t *testing.T) {
-	table, err := LoadTable(filepath.Join("..", "..", "..", defaultTable))
-	if err != nil {
-		t.Fatal(err)
-	}
-	requests, err := table.Requests(testVars, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, request := range requests {
-		if request.Action != "eks:CreateCluster" {
-			continue
-		}
-		want := &SimulatedCall{Resource: "*",
-			Without: []string{"arn:aws:iam::000000000000:policy/clanker-test-env-scope"}}
-		if request.Resource != "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env" ||
-			!reflect.DeepEqual(request.Simulated, want) {
-			t.Errorf("eks:CreateCluster on %s, simulated %+v", request.Resource,
-				request.Simulated)
-		}
-		return
-	}
-	t.Fatal("the table has no eks:CreateCluster")
 }

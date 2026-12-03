@@ -1108,13 +1108,17 @@ The gateway has one listener. Each pack has one HTTPRoute in its own namespace.
   environment has no domain for the host names of applications".
 - On the local target the domain is `127-0-0-1.sslip.io`: JupyterHub is at
   `http://jupyterhub.127-0-0-1.sslip.io:8088`.
-- On AWS no layer has a domain today. The plan: the installer gives the layers
-  `app_domain`, a name below the public zone that it uses for the core (from the setting of
-  the zone, never from the repository), and the ID of the zone. `40-platform` makes one
-  record `*.<app_domain>`, a CNAME to the DNS name of the load balancer of Envoy, and the
-  applier of `40-platform` gets the right to change records of that one name in that one
-  zone. This is a change in the account, so the owner approves it before it runs. The
-  addresses stay plain HTTP on the internal load balancer, as today.
+- On AWS the domain is the host name of the dashboard, `src-<env>.<zone>`, in the public
+  zone of the installation: JupyterHub is at `http://jupyterhub.src-<env>.<zone>`. The owner
+  chose this on 2026-12-03 (#330). The home stack gives the layers `dns_zone_id` and
+  `app_domain` in `CLANKER_AWS_LAYER_VARIABLES`, from its input `zone_id` and the zone that
+  it reads, never from the repository; the installer gives the same two to `00-bootstrap`.
+  `40-platform` makes one alias A record `*.<app_domain>` for the internal load balancer of
+  Envoy, and outputs `app_domain`. The records of the dashboard and of the IdP in the zone
+  stay the installer's. The boundary of the agent roles and the policy of
+  `applier-40-platform` allow a change of that one record name in that one zone and no
+  other (`platform/stacks/aws/README.md`). The addresses are plain HTTP on the internal load
+  balancer: they answer inside the network only.
 - A person finds each address on the Overview of the dashboard: each installed pack shows
   its URL, the output `url_output` of `50-app`, as a link. The API gives it too.
 
@@ -1268,8 +1272,8 @@ on the same data, and check the plans of its update pull request.
 
 - **Wizard.** The first install of the local target lists the catalog, and the person
   chooses one pack or more. The first chosen pack that asks for no host name gets the
-  address of the gateway. On AWS the core starts with the pack that it carries in `apps/`:
-  a target with no domain holds one pack (C.3).
+  address of the gateway. On AWS the core starts with the pack that it carries in `apps/`,
+  and a person adds the others in the dashboard once `40-platform` has its domain (C.3).
 - **Dashboard.** "Add an application" lists the packs of the catalog that are not
   installed: the title, the description, the version of the pack, its first release, and
   what it needs: a host name of its own, a namespace for the pods that it starts, a
@@ -1298,7 +1302,8 @@ on the same data, and check the plans of its update pull request.
    runbooks repository has the runbooks of the first pack, and a mitigation of an incident
    of another pack is refused before it runs.
 3. The dashboard, the wizard and the API documents. Built (#331).
-4. Host names on AWS (C.3, #330). It needs the approval of the owner for the DNS record.
+4. Host names on AWS (C.3, #330): the record `*.src-<env>.<zone>`, which the owner
+   approved on 2026-12-03, and the rights for that record only. Built (#351).
 
 Not in this design:
 
@@ -1726,7 +1731,7 @@ password, as a SecureString parameter. Secrets Manager stays closed to the agent
 Each new call gets its entry in `permissions.yaml`. Each new resource type of a layer
 (`aws_instance`, `aws_launch_template`, `aws_ebs_volume`, `aws_volume_attachment`,
 `aws_iam_instance_profile`, `aws_ssm_document`, `aws_ssm_parameter`)
-fails the test of `scripts/verify/permaudit` until it has one. The offline check
+fails the test of `internal/permtable` until it has one. The offline check
 (`scripts/verify/aws-permissions-check.sh`) then shows that the policies allow each call,
 with the two made-up required tags on each create.
 

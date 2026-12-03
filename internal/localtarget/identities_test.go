@@ -119,3 +119,21 @@ func TestTheRunbookExecsOnlyIntoTheDataPodOfAPack(t *testing.T) {
 		t.Errorf("the exec rule is not in the runbook role of the namespace:\n%s", runbook)
 	}
 }
+
+// kubectl rollout status in the restart runbooks watches the deployment. Without watch it
+// logs an error for each refused watch.
+func TestTheRunbookRoleCanWatchTheDeploymentsItRestarts(t *testing.T) {
+	text := string(appIdentities([]pack.Targets{{Namespace: "harbor"}}))
+	want := "  - apiGroups: [\"apps\"]\n    resources: [\"deployments\"]\n" +
+		"    verbs: [\"get\", \"list\", \"watch\", \"patch\"]\n"
+	for _, document := range strings.Split(text, "---\n") {
+		if !strings.Contains(document, "kind: Role\nmetadata: {name: clanker-runbook,") {
+			continue
+		}
+		if !strings.Contains(document, want) {
+			t.Errorf("the runbook role cannot watch deployments:\n%s", document)
+		}
+		return
+	}
+	t.Fatalf("no runbook role in harbor:\n%s", text)
+}

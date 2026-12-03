@@ -1,11 +1,14 @@
-package main
+package permtable_test
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 )
 
 var (
@@ -14,8 +17,10 @@ var (
 )
 
 // noPermission are the AWS data sources that call no AWS API that needs a permission: the
-// provider computes them, or sts:GetCallerIdentity answers them.
+// provider computes them, or sts:GetCallerIdentity answers them. data.aws_lb_hosted_zone_id
+// comes from a table of the provider (elbv2/hosted_zone_id_data_source.go).
 var noPermission = []string{"data.aws_iam_policy_document", "data.aws_partition",
+	"data.aws_lb_hosted_zone_id",
 	"data.aws_default_tags", "data.aws_caller_identity"}
 
 // awsTypes collects the AWS resource and data source types of the configuration in dir and
@@ -56,8 +61,8 @@ func typeKey(block, kind string) string {
 // Each AWS resource type of a layer, with the modules that it calls, needs an entry in the
 // table, so that a new resource type cannot skip the table.
 func TestEachAWSResourceTypeOfALayerIsInTheTable(t *testing.T) {
-	root := filepath.Join("..", "..", "..")
-	table, err := LoadTable(filepath.Join(root, defaultTable))
+	root := filepath.Join("..", "..")
+	table, err := permtable.LoadTable(repositoryTable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,13 +70,13 @@ func TestEachAWSResourceTypeOfALayerIsInTheTable(t *testing.T) {
 	for _, entry := range table.Entries {
 		listed[entry.Layer+" "+entry.Resource] = true
 	}
-	for _, layer := range Layers {
+	for _, layer := range permtable.Layers {
 		found := map[string]bool{}
 		awsTypes(t, filepath.Join(root, "platform", "stacks", "aws", layer), found,
 			map[string]bool{})
-		for _, kind := range sortedKeys(found) {
+		for _, kind := range slices.Sorted(maps.Keys(found)) {
 			if !slices.Contains(noPermission, kind) && !listed[layer+" "+kind] {
-				t.Errorf("%s uses %s, which has no entry in %s", layer, kind, defaultTable)
+				t.Errorf("%s uses %s, which has no entry in %s", layer, kind, permtable.Path)
 			}
 		}
 	}

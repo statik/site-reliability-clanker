@@ -1,4 +1,4 @@
-package main
+package permtable_test
 
 import (
 	"os"
@@ -7,10 +7,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 )
 
-var testVars = Vars{Partition: "aws", Account: "000000000000", Region: "us-east-1",
+var testVars = permtable.Vars{Partition: "aws", Account: "000000000000", Region: "us-east-1",
 	Env: "test-env"}
+
+// repositoryTable is the table of this repository.
+var repositoryTable = filepath.Join("..", "..", permtable.Path)
 
 func writeTable(t *testing.T, text string) string {
 	t.Helper()
@@ -38,7 +43,7 @@ entries:
 `
 
 func TestPlaceholdersResolve(t *testing.T) {
-	table, err := LoadTable(writeTable(t, oneEntry))
+	table, err := permtable.LoadTable(writeTable(t, oneEntry))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +80,7 @@ func TestPlaceholdersResolve(t *testing.T) {
 // The debugger and the runbook roles keep their names: only applier gets the layer.
 func TestTheRolesOfAHostKeepTheirNames(t *testing.T) {
 	text := strings.Replace(oneEntry, "[planner, applier]", "[debugger, runbook]", 1)
-	table, err := LoadTable(writeTable(t, text))
+	table, err := permtable.LoadTable(writeTable(t, text))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +100,8 @@ func TestTheRolesOfAHostKeepTheirNames(t *testing.T) {
 }
 
 func TestUnknownPlaceholderIsRefused(t *testing.T) {
-	table, err := LoadTable(writeTable(t, strings.Replace(oneEntry, "{account}", "{acount}", 1)))
+	text := strings.Replace(oneEntry, "{account}", "{acount}", 1)
+	table, err := permtable.LoadTable(writeTable(t, text))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +133,7 @@ func TestTheTableIsChecked(t *testing.T) {
 		"old instance_tags field": beforeSource("    instance_tags: true"),
 	}
 	for name, text := range cases {
-		if _, err := LoadTable(writeTable(t, text)); err == nil {
+		if _, err := permtable.LoadTable(writeTable(t, text)); err == nil {
 			t.Errorf("%s: the table must be refused", name)
 		}
 	}
@@ -136,7 +142,7 @@ func TestTheTableIsChecked(t *testing.T) {
 // A required tag joins only the calls that carry the default tags of the provider, and a
 // clanker_* tag wins over a required tag with the same key.
 func TestRequiredTagsJoinOnlyTheCallsWithTheDefaultTags(t *testing.T) {
-	table, err := LoadTable(writeTable(t, `
+	table, err := permtable.LoadTable(writeTable(t, `
 entries:
   - layer: 30-data
     roles: [applier]
@@ -187,7 +193,7 @@ func TestSimulateResolvesItsPlaceholders(t *testing.T) {
 	text := strings.Replace(oneEntry, "    source:", "    simulate:\n      arn: \"*\"\n"+
 		"      without: [\"arn:{partition}:iam::{account}:policy/clanker-{env}-scope\"]\n"+
 		"    source:", 1)
-	table, err := LoadTable(writeTable(t, text))
+	table, err := permtable.LoadTable(writeTable(t, text))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +201,7 @@ func TestSimulateResolvesItsPlaceholders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &SimulatedCall{Resource: "*",
+	want := &permtable.SimulatedCall{Resource: "*",
 		Without: []string{"arn:aws:iam::000000000000:policy/clanker-test-env-scope"}}
 	if !reflect.DeepEqual(requests[0].Simulated, want) ||
 		requests[0].Resource != "arn:aws:ec2:us-east-1:000000000000:instance/*" {
@@ -207,7 +213,7 @@ func TestSimulateResolvesItsPlaceholders(t *testing.T) {
 // The table of the repository must load and resolve; CI also evaluates it against the
 // rendered policies (scripts/verify/aws-permissions-check.sh).
 func TestTheTableOfTheRepositoryLoads(t *testing.T) {
-	table, err := LoadTable(filepath.Join("..", "..", "..", defaultTable))
+	table, err := permtable.LoadTable(repositoryTable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +228,7 @@ func TestTheTableOfTheRepositoryLoads(t *testing.T) {
 			t.Errorf("%s keeps a placeholder", request.Resource)
 		}
 	}
-	for _, layer := range Layers {
+	for _, layer := range permtable.Layers {
 		if !layers[layer] {
 			t.Errorf("the table has no entry of %s", layer)
 		}
@@ -232,7 +238,8 @@ func TestTheTableOfTheRepositoryLoads(t *testing.T) {
 // taggedCalls maps each action and phases of the table, as "ec2:CreateVpc create", to
 // whether its requests carry the required tag cost-center. It fails the test when a request
 // has the tag and not its key in aws:TagKeys.
-func taggedCalls(t *testing.T, table Table, requests []Request) map[string]bool {
+func taggedCalls(t *testing.T, table permtable.Table,
+	requests []permtable.Request) map[string]bool {
 	t.Helper()
 	tagged := map[string]bool{}
 	for _, request := range requests {
@@ -250,7 +257,7 @@ func taggedCalls(t *testing.T, table Table, requests []Request) map[string]bool 
 // them, the launch of the nodes and the tag updates of existing resources, and not the
 // calls in which a service sends its own tags.
 func TestTheRequiredTagsReachTheTaggedCallsOfTheRepositoryTable(t *testing.T) {
-	table, err := LoadTable(filepath.Join("..", "..", "..", defaultTable))
+	table, err := permtable.LoadTable(repositoryTable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,5 +279,68 @@ func TestTheRequiredTagsReachTheTaggedCallsOfTheRepositoryTable(t *testing.T) {
 			t.Errorf("%s: in the table %v, gets the required tags %v; want an entry without",
 				key, found, value)
 		}
+	}
+}
+
+// The table of the repository gives the create of the cluster the cluster ARN, which the
+// scope policy of the environment allows, and the simulated form "*" without that policy.
+func TestTheTableCreatesTheClusterOnItsARN(t *testing.T) {
+	table, err := permtable.LoadTable(repositoryTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests, err := table.Requests(testVars, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range requests {
+		if request.Action != "eks:CreateCluster" {
+			continue
+		}
+		want := &permtable.SimulatedCall{Resource: "*",
+			Without: []string{"arn:aws:iam::000000000000:policy/clanker-test-env-scope"}}
+		if request.Resource != "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env" ||
+			!reflect.DeepEqual(request.Simulated, want) {
+			t.Errorf("eks:CreateCluster on %s, simulated %+v", request.Resource,
+				request.Simulated)
+		}
+		return
+	}
+	t.Fatal("the table has no eks:CreateCluster")
+}
+
+const recordEntry = `
+entries:
+  - layer: 40-platform
+    roles: [applier]
+    resource: aws_route53_record
+    phases: [create]
+    actions: [route53:ChangeResourceRecordSets]
+    arn: "arn:{partition}:route53:::hostedzone/{zone_id}"
+    context:
+      route53:ChangeResourceRecordSetsNormalizedRecordNames: ['\052.{app_domain}']
+    source: [test]
+`
+
+// The entries of the record of the applications resolve with the zone and the domain, and
+// an installation without them leaves them out.
+func TestTheEntriesOfTheRecordNeedTheZone(t *testing.T) {
+	table, err := permtable.LoadTable(writeTable(t, recordEntry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars := testVars
+	vars.ZoneID, vars.AppDomain = "Z00000000000TEST", "src-test-env.example.test"
+	requests, err := table.Requests(vars, nil)
+	if err != nil || len(requests) != 1 {
+		t.Fatalf("requests %+v, %v", requests, err)
+	}
+	names := requests[0].Context["route53:ChangeResourceRecordSetsNormalizedRecordNames"]
+	if requests[0].Resource != "arn:aws:route53:::hostedzone/Z00000000000TEST" ||
+		!slices.Equal(names, []string{`\052.src-test-env.example.test`}) {
+		t.Errorf("request %+v", requests[0])
+	}
+	if requests, err := table.Requests(testVars, nil); err != nil || len(requests) != 0 {
+		t.Errorf("without a zone: requests %+v, %v; want none", requests, err)
 	}
 }

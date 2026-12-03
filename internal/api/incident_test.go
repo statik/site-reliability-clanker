@@ -64,7 +64,9 @@ func withIncident(t *testing.T) (http.Handler, *orchestrator.Orchestrator) {
 		Envs: map[string]orchestrator.EnvConfig{"local": {Name: "local", Cloud: "local"}}}
 	a := &agent.Agent{DB: db, Audit: log, Orch: orch, Forge: f, Clock: clock,
 		LLM: agent.Replay{}, App: orch.App}
-	handler, err := (&Server{Forge: f, Orch: orch, Audit: log, Broker: b, Agent: a}).Handler()
+	server := &Server{Forge: f, Orch: orch, Audit: log, Broker: b, Agent: a}
+	t.Cleanup(server.WaitForBackground)
+	handler, err := server.Handler()
 	if err != nil {
 		t.Fatal(err)
 	}

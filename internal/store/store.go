@@ -43,6 +43,9 @@ CREATE TABLE IF NOT EXISTS plans (
   commit_sha TEXT NOT NULL, plan_sha256 TEXT NOT NULL, plan BYTEA NOT NULL,
   plan_json BYTEA NOT NULL, facts TEXT NOT NULL DEFAULT '{}', policy TEXT NOT NULL DEFAULT '{}',
   superseded BIGINT NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+-- The answer of the IAM simulator to the calls of the apply of a plan, as JSON. It is empty
+-- for a plan that the core did not rehearse, and for each plan from before 2026-12-02.
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS rehearsal TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS layer_previews (
   work_item TEXT NOT NULL, layer TEXT NOT NULL, preview TEXT NOT NULL,

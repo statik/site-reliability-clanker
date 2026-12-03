@@ -8,6 +8,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam/types"
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 )
 
 // SimulationLimits is the header of a live report: what the simulation sees and what it
@@ -44,11 +45,12 @@ What it does not evaluate:
 
 // WriteLiveReport writes the missing context keys by role, then the verdicts by layer and
 // role. It returns the number of verdicts that fail: FAIL, STALE and ERROR.
-func WriteLiveReport(w io.Writer, table Table, verdicts []LiveVerdict) int {
+func WriteLiveReport(w io.Writer, table permtable.Table,
+	verdicts []permtable.LiveVerdict) int {
 	writeMissingKeys(w, verdicts)
 	failures := 0
-	for _, layer := range Layers {
-		for _, role := range RolesOfLayer(layer) {
+	for _, layer := range permtable.Layers {
+		for _, role := range permtable.RolesOfLayer(layer) {
 			failures += writeLiveGroup(w, table, layer, role, verdicts)
 		}
 	}
@@ -57,7 +59,7 @@ func WriteLiveReport(w io.Writer, table Table, verdicts []LiveVerdict) int {
 
 // writeMissingKeys lists, for each role, the context keys that the simulator reported as
 // missing in any of its results.
-func writeMissingKeys(w io.Writer, verdicts []LiveVerdict) {
+func writeMissingKeys(w io.Writer, verdicts []permtable.LiveVerdict) {
 	missing := map[string][]string{}
 	for _, verdict := range verdicts {
 		for _, key := range verdict.Result.MissingContextValues {
@@ -76,9 +78,10 @@ func writeMissingKeys(w io.Writer, verdicts []LiveVerdict) {
 	}
 }
 
-func writeLiveGroup(w io.Writer, table Table, layer, role string, verdicts []LiveVerdict) int {
-	var group []LiveVerdict
-	counts := map[Outcome]int{}
+func writeLiveGroup(w io.Writer, table permtable.Table, layer, role string,
+	verdicts []permtable.LiveVerdict) int {
+	var group []permtable.LiveVerdict
+	counts := map[permtable.Outcome]int{}
 	for _, verdict := range verdicts {
 		if table.Entries[verdict.Request.Entry].Layer == layer && verdict.Request.Role == role {
 			group = append(group, verdict)
@@ -88,18 +91,19 @@ func writeLiveGroup(w io.Writer, table Table, layer, role string, verdicts []Liv
 	if len(group) == 0 {
 		return 0
 	}
-	failures := counts[Fail] + counts[StaleGap] + counts[SimulationError]
+	failures := counts[permtable.Fail] + counts[permtable.StaleGap] +
+		counts[permtable.SimulationError]
 	fmt.Fprintf(w, "\n== %s, %s: %d allowed, %d known gaps, %d failures\n", layer, role,
-		counts[Pass], counts[KnownGap], failures)
+		counts[permtable.Pass], counts[permtable.KnownGap], failures)
 	for _, verdict := range group {
 		writeLiveVerdict(w, table.Entries[verdict.Request.Entry], verdict)
 	}
 	return failures
 }
 
-func writeLiveVerdict(w io.Writer, entry Entry, verdict LiveVerdict) {
+func writeLiveVerdict(w io.Writer, entry permtable.Entry, verdict permtable.LiveVerdict) {
 	request, result := verdict.Request, verdict.Result
-	if verdict.Outcome == Pass {
+	if verdict.Outcome == permtable.Pass {
 		if len(result.MissingContextValues) > 0 {
 			fmt.Fprintf(w, "note  %s on %s: allowed, with missing context values: %s\n",
 				request.Action, request.Resource, strings.Join(result.MissingContextValues, ", "))
@@ -110,7 +114,7 @@ func writeLiveVerdict(w io.Writer, entry Entry, verdict LiveVerdict) {
 		}
 		return
 	}
-	if verdict.Outcome == SimulationError {
+	if verdict.Outcome == permtable.SimulationError {
 		fmt.Fprintf(w, "ERROR %s on %s: %s\n", request.Action, request.Resource, verdict.Err)
 		fmt.Fprintf(w, "      entry: %s\n", entry.Title())
 		writeSimulated(w, request)
@@ -123,13 +127,14 @@ func writeLiveVerdict(w io.Writer, entry Entry, verdict LiveVerdict) {
 		fmt.Fprintf(w, "      gap: %s\n", entry.Gap)
 	}
 	fmt.Fprintf(w, "      permission boundary allows it: %s; organization allows it: %s\n",
-		yesNo(boundaryDecision(result)), yesNo(organizationsDecision(result)))
+		yesNo(permtable.BoundaryDecision(result)),
+		yesNo(permtable.OrganizationsDecision(result)))
 	writeSimulated(w, request)
 	writeMatched(w, result)
 }
 
 // simulatedNote says what the simulator got instead of the call itself.
-func simulatedNote(request Request) string {
+func simulatedNote(request permtable.Request) string {
 	note := "the simulator got the resource " + request.Simulated.Resource
 	if len(request.Simulated.Without) > 0 {
 		note += " without the policies " + strings.Join(request.Simulated.Without, ", ")
@@ -137,7 +142,7 @@ func simulatedNote(request Request) string {
 	return note + " (simulate of the entry)"
 }
 
-func writeSimulated(w io.Writer, request Request) {
+func writeSimulated(w io.Writer, request permtable.Request) {
 	if request.Simulated != nil {
 		fmt.Fprintf(w, "      %s\n", simulatedNote(request))
 	}

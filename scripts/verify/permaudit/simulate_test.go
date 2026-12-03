@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"path/filepath"
 	"reflect"
@@ -11,39 +10,11 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/iam/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/statik/site-reliability-clanker/internal/permtable"
+	"github.com/statik/site-reliability-clanker/internal/permtable/permtabletest"
 )
-
-// fakeIAM answers SimulatePrincipalPolicy from a function of the role, action and resource,
-// one result to a page, and records each call.
-type fakeIAM struct {
-	decide func(role, action, resource string) types.EvaluationResult
-	calls  []*iam.SimulatePrincipalPolicyInput
-}
-
-func (f *fakeIAM) SimulatePrincipalPolicy(_ context.Context,
-	input *iam.SimulatePrincipalPolicyInput, _ ...func(*iam.Options)) (
-	*iam.SimulatePrincipalPolicyOutput, error) {
-	copied := *input
-	f.calls = append(f.calls, &copied)
-	start := 0
-	if input.Marker != nil {
-		start = len(aws.ToString(input.Marker))
-	}
-	action := input.ActionNames[start]
-	result := f.decide(aws.ToString(input.PolicySourceArn), action, input.ResourceArns[0])
-	result.EvalActionName = aws.String(action)
-	result.EvalResourceName = aws.String(input.ResourceArns[0])
-	output := &iam.SimulatePrincipalPolicyOutput{EvaluationResults: []types.EvaluationResult{
-		result}}
-	if start+1 < len(input.ActionNames) {
-		output.IsTruncated = true
-		output.Marker = aws.String(strings.Repeat("m", start+1))
-	}
-	return output, nil
-}
 
 const liveTable = `
 entries:
@@ -76,23 +47,22 @@ entries:
     source: [test]
 `
 
-func denied(decision types.PolicyEvaluationDecisionType, boundary bool,
-	statements ...string) types.EvaluationResult {
-	result := types.EvaluationResult{EvalDecision: decision,
-		PermissionsBoundaryDecisionDetail: &types.PermissionsBoundaryDecisionDetail{
-			AllowedByPermissionsBoundary: boundary}}
-	for _, statement := range statements {
-		result.MatchedStatements = append(result.MatchedStatements, types.Statement{
-			SourcePolicyId: aws.String(statement), SourcePolicyType: types.PolicySourceTypeUser,
-			StartPosition: &types.Position{Line: 1, Column: 10},
-			EndPosition:   &types.Position{Line: 1, Column: 90}})
-	}
-	return result
+// testVars are the values of the placeholders in the tests.
+var testVars = permtable.Vars{Partition: "aws", Account: "000000000000", Region: "us-east-1",
+	Env: "test-env"}
+
+// simulate runs the requests through the simulator for the roles of testVars.
+func simulate(client permtable.IAM, table permtable.Table,
+	requests []permtable.Request) []permtable.LiveVerdict {
+	simulation := permtable.Simulator{IAM: client,
+		RoleARN: func(role string) string { return permtable.RoleARN(testVars, role) }}
+	return simulation.Run(context.Background(), table, requests)
 }
 
-func simulateTestTable(t *testing.T) (Table, []Request) {
+// tableRequests parses a table and resolves its requests for testVars.
+func tableRequests(t *testing.T, text string) (permtable.Table, []permtable.Request) {
 	t.Helper()
-	table, err := LoadTable(writeTable(t, liveTable))
+	table, err := permtable.Parse([]byte(text), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,20 +74,21 @@ func simulateTestTable(t *testing.T) (Table, []Request) {
 }
 
 func TestSimulationReportsDenialsWithTheirStatements(t *testing.T) {
-	table, requests := simulateTestTable(t)
-	client := &fakeIAM{decide: func(role, action, resource string) types.EvaluationResult {
+	table, requests := tableRequests(t, liveTable)
+	client := &permtabletest.IAM{Decide: func(_, action, _ string) types.EvaluationResult {
 		switch action {
 		case "iam:GetRole":
-			return denied(types.PolicyEvaluationDecisionTypeImplicitDeny, true)
+			return permtabletest.Result(types.PolicyEvaluationDecisionTypeImplicitDeny, true)
 		case "iam:CreateRole":
-			return denied(types.PolicyEvaluationDecisionTypeExplicitDeny, true,
+			return permtabletest.Result(types.PolicyEvaluationDecisionTypeExplicitDeny, true,
 				"clanker-test-env-scope")
 		case "kms:Decrypt":
-			return denied(types.PolicyEvaluationDecisionTypeImplicitDeny, true)
+			return permtabletest.Result(types.PolicyEvaluationDecisionTypeImplicitDeny, true)
 		}
-		return denied(types.PolicyEvaluationDecisionTypeAllowed, true, "apply-20-cluster")
+		return permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true,
+			"apply-20-cluster")
 	}}
-	verdicts := Simulate(context.Background(), client, testVars, table, requests)
+	verdicts := simulate(client, table, requests)
 	var report strings.Builder
 	failures := WriteLiveReport(&report, table, verdicts)
 	text := report.String()
@@ -137,72 +108,6 @@ func TestSimulationReportsDenialsWithTheirStatements(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("the report lacks %q:\n%s", want, text)
 		}
-	}
-}
-
-func TestSimulationBatchesAndPages(t *testing.T) {
-	table, requests := simulateTestTable(t)
-	client := &fakeIAM{decide: func(role, action, resource string) types.EvaluationResult {
-		return denied(types.PolicyEvaluationDecisionTypeAllowed, true)
-	}}
-	Simulate(context.Background(), client, testVars, table, requests)
-	// GetRole and ListAttachedRolePolicies share a batch, answered in two pages. CreateRole
-	// has the same resource but another context, and kms:Decrypt another role.
-	var got []string
-	for _, call := range client.calls {
-		got = append(got, fmt.Sprintf("%s %v %s", aws.ToString(call.PolicySourceArn),
-			call.ActionNames, aws.ToString(call.Marker)))
-	}
-	applier := "arn:aws:iam::000000000000:role/clanker/clanker-test-env-applier-20-cluster"
-	want := []string{
-		applier + " [iam:GetRole iam:ListAttachedRolePolicies] ",
-		applier + " [iam:GetRole iam:ListAttachedRolePolicies] m",
-		applier + " [iam:CreateRole] ",
-		"arn:aws:iam::000000000000:role/clanker/clanker-test-env-planner [kms:Decrypt] ",
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("calls\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	var kinds []string
-	for _, entry := range client.calls[2].ContextEntries {
-		kinds = append(kinds, aws.ToString(entry.ContextKeyName)+"="+
-			string(entry.ContextKeyType))
-	}
-	wantKinds := "aws:RequestTag/clanker_env=string aws:TagKeys=stringList " +
-		"aws:ViaAWSService=boolean"
-	if strings.Join(kinds, " ") != wantKinds {
-		t.Fatalf("context entries %v, want %s", kinds, wantKinds)
-	}
-}
-
-func TestAResourcePolicyEntryFailsOnAnExplicitDenyOrTheBoundary(t *testing.T) {
-	entry := Entry{Expect: ExpectResourcePolicy}
-	cases := []struct {
-		result types.EvaluationResult
-		want   Outcome
-	}{
-		{denied(types.PolicyEvaluationDecisionTypeImplicitDeny, true), Pass},
-		{denied(types.PolicyEvaluationDecisionTypeImplicitDeny, false), Fail},
-		{denied(types.PolicyEvaluationDecisionTypeExplicitDeny, true), Fail},
-	}
-	for _, c := range cases {
-		if got := liveOutcome(entry, c.result); got != c.want {
-			t.Errorf("%s with boundary %v: %s, want %s", c.result.EvalDecision,
-				c.result.PermissionsBoundaryDecisionDetail.AllowedByPermissionsBoundary, got,
-				c.want)
-		}
-	}
-	gap := Entry{Gap: "#1"}
-	if liveOutcome(gap, denied(types.PolicyEvaluationDecisionTypeAllowed, true)) != StaleGap {
-		t.Error("an allowed gap is stale")
-	}
-	if liveOutcome(gap, denied(types.PolicyEvaluationDecisionTypeImplicitDeny, true)) != KnownGap {
-		t.Error("a refused gap is known")
-	}
-	org := denied(types.PolicyEvaluationDecisionTypeImplicitDeny, true)
-	org.OrganizationsDecisionDetail = &types.OrganizationsDecisionDetail{}
-	if liveOutcome(entry, org) != Fail {
-		t.Error("a resource-policy entry fails when the organization refuses it")
 	}
 }
 

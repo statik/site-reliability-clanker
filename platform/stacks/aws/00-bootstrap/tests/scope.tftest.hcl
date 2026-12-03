@@ -765,3 +765,148 @@ run "the_hosts_of_this_environment_only" {
     error_message = "applier-40-platform may pass a workload role only to EC2."
   }
 }
+
+# The record of the applications of the packs: Route 53 only for the record *.<app_domain> in
+# the zone of the installation, in the boundary and in the policy of applier-40-platform.
+run "route_53_only_for_the_record_of_the_applications" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  variables {
+    dns_zone_id = "Z00000000000TEST"
+    app_domain  = "src-test-env.example.test"
+  }
+
+  # The boundary is also on the roles of the hosts, whose inline policies 40-platform writes.
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.boundary.statement :
+      s.sid == "TheRecordOfTheApplicationsOnly" && s.effect == "Allow" &&
+      toset(s.actions) == toset(["route53:ChangeResourceRecordSets"]) &&
+      toset(s.resources) == toset(["arn:aws:route53:::hostedzone/Z00000000000TEST"]) &&
+      anytrue([
+        for c in s.condition :
+        c.test == "ForAllValues:StringEquals" &&
+        c.variable == "route53:ChangeResourceRecordSetsNormalizedRecordNames" &&
+        toset(c.values) == toset(["\\052.src-test-env.example.test"])
+      ]) &&
+      anytrue([
+        for c in s.condition :
+        c.test == "Null" && c.variable == "route53:ChangeResourceRecordSetsNormalizedRecordNames" &&
+        toset(c.values) == toset(["false"])
+      ])
+    ])
+    error_message = "The boundary must allow changes of the zone only to the record \\052.<app_domain>."
+  }
+
+  # Every other statement of the boundary leaves Route 53 out.
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.boundary.statement :
+      !anytrue([for a in s.actions : startswith(a, "route53:")]) ||
+      s.sid == "TheRecordOfTheApplicationsOnly" ||
+      (s.sid == "ReadTheZoneOfTheApplications" && toset(s.actions) == toset([
+        "route53:GetChange", "route53:GetHostedZone", "route53:ListResourceRecordSets",
+      ]))
+    ])
+    error_message = "The boundary may allow only the change of the record and the reads of the zone."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.layer_40_platform.statement :
+      s.sid == "TheRecordOfTheApplications" && s.effect == "Allow" &&
+      toset(s.resources) == toset(["arn:aws:route53:::hostedzone/Z00000000000TEST"]) &&
+      anytrue([
+        for c in s.condition :
+        c.test == "ForAllValues:StringEquals" &&
+        c.variable == "route53:ChangeResourceRecordSetsNormalizedRecordNames" &&
+        toset(c.values) == toset(["\\052.src-test-env.example.test"])
+      ]) &&
+      anytrue([
+        for c in s.condition :
+        c.test == "ForAllValues:StringEquals" &&
+        c.variable == "route53:ChangeResourceRecordSetsRecordTypes" &&
+        toset(c.values) == toset(["A"])
+      ])
+    ])
+    error_message = "applier-40-platform may change only the A record \\052.<app_domain>."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.planner.statement :
+      s.sid == "ReadTheRecordOfTheApplications" &&
+      toset(s.actions) == toset(["route53:GetHostedZone", "route53:ListResourceRecordSets"]) &&
+      toset(s.resources) == toset(["arn:aws:route53:::hostedzone/Z00000000000TEST"])
+    ])
+    error_message = "The planner must read the zone of the record for the refresh of 40-platform."
+  }
+
+  # No other layer gets a right in Route 53.
+  assert {
+    condition = alltrue(flatten([
+      for document in [
+        data.aws_iam_policy_document.layer_10_network, data.aws_iam_policy_document.layer_20_cluster,
+        data.aws_iam_policy_document.layer_30_data, data.aws_iam_policy_document.layer_50_app,
+        data.aws_iam_policy_document.debugger, data.aws_iam_policy_document.runbook,
+        data.aws_iam_policy_document.observer,
+        ] : [
+        for s in document.statement : !anytrue([for a in s.actions : startswith(a, "route53:")])
+      ]
+    ]))
+    error_message = "Only the planner and applier-40-platform may call Route 53."
+  }
+}
+
+run "no_route_53_without_a_zone" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for document in [
+        data.aws_iam_policy_document.boundary, data.aws_iam_policy_document.planner,
+        data.aws_iam_policy_document.layer_40_platform,
+        ] : [
+        for s in document.statement : !anytrue([for a in s.actions : startswith(a, "route53:")])
+      ]
+    ]))
+    error_message = "Without dns_zone_id no role may call Route 53."
+  }
+}
+
+run "a_zone_needs_the_domain_of_the_applications" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  variables {
+    dns_zone_id = "Z00000000000TEST"
+  }
+
+  expect_failures = [var.app_domain]
+}
+
+run "the_domain_of_the_applications_is_in_lowercase" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  variables {
+    dns_zone_id = "Z00000000000TEST"
+    app_domain  = "SRC-test-env.Example.test"
+  }
+
+  expect_failures = [var.app_domain]
+}
