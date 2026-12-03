@@ -1264,20 +1264,23 @@ on the same data, and check the plans of its update pull request.
 
 ### C.10 Wizard, dashboard and API
 
-- **Wizard.** The first install lists the catalog, and the person chooses one pack or more.
-  The first chosen pack that asks for no host name gets the address of the gateway.
+- **Wizard.** The first install of the local target lists the catalog, and the person
+  chooses one pack or more. The first chosen pack that asks for no host name gets the
+  address of the gateway. On AWS the core starts with the pack that it carries in `apps/`:
+  a target with no domain holds one pack (C.3).
 - **Dashboard.** "Add an application" lists the packs of the catalog that are not
   installed: the title, the description, the version of the pack, its first release, and
   what it needs: a host name of its own, a namespace for the pods that it starts, a
   database, and the values that a person gives, such as a licence key (#316). An addition
   that cannot work, for example a second pack on a target with no domain, shows the reason
   and cannot start. The Overview shows each installed pack with its health, the version
-  that runs and its address, and a button to remove it. The version posture has a row for
-  each pack.
-- **API.** `GET /api/packs` (the catalog), `GET /api/envs/{env}/packs` (the installed packs
-  with the URL, the version and the health of each), `POST /api/envs/{env}/packs` (add,
-  approvers and admins) and `DELETE /api/envs/{env}/packs/{name}` (remove, approvers and
-  admins). The two last ones return the work item.
+  that runs and its address, and a button to remove it. The version posture has a column
+  for each pack.
+- **API.** `GET /api/v1/packs?env=` (the catalog), `GET /api/v1/environments/{env}/packs`
+  (the installed packs with the URL, the version and the health of each),
+  `POST /api/v1/environments/{env}/packs` (add, approvers and admins) and
+  `DELETE /api/v1/environments/{env}/packs/{name}` (remove, approvers and admins). The two
+  last ones return the work item (`docs/API.md`).
 
 ### C.11 Build order
 
@@ -1285,15 +1288,15 @@ on the same data, and check the plans of its update pull request.
    several packs on the four targets, and the migration. Checked on kind with two packs.
    Built (#322).
 2. The work items of each pack, the verification and the health of each pack, the detector
-   and the Investigator. Built so far: the addition and the removal, the scope of a change,
+   and the Investigator. Built (#329): the addition and the removal, the scope of a change,
    the check after an apply, the health samples, the observation and the release and
    incident checks of each pack, the debug session in the namespace of the pack of an
    incident, and the pack endpoints of the API. Not built yet: the runbooks of a pack that
-   is added after the first start, and the runbooks in `jobs/<name>/` (C.8); until then the
+   is added after the first start, and the runbooks in `jobs/<name>/` (C.8, #334); until then the
    runbooks repository has the runbooks of the first pack, and a mitigation of an incident
    of another pack is refused before it runs.
-3. The dashboard, the wizard and the API documents.
-4. Host names on AWS (C.3). It needs the approval of the owner for the DNS record.
+3. The dashboard, the wizard and the API documents. Built (#331).
+4. Host names on AWS (C.3, #330). It needs the approval of the owner for the DNS record.
 
 Not in this design:
 

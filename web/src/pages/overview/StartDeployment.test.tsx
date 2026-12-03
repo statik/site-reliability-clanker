@@ -20,7 +20,8 @@ vi.mock("@/state/session", () => ({
 
 function environment(change: Partial<EnvironmentSummary> = {}): EnvironmentSummary {
   return { name: "aws-dev", cloud: "aws", layers: {}, versions: {}, health: null, app_url: "",
-    open_work_items: 0, deployed: false, snapshot_ts: "", start_blocker: "", ...change };
+    open_work_items: 0, deployed: false, snapshot_ts: "", start_blocker: "", packs: [],
+    ...change };
 }
 
 let host: HTMLElement;

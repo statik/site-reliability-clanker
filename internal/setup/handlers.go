@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -20,8 +21,47 @@ func (s *Server) localCreates() []Change {
 		{"Add", "PostgreSQL in the cluster", "CloudNativePG"},
 		{"Add", "A shared file system in the cluster", "NFS provisioner"},
 		{"Add", "A gateway on localhost:8088", "Envoy Gateway"},
-		{"Add", "The " + s.cfg.Application + " example application", "Helm release"},
+		{"Add", "The applications " + strings.Join(s.packTitles(), ", "), "Helm releases"},
 	}
+}
+
+// packTitles returns the titles of the packs that the local target starts with.
+func (s *Server) packTitles() []string {
+	titles := []string{}
+	for _, name := range s.chosenPacks() {
+		for _, choice := range s.cfg.Packs {
+			if choice.Name == name {
+				titles = append(titles, choice.Title)
+			}
+		}
+	}
+	return titles
+}
+
+// chosenPacks returns the packs that the person chose, or the first pack of the catalog.
+func (s *Server) chosenPacks() []string {
+	if len(s.state.Packs) > 0 || len(s.cfg.Packs) == 0 {
+		return s.state.Packs
+	}
+	return []string{s.cfg.Packs[0].Name}
+}
+
+// packsFor checks the packs that a person chose for the local target: one or more of the
+// catalog, each once. None chosen is the first pack of the catalog.
+func (s *Server) packsFor(chosen []string) ([]string, error) {
+	if len(chosen) == 0 {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	for _, name := range chosen {
+		known := slices.ContainsFunc(s.cfg.Packs, func(c PackChoice) bool { return c.Name == name })
+		if !known || seen[name] {
+			return nil, invalid("the application %q is not one that this wizard offers, or it "+
+				"is chosen twice", name)
+		}
+		seen[name] = true
+	}
+	return chosen, nil
 }
 
 // getState returns the state of the wizard. review holds the lines of the last review, each
@@ -47,6 +87,7 @@ func (s *Server) getState(r *http.Request) (any, error) {
 	dashboard := s.dashboard(r.Context(), state, r.URL.Query().Get("fresh") == "1")
 	return map[string]any{
 		"version":           s.cfg.Version,
+		"packs":             s.cfg.Packs,
 		"release_build":     s.cfg.Release != nil,
 		"core_version":      s.runningCore(state),
 		"state":             state,
@@ -101,50 +142,89 @@ func (s *Server) getChecks(r *http.Request) (any, error) {
 	return map[string]any{"checks": checks, "ready": len(Missing(checks)) == 0}, nil
 }
 
+// targetRequest is the body of a choice of the target.
+type targetRequest struct {
+	Target, Env, Operator string
+	T3Approvers           int      `json:"t3_approvers"`
+	Packs                 []string `json:"packs"`
+}
+
+// targetChoice is a checked choice of the target: the environment, the person who sets it
+// up, the number of people who approve a change of tier T3, and the packs of a new local
+// environment.
+type targetChoice struct {
+	target, env, operator string
+	approvers             int
+	packs                 []string
+}
+
 func (s *Server) postTarget(r *http.Request) (any, error) {
-	var body struct {
-		Target, Env, Operator string
-		T3Approvers           int `json:"t3_approvers"`
-	}
+	var body targetRequest
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
+	choice, err := s.checkTarget(body)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Deployed && (s.state.Target != choice.target || s.state.Env != choice.env) {
+		return nil, invalid("the environment %s on %s is already set up. Remove it before "+
+			"you set up another", s.state.Env, s.state.Target)
+	}
+	s.chooseTarget(choice)
+	s.review = nil
+	return s.state, s.save()
+}
+
+// checkTarget checks a choice of the target. The local target is always the environment
+// local.
+func (s *Server) checkTarget(body targetRequest) (targetChoice, error) {
 	if body.Target != TargetLocal && body.Target != TargetAWS {
-		return nil, invalid("target %q does not exist: use %s or %s", body.Target, TargetLocal,
-			TargetAWS)
+		return targetChoice{}, invalid("target %q does not exist: use %s or %s", body.Target,
+			TargetLocal, TargetAWS)
 	}
 	if body.Target == TargetLocal {
 		body.Env = "local"
 	}
 	if !envNamePattern.MatchString(body.Env) {
-		return nil, invalid("the environment name %q is not valid: use 3 to 24 lowercase "+
-			"letters, digits or hyphens, and start with a letter", body.Env)
+		return targetChoice{}, invalid("the environment name %q is not valid: use 3 to 24 "+
+			"lowercase letters, digits or hyphens, and start with a letter", body.Env)
 	}
 	operator, err := operatorFor(body.Target, body.Operator)
 	if err != nil {
-		return nil, err
+		return targetChoice{}, err
 	}
 	approvers, err := t3ApproversFor(body.T3Approvers)
 	if err != nil {
-		return nil, invalid("%v", err)
+		return targetChoice{}, invalid("%v", err)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state.Deployed && (s.state.Target != body.Target || s.state.Env != body.Env) {
-		return nil, invalid("the environment %s on %s is already set up. Remove it before "+
-			"you set up another", s.state.Env, s.state.Target)
+	packs, err := s.packsFor(body.Packs)
+	if err != nil {
+		return targetChoice{}, err
 	}
-	s.state.Target, s.state.Env = body.Target, body.Env
-	// The users and the approvals of an environment that exists do not change here: its
-	// runbooks repository holds the number of approvers since its first start.
-	if !s.state.Deployed {
-		s.state.Operator = operator
+	return targetChoice{target: body.Target, env: body.Env, operator: operator,
+		approvers: approvers, packs: packs}, nil
+}
+
+// chooseTarget records a checked choice of the target. The caller holds the lock. The
+// users and the approvals of an environment that exists do not change here: its runbooks
+// repository holds the number of approvers since its first start.
+func (s *Server) chooseTarget(choice targetChoice) {
+	s.state.Target, s.state.Env = choice.target, choice.env
+	if s.state.Deployed {
+		return
 	}
-	if !s.state.Deployed && (body.Target != TargetAWS || !s.state.Installed) {
-		s.state.T3Approvers = approvers
+	s.state.Operator = choice.operator
+	if choice.target != TargetAWS || !s.state.Installed {
+		s.state.T3Approvers = choice.approvers
 	}
-	s.review = nil
-	return s.state, s.save()
+	// Only the local target starts with the packs of a person. On AWS the core starts with
+	// the pack that it carries in apps.
+	if choice.target == TargetLocal {
+		s.state.Packs = choice.packs
+	}
 }
 
 // DefaultT3Approvers is the number of people who must approve a change of tier T3 when
@@ -363,7 +443,7 @@ func (s *Server) deployLocal(ctx context.Context, log func(string)) error {
 	}
 	s.mu.Lock()
 	key, env, choice, chosen := s.key, s.state.Env, s.state.KeyChoice, s.modelChosen
-	operator, approvers := s.state.Operator, s.state.T3Approvers
+	operator, approvers, packs := s.state.Operator, s.state.T3Approvers, s.chosenPacks()
 	s.mu.Unlock()
 	if chosen {
 		if err := s.saveModelSettings(choice, key); err != nil {
@@ -375,7 +455,7 @@ func (s *Server) deployLocal(ctx context.Context, log func(string)) error {
 		log("The control plane already runs on this machine.")
 	} else {
 		log("Starting the control plane on this machine.")
-		if err := s.cfg.StartLocal(ctx, env, operator, approvers); err != nil {
+		if err := s.cfg.StartLocal(ctx, env, operator, approvers, packs); err != nil {
 			return err
 		}
 		if err := s.waitDashboard(ctx, 2*time.Minute); err != nil {

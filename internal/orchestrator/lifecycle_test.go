@@ -129,6 +129,11 @@ func TestTheAdditionOfAPackIsAPullRequestWithItsFiles(t *testing.T) {
 	}) {
 		t.Errorf("the addition changes the deploy files of the installed pack: %v", paths)
 	}
+	// While the addition is open, a second one changes the same layers and waits.
+	if _, err := o.AddPack(context.Background(), "local", "keycloak", "alice"); !errors.Is(err,
+		ErrConflict) || !strings.Contains(err.Error(), wi.ID) {
+		t.Errorf("a second addition while the first is open: %v", err)
+	}
 }
 
 func TestAnAdditionThatCannotWorkIsRefused(t *testing.T) {

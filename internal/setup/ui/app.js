@@ -30,7 +30,8 @@ let view = null;
 let step = "target";
 let message = null;
 let timer = null;
-const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, key: "", model: "", local: null,
+const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, packs: [], key: "", model: "",
+  local: null,
   bedrock: null, heavy: "", light: "", profile: "", profiles: null, region: null,
   way: "", portals: [], environment: false, startURL: "", portalRegion: "", accounts: undefined, account: "",
   roles: null, role: "", cache: false,
@@ -192,6 +193,36 @@ function approversBlock() {
   ];
 }
 
+// The application packs that the local target starts with: one or more. The first one that
+// asks for no host name of its own answers at localhost:8088, each other one at its own host
+// name. An environment that runs keeps its packs; the dashboard adds and removes them.
+function packChoice(pack, fixed) {
+  const selected = form.packs.includes(pack.name);
+  return el("label", { class: `choice${selected ? " is-selected" : ""}${fixed ? " is-disabled" : ""}` },
+    el("input", { type: "checkbox", name: "packs", value: pack.name, checked: selected, disabled: fixed,
+      onchange: () => {
+        form.packs = selected ? form.packs.filter((name) => name !== pack.name) : [...form.packs, pack.name];
+        draw();
+      } }),
+    el("span", { class: "choice-title" }, pack.title),
+    el("span", { class: "choice-text" }, pack.description));
+}
+
+function packsBlock() {
+  const fixed = Boolean(view?.state.deployed);
+  const packs = view?.packs || [];
+  return [
+    el("h2", {}, "Applications"),
+    el("div", { class: "choices", role: "group", "aria-label": "Applications" },
+      ...packs.map((pack) => packChoice(pack, fixed))),
+    el("p", { class: "help" }, fixed
+      ? "This environment keeps its applications. Add or remove one in the dashboard."
+      : "Choose one or more. The first one answers at localhost:8088; each other one answers at " +
+        "its own name, such as nginx.127-0-0-1.sslip.io:8088. You can add or remove one later in " +
+        "the dashboard."),
+  ];
+}
+
 function drawTarget() {
   return [
     el("h1", {}, "Where do you want S.R.C. to run?"),
@@ -220,16 +251,18 @@ function drawTarget() {
       el("span", { class: "help" }, "The dashboard shows this name when you approve a change. " +
         "It stays on this machine.")) : null,
     form.target === "local" || form.target === "aws" ? approversBlock() : null,
+    form.target === "local" ? packsBlock() : null,
     notice(),
     buttons(button("Continue", "primary", async () => {
       try {
-        await call("POST", "/api/target",
-          { target: form.target, env: form.env, operator: form.operator, t3_approvers: form.t3Approvers });
+        await call("POST", "/api/target", { target: form.target, env: form.env, operator: form.operator,
+          t3_approvers: form.t3Approvers, packs: form.target === "local" ? form.packs : [] });
         form.checks = null;
         await refresh();
         go("checks");
       } catch (error) { fail(error); }
-    }, form.target !== "local" && form.target !== "aws")),
+    }, (form.target !== "local" && form.target !== "aws") ||
+      (form.target === "local" && form.packs.length === 0))),
   ];
 }
 
@@ -1890,6 +1923,7 @@ async function start() {
   form.operator = view.state.operator || form.operator;
   const exists = view.state.deployed || view.state.installed;
   form.t3Approvers = view.state.t3_approvers || (exists ? 0 : form.t3Approvers);
+  form.packs = view.state.packs || (view.packs?.length ? [view.packs[0].name] : []);
   if (view.state.deployed && view.state.target === "local" && !view.state.key_choice) {
     // The saved choice is one that this version does not have.
     step = "key";

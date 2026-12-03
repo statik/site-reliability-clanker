@@ -26,12 +26,20 @@ import (
 //go:embed ui
 var uiFiles embed.FS
 
+// PackChoice is an application pack that the wizard offers for the first installation.
+type PackChoice struct {
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+}
+
 // Config is what the wizard needs from the program that starts it.
 type Config struct {
 	// DataDir is the data directory of the control plane on this machine.
 	DataDir string
-	// Application is the title of the application pack that the local target deploys.
-	Application string
+	// Packs are the application packs that the local target can start with, the first of
+	// them the one that it starts with when the person chooses none.
+	Packs []PackChoice
 	// Version is the release of this binary, or "dev".
 	Version string
 	// DashboardURL is where the dashboard answers on this machine.
@@ -41,9 +49,11 @@ type Config struct {
 	InApp bool
 	// StartLocal starts the control plane for the local target in this process. It
 	// returns at once; the wizard waits for the dashboard.
-	// The operator is the person who ran the wizard, and t3Approvers the number of people
-	// who must approve a change of tier T3. Zero keeps the number of the source files.
-	StartLocal func(ctx context.Context, env, operator string, t3Approvers int) error
+	// The operator is the person who ran the wizard, t3Approvers the number of people who
+	// must approve a change of tier T3, and packs the names of the application packs that a
+	// new environment starts with. Zero keeps the number of the source files.
+	StartLocal func(ctx context.Context, env, operator string, t3Approvers int,
+		packs []string) error
 	// Clients makes the clients of the AWS SDK. Nil means the real ones.
 	Clients Clients
 	// Portal makes the clients of IAM Identity Center of a region. Nil means the real ones.
@@ -87,6 +97,10 @@ type State struct {
 	// The first start of the control plane writes it into its runbooks repository, and
 	// after that start the file there rules.
 	T3Approvers int `json:"t3_approvers"`
+	// Packs are the names of the application packs that the local target starts with, in
+	// their order. The first start of the control plane records them, and after that start
+	// the environment keeps its packs.
+	Packs []string `json:"packs,omitempty"`
 	// SignIn is how the person signed in to AWS: SignInProfile with Profile, SignInPortal
 	// with the role Role of Portal, or SignInEnvironment. Empty is a profile, from before
 	// the other ways. The keys of the last two stay in memory.

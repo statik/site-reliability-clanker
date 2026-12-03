@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildDecision, waitNote } from "@/api/decision";
-import { apiUrl, honoursAsOf, query, serverTime } from "@/api/urls";
+import { apiUrl, catalogPath, environmentPacksPath, honoursAsOf, query, serverTime }
+  from "@/api/urls";
 
 const AS_OF = new Date("2026-11-20T02:30:00.000Z");
 
@@ -36,6 +37,18 @@ describe("query", () => {
   it("drops empty and undefined parameters", () => {
     expect(query({ q: "", from: undefined })).toBe("");
     expect(query({ q: "apply failed", limit: 5, to: "" })).toBe("?q=apply+failed&limit=5");
+  });
+});
+
+describe("the paths of the packs", () => {
+  it("ask for the catalog of the first environment when none is named", () => {
+    expect(catalogPath("")).toBe("/packs");
+    expect(catalogPath("local")).toBe("/packs?env=local");
+  });
+
+  it("escape the environment and the name of a pack", () => {
+    expect(environmentPacksPath("local")).toBe("/environments/local/packs");
+    expect(environmentPacksPath("a/b", "c d")).toBe("/environments/a%2Fb/packs/c%20d");
   });
 });
 

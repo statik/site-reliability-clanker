@@ -29,15 +29,35 @@ func (s *Server) envNames() []string {
 	return names
 }
 
-// versions reads the running versions of an environment from a snapshot. The key of the
+// versions reads the running versions of an environment from a snapshot. The key of an
 // application is the name of its pack.
-func versions(snap monitor.Snapshot, app pack.Pack) map[string]string {
-	return map[string]string{
+func versions(snap monitor.Snapshot, packs []pack.Pack) map[string]string {
+	found := map[string]string{
 		"kubernetes": str(snap.Layers["20-cluster"], "kubernetes_version"),
 		"node_image": str(snap.Layers["20-cluster"], "node_image_version"),
 		"postgres":   str(snap.Layers["30-data"], "postgres_version"),
-		app.Name:     str(snap.Layers[app.Layer], app.VersionVariable),
 	}
+	for _, app := range packs {
+		found[app.Name] = str(snap.Layers[app.Layer], app.VersionVariable)
+	}
+	return found
+}
+
+// packsOf returns the manifests of the installed packs of an environment, or the first pack
+// of the core when the orchestrator has no catalog.
+func (s *Server) packsOf(env string) ([]pack.Pack, error) {
+	if len(s.Orch.Catalog) == 0 {
+		return []pack.Pack{s.App}, nil
+	}
+	placed, err := s.Orch.Packs(env)
+	if err != nil {
+		return nil, err
+	}
+	packs := []pack.Pack{}
+	for _, p := range placed {
+		packs = append(packs, p.Pack)
+	}
+	return packs, nil
 }
 
 // liveSnapshot builds the current state without storing it.
@@ -83,6 +103,17 @@ func isOpen(state string) bool {
 	return !slices.Contains([]string{orchestrator.StateDone, orchestrator.StateFailed,
 		orchestrator.StateRolledBack, orchestrator.StateRejected,
 		orchestrator.StateSuperseded}, state)
+}
+
+// openIn counts the open work items of an environment.
+func openIn(env string, items []orchestrator.WorkItem) int {
+	open := 0
+	for _, wi := range items {
+		if wi.Env == env && isOpen(wi.State) {
+			open++
+		}
+	}
+	return open
 }
 
 // catchUpCounts counts the changes applied, the failures, the rollbacks and the incidents
@@ -168,20 +199,22 @@ func (s *Server) environmentSummary(name, asOf string, items []orchestrator.Work
 	for _, layer := range orchestrator.Layers {
 		_, layers[layer] = snap.Layers[layer]
 	}
-	open := 0
-	for _, wi := range items {
-		if wi.Env == name && isOpen(wi.State) {
-			open++
-		}
-	}
 	blocker, err := s.Orch.StartBlocker(name, items)
 	if err != nil {
 		return nil, err
 	}
+	packs, err := s.packsOf(name)
+	if err != nil {
+		return nil, err
+	}
+	installed, err := s.environmentPacks(name)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{"name": name, "cloud": s.Orch.Envs[name].Cloud, "layers": layers,
-		"versions": versions(snap, s.App), "health": snap.Health,
-		"app_url":         str(snap.Layers[s.App.Layer], s.App.URLOutput),
-		"open_work_items": open, "deployed": layers[s.App.Layer], "snapshot_ts": snap.TS,
+		"versions": versions(snap, packs), "health": snap.Health, "packs": installed,
+		"app_url": str(snap.Layers[s.App.Layer], s.App.URLOutput), "snapshot_ts": snap.TS,
+		"open_work_items": openIn(name, items), "deployed": layers[s.App.Layer],
 		"start_blocker": blocker}, nil
 }
 
@@ -508,9 +541,7 @@ func minorsBehind(current, latest string) int {
 }
 
 func (s *Server) latestVersions() (map[string]string, error) {
-	app := s.App
-	latest := map[string]string{"kubernetes": "1.37", "node_image": "", "postgres": "",
-		app.Name: ""}
+	latest := map[string]string{"kubernetes": "1.37", "node_image": "", "postgres": ""}
 	advisories, err := s.Detector.Advisories()
 	if err != nil {
 		return nil, err
@@ -520,31 +551,61 @@ func (s *Server) latestVersions() (map[string]string, error) {
 			latest["postgres"] = adv.Value
 		}
 	}
-	if s.Forge.Exists(app.Releases.Repository) {
-		entries, err := s.Forge.Tree(app.Releases.Repository, "main", app.Releases.Directory)
-		if err != nil {
+	for _, app := range s.catalogPacks() {
+		if latest[app.Name], err = s.latestRelease(app); err != nil {
 			return nil, err
-		}
-		withdrawn, err := s.rolledBackVersions()
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range entries {
-			v, ok := app.ReleaseOf(e.Name)
-			if !ok || withdrawn[v] {
-				continue
-			}
-			if latest[app.Name] == "" || pack.Newer(v, latest[app.Name]) {
-				latest[app.Name] = v
-			}
 		}
 	}
 	return latest, nil
 }
 
-// rolledBackVersions lists the application versions whose upgrade was rolled back. Such a
+// catalogPacks returns the manifests of the catalog, or the first pack of the core when the
+// orchestrator has no catalog.
+func (s *Server) catalogPacks() []pack.Pack {
+	if len(s.Orch.Catalog) == 0 {
+		return []pack.Pack{s.App}
+	}
+	packs := []pack.Pack{}
+	for _, entry := range s.Orch.Catalog {
+		packs = append(packs, entry.Pack)
+	}
+	return packs
+}
+
+// latestRelease returns the newest release in the releases repository of a pack that no
+// rollback withdrew, or "" when the repository does not exist.
+func (s *Server) latestRelease(app pack.Pack) (string, error) {
+	if !s.Forge.Exists(app.Releases.Repository) {
+		return "", nil
+	}
+	entries, err := s.Forge.Tree(app.Releases.Repository, "main", app.Releases.Directory)
+	if err != nil {
+		return "", err
+	}
+	withdrawn, err := s.rolledBackVersions(app)
+	if err != nil {
+		return "", err
+	}
+	newest := ""
+	for _, e := range entries {
+		if v, ok := app.ReleaseOf(e.Name); ok && !withdrawn[v] {
+			newest = newerRelease(newest, v)
+		}
+	}
+	return newest, nil
+}
+
+// newerRelease returns the newer of two releases. "" is older than every release.
+func newerRelease(newest, release string) string {
+	if newest == "" || pack.Newer(release, newest) {
+		return release
+	}
+	return newest
+}
+
+// rolledBackVersions lists the versions of a pack whose upgrade was rolled back. Such a
 // version is not a target, so the posture matrix does not count it as the latest.
-func (s *Server) rolledBackVersions() (map[string]bool, error) {
+func (s *Server) rolledBackVersions(app pack.Pack) (map[string]bool, error) {
 	findings, err := s.Detector.Findings()
 	if err != nil {
 		return nil, err
@@ -552,7 +613,7 @@ func (s *Server) rolledBackVersions() (map[string]bool, error) {
 	withdrawn := map[string]bool{}
 	for _, f := range findings {
 		version, _ := f.Detail["value"].(string)
-		if f.State == "rolled back" && f.Detail["variable"] == s.App.VersionVariable {
+		if f.State == "rolled back" && f.Detail["variable"] == app.VersionVariable {
 			withdrawn[version] = true
 		}
 	}
@@ -565,33 +626,74 @@ func (s *Server) getPosture(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	components := []string{"kubernetes", "node_image", "postgres", s.App.Name}
+	columns, err := s.postureColumns()
+	if err != nil {
+		return nil, err
+	}
 	rows := []map[string]any{}
 	for _, env := range s.envNames() {
 		snap, err := s.snapshotFor(env, asOf)
 		if err != nil {
 			return nil, err
 		}
-		current := versions(snap, s.App)
-		cells := map[string]any{}
-		for _, c := range components {
-			newest := latest[c]
-			if newest == "" {
-				newest = current[c]
-			}
-			status := "current"
-			switch {
-			case current[c] == "":
-				status = "not deployed"
-			case current[c] != newest:
-				status = "behind"
-			}
-			cells[c] = map[string]any{"current": current[c], "latest": newest,
-				"behind": minorsBehind(current[c], newest), "status": status}
-		}
-		rows = append(rows, map[string]any{"env": env, "cells": cells})
+		current := versions(snap, columns.packs[env])
+		rows = append(rows, map[string]any{"env": env,
+			"cells": postureCells(columns.components, current, latest)})
 	}
-	return map[string]any{"components": components, "rows": rows, "as_of": asOf}, nil
+	return map[string]any{"components": columns.components, "labels": columns.labels,
+		"rows": rows, "as_of": asOf}, nil
+}
+
+// postureColumns are the columns of the posture matrix: the platform, then each pack that
+// an environment has, once. Labels has the title of each pack, and packs the installed packs
+// of each environment.
+type postureColumns struct {
+	components []string
+	labels     map[string]string
+	packs      map[string][]pack.Pack
+}
+
+// postureColumns returns the columns of the posture matrix.
+func (s *Server) postureColumns() (postureColumns, error) {
+	columns := postureColumns{components: []string{"kubernetes", "node_image", "postgres"},
+		labels: map[string]string{}, packs: map[string][]pack.Pack{}}
+	for _, env := range s.envNames() {
+		installed, err := s.packsOf(env)
+		if err != nil {
+			return postureColumns{}, err
+		}
+		columns.packs[env] = installed
+		for _, p := range installed {
+			if _, seen := columns.labels[p.Name]; !seen {
+				columns.components = append(columns.components, p.Name)
+				columns.labels[p.Name] = p.Title
+			}
+		}
+	}
+	return columns, nil
+}
+
+// postureCells returns the cell of each component in the row of an environment: the version
+// that runs, the latest version, and whether it is current, behind or not deployed. With no
+// latest version, the version that runs is the latest.
+func postureCells(components []string, current, latest map[string]string) map[string]any {
+	cells := map[string]any{}
+	for _, c := range components {
+		newest := latest[c]
+		if newest == "" {
+			newest = current[c]
+		}
+		status := "current"
+		switch {
+		case current[c] == "":
+			status = "not deployed"
+		case current[c] != newest:
+			status = "behind"
+		}
+		cells[c] = map[string]any{"current": current[c], "latest": newest,
+			"behind": minorsBehind(current[c], newest), "status": status}
+	}
+	return cells
 }
 
 func (s *Server) getAccess(*http.Request) (any, error) {

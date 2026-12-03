@@ -47,15 +47,19 @@ func runSetup(ctx context.Context, o options) error {
 	wizard, err := setup.New(ctx, setup.Config{
 		OpenURL: openURL,
 		DataDir: o.dataDir, Version: version, DashboardURL: "http://" + o.addr,
-		InApp: o.inApp, Application: o.app.Title, Region: o.region,
+		InApp: o.inApp, Packs: packChoices(o), Region: o.region,
 		Layers: awsLayers{o: o}, Checkout: checkout, Release: o.release,
 		Tofu: opentofu(o),
-		StartLocal: func(ctx context.Context, env, operator string, t3Approvers int) error {
+		StartLocal: func(ctx context.Context, env, operator string, t3Approvers int,
+			packs []string) error {
 			local := o
 			local.env, local.cloud, local.demo = env, "local", true
 			local.operator = operator
 			if t3Approvers != 0 {
 				local.t3Approvers = strconv.Itoa(t3Approvers)
+			}
+			if err := startWith(&local, packs); err != nil {
+				return err
 			}
 			go func() {
 				if err := up(ctx, local); err != nil {
