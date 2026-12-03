@@ -71,6 +71,12 @@ Usage:
                                     print the password of a user of Keycloak of the
                                     environment on AWS, and nothing else. It needs no AWS
                                     sign-in. On macOS, add | pbcopy to copy it
+  clanker password --pack NAME [--input KEY] [--data DIR | --cloud aws --env NAME]
+                                    print a generated input of a pack, such as the password
+                                    of the user admin of Posit Connect (--pack connect), and
+                                    nothing else. The core makes it from the signing key of
+                                    the broker: broker.key of the data directory, or the
+                                    state of the home stack on AWS
   clanker up                        start the control plane and the dashboard. With
                                     --exit-delay DURATION, such as 2m, a start that fails
                                     prints its error and waits that long before it stops,

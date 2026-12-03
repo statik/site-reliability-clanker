@@ -88,49 +88,24 @@ func TestTheLicenceFileGoesToTheJobsAsTextAndTheScrubberHidesIt(t *testing.T) {
 	}
 }
 
-func TestALicenceKeyIsEnoughForTheGroup(t *testing.T) {
-	values, err := packInputs(licensed(t), settings(map[string]string{
-		keySetting: "  key-value-of-a-test  "}))
-	if err != nil || len(values) != 1 || values["license-key"] != "key-value-of-a-test" {
-		t.Errorf("packInputs() = %v, %v", values, err)
+// The core makes the value of a generated input and gives it to the jobs with the others;
+// it needs no setting.
+func TestAGeneratedInputGoesToTheJobsWithoutASetting(t *testing.T) {
+	app := licensed(t)
+	app.Deploy.Inputs = append(app.Deploy.Inputs,
+		pack.Input{Key: "admin-password", Title: "Admin password", Kind: pack.InputGenerated})
+	orch := &orchestrator.Orchestrator{}
+	err := addPackInputs(orch, []pack.Pack{app}, nil, []byte("k"),
+		settings(map[string]string{keySetting: "key-value-of-a-test"}))
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestAnInputThatIsNotValidStopsTheStartWithoutItsValue(t *testing.T) {
-	cases := map[string]struct {
-		setting, value, want string
-	}{
-		"a file that is not base64": {fileSetting, "not*base64*value", "it is not base64"},
-		"a file that is not text": {fileSetting,
-			base64.StdEncoding.EncodeToString([]byte{0xff, 0xfe, 0x00}), "not text in UTF-8"},
-		"a file over the limit": {fileSetting,
-			base64.StdEncoding.EncodeToString(make([]byte, maxFileInput+1)), "the limit is"},
-		"a key of two lines": {keySetting, "first-line\nsecond-line", "must be one line"},
-		"a key over the limit": {keySetting, strings.Repeat("k", maxTextInput+1),
-			"must be one line"},
+	inputs := map[string]map[string]string{}
+	if err := json.Unmarshal([]byte(orch.JobVariables[packInputsVariable]), &inputs); err != nil {
+		t.Fatal(err)
 	}
-	for name, tc := range cases {
-		_, err := packInputs(licensed(t), settings(map[string]string{tc.setting: tc.value}))
-		if err == nil || !strings.Contains(err.Error(), tc.want) ||
-			!strings.Contains(err.Error(), tc.setting) {
-			t.Errorf("%s: error %v, want one with %q and the setting", name, err, tc.want)
-			continue
-		}
-		if strings.Contains(err.Error(), tc.value[:min(8, len(tc.value))]) {
-			t.Errorf("%s: the error %q holds the value", name, err)
-		}
-	}
-}
-
-func TestTheRevisionChangesOnlyWithAValueOrTheKey(t *testing.T) {
-	first := inputsRevision([]byte("k"), map[string]string{"license-key": "one"})
-	if again := inputsRevision([]byte("k"), map[string]string{"license-key": "one"}); again != first {
-		t.Errorf("the same value gave %d and %d", first, again)
-	}
-	if other := inputsRevision([]byte("k"), map[string]string{"license-key": "two"}); other == first {
-		t.Errorf("a new value kept the revision %d", first)
-	}
-	if other := inputsRevision([]byte("j"), map[string]string{"license-key": "one"}); other == first {
-		t.Errorf("another key gave the same revision %d", first)
+	if got := inputs["harbor"]; len(got) != 2 || len(got["admin-password"]) != 32 ||
+		got["license-key"] != "key-value-of-a-test" {
+		t.Errorf("the inputs of the jobs are %v", inputs)
 	}
 }

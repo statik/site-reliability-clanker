@@ -35,6 +35,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/ollama"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/packinputs"
 	"github.com/statik/site-reliability-clanker/internal/policy"
 	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/runbook"
@@ -390,6 +391,9 @@ type components struct {
 	// localModel starts and stops the model server on this machine. Only the local
 	// target has it.
 	localModel *ollama.Control
+	// generated makes the value of a generated input of a pack from the signing key of the
+	// broker (internal/packinputs).
+	generated func(name, input string) (string, error)
 }
 
 // target holds the parts that only one kind of target has. On a cloud manualChange is nil:
@@ -485,6 +489,9 @@ func build(ctx context.Context, o options, gate *startGate, model *ollama.Contro
 		secret.signingKey, os.Getenv); err != nil {
 		return nil, err
 	}
+	c.generated = func(name, input string) (string, error) {
+		return packinputs.Generated(secret.signingKey, name, input)
+	}
 	if err := claimHealth(c.db, o.env, c.orch.App.Name); err != nil {
 		return nil, err
 	}
@@ -503,7 +510,7 @@ func startSettings(o options) (approvalSeed, error) {
 		return approvalSeed{}, err
 	}
 	for _, name := range o.starting {
-		if _, err := packInputs(o.catalogPack(name).pack, os.Getenv); err != nil {
+		if _, err := packinputs.Given(o.catalogPack(name).pack, os.Getenv); err != nil {
 			return approvalSeed{}, err
 		}
 	}
@@ -1079,7 +1086,7 @@ func serveControlPlane(ctx context.Context, c *components, o options) (http.Hand
 		Monitor: c.monitor, Notifier: c.notifier, Agent: c.agent, Detector: c.detector,
 		Sim: c.sim, Clock: c.clock, Runners: c.dispatcher.Handler(), LocalModel: c.localModel,
 		Version: version, Releases: &release.Checker{Client: release.Client{Version: version},
-			Every: 24 * time.Hour}}
+			Every: 24 * time.Hour}, Generated: c.generated}
 	if o.demo && o.operator != "" {
 		server.DefaultUser = operatorUserName(o.operator)
 	}

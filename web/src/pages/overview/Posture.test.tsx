@@ -51,7 +51,7 @@ it("names each pack of the posture by its title and each platform part by its la
 function installed(name: string, title: string): InstalledPack {
   return { env: "local", name, position: 1, version: "1.0.0", sha256: "", origin: "built in",
     hostname: false, work_item: "", added_at: "", title, url: "", release: "", health: null,
-    routes_by_host: false };
+    routes_by_host: false, credentials: [] };
 }
 
 it("names each application of the tile of an environment by the title of its pack", () => {

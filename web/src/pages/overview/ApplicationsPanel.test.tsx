@@ -8,10 +8,12 @@ import type { InstalledPack, Role } from "@/api/types";
 import { ApplicationsPanel } from "@/pages/overview/ApplicationsPanel";
 
 const remove = vi.hoisted(() => vi.fn());
+const post = vi.hoisted(() => vi.fn());
 const session = vi.hoisted(() => ({ role: "approver" as string, asOf: null as Date | null }));
 
 vi.mock("@/api/client", () => ({
   apiDelete: remove,
+  apiPost: post,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 vi.mock("@/state/session", () => ({
@@ -25,7 +27,7 @@ function installed(change: Partial<InstalledPack>): InstalledPack {
     title: "Paperboat", url: "http://localhost:8088", release: "1.4.0",
     health: { ts: "", env: "local", app: "paperboat", ok: 995, total: 1000, p95_ms: 41.6,
       version: "1.4.0" },
-    routes_by_host: false, ...change };
+    routes_by_host: false, credentials: [], ...change };
 }
 
 // Out of the order of installation on purpose: the panel sorts by position.
@@ -43,6 +45,7 @@ beforeEach(() => {
   session.role = "approver";
   session.asOf = null;
   remove.mockReset();
+  post.mockReset();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -178,5 +181,66 @@ describe("the removal of an application", () => {
     expect(host.textContent).toContain("The removal did not start.");
     expect(host.textContent).toContain("WI-0011 is open (state Applying)");
     expect(host.querySelector("a[href^='/work/']")).toBeNull();
+  });
+});
+
+const CONNECT = installed({ name: "connect", position: 2, title: "Posit Connect",
+  credentials: [{ key: "admin-password", title: "Admin password" }] });
+
+function buttonNamed(label: string): HTMLButtonElement | undefined {
+  return [...host.querySelectorAll<HTMLButtonElement>("button")]
+    .find((candidate) => candidate.textContent?.trim() === label);
+}
+
+describe("the sign-in of an application", () => {
+  it("is offered to an admin only, and loads nothing before the admin asks", () => {
+    for (const role of ["viewer", "approver"] as Role[]) {
+      show([installed({}), CONNECT], role);
+      expect(host.textContent).not.toContain("Sign-in to the applications");
+    }
+    show([installed({}), CONNECT], "admin");
+    expect(host.textContent).toContain("Posit Connect: Admin password");
+    expect(buttonNamed("Show the sign-in of Posit Connect")).toBeDefined();
+    expect(buttonNamed("Show the sign-in of Paperboat")).toBeUndefined();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("shows the password in a password field and copies it", async () => {
+    post.mockResolvedValue({ credentials: [{ key: "admin-password", title: "Admin password",
+      value: "generated-value-of-a-test" }] });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    show([installed({}), CONNECT], "admin");
+    const load = buttonNamed("Show the sign-in of Posit Connect");
+    if (load === undefined) {
+      throw new Error("no button loads the sign-in");
+    }
+    await click(load);
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      "/environments/local/packs/connect/credentials", {});
+    const field = host.querySelector<HTMLInputElement>("#connect-admin-password");
+    expect(field?.type).toBe("password");
+    expect(field?.value).toBe("generated-value-of-a-test");
+    expect(field?.readOnly).toBe(true);
+    const copy = buttonNamed("Copy");
+    if (copy === undefined) {
+      throw new Error("no button copies the password");
+    }
+    await click(copy);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("generated-value-of-a-test");
+    expect(host.querySelector("[role='status']")?.textContent).toBe("Admin password copied.");
+  });
+
+  it("says why the sign-in did not load", async () => {
+    post.mockRejectedValue(new Error("carol has role approver"));
+    show([installed({}), CONNECT], "admin");
+    const load = buttonNamed("Show the sign-in of Posit Connect");
+    if (load === undefined) {
+      throw new Error("no button loads the sign-in");
+    }
+    await click(load);
+    expect(host.textContent).toContain("The sign-in did not load.");
+    expect(host.textContent).toContain("carol has role approver");
+    expect(host.querySelector("input[type='password']")).toBeNull();
   });
 });

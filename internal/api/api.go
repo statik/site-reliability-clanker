@@ -71,6 +71,9 @@ type Server struct {
 	Version string
 	// Releases knows whether a newer release of S.R.C. is out. Nil never says so.
 	Releases *release.Checker
+	// Generated returns the value of a generated input of a pack, which the core makes from
+	// the signing key of its broker (internal/packinputs). Nil gives no value.
+	Generated func(name, input string) (string, error)
 }
 
 // ErrNotSignedIn means that a request carries no valid sign-in.
@@ -233,11 +236,12 @@ func (s *Server) Handler() (http.Handler, error) {
 		"GET /api/v1/environments/{env}/packs":        s.getEnvironmentPacks,
 		"POST /api/v1/environments/{env}/packs":       s.postEnvironmentPack,
 
-		"DELETE /api/v1/environments/{env}/packs/{name}": s.deleteEnvironmentPack,
-		"GET /api/v1/settings/model":                     s.getModelSettings,
-		"GET /api/v1/version":                            s.getVersion,
-		"POST /api/v1/settings/model/local/start":        s.postLocalModelStart,
-		"POST /api/v1/settings/model/local/stop":         s.postLocalModelStop,
+		"DELETE /api/v1/environments/{env}/packs/{name}":           s.deleteEnvironmentPack,
+		"POST /api/v1/environments/{env}/packs/{name}/credentials": s.postPackCredentials,
+		"GET /api/v1/settings/model":                               s.getModelSettings,
+		"GET /api/v1/version":                                      s.getVersion,
+		"POST /api/v1/settings/model/local/start":                  s.postLocalModelStart,
+		"POST /api/v1/settings/model/local/stop":                   s.postLocalModelStop,
 
 		"POST /api/v1/runbooks/{name}/standing-approval":   s.postStandingApproval,
 		"DELETE /api/v1/runbooks/{name}/standing-approval": s.deleteStandingApproval,
