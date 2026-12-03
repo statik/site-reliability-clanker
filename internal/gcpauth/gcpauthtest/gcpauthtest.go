@@ -72,7 +72,11 @@ type grant struct {
 }
 
 // Start serves the stand-in on address, such as 127.0.0.1:0.
-func Start(address string) (*Server, error) {
+func Start(address string) (*Server, error) { return StartWith(address, nil) }
+
+// StartWith serves the stand-in on address, and sends each request that it does not answer
+// to others, such as a stand-in for the other Google APIs. Nil others answers 404.
+func StartWith(address string, others http.Handler) (*Server, error) {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return nil, err
@@ -87,6 +91,9 @@ func Start(address string) (*Server, error) {
 	mux.HandleFunc("POST /token", s.token)
 	mux.HandleFunc("POST /revoke", s.revoke)
 	mux.HandleFunc("GET /v3/projects:search", s.search)
+	if others != nil {
+		mux.Handle("/", others)
+	}
 	s.server = &http.Server{Handler: s.record(mux), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = s.server.Serve(listener) }()
 	return s, nil
