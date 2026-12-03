@@ -1037,6 +1037,7 @@ model of the Explainer and of the Reviewer.
 |---|---|
 | #133 | The AWS run: plan, steps and decisions in its comments |
 | #162 | Retry the discovery document of the identity provider at start |
+| #356 | Scope the managed policies of the roles of `20-cluster` by tags, after a live run records the calls of the VPC CNI and the service controller. Since #212 no pod reaches the node role (hop limit 1), and the role of the EFS CSI driver trusts only its controller in the cluster of the environment. Neither has run on AWS: after the apply of `20-cluster` that rolls the nodes, make a new claim with the EFS storage class and check that it binds |
 | #206 | `TestTheNumberOfT3ApproversIsOneUnlessThePersonChoosesTwo` depends on map order (flaky in CI) |
 | #179 | `TestTheNotifierGivesARequestForApprovalToTheApp` writes after the database closed (flaky in CI) |
 | #148 | The pack design. Only Open OnDemand is left |
