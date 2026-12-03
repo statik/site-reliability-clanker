@@ -32,22 +32,32 @@ const (
 	maxFileInput = 64 << 10
 )
 
-// addPackInputs reads the inputs of the pack from the settings of the core and gives them
-// to the jobs of the layers. A pack without inputs gets no variable. A pack that misses a
-// value stops the start of the core: the application would not run without it.
-func addPackInputs(orch *orchestrator.Orchestrator, app pack.Pack, key []byte,
+// addPackInputs reads the inputs of the packs from the settings of the core and gives them
+// to the jobs of the layers. With no pack that has inputs, the jobs get no variable. A pack
+// that misses a value stops the start of the core: the application would not run without
+// it.
+func addPackInputs(orch *orchestrator.Orchestrator, packs []pack.Pack, key []byte,
 	getenv func(string) string) error {
-	values, err := packInputs(app, getenv)
-	if err != nil || len(values) == 0 {
-		return err
+	all, revisions := map[string]map[string]string{}, map[string]uint32{}
+	for _, app := range packs {
+		values, err := packInputs(app, getenv)
+		if err != nil {
+			return err
+		}
+		if len(values) > 0 {
+			all[app.Name], revisions[app.Name] = values, inputsRevision(key, values)
+		}
 	}
-	inputs, err := json.Marshal(map[string]map[string]string{app.Name: values})
-	if err != nil {
-		return fmt.Errorf("encode the inputs of the pack %s: %w", app.Name, err)
+	if len(all) == 0 {
+		return nil
 	}
-	revision, err := json.Marshal(map[string]uint32{app.Name: inputsRevision(key, values)})
+	inputs, err := json.Marshal(all)
 	if err != nil {
-		return fmt.Errorf("encode the revision of the inputs of the pack %s: %w", app.Name, err)
+		return fmt.Errorf("encode the inputs of the packs: %w", err)
+	}
+	revision, err := json.Marshal(revisions)
+	if err != nil {
+		return fmt.Errorf("encode the revision of the inputs of the packs: %w", err)
 	}
 	if orch.JobVariables == nil {
 		orch.JobVariables = map[string]string{}

@@ -1,0 +1,83 @@
+terraform {
+  required_version = ">= 1.11"
+
+  required_providers {
+    kubernetes = {
+      source  = "hashicorp/kubernetes"
+      version = "3.5.0"
+    }
+    helm = {
+      source  = "hashicorp/helm"
+      version = "3.3.0"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = "3.9.1"
+    }
+  }
+}
+
+# The objects of the platform for one application pack: its namespaces, its shared claim,
+# its database role and database, and the binding of the collector. Each pack of the
+# environment has one instance of this module, so the objects of two packs never mix.
+locals {
+  application_label = { "clanker.dev/application" = "true" }
+}
+
+resource "kubernetes_namespace_v1" "app" {
+  metadata {
+    name   = var.name
+    labels = merge(var.labels, local.application_label)
+  }
+}
+
+# The pods that the application starts. They can have any spec, so they are not in the
+# namespace of the application, where a pod could mount the Secret <name>-db. The namespace
+# has no label of the application: the Gateway admits no route from it.
+resource "kubernetes_namespace_v1" "workloads" {
+  count = var.workloads_namespace ? 1 : 0
+
+  metadata {
+    name   = "${var.name}-workloads"
+    labels = var.labels
+  }
+}
+
+resource "kubernetes_persistent_volume_claim_v1" "shared" {
+  metadata {
+    name      = "${var.name}-shared"
+    namespace = kubernetes_namespace_v1.app.metadata[0].name
+    labels    = var.labels
+  }
+
+  spec {
+    access_modes       = ["ReadWriteMany"]
+    storage_class_name = var.rwx_storage_class
+
+    resources {
+      requests = { storage = "${var.shared_fs_capacity_gb}Gi" }
+    }
+  }
+}
+
+resource "kubernetes_role_binding_v1" "collector_view" {
+  count = var.collector == null ? 0 : 1
+
+  metadata {
+    name      = var.collector.name
+    namespace = kubernetes_namespace_v1.app.metadata[0].name
+    labels    = var.labels
+  }
+
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "ClusterRole"
+    name      = "view"
+  }
+
+  subject {
+    kind      = "ServiceAccount"
+    name      = var.collector.name
+    namespace = var.collector.namespace
+  }
+}

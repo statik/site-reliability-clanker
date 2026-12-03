@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,11 +12,9 @@ import (
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/applayer"
-	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/bundle"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/packstore"
-	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 const packUsage = `Usage:
@@ -54,7 +51,7 @@ func packValidate(args []string, out io.Writer) error {
 	}
 	app, err := packstore.LoadDir(args[0])
 	if err == nil {
-		_, err = applayer.AppTF(app)
+		_, err = applayer.AppTF(applayer.Installed{Pack: app}, false)
 	}
 	if err != nil {
 		fmt.Fprintf(out, "FAIL  %v\n", err)
@@ -77,7 +74,7 @@ func packFacts(app pack.Pack) []string {
 		fmt.Sprintf("manifest: %s %s (%s), schema %d", app.Name, app.Version, app.Title, app.Schema),
 		"deployment: " + deploymentFact(app),
 		fmt.Sprintf("application layer: %s/%s with the variable %s, %d settings and the "+
-			"outputs %s and %s", app.Layer, applayer.AppFile, app.VersionVariable,
+			"outputs %s and %s", app.Layer, applayer.AppFile(app.Name), app.VersionVariable,
 			len(app.Deploy.Settings), app.URLOutput, app.VersionVariable),
 		"settings: " + settingsFact(app.Deploy.Settings),
 		"route: " + routeFact(*app.Deploy.Route),
@@ -306,34 +303,4 @@ func packDataDir(given string) (string, error) {
 		}
 	}
 	return filepath.Abs(given)
-}
-
-// packLoadedKey holds the pack that the last start recorded in the audit log.
-const packLoadedKey = "pack.loaded"
-
-// recordPack writes one audit event when the control plane starts with a pack that the
-// audit log does not have yet: a first start, a new version, or other files.
-func recordPack(db *sql.DB, log *audit.Log, o options) error {
-	origin := o.packOrigin
-	now := strings.Join([]string{o.app.Name, o.app.Version, origin.Source, origin.Tag,
-		origin.Commit, origin.SHA256}, " ")
-	last, err := store.GetKV(db, packLoadedKey)
-	if err != nil {
-		return fmt.Errorf("read the recorded application pack: %w", err)
-	}
-	if last == now {
-		return nil
-	}
-	from := origin.Source
-	if origin.Tag != "" {
-		from = fmt.Sprintf("%s tag %s", origin.Source, origin.Tag)
-	}
-	if _, err := log.Append(audit.Event{Type: packLoadedKey, Actor: "clanker", Env: o.env,
-		Summary: fmt.Sprintf("Application pack %s %s, from %s", o.app.Name, o.app.Version, from),
-		Data: map[string]any{"name": o.app.Name, "version": o.app.Version,
-			"source": origin.Source, "tag": origin.Tag, "commit": origin.Commit,
-			"sha256": origin.SHA256}}); err != nil {
-		return fmt.Errorf("record the application pack: %w", err)
-	}
-	return store.SetKV(db, packLoadedKey, now)
 }

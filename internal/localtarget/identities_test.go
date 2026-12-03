@@ -8,8 +8,8 @@ import (
 )
 
 func TestTheBindingsAreInTheNamespacesOfTheTargets(t *testing.T) {
-	text := string(appIdentities(pack.Targets{Namespace: "harbor", DataNamespace: "harbor-store",
-		WorkloadsNamespace: "harbor-workloads"}))
+	text := string(appIdentities([]pack.Targets{{Namespace: "harbor", DataNamespace: "harbor-store",
+		WorkloadsNamespace: "harbor-workloads"}}))
 	if strings.Contains(text, "{{") {
 		t.Fatalf("a placeholder is left:\n%s", text)
 	}
@@ -32,8 +32,8 @@ func TestTheBindingsAreInTheNamespacesOfTheTargets(t *testing.T) {
 // layer gets admin there, for the Role of the chart; the runbook and the debugger get
 // nothing.
 func TestOnlyTheApplierHasRightsInTheWorkloadsNamespace(t *testing.T) {
-	text := string(appIdentities(pack.Targets{Namespace: "coder", DataNamespace: "clanker-data",
-		WorkloadsNamespace: "coder-workloads"}))
+	text := string(appIdentities([]pack.Targets{{Namespace: "coder", DataNamespace: "clanker-data",
+		WorkloadsNamespace: "coder-workloads"}}))
 	there := []string{}
 	for _, document := range strings.Split(text, "---\n") {
 		if strings.Contains(document, "namespace: coder-workloads}") {
@@ -58,7 +58,7 @@ func TestOnlyTheApplierHasRightsInTheWorkloadsNamespace(t *testing.T) {
 }
 
 func TestATargetWithNoDataNamespaceGetsNoBindingForOne(t *testing.T) {
-	text := string(appIdentities(pack.Targets{Namespace: "harbor"}))
+	text := string(appIdentities([]pack.Targets{{Namespace: "harbor"}}))
 	if strings.Contains(text, "{{") || strings.Contains(text, "pods/exec") ||
 		strings.Count(text, "\nkind: ") != strings.Count(string(appIdentitiesManifest),
 			"\nkind: ") {
@@ -72,8 +72,8 @@ func TestATargetWithNoDataNamespaceGetsNoBindingForOne(t *testing.T) {
 // With no targets, the layer of the platform is not applied and no namespace exists.
 func TestNoBindingIsMadeBeforeTheTargetsAreKnown(t *testing.T) {
 	known := false
-	c := Credentials{Targets: func(env string) (pack.Targets, bool) {
-		return pack.Targets{Namespace: "harbor-" + env}, known
+	c := Credentials{Targets: func(env string) ([]pack.Targets, bool) {
+		return []pack.Targets{{Namespace: "harbor-" + env}}, known
 	}}
 	if got := c.bindings("local"); got != nil {
 		t.Errorf("bindings before the targets are known:\n%s", got)
@@ -81,5 +81,22 @@ func TestNoBindingIsMadeBeforeTheTargetsAreKnown(t *testing.T) {
 	known = true
 	if got := string(c.bindings("local")); !strings.Contains(got, "namespace: harbor-local}") {
 		t.Errorf("the bindings are not in the namespace of the environment:\n%s", got)
+	}
+}
+
+// Each pack gets the bindings in its namespaces. The packs share the data namespace, which
+// gets its bindings once.
+func TestEachPackGetsTheBindingsInItsNamespaces(t *testing.T) {
+	text := string(appIdentities([]pack.Targets{
+		{Namespace: "paperboat", DataNamespace: "clanker-data"},
+		{Namespace: "coder", DataNamespace: "clanker-data", WorkloadsNamespace: "coder-workloads"},
+	}))
+	perApp := strings.Count(string(appIdentitiesManifest), "{{namespace}}")
+	perData := strings.Count(string(dataIdentitiesManifest), "{{data_namespace}}")
+	if strings.Count(text, "namespace: paperboat}") != perApp ||
+		strings.Count(text, "namespace: coder}") != perApp ||
+		strings.Count(text, "namespace: clanker-data}") != perData ||
+		strings.Count(text, "namespace: coder-workloads}") != 1 {
+		t.Errorf("the bindings of two packs:\n%s", text)
 	}
 }

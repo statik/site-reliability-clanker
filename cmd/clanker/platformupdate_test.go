@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,10 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/statik/site-reliability-clanker/internal/applayer"
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/detect"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/store"
 	"github.com/statik/site-reliability-clanker/internal/store/storetest"
 )
@@ -31,18 +34,29 @@ var localEnv = orchestrator.EnvConfig{Name: "local", Cloud: "local"}
 // into the forge, as each start of `clanker up` does. It returns what the start did.
 func startCore(db *sql.DB, dir string) ([]orchestrator.PlatformUpdate, error) {
 	source := os.DirFS(dir)
-	app, err := loadPack(source, "")
+	packs, err := startPacks(source)
 	if err != nil {
 		return nil, err
 	}
 	f := forge.New(db)
-	if err := seedForge(f, source, app, approvalSeed{}); err != nil {
+	if err := seedForge(f, source, packs, approvalSeed{}); err != nil {
 		return nil, err
 	}
 	clock := startClock{}
 	orch := &orchestrator.Orchestrator{DB: db, Audit: audit.New(db, clock), Forge: f,
-		Clock: clock, App: app, Envs: map[string]orchestrator.EnvConfig{localEnv.Name: localEnv}}
-	return platformUpdates(orch, source, app, localEnv.Name)
+		Clock: clock, App: packs[0].Pack,
+		Envs: map[string]orchestrator.EnvConfig{localEnv.Name: localEnv}}
+	return platformUpdates(orch, source, packs, localEnv.Name)
+}
+
+// startPacks returns the packs of a new environment that starts from the source files with
+// no --pack.
+func startPacks(source fs.FS) ([]applayer.Installed, error) {
+	o := options{source: source}
+	if err := locatePacks(&o); err != nil {
+		return nil, err
+	}
+	return applayer.Place([]pack.Pack{o.app}), nil
 }
 
 func mustStart(t *testing.T, db *sql.DB, dir string) []orchestrator.PlatformUpdate {
@@ -188,10 +202,11 @@ func TestAFailedUpdateOfThePlatformCodeIsReportedAndTheStartGoesOn(t *testing.T)
 	dir := checkoutWith(t, "harbor")
 	mustStart(t, db, dir)
 	source := os.DirFS(dir)
-	app, err := loadPack(source, "")
+	packs, err := startPacks(source)
 	if err != nil {
 		t.Fatal(err)
 	}
+	app := packs[0].Pack
 	clock := startClock{}
 	log := audit.New(db, clock)
 	f := forge.New(db)
@@ -203,8 +218,8 @@ func TestAFailedUpdateOfThePlatformCodeIsReportedAndTheStartGoesOn(t *testing.T)
 	if err := os.RemoveAll(filepath.Join(dir, "platform")); err != nil {
 		t.Fatal(err)
 	}
-	updatePlatformCode(context.Background(), c, options{source: source, app: app,
-		env: localEnv.Name})
+	c.packs = packs
+	updatePlatformCode(context.Background(), c, options{source: source, env: localEnv.Name})
 	events, err := log.Query(audit.Filter{Types: []string{"platform.update_failed"}})
 	if err != nil || len(events) != 1 || !strings.Contains(events[0].Summary, version) {
 		t.Fatalf("events %+v, %v", events, err)

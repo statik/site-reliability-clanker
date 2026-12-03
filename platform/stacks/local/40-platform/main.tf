@@ -23,8 +23,8 @@ module "platform" {
   source = "../../../modules/shared/platform"
 
   env_name                = var.env_name
-  app_name                = var.app_name
-  workloads_namespace     = var.workloads_namespace
+  packs                   = var.packs
+  workloads_namespaces    = var.workloads_namespaces
   public_port             = var.public_port
   postgres_host           = local.data_outputs.postgres_host
   postgres_port           = local.data_outputs.postgres_port

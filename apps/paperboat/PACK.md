@@ -98,20 +98,26 @@ at `releases/` and the chart archives that the records name at `charts/`. A pack
 choose a path there, and the forge refuses a seed in which two sources write one file. A
 change below `apps/<name>/` touches the layer of the pack.
 
-**The application layer.** One layer deploys every pack (`platform/CONTRACT.md`, `50-app`
-and section 4). The control plane writes `app.tf` of each stack of the layer from the
-manifest: the version variable, a variable with bounds for each setting, the URL and
-version outputs, and the local value `app` with the deploy fields. It also writes the
-lines of the pack in `terraform.tfvars` (the first release and the default of each
-setting) and the line `app_name` of `40-platform`, with the line `workloads_namespace`
-when the pack sets it. The layer installs the objects of the
+**The application layer.** One layer deploys every pack of an environment, with one
+module for each pack (`platform/CONTRACT.md`, `50-app` and section 4; `docs/PACKS.md` part
+C). The control plane writes `app-<name>.tf` of each stack of the layer from the manifest:
+the version variable, a variable with bounds for each setting, the module `app_<name>`
+with the deploy fields, and the URL and version outputs. It also writes the lines of the
+pack in `terraform.tfvars` (the first release and the default of each setting), its name
+in the line `packs` of `40-platform`, and its name in the line `workloads_namespaces` when
+the pack sets `deploy.workloads_namespace`. The variables and the outputs of every pack of
+an environment are in one root module, so name them after the pack: two packs with the
+same version variable, setting, `url_output` or releases repository cannot be in one
+environment. The layer installs the objects of the
 platform (the route, `<name>-platform`, `<name>-generated`), then the chart of the
 release record or of `deploy.chart` with the values files, the values of the record, the
 values of the platform and the settings, then the extras chart. A chart that a record
 names is a chart of another project, so it does not get the values of the platform
 (`platform.*`); its values files read the objects of the platform by name. With
 `deploy.route.hostname` the application gets the host name `<name>.<app_domain>` of the
-target, and its URL is on that name (`platform/CONTRACT.md` section 4). With
+target, and its URL is on that name (`platform/CONTRACT.md` section 4). A pack that asks
+for no host name gets one too when another pack of the environment has the address of the
+gateway (`docs/PACKS.md` C.3). With
 `deploy.workloads_namespace` the layer of the platform makes the namespace
 `<name>-workloads`, where only the applier of the application layer has rights.
 `packs/nginx` is the smallest pack that uses each of the other fields.
@@ -278,7 +284,7 @@ fails. It asks no question, so a program can run it.
 $ clanker pack validate apps/paperboat
 ok    manifest: paperboat 0.1.0 (Paperboat), schema 2
 ok    deployment: layer 50-app, variable paperboat_version, chart chart, Helm timeout 300 s, into apps/paperboat/ of the platform repository
-ok    application layer: 50-app/app.tf with the variable paperboat_version, 4 settings and the outputs app_url and paperboat_version
+ok    application layer: 50-app/app-paperboat.tf with the variable paperboat_version, 4 settings and the outputs app_url and paperboat_version
 ok    settings: api_replicas 1 to 5 (api.replicas, default 1), worker_replicas 1 to 5 (worker.replicas, default 1), web_replicas 1 to 5 (web.replicas, default 1), loadgen_enabled bool (loadgen.enabled, default true)
 ok    route: service paperboat-web port 8080, every path, the request timeout of the gateway
 ok    secrets: none
@@ -321,21 +327,31 @@ start    clanker up --pack <data directory>/packs/harbor/0.1.0
 
 ## Which pack the control plane reads
 
-`clanker up` and `clanker setup` read the one pack in the directory `apps` of the source
-files: the pack that comes with the control plane. `--pack DIR` names another one: a
-directory of the source files such as `packs/<name>`, or a directory of this machine, for
-example the directory that the import printed.
+The control plane reads a catalog of packs: each directory with a `pack.json` below `apps`
+and `packs` of the source files, and the pack of each `--pack DIR`. A pack that fails the
+checks is not in the catalog, and the log says why.
+
+A new environment starts with the one pack in the directory `apps` of the source files:
+the pack that comes with the control plane. `--pack DIR` names another one: a directory of
+the source files such as `packs/<name>`, or a directory of this machine, for example the
+directory that the import printed. Repeat `--pack` for a new environment with several
+packs, in the order of their installation. An environment that runs keeps its packs: the
+control plane records them at its first start (`docs/PACKS.md` C.1), and an environment
+from before several packs gets the pack of the start as its first pack. Start it with the
+same `--pack` as before.
 
 A pack with a lock file must still have the hash of the lock. A pack that changed on the
 disk does not start; import it again. Each start with a new pack, a new version or other
-files writes the event `pack.loaded` to the audit log, with the name, the version, the
-source (`built in`, `directory`, or the address), the tag, the commit and the hash.
+files writes the event `pack.loaded` to the audit log for each pack of the environment,
+with the name, the version, the source (`built in`, `directory`, or the address), the tag,
+the commit and the hash.
 
-The core on a cloud has no disk. It reads only the pack that it carries.
+The core on a cloud has no disk. It reads only the packs that it carries.
 
 ## Not in the pack
 
-- The released binary and the core on a cloud carry Paperboat only.
+- The released binary and the core on a cloud carry the packs of `apps/paperboat` and
+  `packs/`.
 - A pack cannot change after the first start of an environment. The forge is seeded one
   time, so the runbooks and the chart of a new version do not reach it.
 - The scenes of the simulator are the story of the Paperboat releases 1.1.0, 1.1.1 and

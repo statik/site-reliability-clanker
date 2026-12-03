@@ -7,23 +7,26 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/pack"
 )
 
+// targets returns the outputs of a layer of the platform with the targets of one pack, under
+// the name of its namespace.
 func targets(values map[string]any) map[string]any {
-	return map[string]any{pack.TargetsOutput: values}
+	name, _ := values["application"].(string)
+	return map[string]any{pack.TargetsOutput: map[string]any{name: values}}
 }
 
 func TestTheTargetsComeFromTheOutputOfThePlatformLayer(t *testing.T) {
 	got, err := pack.ParseTargets(targets(map[string]any{"application": "shop",
-		"data": "shop-data"}))
+		"data": "shop-data"}), "shop")
 	if err != nil || got != (pack.Targets{Namespace: "shop", DataNamespace: "shop-data"}) {
 		t.Errorf("ParseTargets = %+v, %v", got, err)
 	}
 	got, err = pack.ParseTargets(targets(map[string]any{"application": "paperboat",
-		"data": "clanker-data"}))
+		"data": "clanker-data"}), "paperboat")
 	if err != nil || got != (pack.Targets{Namespace: "paperboat", DataNamespace: "clanker-data"}) {
 		t.Errorf("the data namespace of the local target: ParseTargets = %+v, %v", got, err)
 	}
 	got, err = pack.ParseTargets(targets(map[string]any{"application": "coder",
-		"data": "clanker-data", "workloads": "coder-workloads"}))
+		"data": "clanker-data", "workloads": "coder-workloads"}), "coder")
 	if err != nil || got != (pack.Targets{Namespace: "coder", DataNamespace: "clanker-data",
 		WorkloadsNamespace: "coder-workloads"}) {
 		t.Errorf("the workloads namespace: ParseTargets = %+v, %v", got, err)
@@ -33,7 +36,7 @@ func TestTheTargetsComeFromTheOutputOfThePlatformLayer(t *testing.T) {
 		"an empty data namespace":      {"application": "shop", "data": ""},
 		"an empty workloads namespace": {"application": "shop", "workloads": ""},
 	} {
-		got, err := pack.ParseTargets(targets(values))
+		got, err := pack.ParseTargets(targets(values), "shop")
 		if err != nil || got != (pack.Targets{Namespace: "shop"}) {
 			t.Errorf("%s: ParseTargets = %+v, %v", name, got, err)
 		}
@@ -47,8 +50,10 @@ func TestTheTargetsAreChecked(t *testing.T) {
 	}{
 		"a layer that is not applied": {map[string]any{}, "has no output targets"},
 		"an output that is text":      {map[string]any{"targets": "shop"}, "not a map"},
-		"no application":              {targets(map[string]any{"data": "shop-data"}), "no namespace for application"},
-		"an empty application":        {targets(map[string]any{"application": ""}), `namespace ""`},
+		"a pack that is text": {map[string]any{"targets": map[string]any{"shop": "shop"}},
+			`no map of names for the pack "shop"`},
+		"no application":       {targets(map[string]any{"data": "shop-data"}), "no namespace for application"},
+		"an empty application": {targets(map[string]any{"application": ""}), `namespace ""`},
 		"a namespace that is a number": {targets(map[string]any{"application": 7}),
 			`namespace ""`},
 		"a namespace that is a flag": {targets(map[string]any{"application": "-A"}),
@@ -88,9 +93,45 @@ func TestTheTargetsAreChecked(t *testing.T) {
 			"data": "shop-data", "workloads": "shop-data"}), "two times"},
 	}
 	for name, tc := range cases {
-		got, err := pack.ParseTargets(tc.outputs)
-		if err == nil || !strings.Contains(err.Error(), tc.want) || got != (pack.Targets{}) {
+		got, err := pack.ParseAllTargets(tc.outputs)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || got != nil {
 			t.Errorf("%s: %+v, error %v; want an error with %q", name, got, err, tc.want)
 		}
+	}
+}
+
+func TestEachPackHasItsTargets(t *testing.T) {
+	outputs := map[string]any{pack.TargetsOutput: map[string]any{
+		"paperboat": map[string]any{"application": "paperboat", "data": "clanker-data",
+			"workloads": ""},
+		"coder": map[string]any{"application": "coder", "data": "clanker-data",
+			"workloads": "coder-workloads"},
+	}}
+	all, err := pack.ParseAllTargets(outputs)
+	if err != nil || len(all) != 2 || all["coder"] != (pack.Targets{Namespace: "coder",
+		DataNamespace: "clanker-data", WorkloadsNamespace: "coder-workloads"}) ||
+		all["paperboat"] != (pack.Targets{Namespace: "paperboat",
+			DataNamespace: "clanker-data"}) {
+		t.Errorf("ParseAllTargets = %+v, %v", all, err)
+	}
+	if _, err := pack.ParseTargets(outputs, "nginx"); err == nil ||
+		!strings.Contains(err.Error(), "no targets for the pack nginx") {
+		t.Errorf("the targets of a pack that the layer does not have: %v", err)
+	}
+}
+
+// A layer of the platform from before several packs has the targets of its one pack until
+// the update of the platform code applies it.
+func TestTheTargetsOfALayerOfOnePackAreThoseOfThatPack(t *testing.T) {
+	outputs := map[string]any{pack.TargetsOutput: map[string]any{"application": "paperboat",
+		"data": "clanker-data", "workloads": ""}}
+	got, err := pack.ParseTargets(outputs, "paperboat")
+	if err != nil || got != (pack.Targets{Namespace: "paperboat",
+		DataNamespace: "clanker-data"}) {
+		t.Errorf("ParseTargets = %+v, %v", got, err)
+	}
+	all, err := pack.ParseAllTargets(outputs)
+	if err != nil || len(all) != 1 || all["paperboat"].DataNamespace != "clanker-data" {
+		t.Errorf("ParseAllTargets = %+v, %v", all, err)
 	}
 }

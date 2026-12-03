@@ -147,6 +147,11 @@ CREATE TABLE IF NOT EXISTS layer_outputs (
   env TEXT NOT NULL, layer TEXT NOT NULL, outputs TEXT NOT NULL, updated_at TEXT NOT NULL,
   PRIMARY KEY (env, layer));
 
+CREATE TABLE IF NOT EXISTS env_packs (
+  env TEXT NOT NULL, name TEXT NOT NULL, position BIGINT NOT NULL, version TEXT NOT NULL,
+  sha256 TEXT NOT NULL, origin TEXT NOT NULL, hostname BOOLEAN NOT NULL,
+  work_item TEXT NOT NULL DEFAULT '', added_at TEXT NOT NULL, PRIMARY KEY (env, name));
+
 CREATE TABLE IF NOT EXISTS git_repos (name TEXT PRIMARY KEY);
 
 CREATE TABLE IF NOT EXISTS git_objects (

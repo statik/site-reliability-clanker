@@ -34,64 +34,47 @@ variable "app" {
   }
 }
 
-variable "cloud" {
-  type        = string
-  description = "Target of the stack: local, aws, gcp or azure. It picks values-<cloud>.yaml."
+variable "platform" {
+  type = object({
+    # Target of the stack: local, aws, gcp or azure. It picks values-<cloud>.yaml.
+    cloud = string
+    # Registry host and path prefix for the images of the applications.
+    image_registry = string
+    # Name and namespace of the Gateway of 40-platform.
+    gateway_name      = string
+    gateway_namespace = string
+    # Host name or IP address that serves the application with no host name of its own.
+    public_address = string
+    # Port of the public listener of 40-platform.
+    public_port = number
+    # Domain of the host names of 40-platform. Empty: no route has a host name.
+    app_domain = string
+  })
+  description = "The inputs of the platform that every pack of the stack gets."
 
   validation {
-    condition     = contains(["local", "aws", "gcp", "azure"], var.cloud)
-    error_message = "cloud must be local, aws, gcp or azure."
+    condition     = contains(["local", "aws", "gcp", "azure"], var.platform.cloud)
+    error_message = "platform.cloud must be local, aws, gcp or azure."
   }
+}
+
+variable "pack" {
+  type = object({
+    # Namespace of the application: the name of the pack.
+    namespace = string
+    # Namespace <name>-workloads, or "".
+    workloads_namespace = string
+    # Secret <name>-db with the credential of the database role of the application.
+    secret_name = string
+    # ReadWriteMany claim of the application.
+    shared_volume_claim = string
+  })
+  description = "The objects that 40-platform made for the pack (its output packs)."
 }
 
 variable "pack_dir" {
   type        = string
   description = "Directory of the deploy files of the pack, apps/<name> of the platform repository, as a path relative to the stack."
-}
-
-variable "image_registry" {
-  type        = string
-  description = "Registry host and path prefix for the images of the application."
-}
-
-variable "app_namespace" {
-  type        = string
-  description = "Namespace of the application."
-}
-
-variable "app_secret_name" {
-  type        = string
-  description = "Secret <name>-db with the credential of the database role of the application."
-}
-
-variable "shared_volume_claim" {
-  type        = string
-  description = "ReadWriteMany claim of the application."
-}
-
-variable "gateway_name" {
-  type        = string
-  description = "Name of the Gateway of 40-platform."
-}
-
-variable "gateway_namespace" {
-  type        = string
-  description = "Namespace of the Gateway of 40-platform."
-}
-
-variable "public_address" {
-  type        = string
-  description = "Host name or IP address that serves the application."
-}
-
-variable "public_port" {
-  type        = number
-  description = "Port of the public listener of 40-platform."
-}
-
-variable "app_domain" {
-  type        = string
-  description = "Domain of the host names of 40-platform. Empty: the route has no host name."
 }
 
 variable "admin_token" {

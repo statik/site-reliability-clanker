@@ -17,9 +17,9 @@ variable "env_name" {
   type = string
 }
 
-# The name of the pack. The seed of the core writes its line in terraform.tfvars.
-variable "app_name" {
-  type = string
+# The names of the packs. The seed of the core writes the line in terraform.tfvars.
+variable "packs" {
+  type = list(string)
 }
 
 variable "collector_endpoint" {
@@ -49,7 +49,6 @@ output "collector_token_sha256" {
 
 output "targets" {
   value = {
-    application = "paperboat"
-    data        = ""
+    for name in var.packs : name => { application = name, data = "" }
   }
 }

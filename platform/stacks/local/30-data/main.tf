@@ -234,3 +234,87 @@ resource "kubernetes_job_v1" "prepare_shared" {
     create = "5m"
   }
 }
+
+# Each application pack has its own ReadWriteMany claim, and a claim binds one volume. The
+# local target has no provisioner for that, so it has three more volumes for the packs after
+# the one that binds clanker-shared: an environment of the local target holds four packs. A
+# volume keeps its files after the removal of its pack and is not bound again (Retain).
+locals {
+  more_shared = { for n in [2, 3, 4] : "clanker-shared-${n}" => "${local.shared_path}-${n}" }
+}
+
+resource "kubernetes_persistent_volume_v1" "more_shared" {
+  for_each = local.more_shared
+
+  metadata {
+    name   = each.key
+    labels = local.labels
+  }
+
+  spec {
+    capacity                         = { storage = "${var.shared_fs_capacity_gb}Gi" }
+    access_modes                     = ["ReadWriteMany"]
+    storage_class_name               = kubernetes_storage_class_v1.shared_rwx.metadata[0].name
+    persistent_volume_reclaim_policy = "Retain"
+
+    persistent_volume_source {
+      host_path {
+        path = each.value
+        type = "DirectoryOrCreate"
+      }
+    }
+  }
+}
+
+resource "kubernetes_job_v1" "prepare_more_shared" {
+  metadata {
+    name      = "prepare-more-shared-volumes"
+    namespace = kubernetes_namespace_v1.data.metadata[0].name
+    labels    = local.labels
+  }
+
+  spec {
+    backoff_limit = 2
+
+    template {
+      metadata {
+        labels = { app = "prepare-more-shared-volumes" }
+      }
+
+      spec {
+        restart_policy = "Never"
+
+        container {
+          name    = "chmod"
+          image   = "busybox:1.38.0"
+          command = concat(["chmod", "0777"], [for name in keys(local.more_shared) : "/${name}"])
+
+          dynamic "volume_mount" {
+            for_each = local.more_shared
+            content {
+              name       = volume_mount.key
+              mount_path = "/${volume_mount.key}"
+            }
+          }
+        }
+
+        dynamic "volume" {
+          for_each = local.more_shared
+          content {
+            name = volume.key
+            host_path {
+              path = volume.value
+              type = "DirectoryOrCreate"
+            }
+          }
+        }
+      }
+    }
+  }
+
+  wait_for_completion = true
+
+  timeouts {
+    create = "5m"
+  }
+}

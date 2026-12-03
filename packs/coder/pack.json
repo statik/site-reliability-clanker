@@ -6,7 +6,7 @@
   "description": "Self-hosted cloud development environments: the coderd control plane from the published Coder chart and image, with the workspaces that its templates start in a namespace of their own.",
   "layer": "50-app",
   "version_variable": "coder_version",
-  "url_output": "app_url",
+  "url_output": "coder_url",
   "releases": {
     "repository": "coder",
     "directory": "releases",

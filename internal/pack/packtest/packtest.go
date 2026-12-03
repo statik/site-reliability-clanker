@@ -47,6 +47,12 @@ func Example(t testing.TB) pack.Pack {
 	return load(t, Root(t), dir)
 }
 
+// Source returns the pack in a directory of the repository, such as packs/nginx.
+func Source(t testing.TB, dir string) pack.Pack {
+	t.Helper()
+	return load(t, Root(t), dir)
+}
+
 // Second returns a pack with other names than the example pack. A test that passes with
 // it does not depend on a name of the example application.
 func Second(t testing.TB) pack.Pack {

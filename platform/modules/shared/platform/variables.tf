@@ -3,20 +3,30 @@ variable "env_name" {
   description = "Environment name."
 }
 
-variable "app_name" {
-  type        = string
-  description = "Name of the application pack. Its namespace, its database role, its database, the Secret <name>-db and the claim <name>-shared have this name."
+variable "packs" {
+  type        = list(string)
+  description = "Names of the application packs of the environment, in the order of their installation. Each gets its namespace, its database role, its database, the Secret <name>-db and the claim <name>-shared."
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{0,30}$", var.app_name))
-    error_message = "Set app_name to the name of the pack: a lowercase letter, then up to 30 lowercase letters, digits or hyphens."
+    condition     = length(var.packs) > 0 && alltrue([for name in var.packs : can(regex("^[a-z][a-z0-9-]{0,30}$", name))])
+    error_message = "Set packs to the names of the packs: each a lowercase letter, then up to 30 lowercase letters, digits or hyphens."
+  }
+
+  validation {
+    condition     = length(distinct(var.packs)) == length(var.packs)
+    error_message = "A pack is in packs once."
   }
 }
 
-variable "workloads_namespace" {
-  type        = bool
-  description = "Make a second namespace <name>-workloads for the pods that the application starts, such as the workspaces of Coder. Only the applier of 50-app gets rights there: no runbook, no debug session and not the collector."
-  default     = false
+variable "workloads_namespaces" {
+  type        = list(string)
+  description = "Packs that get a second namespace <name>-workloads for the pods that the application starts, such as the workspaces of Coder. Only the applier of 50-app gets rights there: no runbook, no debug session and not the collector."
+  default     = []
+
+  validation {
+    condition     = alltrue([for name in var.workloads_namespaces : contains(var.packs, name)])
+    error_message = "Each name in workloads_namespaces must be in packs."
+  }
 }
 
 variable "public_port" {

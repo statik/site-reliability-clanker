@@ -10,7 +10,7 @@ mock_provider "helm" {}
 
 variables {
   env_name                = "test-env"
-  app_name                = "paperboat"
+  packs                   = ["paperboat"]
   postgres_host           = "db.example.com"
   postgres_port           = 5432
   postgres_sslmode        = "require"

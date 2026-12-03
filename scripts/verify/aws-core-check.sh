@@ -174,11 +174,14 @@ excludes=()
 for stack in scripts/verify/fakeaws/fixture/*/; do
   excludes+=(":(exclude)platform/stacks/aws/$(basename "${stack}")")
 done
-git archive --format=tar HEAD platform runbooks apps/paperboat "${excludes[@]}" |
+git archive --format=tar HEAD platform runbooks apps/paperboat packs "${excludes[@]}" |
   tar -x -C "${work}/source"
 for stack in scripts/verify/fakeaws/fixture/*/; do
   cp -R "${stack%/}" "${work}/source/platform/stacks/aws/"
 done
+# The generated file of each pack calls modules/shared/app; the stand-in module takes its place.
+rm -r "${work}/source/platform/modules/shared/app"
+cp -R scripts/verify/fakeaws/fixture/50-app/standin "${work}/source/platform/modules/shared/app"
 
 echo "== MinIO with the bucket ${bucket}, and a database"
 docker network create "${network}" >/dev/null

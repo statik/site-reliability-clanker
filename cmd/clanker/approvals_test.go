@@ -68,16 +68,12 @@ func TestASettingThatIsNot1Or2StopsTheStart(t *testing.T) {
 func firstStart(t *testing.T, db *sql.DB, setting string) *forge.Forge {
 	t.Helper()
 	source := os.DirFS(packtest.Root(t))
-	app, err := loadPack(source, "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	seed, err := approvalsSetting("", settingOf(setting))
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := forge.New(db)
-	if err := seedForge(f, source, app, seed); err != nil {
+	if err := seedForge(f, source, placedPacks(t, options{source: source}), seed); err != nil {
 		t.Fatal(err)
 	}
 	return f
