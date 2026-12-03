@@ -93,11 +93,32 @@ func TestTheAWSStacksOfThisRepositoryTakeTheVariablesOfTheAccount(t *testing.T) 
 		"existing_private_subnet_ids": ["subnet-0a1b2c3d4e5f60718", "subnet-0f1e2d3c4b5a69788"],
 		"image_registry": "registry.example.com/check",
 		"required_tags": {"team": "check-team-value"},
-		"operator_principal_arn": "arn:aws:iam::111122223333:role/check-operator"}`
+		"operator_principal_arn": "arn:aws:iam::111122223333:role/check-operator",
+		"dns_zone_id": "Z0CHECKZONE", "app_domain": "src-check.example.test"}`
 	got, err := layerVariables(os.DirFS("../.."), "aws",
 		environment(map[string]string{layerVariablesEnv: setting}))
-	if err != nil || len(got) != 5 {
-		t.Fatalf("variables %v, error %v; want the five inputs of the account", got, err)
+	if err != nil || len(got) != 7 {
+		t.Fatalf("variables %v, error %v; want the seven inputs of the account", got, err)
+	}
+}
+
+// The zone of the record of the packs tells about the account, so the scrubber learns it.
+// app_domain is the host name of the dashboard, which the links of a notification show.
+func TestTheScrubberKeepsTheDomainOfThePacks(t *testing.T) {
+	stacks := maps.Clone(layerStacks)
+	stacks["platform/stacks/aws/40-platform/variables.tf"] = &fstest.MapFile{Data: []byte(
+		"variable \"dns_zone_id\" {}\n\nvariable \"app_domain\" {}\n")}
+	setting := `{"dns_zone_id": "Z0SCRUBZONE01", "app_domain": "src-scrub.example.test"}`
+	if _, err := layerVariables(stacks, "aws",
+		environment(map[string]string{layerVariablesEnv: setting})); err != nil {
+		t.Fatal(err)
+	}
+	if got := scrub.Text("zone Z0SCRUBZONE01."); got != "zone [REDACTED]." {
+		t.Errorf("the scrubber left the zone: %q", got)
+	}
+	link := "https://src-scrub.example.test/work/WI-0001 and http://nginx.src-scrub.example.test"
+	if got := scrub.Text(link); got != link {
+		t.Errorf("the scrubber changed the links: %q", got)
 	}
 }
 
