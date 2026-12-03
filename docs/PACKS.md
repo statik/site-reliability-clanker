@@ -6,8 +6,8 @@ observability data, so that a pack can describe a legacy application that does n
 Kubernetes, also on servers in a data centre. Section B.13 has what is decided and what is
 open. Part C is the design of several packs in one environment. Part D is built: the values
 that a person gives when a pack is installed, such as the licence of Posit Connect. Part E
-is a proposal that waits for the owner: the runtime on hosts that AWS makes, with Posit
-Connect on a virtual machine as its first pack.
+is decided and not built yet: the runtime on hosts that AWS makes, with Posit Connect on a
+virtual machine as its first pack.
 
 `docs/PLAN.md` section 5.7 has the rules of a pack. `apps/paperboat/PACK.md` has the fields
 of the manifest and the commands.
@@ -899,9 +899,9 @@ Each step is one pull request or a few, and each leaves Paperboat working.
 7. **The `docker` runtime**, with the receiver of the collector for containers, which is
    alpha.
 
-Part E proposes the runtime `systemd` on hosts that a layer makes on AWS. With it, steps 4
-and 5 are not needed for those hosts: the runners are in the VPC, and AWS Systems Manager
-is the access. They stay for hosts in a site.
+Part E (decided 2026-12-03) is the runtime `systemd` on hosts that a layer makes on AWS.
+With it, steps 4 and 5 are not needed for those hosts: the runners are in the VPC, and AWS
+Systems Manager is the access. They stay for hosts in a site.
 
 The charts of section B.16 come in two parts. The table, the read of the API and the
 panel for the nodes of Kubernetes come after step 2. The charts for hosts come with
@@ -1377,8 +1377,9 @@ a rollback, the backup, and what needs a real licence.
 
 ## Part E — The host runtime on AWS, with Posit Connect on a VM
 
-**Proposed 2026-12-02. It waits for the owner: section E.15 has the decisions.** Nothing of
-Part E is built.
+**Decided 2026-12-03 by the owner (#328):** the design of this part, with the choices of
+section E.15. The two licence modes are equal: a person evaluates Connect, or uses a
+licence from the install on (E.12). Nothing of Part E is built yet; E.16 is the order.
 
 The owner asked for Posit Connect on a virtual machine of its own. In a container Connect
 needs a licence: on kind it logged "We were unable to start a trial on this machine" (#324).
@@ -1407,7 +1408,7 @@ the build files of Posit's own Connect images.
 | Python | Posit no longer builds Python and points to `uv python install`. Posit's image of 2026.11.1 has Python 3.14.10 | `uv` pinned by URL and SHA-256 |
 | Evaluation | It starts at the first install "on a system". "If you find that an automatic evaluation is not available on your system", ask Posit. The licence page gives no length. Older Posit pages say 45 days; Posit's page for evaluations offers a trial licence of 30 days on request | The core reads the days that remain from Connect and never computes them. Whether the evaluation starts on an EC2 instance is not checked: step 4 of E.16 finds out |
 | The package installer | Posit's image installs the package with a variable that skips the licence initialization | The install sets that variable when a licence is given. That this keeps an evaluation from starting is not checked (E.17) |
-| Trial terms (EULA section 2) | Use the trial only "to review, demonstrate, and evaluate", and not "for any purpose other than the sole purpose of determining whether to purchase a license". Do not "install or use more than one copy of the Trial Version or use the Trial Version on more than one computer". Do not "alter the contents of a hard drive or computer system to enable the use of the Trial Version for an aggregate period in excess of the trial period". "Regardless of any such metering, you must stop use at the end of the free trial period" | E.12 has the rules. The owner decides whether this use fits (E.15) |
+| Trial terms (EULA section 2) | Use the trial only "to review, demonstrate, and evaluate", and not "for any purpose other than the sole purpose of determining whether to purchase a license". Do not "install or use more than one copy of the Trial Version or use the Trial Version on more than one computer". Do not "alter the contents of a hard drive or computer system to enable the use of the Trial Version for an aggregate period in excess of the trial period". "Regardless of any such metering, you must stop use at the end of the free trial period" | E.12 has the two modes and the rules of the mode Evaluate |
 | Licence | A licence file is preferred: it needs no network. A key needs the network to activate and to deactivate. Deactivate a licence before you move it to another system. The startup script of Posit's older image deactivates a key when the container exits, and finds the state of the activation in a directory below `/var/lib` on the root disk | On a VM the activation stays on the machine across restarts and upgrades. The design deactivates only when the pack is removed |
 | First user | "Connect always allows creation of the first account, which becomes the initial administrator account." The API reference: "For password authentication, you can use this endpoint without an API key to create the first user" (`POST /__api__/v1/users`). The bootstrap of programmatic provisioning "will fail if Connect is configured with password authentication without email sending" | The install makes the first administrator through `POST /__api__/v1/users` on the loopback address, before a route or a firewall rule exists (E.6) |
 | Upgrade | `apt-mark unhold`, install, `apt-mark hold`. "We recommend creating a backup of the Posit Connect database and data directory before upgrading." "If you need to roll back to a prior version, you will need these backups." The service restarts; the downtime is under 10 minutes | Each release record has `schema_change: true`, as in `packs/connect` |
@@ -1439,7 +1440,7 @@ The fields of `deploy` for the kind `host`:
 | `host.data` | The absolute path that the data volume holds, and its default size in GiB |
 | `host.instance_type` | The default type, from a list that the core keeps (E.13) |
 | `host.files` | Configuration files of the pack: a source below `host/` of the pack, a path on the host, a mode. A file has placeholders of a fixed list (E.6) |
-| `host.hooks` | Optional scripts of the pack below `host/`, run as root at fixed points. One point at first: `after_start`. A decision of the owner (E.15) |
+| `host.hooks` | Optional scripts of the pack below `host/`, run as root at fixed points. One point at first: `after_start`. Decided by the owner (E.15) |
 | `inputs` | As in Part D |
 | `route` | `port`, `hostname`, `timeout_seconds`. No `service`: the core makes the Service |
 | `timeout_seconds` | The time limit of one step on the host, 60 to 3600 seconds |
@@ -1465,7 +1466,7 @@ runtime installs next to the others and is never removed: content can need an ol
 
 The choice: where the instance, its volumes, its firewall and its identity are.
 
-| | 1. A host module in `40-platform` for each host pack (recommended) | 2. Everything in `50-app` | 3. A new layer `45-hosts` |
+| | 1. A host module in `40-platform` for each host pack (chosen) | 2. Everything in `50-app` | 3. A new layer `45-hosts` |
 |---|---|---|---|
 | What is where | `40-platform`: the machine, the data volume, the security group, the instance role, the fixed documents, the database password. `50-app`: the steps on the host, the snapshot before an upgrade, the route | Both parts in the module `app_<name>` | `45-hosts`: the machine and the fixed documents. `50-app` as in 1 |
 | New rights of `applier-40-platform` | Instances, launch templates, volumes, security groups, an instance role and profile below `/clanker-workload/<env>/`, documents, parameters below `/clanker-host/<env>/`. Today it reads one secret and describes load balancers | None | None |
@@ -1483,7 +1484,7 @@ A new version plans only `module.app_<name>` of `50-app`, as in C.2.
 | Part | Choice |
 |---|---|
 | Image | Ubuntu 24.04 LTS of Canonical, from Canonical's public parameter in Parameter Store: the `ebs-gp3` image for the architecture of the type. A filter by the owner of the image needs an AWS account ID in the code. The machine ignores later images (`ignore_changes` on `ami`), so a new image never replaces it. Security updates come from apt (the unattended upgrades of Ubuntu); the package of the application is on hold |
-| Type | A setting, with the default of the pack. Recommended: `r7g.large` (Graviton, 2 vCPU, 16 GiB). E.13 has the others |
+| Type | A setting, with the default of the pack. Chosen: `r7g.large` (Graviton, 2 vCPU, 16 GiB). E.13 has the others |
 | Subnet | A private subnet of `10-network`, the first one unless the setting names a zone. The volumes and the instance are in one zone. No public address |
 | Volumes | A root volume of 30 GiB and a data volume of `data_gb` (default 100 GiB), both gp3 and encrypted with the default key of EBS. The data volume is a resource of its own: it survives a replacement of the instance, and its deletion makes a final snapshot |
 | Tags | The default tags of the layer, with the required tags of the organization, in the create request of the instance and of each volume. The instance uses a launch template whose tag specifications copy the default tags, as the node group of `20-cluster` does |
@@ -1603,14 +1604,17 @@ explicit version, and starts the units.
 
 | Option | How | For | Against |
 |---|---|---|---|
-| 1. A Service and an EndpointSlice (recommended) | The chart `<name>-platform` of `50-app` makes a Service with no selector, and an EndpointSlice with the private address of the host and `host.port`, in the namespace of the pack. The HTTPRoute of the pack points at that Service | Standard Gateway API. The route, the host name and the HTTPRoute stay as for every pack (C.3, C.4). Envoy Gateway finds the endpoints of a Service through its EndpointSlices, and its documents name a Service and an EndpointSlice as the way to a backend outside the cluster | The layer writes the address, which changes only when the instance is replaced. The applier of `50-app` writes EndpointSlices: on AWS it is a cluster administrator. The role `admin` may have no right on them (E.17) |
+| 1. A Service and an EndpointSlice (chosen) | The chart `<name>-platform` of `50-app` makes a Service with no selector, and an EndpointSlice with the private address of the host and `host.port`, in the namespace of the pack. The HTTPRoute of the pack points at that Service | Standard Gateway API. The route, the host name and the HTTPRoute stay as for every pack (C.3, C.4). Envoy Gateway finds the endpoints of a Service through its EndpointSlices, and its documents name a Service and an EndpointSlice as the way to a backend outside the cluster | The layer writes the address, which changes only when the instance is replaced. The applier of `50-app` writes EndpointSlices: on AWS it is a cluster administrator. The role `admin` may have no right on them (E.17) |
 | 2. A `Backend` of Envoy Gateway | An object of Envoy Gateway with the address | One object | Off by default in v1.10.0. Its documents warn that a `Backend` can reach Envoy itself, with its admin endpoint. A change of the whole gateway |
 | 3. A target of the load balancer | A target group on the NLB of Envoy | No hop through Envoy | The service controller of EKS owns that NLB, and the scope refuses each create of Elastic Load Balancing |
 | 4. The address of the host | People open the private address and the port of the host | No gateway | No host name, a firewall rule for the whole VPC, and a second path for the checks of the core |
 
 - The address is `http://<name>.<app_domain>:<public_port>`, as for every pack after the
-  first (C.3). AWS has no `app_domain` yet: step 4 of C.11, the DNS record, needs the
-  approval of the owner. Until then a host pack cannot be added on AWS.
+  first (C.3). AWS has no `app_domain` yet; step 4 of C.11 makes it. **Approved 2026-12-03
+  by the owner:** `app_domain` is `src-<env>-apps.<zone>`, in the public zone that the
+  installer uses for the names of the core (`src-<env>` and `src-<env>-idp`), so it follows
+  the same rules. The zone comes from the setting of the installer, never from the
+  repository. Until it exists, a host pack can have no route on AWS.
 - TLS is as for the other packs: plain HTTP on the internal load balancer (C.3). The network
   path into the VPC is the protection.
 - The dashboard shows the URL output of the pack (C.3).
@@ -1720,18 +1724,33 @@ with the two made-up required tags on each create.
 
 ### E.12 The licence and the evaluation
 
+**Decided 2026-12-03 by the owner:** the two modes are equal. People who evaluate Connect and
+people with a production install both use the tool. At the install the person chooses one:
+
+| Mode | The person gives | What the install does | What the dialog and `PACK.md` say |
+|---|---|---|---|
+| Evaluate | Nothing | It leaves the licence initialization of the package on, so Connect starts its automatic evaluation on this machine | The evaluation is only for deciding whether to buy Connect (the trial terms of Posit's EULA). One copy. Connect counts the days, and the core warns before the end. At the end Connect stops serving, and the person gives a licence or removes the pack. The machine is never replaced to start a new evaluation |
+| Use a licence | A licence file, which Posit recommends, or a key | It skips the licence initialization, puts the file into the data directory or activates the key, and only then starts Connect | A file needs no network. A key needs outbound HTTPS to Posit, and the core deactivates it when the pack is removed |
+
+- The input group `license` of Part D gets `"optional": true` with a label for the choice
+  without a value: "Evaluate". The core then starts without the setting, and the check of
+  D.3 does not stop it. The row of the installed pack (C.1) records the mode.
+- To go from Evaluate to a licence is the normal path: rule 5.
+
 The rules:
 
-1. **No reset.** While a host pack has no licence value, the core refuses a plan that
+1. **No reset.** While a host pack is in the mode Evaluate, the core refuses a plan that
    replaces or destroys its instance or its root volume, except the removal of the pack.
    The machine ignores a new image and a change of its user data. No runbook reinstalls the
    operating system or deletes the state of the licence manager.
-2. **One copy.** The core refuses a second host of the same pack without a licence, in any
-   environment of the core. A pack that ran on an evaluation and was removed needs a
+2. **One copy.** The core refuses a second host of the same pack in the mode Evaluate, in
+   any environment of the core. A pack that ran in the mode Evaluate and was removed needs a
    licence when it is added again.
-3. **The end.** Connect stops serving at the end of the evaluation: the 402 of E.9. The
-   finding for a person offers two actions: give a licence, or remove the pack. The core
-   proposes no restart, no reinstall and no new machine.
+3. **The end.** The collector of the host (E.9, stage 2) gives the days that remain. The
+   core shows them on the Overview, and opens a finding 14, 7 and 1 days before the end.
+   At the end Connect stops serving (the 402 of E.9). The finding for a person offers two
+   actions: give a licence, or remove the pack. The core proposes no restart, no reinstall
+   and no new machine.
 4. **A licence at install.** With a value, the step `install` installs the package without
    the licence initialization, writes the licence file into the data directory or activates
    the key, and only then starts Connect, so that no evaluation is used (E.17).
@@ -1756,7 +1775,7 @@ and month.
 
 | Type | Architecture | vCPU, GiB | USD each hour | USD each week, machine | USD each week, with 130 GiB of gp3 |
 |---|---|---|---|---|---|
-| `r7g.large` (recommended) | arm64 | 2, 16 | 0.1071 | 17.99 | 20.39 |
+| `r7g.large` (chosen) | arm64 | 2, 16 | 0.1071 | 17.99 | 20.39 |
 | `t4g.xlarge` | arm64 | 4, 16 | 0.1344 | 22.58 | 24.97 |
 | `m7g.xlarge` | arm64 | 4, 16 | 0.1632 | 27.42 | 29.81 |
 | `r7i.large` | x86-64 | 2, 16 | 0.1323 | 22.23 | 24.62 |
@@ -1796,23 +1815,26 @@ volume, a route, and debug reads and runbooks through Systems Manager. It needs 
 - A place to run jobs: its Kubernetes adapter against the EKS cluster, which needs an
   identity of the host in the cluster, or a batch system, which is not in this design.
 
-### E.15 Decisions for the owner
+### E.15 Decisions of the owner
 
-| Decision | Recommended | Alternative |
+**Decided 2026-12-03 by the owner (#328).** Each recommendation of the design is accepted,
+with these choices:
+
+| Decision | Choice | The other option |
 |---|---|---|
-| The evaluation | The owner confirms that this use fits the trial terms (E.1), or gives a licence file from the start | Evaluation only, with the rules of E.12 |
-| The pack | A second pack `connect-vm` beside `packs/connect`. "Add an application" says which one needs a licence | Replace the Kubernetes pack |
+| The licence | Two equal modes, Evaluate and Use a licence, chosen at the install; Evaluate follows the trial terms (E.12) | One mode only |
+| The pack | A second pack `connect-vm` beside `packs/connect`. "Add an application" says which one needs a licence and what Evaluate means | Replace the Kubernetes pack |
 | Where the machine is | A host module in `40-platform`, and the steps in `50-app` (E.3, option 1) | Everything in `50-app`, or a new layer `45-hosts` |
-| The type | `r7g.large`, arm64: about 20 USD a week with its volumes | `r7i.large`, x86-64: about 25 USD a week, with no open question about arm64 binaries |
+| The type | `r7g.large`, arm64: about 20.40 USD a week with its volumes. The owner approved this spend | `r7i.large`, x86-64 |
 | Access to a host on AWS | Run Command with documents of the core, and no shell for any agent role (E.10) | The SSH certificate of B.7, also on AWS |
-| Scripts of a pack on its host | Hooks of the pack, run as root on its own machine at fixed points, approved with the addition (T3) as a chart is | Only actions of the core. Each application then needs code in the core, against rule 1 of section 5.7 of `docs/PLAN.md` |
-| Routing | A Service and an EndpointSlice through the gateway (E.8). It needs `app_domain` on AWS (C.11, step 4) | The address of the host |
-| The first administrator | `POST /__api__/v1/users` on the loopback address, before the firewall rule and the route; the password behind "Copy password" | Sign-in through OpenID Connect with the role mapping of Connect, so that no first account is needed: three more inputs, and a client in an identity provider |
-| Values on a host | The core writes them with its KMS key, and OpenTofu never reads them | `40-platform` writes them with a write-only argument; the planner must then decrypt them at each refresh |
-| The image | Canonical's public parameter, a new read of the planner | A filter by the owner of Canonical's images: an AWS account ID in the code |
-| The collector on the host | In this build: it gives the warning before the end of an evaluation, and the charts of B.16 | Later. Until then the end shows only as the 402 |
-| Guards that become looser (E.11) | Accept them: the boundary allows `ssm`, `ssmmessages` and `ec2messages`; a layer writes a SecureString parameter; the runbook role gets its first IAM policy, with writes of EC2 volumes and snapshots; the role of the core writes parameters below `/clanker-host/<env>/`. Each stays inside the environment by name or tag | Keep a guard, and lose the part that needs it: no backup or drill runbook without the runbook policy; values through OpenTofu without the parameter writes of the core |
-| Spend | About 20 USD a week for one host, and an installer run of `00-bootstrap` on the live environment | — |
+| Scripts of a pack on its host | Hooks of the pack, run as root on its own machine at fixed points, approved with the addition (T3) as a chart is | Only actions of the core |
+| Routing | A Service and an EndpointSlice through the gateway (E.8), with `app_domain` = `src-<env>-apps.<zone>` on AWS | The address of the host |
+| The first administrator | `POST /__api__/v1/users` on the loopback address, before the firewall rule and the route; the password behind "Copy password" | Sign-in through OpenID Connect |
+| Values on a host | The core writes them with its KMS key, and OpenTofu never reads them | `40-platform` with a write-only argument |
+| The image | Canonical's public parameter, a new read of the planner | A filter by an AWS account ID |
+| The collector on the host | In this build, for the warning before the end of an evaluation and the charts of B.16 | Later |
+| Guards that become looser (E.11) | Accepted: the boundary allows `ssm`, `ssmmessages` and `ec2messages`; a layer writes a SecureString parameter; the runbook role gets an IAM policy with writes of EC2 volumes and snapshots; the role of the core writes parameters below `/clanker-host/<env>/` | Keep them, without the parts that need them |
+| Names of Connect | The names of Connect's own package (the unit, the service user, the data and install directories, the variable of the installer, the package URLs) can be in the pack `connect-vm` and its documents | — |
 
 ### E.16 Build order
 
@@ -1850,8 +1872,8 @@ it change an account, and the runs on AWS are the owner's.
 9. **The rest of the pack `connect-vm`**: the runbooks and `PACK.md`.
 10. **The collector on the host** (E.9, stage 2).
 
-Steps 7 to 9 wait for #322 (several packs) and for step 4 of C.11 (`app_domain` on AWS).
-Step 5 waits for #322 only.
+Steps 7 to 9 wait for step 4 of C.11 (`app_domain` on AWS). Step 5 needs an installer run
+with the owner present, so it waits for the go-ahead for the live environment.
 
 ### E.17 Not checked
 
