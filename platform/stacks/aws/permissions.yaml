@@ -274,7 +274,9 @@ entries:
     actions: [s3:GetObject]
     arn: "arn:{partition}:s3:::clanker-{env}-state-{account}/{env}/40-platform.tfstate"
     source: [SAR s3 GetObject]
-    note: Also the state of 10-network and 20-cluster, below the same prefix.
+    note: >-
+      Also the state of 00-bootstrap (the tag clanker_ttl), 10-network, 20-cluster and 30-data
+      (PostgreSQL for the host packs), below the same prefix.
   - layer: 50-app
     roles: [planner, applier]
     resource: s3 backend

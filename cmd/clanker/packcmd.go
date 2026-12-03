@@ -117,9 +117,13 @@ func hostFact(host pack.Host) string {
 	if host.Hooks != nil && host.Hooks.AfterStart != "" {
 		hook = "the hook " + host.Hooks.AfterStart + " as root after each start"
 	}
-	return fmt.Sprintf("%s on %s (%s), port %d, data volume of %d GiB at %s, files %s, %s",
+	password := "no database password"
+	if host.DatabasePasswordVariable != "" {
+		password = "the database password in " + host.DatabasePasswordVariable
+	}
+	return fmt.Sprintf("%s on %s (%s), port %d, data volume of %d GiB at %s, files %s, %s, %s",
 		host.OS, host.InstanceType, pack.HostInstanceTypes[host.InstanceType], host.Port,
-		host.Data.SizeGB, host.Data.Path, strings.Join(files, "; "), hook)
+		host.Data.SizeGB, host.Data.Path, strings.Join(files, "; "), hook, password)
 }
 
 // optionalFact names the groups of inputs that can stay empty, their inputs with the
