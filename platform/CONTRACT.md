@@ -26,7 +26,8 @@ Each root module has one OpenTofu state. A root module contains:
 | `variables.tf` | The inputs in section 3 |
 | `main.tf` | Provider configuration and module calls |
 | `outputs.tf` | The outputs in section 3 |
-| `app.tf` | Layer `50-app` only. The variables, the outputs and the local value `app` that come from the manifest of the application pack. The control plane writes it; see `50-app` in section 3 |
+| `app-<name>.tf` | Layer `50-app` only. One file for each pack of the environment: the variables, the module `app_<name>` and the outputs that come from the manifest of the pack. The control plane writes it; see `50-app` in section 3 |
+| `moved.tf` | Layer `40-platform` only. The moves of the objects of the layout of one pack into the module of the first pack. The control plane writes it; see `40-platform` in section 3 |
 | `terraform.tfvars` | The values for this environment. The agent edits this file. On a cloud target it does not set the inputs that the job gives (see "State backends") |
 
 ## 2. Rules for every root module
@@ -191,8 +192,8 @@ application. `40-platform` makes that database.
 
 | Input | Type | Meaning |
 |---|---|---|
-| `app_name` | `string` | Name of the application pack, for example `paperboat`. Required. The namespace, the database role, the database, the secret `<name>-db` and the claim `<name>-shared` have this name |
-| `workloads_namespace` | `bool` | Make the namespace `<name>-workloads` for the pods that the application starts, such as the workspaces of Coder. Default `false`. The control plane writes the line from `deploy.workloads_namespace` of the pack |
+| `packs` | `list(string)` | Names of the application packs of the environment, in the order of their installation, for example `["paperboat"]`. Required, one or more. For each pack the namespace, the database role, the database, the secret `<name>-db` and the claim `<name>-shared` have its name. The control plane writes the line |
+| `workloads_namespaces` | `list(string)` | Packs that get the namespace `<name>-workloads` for the pods that the application starts, such as the workspaces of Coder. Default `[]`. The control plane writes the line from `deploy.workloads_namespace` of each pack |
 | `public_port` | `number` | Port of the public listener. Default `80` |
 | `collector_endpoint` | `string` | Address of the control plane for the data of the collector, for example `http://host:7070/otlp`. Default empty: no collector |
 | `collector_token` | `string`, sensitive | Token that the collector sends to the control plane. Default empty |
@@ -202,16 +203,14 @@ application. `40-platform` makes that database.
 
 | Output | Type | Meaning | Local |
 |---|---|---|---|
-| `app_namespace` | `string` | Namespace of the application: `app_name`. It has the label `clanker.dev/application=true` | Same |
+| `packs` | `map(object)` | The objects of each pack by its name: `namespace` (the name of the pack, with the label `clanker.dev/application=true`), `workloads_namespace` (`<name>-workloads` or empty), `secret_name` (`<name>-db`, see below) and `shared_volume_claim` (`<name>-shared`, `ReadWriteMany`) | Same |
 | `gateway_name` | `string` | Name of the Gateway that the routes of the application attach to | `clanker` |
 | `gateway_namespace` | `string` | Namespace of the Gateway | `clanker-gateway` |
 | `public_address` | `string` | Host name or IP address that serves the application | `localhost:8088` |
 | `public_port` | `number` | Port of the public listener: the input `public_port` | `8088` |
 | `app_domain` | `string` | Domain of the host names of the applications. A route with `hostname` gets `<name>.<app_domain>`. Empty: no application has a host name. The clouds have none yet: a private DNS zone and a certificate for each cloud come later, after the owner approves the cost | `127-0-0-1.sslip.io` |
-| `app_secret_name` | `string` | Kubernetes secret `<name>-db` in `app_namespace` with the credential of the database role of the application. See below | Same |
-| `shared_volume_claim` | `string` | `PersistentVolumeClaim` `<name>-shared` in `app_namespace`, `ReadWriteMany` | Same |
-| `targets` | `map(string)` | Where the application runs. The key `application` has the namespace of its components. The key `data` has the namespace of its data services, or it is empty when they are not in the cluster. The key `workloads` has the namespace `<name>-workloads`, or it is empty when `workloads_namespace` is `false`. The control plane reads the namespaces of a debug session and of the rights of its identities from this output, not from the application pack | `data` is the output `data_namespace` of `30-data` |
-| `collector_namespace` | `string` | Namespace of the OpenTelemetry Collector that sends the state of the workloads in `app_namespace` to the control plane. Empty when `collector_endpoint` is empty | `clanker-observe` when the control plane sets `collector_endpoint` |
+| `targets` | `map(map(string))` | Where each pack runs, by the name of the pack. The key `application` has the namespace of its components. The key `data` has the namespace of its data services, or it is empty when they are not in the cluster. The key `workloads` has the namespace `<name>-workloads`, or it is empty when the pack is not in `workloads_namespaces`. The control plane reads the namespaces of a debug session and of the rights of its identities from this output, not from the application pack | `data` is the output `data_namespace` of `30-data` |
+| `collector_namespace` | `string` | Namespace of the OpenTelemetry Collector that sends the state of the workloads in the namespace of each pack to the control plane. Empty when `collector_endpoint` is empty | `clanker-observe` when the control plane sets `collector_endpoint` |
 
 The control plane gives `collector_endpoint` and `collector_token` to the runner as
 `TF_VAR_collector_endpoint` and `TF_VAR_collector_token`; they are not in `terraform.tfvars`.
@@ -238,7 +237,8 @@ The entry point is the same on every target, the local target too:
   ClusterRole `admin`, so the applier of `50-app` can manage the route in its namespace.
 - The namespace `<name>-workloads` has no label `clanker.dev/application`, so the Gateway
   admits no route from it, and the collector does not read it. A pod there can have any
-  spec, so it is not in `app_namespace`, where it could mount the secret `<name>-db`. Only
+  spec, so it is not in the namespace of the pack, where it could mount the secret
+  `<name>-db`. Only
   the applier of `50-app` has rights there: the role `admin` on the local target, for the
   Role that the chart of the application makes there. The runbook and debugger identities
   have none, and no runbook or debug session gets this namespace.
@@ -252,11 +252,18 @@ The entry point is the same on every target, the local target too:
   minute after the apply. The destroy of the layer takes the key out; the destroy of
   `20-cluster` then deletes the cluster.
 
-The database of the application is the same on every target:
+The objects of each pack are in the module `modules/shared/platform/pack`, one instance
+for each name of `packs` (`module.platform.module.pack["<name>"]`), so the plan of an
+addition or a removal changes the objects of that pack and the list of namespaces of the
+collector. `moved.tf` moves the objects of a layer from before several packs, which were in
+`module.platform` itself, into the instance of the first pack; a move of an object that is
+not in the state does nothing (`docs/PACKS.md` C.9).
+
+The database of each pack is the same on every target:
 
 - Only the cluster reaches Postgres on every target, so a Kubernetes Job in the namespace
   `clanker-platform` makes the role and the database with `psql`, as the admin user. The
-  admin credential is in a secret in that namespace, never in `app_namespace`.
+  admin credential is in a secret in that namespace, never in the namespace of the pack.
 - The role `<name>` can log in and is not a superuser. It owns the database `<name>`, and
   `PUBLIC` cannot connect to that database. The password is a `random_password` in the
   state of the layer.
@@ -272,10 +279,16 @@ The database of the application is the same on every target:
   `postgresql://<name>:<password>@<host>:<port>/<name>?sslmode=<postgres_sslmode>`. The
   layer writes it after the Job.
 - When `pack_inputs_revision` has an entry for the pack, the layer writes the secret
-  `<name>-inputs` in `app_namespace` with one key for each input in `pack_inputs`. It
-  writes the values through the write-only argument `data_wo` of `kubernetes_secret_v1`,
-  so the plan and the state have the revision and not the values. A revision without
-  inputs stops the plan.
+  `<name>-inputs` in the namespace of the pack with one key for each input in
+  `pack_inputs`. It writes the values through the write-only argument `data_wo` of
+  `kubernetes_secret_v1`, so the plan and the state have the revision and not the values. A
+  revision without inputs stops the plan.
+- The Helm release `<name>-database` in `clanker-platform` holds no object. Its chart
+  (`modules/shared/platform/pack/drop`) has one pre-delete hook: a Job that runs
+  `drop.sql` with `psql` as the admin user, with `DROP DATABASE <name> WITH (FORCE)` and
+  `DROP ROLE <name>`. The removal of a pack uninstalls the release first, Helm waits for
+  the hook, and a hook that fails stops the destroy. The SQL never drops the admin user, a
+  superuser or a database that another role owns.
 
 ### 50-app
 
@@ -283,13 +296,25 @@ The layer is the same for every pack. The pack brings data, not OpenTofu: its ch
 values files and a release record for each release (`docs/PACKS.md` B.10). Its deploy files
 are in `apps/<name>/` of the platform repository.
 
-The static files of the root (`main.tf`, `variables.tf`, `outputs.tf`, `versions.tf`) have
-only the inputs of the environment. The control plane writes `app.tf` from the manifest of
-the pack (`internal/applayer`), because OpenTofu needs declared names. It also writes the
-lines of the pack in `terraform.tfvars` and the lines `app_name` and `workloads_namespace` of the `terraform.tfvars` of
+The layer has one state for every pack of the environment, with one module for each pack
+(`docs/PACKS.md` C.2). The static files of the root (`main.tf`, `variables.tf`,
+`versions.tf`) have only the inputs of the environment; `main.tf` gives the local values
+`app_platform` (the inputs of the platform for every pack) and `admin_token`. The control
+plane writes `app-<name>.tf` of each pack from its manifest (`internal/applayer`), because
+OpenTofu needs declared names: the variables of the pack, `module "app_<name>"` with the
+names of the objects that `40-platform` makes for the pack (`<name>`, `<name>-workloads`,
+`<name>-db`, `<name>-shared`), and the two outputs. The names are in the file, not read
+from the output `packs`, so the plan of an addition is made before `40-platform` applies
+the new pack. The file of the first
+pack also has `moved { from = module.app, to = module.app_<name> }`, for a layer from
+before several packs. The control plane also writes the lines of each pack in
+`terraform.tfvars`, and the lines `packs` and `workloads_namespaces` and `moved.tf` of
 `40-platform`. A new control plane writes them when it seeds the platform repository. The
 files of the example pack are committed, and a Go test fails when they are not what the
 control plane writes.
+
+The variables and the outputs of the packs of one environment are in one root module, so
+two packs cannot have the same variable or the same output name (`docs/PACKS.md` C.1).
 
 | Input | Type | Meaning |
 |---|---|---|
@@ -300,11 +325,11 @@ control plane writes.
 
 | Output | Type | Meaning |
 |---|---|---|
-| `<url_output>` | `string` | URL that serves the application. Paperboat: `app_url` |
-| `<version_variable>` | `string` | Release that runs now |
-| `release_revision` | `number` | Helm revision of the main release |
+| `<url_output>` of each pack | `string` | URL that serves the application. Paperboat: `app_url` |
+| `<version_variable>` of each pack | `string` | Release that runs now |
 
-`modules/shared/app` installs three Helm releases in `app_namespace`, in this order:
+`modules/shared/app` installs three Helm releases in the namespace of the pack, in this
+order:
 
 1. `<name>-platform`, the chart `modules/shared/app/platform` of the core: the HTTPRoute
    `<name>`, the ConfigMap `<name>-platform` and the Secret `<name>-generated`. It comes
@@ -344,18 +369,18 @@ JupyterHub does.
 | Value | From |
 |---|---|
 | `platform.name` | The name of the pack |
-| `platform.namespace` | `40-platform.app_namespace` |
+| `platform.namespace` | The namespace of the pack, `40-platform.packs[<name>].namespace` |
 | `platform.version` | The version variable |
-| `platform.url` | The URL output: `http://<name>.<app_domain>:<public_port>` for a route with `hostname` when the target has an `app_domain`, else `http://<public_address>` |
-| `platform.hostname` | `<name>.<app_domain>` for a route with `hostname` when the target has an `app_domain`, else empty |
+| `platform.url` | The URL output: `http://<name>.<app_domain>:<public_port>` for a route with a host name when the target has an `app_domain`, else `http://<public_address>` |
+| `platform.hostname` | `<name>.<app_domain>` for a route with a host name when the target has an `app_domain`, else empty. A route has a host name when the pack asks for one with `deploy.route.hostname`, or when it is not the first pack of the environment without one (`docs/PACKS.md` C.3) |
 | `platform.imageRegistry` | `10-network.image_registry` |
-| `platform.databaseSecret` | `40-platform.app_secret_name`: the Secret `<name>-db` |
-| `platform.sharedVolumeClaim` | `40-platform.shared_volume_claim`: the claim `<name>-shared` |
+| `platform.databaseSecret` | `40-platform.packs[<name>].secret_name`: the Secret `<name>-db` |
+| `platform.sharedVolumeClaim` | `40-platform.packs[<name>].shared_volume_claim`: the claim `<name>-shared` |
 | `platform.generatedSecret` | `<name>-generated`, or empty when the pack has no `deploy.secrets` |
 | `platform.adminToken` | `admin_token`, with `set_sensitive`. Empty off demo mode |
 
 A chart of another project cannot read `platform.*`. The values files of the pack connect
-it to these objects in `app_namespace`, by name, with `env` and `envFrom`:
+it to these objects in the namespace of the pack, by name, with `env` and `envFrom`:
 
 | Object | Content |
 |---|---|
@@ -390,6 +415,10 @@ Service `paperboat-web` (port `8080`) is the route service.
   also drops these; then a line in the hosts file of the machine is the fallback.
 - The local target has no cloud identities. The broker issues Kubernetes service account
   tokens for the `identities` in `00-bootstrap`.
+- The storage class `shared-rwx` has no provisioner. `30-data` makes four `hostPath`
+  volumes for it, `clanker-shared` and `clanker-shared-2` to `-4`, so an environment of the
+  local target holds four packs, each with its claim `<name>-shared`. A volume keeps its
+  files after the removal of its pack and is not bound again.
 
 ## 6. Conformance
 

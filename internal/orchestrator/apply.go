@@ -89,7 +89,9 @@ func (o *Orchestrator) Binding(wi WorkItem) (string, error) {
 func (o *Orchestrator) ValidApprovers(wi WorkItem) ([]string, error) { return o.validApprovers(wi) }
 
 // validApprovers returns the distinct people whose approval covers the current commit and
-// the current plan hashes. An approval of an older commit or plan does not count.
+// the current plan hashes. An approval of an older commit or plan does not count, and
+// neither does the person who asked for a run of a runbook, unless one person approves
+// alone.
 func (o *Orchestrator) validApprovers(wi WorkItem) ([]string, error) {
 	plans, err := o.Plans(wi.ID, false)
 	if err != nil {
@@ -110,7 +112,7 @@ func (o *Orchestrator) validApprovers(wi WorkItem) ([]string, error) {
 		}
 		approvers = append(approvers, a.Approver)
 	}
-	return approvers, nil
+	return o.runApprovers(wi, approvers)
 }
 
 // Decision is what an approver submits.
@@ -164,6 +166,9 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 		return WorkItem{}, fmt.Errorf("%w: %v", ErrForbidden, err)
 	}
 	if err := checkDecision(user, d, id); err != nil {
+		return WorkItem{}, err
+	}
+	if err := o.checkRunDecision(wi, user, d); err != nil {
 		return WorkItem{}, err
 	}
 	if err := o.checkScheduledFor(d.ScheduledFor); err != nil {
@@ -276,7 +281,7 @@ func (o *Orchestrator) afterApproval(ctx context.Context, wi WorkItem, d Decisio
 	if err != nil {
 		return WorkItem{}, err
 	}
-	need, err := o.ApproversRequired(wi.Tier)
+	need, err := o.ApproversNeeded(wi)
 	if err != nil {
 		return WorkItem{}, fmt.Errorf("count the approvals of %s: %w", wi.ID, err)
 	}
@@ -350,7 +355,7 @@ const awsApplyMargin = 20 * time.Minute
 // use its apply window, and awsApplyMargin follows. Elsewhere it is defaultApplyTimeout.
 func (o *Orchestrator) applyTimeout(wi WorkItem) time.Duration {
 	env := o.Envs[wi.Env]
-	if env.Cloud != awsCloud {
+	if _, isRunbook := RunbookName(wi); isRunbook || env.Cloud != awsCloud {
 		return defaultApplyTimeout
 	}
 	return time.Duration(len(wi.Layers))*env.ApplyWindow() + awsApplyMargin
@@ -425,6 +430,9 @@ func (o *Orchestrator) Apply(ctx context.Context, id string) (WorkItem, error) {
 	if ready, err := o.ready(&wi); err != nil || !ready {
 		return wi, err
 	}
+	if _, isRunbook := RunbookName(wi); isRunbook {
+		return o.applyRunbook(ctx, wi)
+	}
 	approvers, err := o.validApprovers(wi)
 	if err != nil {
 		return WorkItem{}, err
@@ -455,6 +463,9 @@ func (o *Orchestrator) Apply(ctx context.Context, id string) (WorkItem, error) {
 		if err := o.mergePull(wi, fmt.Sprintf("Pull request #%d merged after apply",
 			wi.PRID)); err != nil {
 			return wi, o.setState(&wi, StateFailed, "forge", err.Error())
+		}
+		if err := o.packsMerged(ctx, wi); err != nil {
+			return wi, o.setState(&wi, StateFailed, "orchestrator", err.Error())
 		}
 	}
 	return o.verify(ctx, wi, approvers)

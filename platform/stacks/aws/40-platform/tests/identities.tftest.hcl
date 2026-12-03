@@ -49,7 +49,7 @@ variables {
   env_name       = "test-env"
   state_location = "test-state"
   region         = "us-east-1"
-  app_name       = "paperboat"
+  packs          = ["paperboat"]
 }
 
 run "the_runbook_group_has_the_rights_of_the_local_runbook_identity" {
@@ -57,26 +57,26 @@ run "the_runbook_group_has_the_rights_of_the_local_runbook_identity" {
 
   assert {
     condition = (
-      kubernetes_role_v1.runbook.metadata[0].namespace == "paperboat"
-      && length(kubernetes_role_v1.runbook.rule) == 2
-      && kubernetes_role_v1.runbook.rule[0].api_groups == toset(["apps"])
-      && kubernetes_role_v1.runbook.rule[0].resources == toset(["deployments"])
-      && kubernetes_role_v1.runbook.rule[0].verbs == toset(["get", "list", "patch"])
-      && kubernetes_role_v1.runbook.rule[1].api_groups == toset([""])
-      && kubernetes_role_v1.runbook.rule[1].resources == toset(["pods", "pods/log"])
-      && kubernetes_role_v1.runbook.rule[1].verbs == toset(["get", "list"])
+      kubernetes_role_v1.runbook["paperboat"].metadata[0].namespace == "paperboat"
+      && length(kubernetes_role_v1.runbook["paperboat"].rule) == 2
+      && kubernetes_role_v1.runbook["paperboat"].rule[0].api_groups == toset(["apps"])
+      && kubernetes_role_v1.runbook["paperboat"].rule[0].resources == toset(["deployments"])
+      && kubernetes_role_v1.runbook["paperboat"].rule[0].verbs == toset(["get", "list", "patch"])
+      && kubernetes_role_v1.runbook["paperboat"].rule[1].api_groups == toset([""])
+      && kubernetes_role_v1.runbook["paperboat"].rule[1].resources == toset(["pods", "pods/log"])
+      && kubernetes_role_v1.runbook["paperboat"].rule[1].verbs == toset(["get", "list"])
     )
     error_message = "The runbook role must have the rules of the local target, in the application namespace."
   }
 
   assert {
     condition = (
-      kubernetes_role_binding_v1.runbook.metadata[0].namespace == "paperboat"
-      && kubernetes_role_binding_v1.runbook.role_ref[0].kind == "Role"
-      && kubernetes_role_binding_v1.runbook.role_ref[0].name == "clanker-runbook"
-      && length(kubernetes_role_binding_v1.runbook.subject) == 1
-      && kubernetes_role_binding_v1.runbook.subject[0].kind == "Group"
-      && kubernetes_role_binding_v1.runbook.subject[0].name == "clanker-runbook"
+      kubernetes_role_binding_v1.runbook["paperboat"].metadata[0].namespace == "paperboat"
+      && kubernetes_role_binding_v1.runbook["paperboat"].role_ref[0].kind == "Role"
+      && kubernetes_role_binding_v1.runbook["paperboat"].role_ref[0].name == "clanker-runbook"
+      && length(kubernetes_role_binding_v1.runbook["paperboat"].subject) == 1
+      && kubernetes_role_binding_v1.runbook["paperboat"].subject[0].kind == "Group"
+      && kubernetes_role_binding_v1.runbook["paperboat"].subject[0].name == "clanker-runbook"
     )
     error_message = "Only the group clanker-runbook of 20-cluster may get the runbook role."
   }
@@ -87,30 +87,33 @@ run "the_debugger_group_can_only_view_the_application_namespace" {
 
   assert {
     condition = (
-      kubernetes_role_binding_v1.debugger.metadata[0].namespace == "paperboat"
-      && kubernetes_role_binding_v1.debugger.role_ref[0].kind == "ClusterRole"
-      && kubernetes_role_binding_v1.debugger.role_ref[0].name == "view"
-      && length(kubernetes_role_binding_v1.debugger.subject) == 1
-      && kubernetes_role_binding_v1.debugger.subject[0].kind == "Group"
-      && kubernetes_role_binding_v1.debugger.subject[0].name == "clanker-debugger"
+      kubernetes_role_binding_v1.debugger["paperboat"].metadata[0].namespace == "paperboat"
+      && kubernetes_role_binding_v1.debugger["paperboat"].role_ref[0].kind == "ClusterRole"
+      && kubernetes_role_binding_v1.debugger["paperboat"].role_ref[0].name == "view"
+      && length(kubernetes_role_binding_v1.debugger["paperboat"].subject) == 1
+      && kubernetes_role_binding_v1.debugger["paperboat"].subject[0].kind == "Group"
+      && kubernetes_role_binding_v1.debugger["paperboat"].subject[0].name == "clanker-debugger"
     )
     error_message = "The group clanker-debugger of 20-cluster must get view in the application namespace, as the local debugger does."
   }
 }
 
-run "the_application_namespace_follows_the_pack" {
+run "each_pack_gets_the_rights_of_the_identities_in_its_namespace" {
   command = plan
 
   variables {
-    app_name = "harbor"
+    packs = ["paperboat", "harbor"]
   }
 
   assert {
     condition = (
-      kubernetes_role_binding_v1.debugger.metadata[0].namespace == "harbor"
-      && kubernetes_role_binding_v1.runbook.metadata[0].namespace == "harbor"
-      && output.targets.application == "harbor"
+      kubernetes_role_binding_v1.debugger["harbor"].metadata[0].namespace == "harbor"
+      && kubernetes_role_binding_v1.runbook["harbor"].metadata[0].namespace == "harbor"
+      && kubernetes_role_v1.runbook["harbor"].metadata[0].namespace == "harbor"
+      && kubernetes_role_binding_v1.debugger["paperboat"].metadata[0].namespace == "paperboat"
+      && output.targets["harbor"].application == "harbor"
+      && output.targets["paperboat"].application == "paperboat"
     )
-    error_message = "The rights of the identities and the targets must follow app_name."
+    error_message = "The rights of the identities and the targets must follow each pack."
   }
 }

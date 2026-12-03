@@ -1,4 +1,5 @@
-# The application layer: the local root with the generated app.tf of the example pack, and
+# The application layer: the local root with the generated app-paperboat.tf of the example
+# pack, and
 # modules/shared/app with the pack in tests/pack, which has values files, an extras chart
 # and release records. The runs plan with mock Helm and random providers, so nothing is
 # installed. All values are fakes.
@@ -28,9 +29,48 @@ run "the_root_gives_the_module_the_example_pack" {
     target = data.terraform_remote_state.platform
     values = {
       outputs = {
+        packs = {
+          paperboat = {
+            namespace           = "paperboat"
+            workloads_namespace = ""
+            secret_name         = "paperboat-db"
+            shared_volume_claim = "paperboat-shared"
+          }
+        }
+        gateway_name      = "clanker"
+        gateway_namespace = "clanker-gateway"
+        public_address    = "localhost:8088"
+        public_port       = 8088
+        app_domain        = "127-0-0-1.sslip.io"
+      }
+    }
+  }
+
+  assert {
+    condition     = output.app_url == "http://localhost:8088" && output.paperboat_version == "1.0.0"
+    error_message = "The URL output and the version output of the pack must come from the module."
+  }
+}
+
+# Until the update of the platform code to several packs applies 40-platform, its state has
+# the outputs of its one pack. The plan of this layer in that update needs none of them for
+# the pack, whose objects have fixed names.
+run "the_root_reads_the_outputs_of_a_platform_of_one_pack" {
+  command = plan
+
+  override_data {
+    target = data.terraform_remote_state.network
+    values = { outputs = { image_registry = "localhost:5001" } }
+  }
+
+  override_data {
+    target = data.terraform_remote_state.platform
+    values = {
+      outputs = {
         app_namespace       = "paperboat"
         app_secret_name     = "paperboat-db"
         shared_volume_claim = "paperboat-shared"
+        targets             = { application = "paperboat", data = "clanker-data", workloads = "" }
         gateway_name        = "clanker"
         gateway_namespace   = "clanker-gateway"
         public_address      = "localhost:8088"
@@ -41,8 +81,8 @@ run "the_root_gives_the_module_the_example_pack" {
   }
 
   assert {
-    condition     = output.app_url == "http://localhost:8088" && output.paperboat_version == "1.0.0"
-    error_message = "The URL output and the version output of the pack must come from the module."
+    condition     = output.app_url == "http://localhost:8088"
+    error_message = "The pack of a platform of one pack keeps the address of the gateway."
   }
 }
 
@@ -58,14 +98,19 @@ run "a_version_that_is_not_a_release_is_refused" {
     target = data.terraform_remote_state.platform
     values = {
       outputs = {
-        app_namespace       = "paperboat"
-        app_secret_name     = "paperboat-db"
-        shared_volume_claim = "paperboat-shared"
-        gateway_name        = "clanker"
-        gateway_namespace   = "clanker-gateway"
-        public_address      = "localhost:8088"
-        public_port         = 8088
-        app_domain          = "127-0-0-1.sslip.io"
+        packs = {
+          paperboat = {
+            namespace           = "paperboat"
+            workloads_namespace = ""
+            secret_name         = "paperboat-db"
+            shared_volume_claim = "paperboat-shared"
+          }
+        }
+        gateway_name      = "clanker"
+        gateway_namespace = "clanker-gateway"
+        public_address    = "localhost:8088"
+        public_port       = 8088
+        app_domain        = "127-0-0-1.sslip.io"
       }
     }
   }
@@ -89,14 +134,19 @@ run "a_setting_outside_its_bounds_is_refused" {
     target = data.terraform_remote_state.platform
     values = {
       outputs = {
-        app_namespace       = "paperboat"
-        app_secret_name     = "paperboat-db"
-        shared_volume_claim = "paperboat-shared"
-        gateway_name        = "clanker"
-        gateway_namespace   = "clanker-gateway"
-        public_address      = "localhost:8088"
-        public_port         = 8088
-        app_domain          = "127-0-0-1.sslip.io"
+        packs = {
+          paperboat = {
+            namespace           = "paperboat"
+            workloads_namespace = ""
+            secret_name         = "paperboat-db"
+            shared_volume_claim = "paperboat-shared"
+          }
+        }
+        gateway_name      = "clanker"
+        gateway_namespace = "clanker-gateway"
+        public_address    = "localhost:8088"
+        public_port       = 8088
+        app_domain        = "127-0-0-1.sslip.io"
       }
     }
   }
@@ -120,14 +170,19 @@ run "a_setting_that_is_not_whole_is_refused" {
     target = data.terraform_remote_state.platform
     values = {
       outputs = {
-        app_namespace       = "paperboat"
-        app_secret_name     = "paperboat-db"
-        shared_volume_claim = "paperboat-shared"
-        gateway_name        = "clanker"
-        gateway_namespace   = "clanker-gateway"
-        public_address      = "localhost:8088"
-        public_port         = 8088
-        app_domain          = "127-0-0-1.sslip.io"
+        packs = {
+          paperboat = {
+            namespace           = "paperboat"
+            workloads_namespace = ""
+            secret_name         = "paperboat-db"
+            shared_volume_claim = "paperboat-shared"
+          }
+        }
+        gateway_name      = "clanker"
+        gateway_namespace = "clanker-gateway"
+        public_address    = "localhost:8088"
+        public_port       = 8088
+        app_domain        = "127-0-0-1.sslip.io"
       }
     }
   }
@@ -158,17 +213,22 @@ run "a_pack_without_values_or_records_gets_its_chart_and_the_platform_values" {
       settings        = { "api.replicas" = "2", "loadgen.enabled" = "false" }
       route           = { service = "paperboat-web", port = 8080, paths = [], timeout_seconds = null, hostname = false, wildcard = false }
     }
-    cloud               = "local"
-    pack_dir            = "../../../../apps/paperboat"
-    image_registry      = "localhost:5001"
-    app_namespace       = "paperboat"
-    app_secret_name     = "paperboat-db"
-    shared_volume_claim = "paperboat-shared"
-    gateway_name        = "clanker"
-    gateway_namespace   = "clanker-gateway"
-    public_address      = "localhost:8088"
-    public_port         = 8088
-    app_domain          = ""
+    platform = {
+      cloud             = "local"
+      image_registry    = "localhost:5001"
+      gateway_name      = "clanker"
+      gateway_namespace = "clanker-gateway"
+      public_address    = "localhost:8088"
+      public_port       = 8088
+      app_domain        = ""
+    }
+    pack = {
+      namespace           = "paperboat"
+      workloads_namespace = ""
+      secret_name         = "paperboat-db"
+      shared_volume_claim = "paperboat-shared"
+    }
+    pack_dir = "../../../../apps/paperboat"
   }
 
   assert {
@@ -242,18 +302,23 @@ run "a_pack_gets_its_values_in_order_its_secrets_and_its_extras" {
       settings        = { replicaCount = "2" }
       route           = { service = "demo-web", port = 80, paths = ["/api", "/ui"], timeout_seconds = 0, hostname = false, wildcard = false }
     }
-    cloud               = "local"
-    pack_dir            = "tests/pack"
-    image_registry      = "localhost:5001"
-    app_namespace       = "demo"
-    app_secret_name     = "demo-db"
-    shared_volume_claim = "demo-shared"
-    gateway_name        = "clanker"
-    gateway_namespace   = "clanker-gateway"
-    public_address      = "localhost:8088"
-    public_port         = 8088
-    app_domain          = ""
-    admin_token         = "test-token"
+    platform = {
+      cloud             = "local"
+      image_registry    = "localhost:5001"
+      gateway_name      = "clanker"
+      gateway_namespace = "clanker-gateway"
+      public_address    = "localhost:8088"
+      public_port       = 8088
+      app_domain        = ""
+    }
+    pack = {
+      namespace           = "demo"
+      workloads_namespace = ""
+      secret_name         = "demo-db"
+      shared_volume_claim = "demo-shared"
+    }
+    pack_dir    = "tests/pack"
+    admin_token = "test-token"
   }
 
   assert {
@@ -324,17 +389,22 @@ run "a_route_with_a_host_name_and_a_wildcard_gets_both_names_and_its_url" {
       settings        = {}
       route           = { service = "demo-web", port = 80, paths = [], timeout_seconds = 0, hostname = true, wildcard = true }
     }
-    cloud               = "local"
-    pack_dir            = "tests/pack"
-    image_registry      = "localhost:5001"
-    app_namespace       = "demo"
-    app_secret_name     = "demo-db"
-    shared_volume_claim = "demo-shared"
-    gateway_name        = "clanker"
-    gateway_namespace   = "clanker-gateway"
-    public_address      = "localhost:8088"
-    public_port         = 8088
-    app_domain          = "127-0-0-1.sslip.io"
+    platform = {
+      cloud             = "local"
+      image_registry    = "localhost:5001"
+      gateway_name      = "clanker"
+      gateway_namespace = "clanker-gateway"
+      public_address    = "localhost:8088"
+      public_port       = 8088
+      app_domain        = "127-0-0-1.sslip.io"
+    }
+    pack = {
+      namespace           = "demo"
+      workloads_namespace = ""
+      secret_name         = "demo-db"
+      shared_volume_claim = "demo-shared"
+    }
+    pack_dir = "tests/pack"
   }
 
   assert {
@@ -386,17 +456,22 @@ run "a_route_with_a_host_name_and_no_wildcard_gets_one_name" {
       settings        = {}
       route           = { service = "demo-web", port = 80, paths = [], timeout_seconds = null, hostname = true, wildcard = false }
     }
-    cloud               = "local"
-    pack_dir            = "tests/pack"
-    image_registry      = "localhost:5001"
-    app_namespace       = "demo"
-    app_secret_name     = "demo-db"
-    shared_volume_claim = "demo-shared"
-    gateway_name        = "clanker"
-    gateway_namespace   = "clanker-gateway"
-    public_address      = "localhost:8088"
-    public_port         = 8088
-    app_domain          = "127-0-0-1.sslip.io"
+    platform = {
+      cloud             = "local"
+      image_registry    = "localhost:5001"
+      gateway_name      = "clanker"
+      gateway_namespace = "clanker-gateway"
+      public_address    = "localhost:8088"
+      public_port       = 8088
+      app_domain        = "127-0-0-1.sslip.io"
+    }
+    pack = {
+      namespace           = "demo"
+      workloads_namespace = ""
+      secret_name         = "demo-db"
+      shared_volume_claim = "demo-shared"
+    }
+    pack_dir = "tests/pack"
   }
 
   assert {
@@ -427,17 +502,22 @@ run "a_host_name_without_a_domain_keeps_the_public_address" {
       settings        = {}
       route           = { service = "demo-web", port = 80, paths = [], timeout_seconds = null, hostname = true, wildcard = true }
     }
-    cloud               = "aws"
-    pack_dir            = "tests/pack"
-    image_registry      = "registry.example.com/demo"
-    app_namespace       = "demo"
-    app_secret_name     = "demo-db"
-    shared_volume_claim = "demo-shared"
-    gateway_name        = "clanker"
-    gateway_namespace   = "clanker-gateway"
-    public_address      = "demo.example.com"
-    public_port         = 80
-    app_domain          = ""
+    platform = {
+      cloud             = "aws"
+      image_registry    = "registry.example.com/demo"
+      gateway_name      = "clanker"
+      gateway_namespace = "clanker-gateway"
+      public_address    = "demo.example.com"
+      public_port       = 80
+      app_domain        = ""
+    }
+    pack = {
+      namespace           = "demo"
+      workloads_namespace = ""
+      secret_name         = "demo-db"
+      shared_volume_claim = "demo-shared"
+    }
+    pack_dir = "tests/pack"
   }
 
   assert {
@@ -470,18 +550,23 @@ run "a_record_with_an_archive_installs_the_archive" {
       settings        = {}
       route           = { service = "demo-web", port = 80, paths = [], timeout_seconds = null, hostname = false, wildcard = false }
     }
-    cloud               = "aws"
-    pack_dir            = "tests/pack"
-    image_registry      = "registry.example.com/demo"
-    app_namespace       = "demo"
-    app_secret_name     = "demo-db"
-    shared_volume_claim = "demo-shared"
-    gateway_name        = "clanker"
-    gateway_namespace   = "clanker-gateway"
-    public_address      = "demo.example.com"
-    public_port         = 8088
-    app_domain          = ""
-    admin_token         = "test-token"
+    platform = {
+      cloud             = "aws"
+      image_registry    = "registry.example.com/demo"
+      gateway_name      = "clanker"
+      gateway_namespace = "clanker-gateway"
+      public_address    = "demo.example.com"
+      public_port       = 8088
+      app_domain        = ""
+    }
+    pack = {
+      namespace           = "demo"
+      workloads_namespace = ""
+      secret_name         = "demo-db"
+      shared_volume_claim = "demo-shared"
+    }
+    pack_dir    = "tests/pack"
+    admin_token = "test-token"
   }
 
   assert {
@@ -520,17 +605,22 @@ run "a_record_with_an_oci_chart_pins_the_digest" {
       settings        = {}
       route           = { service = "demo-web", port = 80, paths = [], timeout_seconds = null, hostname = false, wildcard = false }
     }
-    cloud               = "gcp"
-    pack_dir            = "tests/pack"
-    image_registry      = "registry.example.com/demo"
-    app_namespace       = "demo"
-    app_secret_name     = "demo-db"
-    shared_volume_claim = "demo-shared"
-    gateway_name        = "clanker"
-    gateway_namespace   = "clanker-gateway"
-    public_address      = "demo.example.com"
-    public_port         = 8088
-    app_domain          = ""
+    platform = {
+      cloud             = "gcp"
+      image_registry    = "registry.example.com/demo"
+      gateway_name      = "clanker"
+      gateway_namespace = "clanker-gateway"
+      public_address    = "demo.example.com"
+      public_port       = 8088
+      app_domain        = ""
+    }
+    pack = {
+      namespace           = "demo"
+      workloads_namespace = ""
+      secret_name         = "demo-db"
+      shared_volume_claim = "demo-shared"
+    }
+    pack_dir = "tests/pack"
   }
 
   assert {
@@ -567,17 +657,22 @@ run "a_record_with_an_https_chart_names_the_repository" {
       settings        = {}
       route           = { service = "demo-web", port = 80, paths = [], timeout_seconds = null, hostname = false, wildcard = false }
     }
-    cloud               = "azure"
-    pack_dir            = "tests/pack"
-    image_registry      = "registry.example.com/demo"
-    app_namespace       = "demo"
-    app_secret_name     = "demo-db"
-    shared_volume_claim = "demo-shared"
-    gateway_name        = "clanker"
-    gateway_namespace   = "clanker-gateway"
-    public_address      = "demo.example.com"
-    public_port         = 8088
-    app_domain          = ""
+    platform = {
+      cloud             = "azure"
+      image_registry    = "registry.example.com/demo"
+      gateway_name      = "clanker"
+      gateway_namespace = "clanker-gateway"
+      public_address    = "demo.example.com"
+      public_port       = 8088
+      app_domain        = ""
+    }
+    pack = {
+      namespace           = "demo"
+      workloads_namespace = ""
+      secret_name         = "demo-db"
+      shared_volume_claim = "demo-shared"
+    }
+    pack_dir = "tests/pack"
   }
 
   assert {
@@ -614,17 +709,22 @@ run "an_archive_with_another_sha256_is_refused" {
       settings        = {}
       route           = { service = "demo-web", port = 80, paths = [], timeout_seconds = null, hostname = false, wildcard = false }
     }
-    cloud               = "local"
-    pack_dir            = "tests/pack"
-    image_registry      = "localhost:5001"
-    app_namespace       = "demo"
-    app_secret_name     = "demo-db"
-    shared_volume_claim = "demo-shared"
-    gateway_name        = "clanker"
-    gateway_namespace   = "clanker-gateway"
-    public_address      = "localhost:8088"
-    public_port         = 8088
-    app_domain          = ""
+    platform = {
+      cloud             = "local"
+      image_registry    = "localhost:5001"
+      gateway_name      = "clanker"
+      gateway_namespace = "clanker-gateway"
+      public_address    = "localhost:8088"
+      public_port       = 8088
+      app_domain        = ""
+    }
+    pack = {
+      namespace           = "demo"
+      workloads_namespace = ""
+      secret_name         = "demo-db"
+      shared_volume_claim = "demo-shared"
+    }
+    pack_dir = "tests/pack"
   }
 
   expect_failures = [helm_release.app]
@@ -649,17 +749,22 @@ run "a_version_without_a_record_is_refused" {
       settings        = {}
       route           = { service = "demo-web", port = 80, paths = [], timeout_seconds = null, hostname = false, wildcard = false }
     }
-    cloud               = "local"
-    pack_dir            = "tests/pack"
-    image_registry      = "localhost:5001"
-    app_namespace       = "demo"
-    app_secret_name     = "demo-db"
-    shared_volume_claim = "demo-shared"
-    gateway_name        = "clanker"
-    gateway_namespace   = "clanker-gateway"
-    public_address      = "localhost:8088"
-    public_port         = 8088
-    app_domain          = ""
+    platform = {
+      cloud             = "local"
+      image_registry    = "localhost:5001"
+      gateway_name      = "clanker"
+      gateway_namespace = "clanker-gateway"
+      public_address    = "localhost:8088"
+      public_port       = 8088
+      app_domain        = ""
+    }
+    pack = {
+      namespace           = "demo"
+      workloads_namespace = ""
+      secret_name         = "demo-db"
+      shared_volume_claim = "demo-shared"
+    }
+    pack_dir = "tests/pack"
   }
 
   expect_failures = [helm_release.app]

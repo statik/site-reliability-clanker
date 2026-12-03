@@ -6,7 +6,7 @@
   "description": "Posit Connect from its published chart and images: the server, and the content that it runs as Kubernetes jobs beside it. It needs a licence, which a person gives at install.",
   "layer": "50-app",
   "version_variable": "connect_version",
-  "url_output": "app_url",
+  "url_output": "connect_url",
   "releases": {
     "repository": "connect",
     "directory": "releases",

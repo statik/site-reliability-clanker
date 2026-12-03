@@ -208,6 +208,24 @@ func (s *Server) addNextStep(detail map[string]any, wi orchestrator.WorkItem) er
 	detail["outcome"], detail["links"] = outcome, links
 	detail["run_again"] = offer{ActionCheck: again, Roles: runAgainRoles(wi.Kind)}
 	detail["verify_again"] = offer{ActionCheck: verify, Roles: verifyAgainRoles}
+	return s.addRequester(detail, wi)
+}
+
+// requester is the person who asked for a run of a runbook, and whether that person may
+// approve it: only when the approval settings let one person approve alone.
+type requester struct {
+	Name       string `json:"name"`
+	MayApprove bool   `json:"may_approve"`
+}
+
+// addRequester adds the requester of a run of a runbook to the detail. Another work item,
+// and a run from before the request was recorded, add nothing.
+func (s *Server) addRequester(detail map[string]any, wi orchestrator.WorkItem) error {
+	name, mayApprove, err := s.Orch.RunRequester(wi)
+	if err != nil || name == "" {
+		return err
+	}
+	detail["requester"] = requester{Name: name, MayApprove: mayApprove}
 	return nil
 }
 
@@ -226,6 +244,11 @@ func (s *Server) postRunAgain(r *http.Request) (any, error) {
 	wi, err := s.Orch.RunAgain(old.ID, user)
 	if err != nil {
 		return nil, err
+	}
+	if _, isRunbook := orchestrator.RunbookName(wi); isRunbook {
+		// A run of a runbook has no plan: it runs now, or it waits for a decision.
+		s.startApproved(wi)
+		return wi, nil
 	}
 	if wi.State == orchestrator.StateFailed {
 		// The pull request could not be attached. The new work item says why.
@@ -711,8 +734,10 @@ func (s *Server) deleteStandingApproval(r *http.Request) (any, error) {
 	return s.Orch.StandingApproval(name)
 }
 
-// postRunbook starts a runbook. It answers with the reason when the request does not fit
-// the definition of the runbook, or when nobody signed its standing approval.
+// postRunbook starts a run of a runbook and answers with its work item at once. Under a
+// standing approval the run starts in the background; without one the work item waits for
+// a decision. It answers with the reason when the request does not fit the definition of
+// the runbook, the environment or its targets.
 func (s *Server) postRunbook(r *http.Request) (any, error) {
 	user, err := s.requireRole(r, "approver", "admin")
 	if err != nil {
@@ -725,24 +750,26 @@ func (s *Server) postRunbook(r *http.Request) (any, error) {
 	if err := decodeBody(r, &body); err != nil {
 		return nil, err
 	}
-	name := r.PathValue("name")
-	if _, err := s.Orch.CheckRunbook(name, body.Params); err != nil {
-		return nil, err
-	}
-	approver, err := s.Orch.StandingApprover(name)
+	wi, err := s.Orch.RequestRunbook(orchestrator.RunbookRequest{Env: body.Env,
+		Name: r.PathValue("name"), Params: body.Params, Actor: user.Name,
+		Trigger: "Started by " + user.Display})
 	if err != nil {
 		return nil, err
 	}
-	if approver == "" {
-		return nil, fmt.Errorf("%w: runbook %s has no standing approval: an approver must "+
-			"sign one first", orchestrator.ErrConflict, name)
+	s.startApproved(wi)
+	return wi, nil
+}
+
+// startApproved runs a work item that is Approved at once, such as a run of a runbook under
+// its standing approval, in the background. A work item in another state waits.
+func (s *Server) startApproved(wi orchestrator.WorkItem) {
+	if wi.State != orchestrator.StateApproved {
+		return
 	}
-	go s.background("runbook "+name, func(ctx context.Context) error {
-		_, err := s.Orch.RunRunbook(ctx, orchestrator.RunbookRequest{Env: body.Env, Name: name,
-			Params: body.Params, Actor: user.Name, Trigger: "Started by " + user.Display})
+	go s.background("apply "+wi.ID, func(ctx context.Context) error {
+		_, err := s.Orch.Apply(ctx, wi.ID)
 		return err
 	})
-	return map[string]string{"started": name}, nil
 }
 
 // postDebugSession opens a debug session and answers with its work item at once. The
@@ -796,7 +823,7 @@ func (s *Server) approvalProgress(wi orchestrator.WorkItem) ([]string, int, erro
 	if err != nil {
 		return nil, 0, err
 	}
-	required, err := s.Orch.ApproversRequired(wi.Tier)
+	required, err := s.Orch.ApproversNeeded(wi)
 	return valid, required, err
 }
 

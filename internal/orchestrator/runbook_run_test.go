@@ -81,7 +81,8 @@ func runbookOrchestrator(t *testing.T, extra fs.FS) (*Orchestrator, *fakeRunners
 func setTargets(t *testing.T, o *Orchestrator, env string, targets map[string]any) {
 	t.Helper()
 	if err := store.SetLayerOutputs(o.DB, env, pack.TargetsLayer,
-		map[string]any{pack.TargetsOutput: targets}, "2026-11-25T12:00:00Z"); err != nil {
+		map[string]any{pack.TargetsOutput: map[string]any{o.App.Name: targets}},
+		"2026-11-25T12:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
 }

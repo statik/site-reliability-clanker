@@ -36,7 +36,7 @@ func settings(values map[string]string) func(string) string {
 
 func TestAPackWithoutInputsGivesTheJobsNoInput(t *testing.T) {
 	orch := &orchestrator.Orchestrator{}
-	if err := addPackInputs(orch, packtest.Second(t), []byte("k"), settings(nil)); err != nil {
+	if err := addPackInputs(orch, []pack.Pack{packtest.Second(t)}, nil, []byte("k"), settings(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if len(orch.JobVariables) != 0 {
@@ -45,7 +45,8 @@ func TestAPackWithoutInputsGivesTheJobsNoInput(t *testing.T) {
 }
 
 func TestAPackWithoutItsLicenceDoesNotStart(t *testing.T) {
-	err := addPackInputs(&orchestrator.Orchestrator{}, licensed(t), []byte("k"), settings(nil))
+	err := addPackInputs(&orchestrator.Orchestrator{}, []pack.Pack{licensed(t)}, nil, []byte("k"),
+		settings(nil))
 	if err == nil {
 		t.Fatal("the pack started without its licence")
 	}
@@ -61,8 +62,9 @@ func TestAPackWithoutItsLicenceDoesNotStart(t *testing.T) {
 func TestTheLicenceFileGoesToTheJobsAsTextAndTheScrubberHidesIt(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString([]byte(markerFile))
 	orch := &orchestrator.Orchestrator{}
-	err := addPackInputs(orch, licensed(t), []byte("k"), settings(map[string]string{
-		fileSetting: encoded}))
+	err := addPackInputs(orch, []pack.Pack{packtest.Example(t), licensed(t)}, nil, []byte("k"),
+		settings(map[string]string{
+			fileSetting: encoded}))
 	if err != nil {
 		t.Fatal(err)
 	}

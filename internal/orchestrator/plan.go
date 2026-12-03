@@ -20,18 +20,16 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/broker"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
-	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/planfacts"
 	"github.com/statik/site-reliability-clanker/internal/policy"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 // pathLayers returns the set of layers of cloud that the changed paths touch by their
-// place. A change to a shared module or to a deploy file of the application pack (its
+// place. A change to a shared module or to a deploy file of an application pack (its
 // directory apps/<name>/ of the platform repository) touches the layer that uses it.
-func pathLayers(cloud string, app pack.Pack, paths []string) map[string]bool {
+func pathLayers(cloud string, paths []string) map[string]bool {
 	touched := map[string]bool{}
-	appDir, appLayer := app.PlatformDir()+"/", app.Layer
 	stackPrefix := "platform/stacks/" + cloud + "/"
 	for _, changed := range paths {
 		switch {
@@ -40,9 +38,10 @@ func pathLayers(cloud string, app pack.Pack, paths []string) map[string]bool {
 			touched[layer] = true
 		case strings.HasPrefix(changed, "platform/modules/shared/platform/"):
 			touched["40-platform"] = true
-		case strings.HasPrefix(changed, "platform/modules/shared/app/"),
-			strings.HasPrefix(changed, appDir):
-			touched[appLayer] = true
+		case strings.HasPrefix(changed, "platform/modules/shared/app/"):
+			touched[AppLayer] = true
+		case packDeployFile(changed) != "":
+			touched[AppLayer] = true
 		}
 	}
 	return touched
@@ -120,7 +119,7 @@ func (o *Orchestrator) moduleLayers(cloud, commit string, paths []string) (map[s
 // place or through a module that the stack of a layer at commit uses.
 func (o *Orchestrator) touchedLayers(cloud, commit string, paths []string) (map[string]bool,
 	error) {
-	touched := pathLayers(cloud, o.App, paths)
+	touched := pathLayers(cloud, paths)
 	modules, err := o.moduleLayers(cloud, commit, paths)
 	if err != nil {
 		return nil, err
@@ -138,6 +137,11 @@ func (o *Orchestrator) changeLayers(wi WorkItem, commit string, paths []string) 
 	touched, err := o.touchedLayers(cloud, commit, paths)
 	if err != nil {
 		return nil, err
+	}
+	if wi.Kind == KindPackRemove {
+		layers, err := refuseBootstrap(cloud, touched)
+		slices.Reverse(layers)
+		return layers, err
 	}
 	if wi.Kind != KindPlatformUpdate {
 		return refuseBootstrap(cloud, touched)
@@ -194,6 +198,9 @@ func (o *Orchestrator) pullLayers(wi *WorkItem, prID int64) (forge.PullRequest, 
 		return forge.PullRequest{}, nil, err
 	}
 	wi.Layers, wi.PRID, wi.Commit, wi.BaseCommit = layers, pr.ID, pr.HeadCommit, pr.BaseCommit
+	if wi.Packs, err = o.packsOfChange(*wi, paths); err != nil {
+		return forge.PullRequest{}, nil, err
+	}
 	return pr, paths, nil
 }
 
@@ -501,6 +508,9 @@ func (o *Orchestrator) runPlan(ctx context.Context, wi WorkItem, layer string,
 	facts, err := planfacts.Parse(result.PlanJSON)
 	if err != nil {
 		return Plan{}, err
+	}
+	if err := checkScope(wi, layer, facts); err != nil {
+		return Plan{}, fmt.Errorf("plan of %s: %w", layer, err)
 	}
 	if layer == o.App.Layer {
 		if facts.Warnings, err = o.versionWarnings(wi, result.PlanJSON); err != nil {

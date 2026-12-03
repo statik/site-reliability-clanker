@@ -1,4 +1,4 @@
-# The Secret <name>-inputs of modules/shared/platform: the inputs that a person gives when a
+# The Secret <name>-inputs of the module of a pack: the inputs that a person gives when a
 # pack is installed. The runs apply with mock Kubernetes and Helm providers. All values are
 # fakes.
 
@@ -6,27 +6,32 @@ mock_provider "kubernetes" {}
 mock_provider "helm" {}
 
 variables {
-  app_name                = "harbor"
-  env_name                = "local"
-  postgres_host           = "db.example.com"
-  postgres_port           = 5432
-  postgres_sslmode        = "require"
+  name                = "harbor"
+  workloads_namespace = false
+  labels              = { clanker_env = "local", clanker_layer = "40-platform" }
+  platform_namespace  = "clanker-platform"
+  postgres = {
+    host    = "db.example.com"
+    port    = 5432
+    sslmode = "require"
+    admin   = "postgres"
+  }
   postgres_admin_password = "test-admin-password"
+  psql_image              = "postgres@sha256:0000000000000000000000000000000000000000000000000000000000000000"
   rwx_storage_class       = "shared-rwx"
   shared_fs_capacity_gb   = 1
-  public_address          = "localhost:8088"
 }
 
 run "a_pack_with_inputs_gets_a_secret_that_no_state_holds" {
   command = apply
 
   module {
-    source = "../../../modules/shared/platform"
+    source = "../../../modules/shared/platform/pack"
   }
 
   variables {
-    pack_inputs          = { harbor = { license-file = "fake-licence-text" } }
-    pack_inputs_revision = { harbor = 12345 }
+    inputs          = { license-file = "fake-licence-text" }
+    inputs_revision = 12345
   }
 
   assert {
@@ -48,12 +53,7 @@ run "a_pack_without_inputs_gets_no_secret" {
   command = apply
 
   module {
-    source = "../../../modules/shared/platform"
-  }
-
-  variables {
-    pack_inputs          = { other = { license-key = "fake-key" } }
-    pack_inputs_revision = { other = 7 }
+    source = "../../../modules/shared/platform/pack"
   }
 
   assert {
@@ -66,11 +66,11 @@ run "a_revision_without_inputs_stops_the_plan" {
   command = plan
 
   module {
-    source = "../../../modules/shared/platform"
+    source = "../../../modules/shared/platform/pack"
   }
 
   variables {
-    pack_inputs_revision = { harbor = 3 }
+    inputs_revision = 3
   }
 
   expect_failures = [kubernetes_secret_v1.inputs]
@@ -84,7 +84,15 @@ run "a_revision_under_one_is_refused" {
   }
 
   variables {
-    pack_inputs_revision = { harbor = 0 }
+    packs                   = ["harbor"]
+    env_name                = "local"
+    postgres_host           = "db.example.com"
+    postgres_port           = 5432
+    postgres_sslmode        = "require"
+    postgres_admin_password = "test-admin-password"
+    rwx_storage_class       = "shared-rwx"
+    shared_fs_capacity_gb   = 1
+    pack_inputs_revision    = { harbor = 0 }
   }
 
   expect_failures = [var.pack_inputs_revision]

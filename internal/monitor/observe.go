@@ -19,7 +19,7 @@ import (
 // StaleAfter is the age at which the data of a collector says nothing about now.
 const StaleAfter = 60 * time.Second
 
-// storedObservation is the content of the column data of the table observations.
+// storedObservation is the content of the column data of the table pack_observations.
 type storedObservation struct {
 	// Received is the wall-clock time at which the data arrived. The age comes from it,
 	// because the simulator can move the clock that stamps the record.
@@ -50,7 +50,8 @@ func (m *Monitor) wallNow() time.Time {
 
 func (m *Monitor) storedObservation(env string) (storedObservation, bool, error) {
 	var data string
-	err := m.DB.QueryRow(`SELECT data FROM observations WHERE env = $1`, env).Scan(&data)
+	err := m.DB.QueryRow(`SELECT data FROM pack_observations WHERE env = $1 AND app = $2`,
+		env, m.App.Name).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storedObservation{}, false, nil
 	}
@@ -114,14 +115,35 @@ func (m *Monitor) RecordObservation(env string, targets pack.Targets,
 		return observation.Observation{}, fmt.Errorf("encode the observation of %s: %w", env,
 			err)
 	}
-	_, err = m.DB.Exec(`INSERT INTO observations (env, at, data) VALUES ($1,$2,$3)
-		ON CONFLICT (env) DO UPDATE SET at = excluded.at, data = excluded.data`, env,
-		store.FormatTime(record.At), string(data))
+	_, err = m.DB.Exec(`INSERT INTO pack_observations (env, app, at, data) VALUES ($1,$2,$3,$4)
+		ON CONFLICT (env, app) DO UPDATE SET at = excluded.at, data = excluded.data`, env,
+		m.App.Name, store.FormatTime(record.At), string(data))
 	if err != nil {
 		return observation.Observation{}, fmt.Errorf("store the observation of %s: %w", env,
 			err)
 	}
 	return record, nil
+}
+
+// RecordObservations reduces the points of one request of a collector to the record of
+// each pack of env that has targets, as RecordObservation does for one pack. A pack that the
+// layer of the platform has not applied yet has no targets and no record.
+func (m *Monitor) RecordObservations(env string, targets map[string]pack.Targets,
+	points []otlp.Point) error {
+	packs, err := m.packsOf(env)
+	if err != nil {
+		return err
+	}
+	for _, p := range packs {
+		found, ok := targets[p.Name]
+		if !ok {
+			continue
+		}
+		if _, err := m.ForPack(p).RecordObservation(env, found, points); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Observation returns the newest record of env with its age. Silence is not StateOK: when

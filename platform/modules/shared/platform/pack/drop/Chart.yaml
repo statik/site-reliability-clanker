@@ -1,0 +1,7 @@
+apiVersion: v2
+name: clanker-pack-database
+description: >-
+  The removal of the database of an application pack. The chart holds only a pre-delete
+  hook: an install makes no object, and the uninstall drops the database and the role.
+type: application
+version: 0.1.0

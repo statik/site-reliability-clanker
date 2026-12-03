@@ -93,6 +93,17 @@ func firstTokens(source []byte, limit int) ([]json.Token, error) {
 	return tokens, nil
 }
 
+// OnePersonAlone reports whether one person approves alone: the settings of a team of one,
+// `{"t3_approvers": 1}`. The person who asked for a run of a runbook then counts among its
+// approvers. Otherwise another person approves the run.
+func (a Approvals) OnePersonAlone() bool { return a.t3One }
+
+// RunApprovers is the number of distinct approvers that a run of a runbook that waits for a
+// decision needs: the number of its tier, and at least one, because a person decides.
+func (a Approvals) RunApprovers(tier string) int {
+	return max(a.Required(tier), 1)
+}
+
 // Required is the number of distinct approvers that a change of the tier needs.
 func (a Approvals) Required(tier string) int {
 	switch tier {

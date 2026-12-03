@@ -1,1 +1,1 @@
-app_name = "paperboat"
+packs = ["paperboat"]

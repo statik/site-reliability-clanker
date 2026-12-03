@@ -1,8 +1,7 @@
 # The inputs that a person gives when a pack is installed, such as a licence
 # (deploy.inputs of the manifest). The core reads them from its settings and gives them to
-# each job. The values are ephemeral and reach the Secret only through a write-only
-# argument, so no plan file and no state of this layer holds them. The chart of the pack
-# reads the Secret <name>-inputs by name.
+# each job. The module of each pack writes them into its Secret <name>-inputs
+# (pack/inputs.tf).
 
 variable "pack_inputs" {
   type        = map(map(string))
@@ -20,29 +19,5 @@ variable "pack_inputs_revision" {
   validation {
     condition     = alltrue([for revision in values(var.pack_inputs_revision) : revision >= 1 && floor(revision) == revision])
     error_message = "Each revision in pack_inputs_revision must be a whole number of 1 or more."
-  }
-}
-
-locals {
-  inputs_revision = lookup(var.pack_inputs_revision, var.app_name, 0)
-}
-
-resource "kubernetes_secret_v1" "inputs" {
-  count = local.inputs_revision > 0 ? 1 : 0
-
-  metadata {
-    name      = "${var.app_name}-inputs"
-    namespace = kubernetes_namespace_v1.app.metadata[0].name
-    labels    = local.labels
-  }
-
-  data_wo          = try(var.pack_inputs[var.app_name], {})
-  data_wo_revision = local.inputs_revision
-
-  lifecycle {
-    precondition {
-      condition     = length(try(var.pack_inputs[var.app_name], {})) > 0
-      error_message = "The pack ${var.app_name} has a revision of its inputs and no input: the core gives both from the settings CLANKER_PACK_<NAME>_<KEY>."
-    }
   }
 }

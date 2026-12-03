@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	// MapFS is a complete file system in memory. The standard library has no other one.
@@ -153,37 +155,77 @@ func seedUsers(db *sql.DB, users []orchestrator.User) error {
 }
 
 // platformRelease returns the release tree of the platform repository: the platform code
-// of the source files, and the deploy files of the application pack below the directory of
-// the pack, apps/<name>/, where the stacks read them. The files of the application layer
-// that come from the manifest of the pack (app.tf, the lines of the pack in the tfvars
-// files) replace those of the source files. The first start seeds the repository with this
-// tree, and each start compares it with the tree of the release that the core imported
-// last.
-func platformRelease(source fs.FS, app pack.Pack) (map[string]fs.FS, error) {
+// of the source files, and the deploy files of each installed pack below the directory of
+// that pack, apps/<name>/, where the stacks read them. The files of the layers that come
+// from the manifests of the packs (app-<name>.tf, the lines of the packs in the tfvars
+// files, moved.tf of 40-platform) replace those of the source files. The first start seeds
+// the repository with this tree, and each start compares it with the tree of the release
+// that the core imported last.
+func platformRelease(source fs.FS, packs []applayer.Installed) (map[string]fs.FS, error) {
 	platform, err := fs.Sub(source, "platform")
 	if err != nil {
 		return nil, fmt.Errorf("open platform of the source files: %w", err)
 	}
-	files, err := app.PlatformFiles()
-	if err != nil {
-		return nil, fmt.Errorf("open the deploy files of the application pack: %w", err)
+	files := map[string]fs.FS{}
+	for _, p := range packs {
+		deploy, err := p.Pack.PlatformFiles()
+		if err != nil {
+			return nil, fmt.Errorf("open the deploy files of the application pack %s: %w",
+				p.Pack.Name, err)
+		}
+		maps.Copy(files, deploy)
 	}
-	if files["platform"], err = applayer.Platform(app, platform); err != nil {
-		return nil, fmt.Errorf("write the application layer of the pack: %w", err)
+	if files["platform"], err = applayer.Platform(packs, platform); err != nil {
+		return nil, fmt.Errorf("write the layers of the packs: %w", err)
 	}
 	return files, nil
 }
 
-// seedForge makes the three repositories of the forge from the source files, when they do
-// not exist yet. The platform repository gets the release tree of platformRelease and the
+// seedForge makes the repositories of the forge from the source files, when they do not
+// exist yet. The platform repository gets the release tree of platformRelease and the
 // branch upstream, which holds the release tree of the last import. The settings file of
 // the approvals replaces policy/approvals.json of the source files, when the start sets
-// one.
-func seedForge(f *forge.Forge, source fs.FS, app pack.Pack, approvals approvalSeed) error {
-	platform, err := platformRelease(source, app)
+// one. Each pack gets its releases repository.
+func seedForge(f *forge.Forge, source fs.FS, packs []applayer.Installed,
+	approvals approvalSeed) error {
+	platform, err := platformRelease(source, packs)
 	if err != nil {
 		return err
 	}
+	if err := f.SeedRelease(orchestrator.PlatformRepo, platform,
+		"Seed platform code and the deploy files of "+strings.Join(titles(packs), ", ")); err != nil {
+		return err
+	}
+	if err := seedRunbooks(f, source, packs[0].Pack, approvals); err != nil {
+		return err
+	}
+	warnAboutApprovals(f, approvals)
+	for _, p := range packs {
+		release, err := firstRelease(p.Pack)
+		if err != nil {
+			return err
+		}
+		if err := f.Seed(p.Pack.Releases.Repository, release,
+			"Release "+p.Pack.Releases.First); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// titles returns the titles of the packs.
+func titles(packs []applayer.Installed) []string {
+	out := []string{}
+	for _, p := range packs {
+		out = append(out, p.Pack.Title)
+	}
+	return out
+}
+
+// seedRunbooks makes the runbooks repository: the policies and the notification routes of
+// the source files, and the runbooks of the first pack in the directory of the jobs. A pack
+// can put files only there, so it cannot bring a policy or a notification route.
+func seedRunbooks(f *forge.Forge, source fs.FS, app pack.Pack, approvals approvalSeed) error {
 	tree, err := fs.Sub(source, "runbooks")
 	if err != nil {
 		return fmt.Errorf("open runbooks of the source files: %w", err)
@@ -194,8 +236,6 @@ func seedForge(f *forge.Forge, source fs.FS, app pack.Pack, approvals approvalSe
 		}
 	}
 	runbooks := map[string]fs.FS{".": tree}
-	// The runbooks of the application come from the pack. They can go only into the
-	// directory of the jobs, so a pack cannot bring a policy or a notification route.
 	jobs, err := app.RunbookFiles()
 	if err != nil {
 		return fmt.Errorf("open the runbooks of the application pack: %w", err)
@@ -203,20 +243,8 @@ func seedForge(f *forge.Forge, source fs.FS, app pack.Pack, approvals approvalSe
 	if jobs != nil {
 		runbooks[orchestrator.RunbookJobsDir] = jobs
 	}
-	if err := f.SeedRelease(orchestrator.PlatformRepo, platform,
-		"Seed platform code and the deploy files of "+app.Title); err != nil {
-		return err
-	}
-	if err := f.Seed(orchestrator.RunbooksRepo, runbooks,
-		"Seed runbooks, policies and notification routes"); err != nil {
-		return err
-	}
-	warnAboutApprovals(f, approvals)
-	release, err := firstRelease(app)
-	if err != nil {
-		return err
-	}
-	return f.Seed(app.Releases.Repository, release, "Release "+app.Releases.First)
+	return f.Seed(orchestrator.RunbooksRepo, runbooks,
+		"Seed runbooks, policies and notification routes")
 }
 
 // firstRelease returns the content of the releases repository of the application at the
@@ -226,13 +254,14 @@ func firstRelease(app pack.Pack) (map[string]fs.FS, error) {
 	first := app.Releases.First
 	note, err := app.ReadReleaseNote(first)
 	if err != nil {
-		return nil, fmt.Errorf("read the %s release note: %w", first, err)
+		return nil, fmt.Errorf("read the %s release note of %s: %w", first, app.Name, err)
 	}
 	release := map[string]fs.FS{app.Releases.Directory: fstest.MapFS{
 		first + ".md": {Data: note, Mode: 0o644}}}
 	if app.Deploy.Chart != "" {
 		if release[app.Deploy.Chart], err = app.ChartFiles(); err != nil {
-			return nil, fmt.Errorf("open the chart of the application pack: %w", err)
+			return nil, fmt.Errorf("open the chart of the application pack %s: %w", app.Name,
+				err)
 		}
 	}
 	return release, nil
@@ -354,6 +383,8 @@ type components struct {
 	agent      *agent.Agent
 	detector   *detect.Detector
 	sim        *sim.Simulator
+	// packs are the installed packs of the environment, in the order of their installation.
+	packs []applayer.Installed
 	// chat is the apps for approval in Slack and Teams. Nil when none is configured.
 	chat *chatApps
 	// localModel starts and stops the model server on this machine. Only the local
@@ -388,13 +419,16 @@ func localTarget(c *components, o options) (target, error) {
 		return path, nil
 	}
 	// The targets are known after the first apply of the layer of the platform.
-	targets := func(env string) (pack.Targets, bool) {
+	targets := func(env string) ([]pack.Targets, bool) {
 		outputs, err := store.LayerOutputs(c.db, env, pack.TargetsLayer)
 		if err != nil {
-			return pack.Targets{}, false
+			return nil, false
 		}
-		found, err := pack.ParseTargets(outputs)
-		return found, err == nil
+		found, err := pack.ParseAllTargets(outputs)
+		if err != nil {
+			return nil, false
+		}
+		return slices.Collect(maps.Values(found)), true
 	}
 	return target{issuer: localtarget.Credentials{AdminKubeconfig: adminKubeconfig,
 		Targets: targets},
@@ -439,6 +473,21 @@ func build(ctx context.Context, o options, gate *startGate, model *ollama.Contro
 	if err := buildPipeline(ctx, c, o, &on, secret); err != nil {
 		return nil, err
 	}
+	c.orch.Catalog = o.catalogPacks()
+	if c.orch.PlatformSource, err = fs.Sub(o.source, "platform"); err != nil {
+		return nil, fmt.Errorf("open platform of the source files: %w", err)
+	}
+	if c.packs, err = environmentPacks(c.orch, o); err != nil {
+		return nil, err
+	}
+	c.orch.App = c.packs[0].Pack
+	if err := addPackInputs(c.orch, manifests(c.packs), manifests(o.catalogPlaced()),
+		secret.signingKey, os.Getenv); err != nil {
+		return nil, err
+	}
+	if err := claimHealth(c.db, o.env, c.orch.App.Name); err != nil {
+		return nil, err
+	}
 	if err := buildWatchers(ctx, c, o, on, approvals); err != nil {
 		return nil, err
 	}
@@ -453,8 +502,12 @@ func startSettings(o options) (approvalSeed, error) {
 	if err != nil {
 		return approvalSeed{}, err
 	}
-	_, err = packInputs(o.app, os.Getenv)
-	return approvals, err
+	for _, name := range o.starting {
+		if _, err := packInputs(o.catalogPack(name).pack, os.Getenv); err != nil {
+			return approvalSeed{}, err
+		}
+	}
+	return approvals, nil
 }
 
 // releaseOnError ends the session of the writer lock when *err is not nil: a start that
@@ -510,15 +563,12 @@ func buildPipeline(ctx context.Context, c *components, o options, on *target,
 	}
 	c.orch = &orchestrator.Orchestrator{DB: c.db, Audit: c.log, Forge: c.forge,
 		Runners: c.dispatcher, Broker: c.broker, Clock: c.clock, DataDir: o.dataDir,
-		Envs: map[string]orchestrator.EnvConfig{o.env: env}, App: o.app}
+		Envs: map[string]orchestrator.EnvConfig{o.env: env}}
 	if o.demo {
 		c.orch.JobVariables = map[string]string{"TF_VAR_admin_token": demoAdminToken}
 		scrub.Add(demoAdminToken)
 	}
-	if err := addCollectorVariables(c.orch, o.cloud, o.addr, o.env, os.Getenv); err != nil {
-		return err
-	}
-	return addPackInputs(c.orch, o.app, secret.signingKey, os.Getenv)
+	return addCollectorVariables(c.orch, o.cloud, o.addr, o.env, os.Getenv)
 }
 
 // buildWatchers seeds the forge and makes the parts that watch and report: the monitor,
@@ -526,14 +576,20 @@ func buildPipeline(ctx context.Context, c *components, o options, on *target,
 func buildWatchers(ctx context.Context, c *components, o options, on target,
 	approvals approvalSeed) error {
 	c.monitor = monitor.New(c.db, c.clock)
-	c.monitor.App = o.app
+	// Until each part of the core reads every pack, the parts that read one read the first.
+	first := c.packs[0].Pack
+	c.monitor.App = first
+	c.monitor.Packs = func(env string) ([]pack.Pack, error) {
+		placed, err := c.orch.Packs(env)
+		return manifests(placed), err
+	}
 	// The demo users have no way to sign in. They exist only for the user switcher.
 	if o.demo {
 		if err := seedUsers(c.db, localUsers(o.operator)); err != nil {
 			return err
 		}
 	}
-	if err := seedForge(c.forge, o.source, o.app, approvals); err != nil {
+	if err := seedForge(c.forge, o.source, c.packs, approvals); err != nil {
 		return err
 	}
 	channelAdapters, err := adapters(c, o)
@@ -555,13 +611,14 @@ func buildWatchers(ctx context.Context, c *components, o options, on target,
 	}
 	c.agent = &agent.Agent{DB: c.db, Audit: c.log, Orch: c.orch, Forge: c.forge,
 		Monitor: c.monitor, Clock: c.clock, LLM: llm, Models: models,
-		DailyBudgetUSD: 5, DailyBudgetTokens: agent.DefaultDailyTokens, App: o.app}
+		DailyBudgetUSD: 5, DailyBudgetTokens: agent.DefaultDailyTokens, App: first}
 	c.detector = &detect.Detector{DB: c.db, Audit: c.log, Orch: c.orch, Forge: c.forge,
-		Monitor: c.monitor, Clock: c.clock, OnFinding: c.agent.HandleFinding, App: o.app}
+		Monitor: c.monitor, Clock: c.clock, OnFinding: c.agent.HandleFinding, App: first,
+		Packs: c.monitor.Packs}
 	c.sim = &sim.Simulator{DB: c.db, Clock: c.clock, Audit: c.log, Forge: c.forge,
 		Detector: c.detector, Orch: c.orch, Monitor: c.monitor, Notifier: c.notifier,
 		AdminToken: demoAdminToken, ManualChange: on.manualChange,
-		Env: o.env, App: o.app}
+		Env: o.env, App: first}
 	c.orch.Hooks = orchestratorHooks(c, o)
 	return nil
 }
@@ -571,17 +628,50 @@ func orchestratorHooks(c *components, o options) orchestrator.Hooks {
 	return orchestrator.Hooks{Explain: c.agent.Explain, Review: c.agent.Review,
 		Verify: c.monitor.Verify,
 		LayerApplied: func(ctx context.Context, wi orchestrator.WorkItem, layer string) error {
-			if !o.demo || o.cloud != "local" || layer != "10-network" {
+			if !o.demo || o.cloud != "local" {
 				return nil
 			}
-			return publishImages(ctx, c, o)
+			switch {
+			case layer == "10-network":
+				return publishImages(ctx, c, o, nil)
+			case wi.Kind == orchestrator.KindPackAdd && layer == pack.TargetsLayer:
+				return publishImages(ctx, c, o, wi.Packs)
+			}
+			return nil
 		},
 		Applied: func(ctx context.Context, wi orchestrator.WorkItem) {
 			if _, err := c.monitor.TakeSnapshot(ctx, wi.Env, "after "+wi.ID); err != nil {
 				slog.Error("take snapshot", "work_item", wi.ID, "error", err)
 			}
 		},
-		Denials: denialsHook(o, c.orch.Envs[o.env].Region)}
+		Denials:      denialsHook(o, c.orch.Envs[o.env].Region),
+		PacksChanged: func(_ context.Context, env string) error { return packsChanged(c, o, env) }}
+}
+
+// packsChanged follows a change of the packs of the environment: each pack gets its
+// releases repository, and the branch upstream of the platform repository gets the release
+// tree with the packs, so that the next release merges into their files without a conflict
+// (docs/PACKS.md C.8).
+func packsChanged(c *components, o options, env string) error {
+	packs, err := c.orch.Packs(env)
+	if err != nil {
+		return err
+	}
+	for _, p := range packs {
+		release, err := firstRelease(p.Pack)
+		if err != nil {
+			return err
+		}
+		if err := c.forge.Seed(p.Pack.Releases.Repository, release,
+			"Release "+p.Pack.Releases.First); err != nil {
+			return err
+		}
+	}
+	tree, err := platformRelease(o.source, packs)
+	if err != nil {
+		return err
+	}
+	return c.forge.RecordRelease(orchestrator.PlatformRepo, tree, version)
 }
 
 // denialsHook explains the access denials of AWS in the output of a failed job with the
@@ -594,15 +684,12 @@ func denialsHook(o options, region string) func(context.Context, string) []strin
 		Caller: "the role of the core"}.Explain
 }
 
-// publishImages builds the releases of the application and pushes them to the registry of
-// the local
-// target. It stands in for the release pipeline of the application, which the prototype
-// does not have. It runs when the registry exists, before the application layer needs it.
-func publishImages(ctx context.Context, c *components, o options) error {
-	// A pack with no build program has its images in a registry already.
-	if o.app.Deploy.Build == "" {
-		return nil
-	}
+// publishImages builds the releases of each installed pack that has a build program, or of
+// the packs that names gives, and pushes them to the registry of the local target. It stands
+// in for the release pipeline of the application, which the prototype does not have. It
+// runs when the registry exists, before the application layer needs it. A pack with no
+// build program has its images in a registry already.
+func publishImages(ctx context.Context, c *components, o options, names []string) error {
 	outputs, err := store.LayerOutputs(c.db, o.env, "10-network")
 	if err != nil {
 		return err
@@ -611,7 +698,32 @@ func publishImages(ctx context.Context, c *components, o options) error {
 	if registry == "" {
 		return fmt.Errorf("layer 10-network of %s has no image_registry output", o.env)
 	}
-	logPath := filepath.Join(o.dataDir, "logs", "image-build.log")
+	if names == nil {
+		packs, err := c.orch.Packs(o.env)
+		if err != nil {
+			return err
+		}
+		for _, p := range packs {
+			names = append(names, p.Pack.Name)
+		}
+	}
+	for _, name := range names {
+		entry := o.catalogPack(name)
+		if entry.pack.Deploy.Build == "" {
+			continue
+		}
+		if err := buildImages(ctx, c, o, entry, registry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// buildImages runs the build program of one pack with the registry.
+func buildImages(ctx context.Context, c *components, o options, entry catalogPack,
+	registry string) error {
+	app := entry.pack
+	logPath := filepath.Join(o.dataDir, "logs", "image-build-"+app.Name+".log")
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return fmt.Errorf("create log directory: %w", err)
 	}
@@ -620,17 +732,17 @@ func publishImages(ctx context.Context, c *components, o options) error {
 		return fmt.Errorf("create image build log: %w", err)
 	}
 	defer logFile.Close()
-	build := filepath.Join(o.packDisk, filepath.FromSlash(o.app.Deploy.Build))
+	build := filepath.Join(entry.disk, filepath.FromSlash(app.Deploy.Build))
 	cmd := exec.CommandContext(ctx, build, registry)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("build and push the %s images to %s: %w; see %s", o.app.Title,
+		return fmt.Errorf("build and push the %s images to %s: %w; see %s", app.Title,
 			registry, err, logPath)
 	}
 	_, err = c.log.Append(audit.Event{Type: "sim.images_published", Actor: "simulator",
 		Env:     o.env,
-		Summary: o.app.Title + " images for all releases are in the registry " + registry,
-		Data:    map[string]any{"registry": registry}})
+		Summary: app.Title + " images for all releases are in the registry " + registry,
+		Data:    map[string]any{"registry": registry, "pack": app.Name}})
 	return err
 }
 
@@ -894,7 +1006,7 @@ func startControlPlane(work context.Context, o options, gate *startGate,
 	if err := reconcile(work, c); err != nil {
 		return nil, err
 	}
-	if err := recordPack(c.db, c.log, o); err != nil {
+	if err := recordPacks(c.db, c.log, o, c.packs); err != nil {
 		return nil, err
 	}
 	handler, err := serveControlPlane(work, c, o)
@@ -962,7 +1074,7 @@ func (c *components) stop() {
 // serveControlPlane makes the handler of the API and the dashboard, and starts the loops of
 // the control plane and its work.
 func serveControlPlane(ctx context.Context, c *components, o options) (http.Handler, error) {
-	server := &api.Server{App: o.app, Orch: c.orch, Audit: c.log, Forge: c.forge,
+	server := &api.Server{App: c.packs[0].Pack, Orch: c.orch, Audit: c.log, Forge: c.forge,
 		Broker:  c.broker,
 		Monitor: c.monitor, Notifier: c.notifier, Agent: c.agent, Detector: c.detector,
 		Sim: c.sim, Clock: c.clock, Runners: c.dispatcher.Handler(), LocalModel: c.localModel,

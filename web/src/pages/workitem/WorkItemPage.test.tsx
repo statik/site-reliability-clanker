@@ -170,6 +170,17 @@ describe("the decision buttons", () => {
   });
 });
 
+describe("the decision of a run of a runbook", () => {
+  it("leaves the person who asked for it only Reject", () => {
+    session.user = person("admin");
+    show(<Decide detail={testDetail({ state: "AwaitingApproval",
+      kind: "runbook:restart-component", layers: [] },
+    { requester: { name: "admin", may_approve: false } })} onDecided={() => undefined} />);
+    expect(enabled()).toEqual(["Reject"]);
+    expect(host.textContent).toContain("You asked for this run.");
+  });
+});
+
 describe("the decision form", () => {
   it.each([
     ["in Applying", { state: "Applying" }, "This work item has been approved."],

@@ -7,6 +7,12 @@ import { testApproval, testDetail, testJob, testPlan } from "@/pages/workitem/te
 const FAILED = { state: "Failed", from: "Applying", by: "runner",
   reason: "the apply of 20-cluster failed", at: "2026-11-21T02:10:00.000Z" };
 
+/** A run of restart-component that carol asked for and that waits for a decision. */
+function run(mayApprove: boolean): WorkItemDetail {
+  return testDetail({ state: "AwaitingApproval", kind: "runbook:restart-component", layers: [] },
+    { requester: { name: "carol", may_approve: mayApprove } });
+}
+
 describe("decisionGate", () => {
   it("turns every button off while the plan runs and says how far it is", () => {
     for (const state of ["Detected", "Drafting", "Planned"]) {
@@ -64,6 +70,41 @@ describe("decisionGate", () => {
     expect(gate.form).toBe("hidden");
     expect(gate.note).toEqual({ title: "This incident does not need approval.",
       subtitle: "A person decides its next step with the actions at the top of the page." });
+  });
+
+  it("offers Approve and Reject for a run of a runbook, and no request for changes", () => {
+    const gate = decisionGate(testDetail({ state: "AwaitingApproval",
+      kind: "runbook:restart-component", layers: [] }), "approver");
+    expect(gate.open).toEqual(["approve", "schedule", "reject"]);
+    expect(gate.form).toBe("open");
+    expect(gate.note?.title).toBe("This run waits for a decision.");
+    expect(gate.note?.subtitle).toContain("A run has no change to request.");
+  });
+
+  it("lets the person who asked for a run only reject it, and says who decides", () => {
+    const own = decisionGate(run(false), "admin", "carol");
+    expect(own.open).toEqual(["reject"]);
+    expect(own.note).toEqual({ title: "You asked for this run.",
+      subtitle: "The approval settings need another person to approve it. Ask another " +
+        "approver or an admin to decide on this page. You can still reject it." });
+    const other = decisionGate(run(false), "approver", "alice");
+    expect(other.open).toEqual(["approve", "schedule", "reject"]);
+    expect(other.note?.subtitle).toMatch(/^carol asked for it, so another approver decides\. /);
+    const alone = decisionGate(run(true), "admin", "carol");
+    expect(alone.open).toEqual(["approve", "schedule", "reject"]);
+    expect(alone.note?.subtitle).toMatch(/^carol asked for it\. The approval settings let one /);
+  });
+
+  it("says whether a standing approval or a decision covered a run of a runbook", () => {
+    const runbook = { kind: "runbook:db-backup", layers: [], tier_rule: "standing-approval",
+      summary: "Runs the db-backup runbook under the standing approval that alice signed." };
+    expect(decisionGate(testDetail({ ...runbook, state: "Done" }), "admin").note).toEqual({
+      title: "A standing approval covers this run.",
+      subtitle: "Runs the db-backup runbook under the standing approval that alice signed. " +
+        "Nobody needs to decide. It ran." });
+    expect(decisionGate(testDetail({ ...runbook, state: "Applying",
+      tier_rule: "runbook-definition" }, { approvals: [testApproval("alice")] }), "admin").note)
+      .toEqual({ title: "This run was approved.", subtitle: "Approved by alice. It runs now." });
   });
 
   it("says that a work item without layers does not need approval, in each state", () => {
@@ -411,6 +452,35 @@ describe("nextStep", () => {
     expect(step.link?.to).toBe("/work/WI-0004");
     expect(step.next).toBe("Every layer of WI-0001 was applied. Find the cause with a debug " +
       `session. ${later}.`);
+  });
+
+  it("offers Run again for a failed run of a runbook", () => {
+    const step = nextStep(testDetail({ state: "Failed", kind: "runbook:db-backup", layers: [] },
+      { outcome: FAILED, run_again: { possible: true, roles: ["approver", "admin"] } }));
+    expect(step.action).toBe("run-again");
+    expect(step.next).toMatch(/^Run again starts the runbook again with the same inputs/);
+  });
+
+  it("says why a run of a runbook cannot run again and links the runbooks", () => {
+    const step = nextStep(testDetail({ state: "Failed", kind: "runbook:db-backup", layers: [] },
+      { outcome: FAILED, run_again: { possible: false, roles: ["approver", "admin"],
+        reason: "WI-0001 has no record of the inputs of its run. Start the runbook on the " +
+          "Runbooks page" } }));
+    expect(step.action).toBeUndefined();
+    expect(step.next).toBe("WI-0001 has no record of the inputs of its run. Start the " +
+      "runbook on the Runbooks page.");
+    expect(step.link?.to).toBe("/runbooks");
+  });
+
+  it("says what a run of a runbook does, and where to run a rejected one again", () => {
+    const runbook = { kind: "runbook:restart-component", layers: [] };
+    expect(nextStep(testDetail({ ...runbook, state: "Applying" })).title)
+      .toBe("The runbook runs.");
+    const rejected = nextStep(testDetail({ ...runbook, state: "Rejected" }, {
+      outcome: { ...FAILED, state: "Rejected", by: "alice", reason: "not now" } }));
+    expect(rejected.next).toBe("Nothing runs. To run it later, start it again on the " +
+      "Runbooks page.");
+    expect(rejected.link?.to).toBe("/runbooks");
   });
 
   it("sends a failed runbook to the runbooks page", () => {

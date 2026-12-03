@@ -81,8 +81,9 @@ func withDebugSessions(t *testing.T, runner *heldRunner) (http.Handler,
 		t.Fatal(err)
 	}
 	if err := store.SetLayerOutputs(db, "local", pack.TargetsLayer,
-		map[string]any{pack.TargetsOutput: map[string]any{"application": "shop",
-			"data": "shop-data"}}, store.FormatTime(runbooksNow)); err != nil {
+		map[string]any{pack.TargetsOutput: map[string]any{"paperboat": map[string]any{
+			"application": "shop", "data": "shop-data"}}},
+		store.FormatTime(runbooksNow)); err != nil {
 		t.Fatal(err)
 	}
 	log := audit.New(db, clock)

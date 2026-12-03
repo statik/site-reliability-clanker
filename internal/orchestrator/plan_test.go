@@ -34,7 +34,7 @@ func TestLayersForPaths(t *testing.T) {
 			[]string{"platform/stacks/local/00-bootstrap/main.tf"}, []string{"00-bootstrap"}},
 	}
 	for _, tc := range cases {
-		got, err := orchestrator.LayersForPaths(tc.cloud, packtest.Example(t), tc.paths)
+		got, err := orchestrator.LayersForPaths(tc.cloud, tc.paths)
 		if err != nil || !slices.Equal(got, tc.want) {
 			t.Errorf("%s: want %q, got %q, %v", tc.name, tc.want, got, err)
 		}
@@ -44,7 +44,7 @@ func TestLayersForPaths(t *testing.T) {
 func TestAChangeToTheBootstrapLayerOfACloudIsRefused(t *testing.T) {
 	paths := []string{"platform/stacks/aws/10-network/main.tf",
 		"platform/stacks/aws/00-bootstrap/variables.tf"}
-	got, err := orchestrator.LayersForPaths("aws", packtest.Example(t), paths)
+	got, err := orchestrator.LayersForPaths("aws", paths)
 	want := "the change touches layer 00-bootstrap of cloud aws, which the control plane " +
 		"does not apply: there is no applier role for it. Apply it with `clanker bootstrap " +
 		"--cloud aws`"
@@ -79,22 +79,19 @@ func TestTemplateExplanationCountsTheChangedOutputs(t *testing.T) {
 }
 
 func TestEveryDeployFileOfAPackTouchesItsLayer(t *testing.T) {
-	second := packtest.Second(t)
-	for _, file := range []string{"chart/values.yaml", "values/values-aws.yaml",
-		"extras/templates/job.yaml", "releases/3.5.0.json", "charts/harbor-3.5.0.tgz"} {
-		got, err := orchestrator.LayersForPaths("local", second,
-			[]string{"apps/harbor/" + file})
+	second, example := packtest.Second(t), packtest.Example(t)
+	for _, file := range []string{"apps/harbor/chart/values.yaml",
+		"apps/harbor/values/values-aws.yaml", "apps/harbor/extras/templates/job.yaml",
+		"apps/harbor/releases/3.5.0.json", "apps/harbor/charts/harbor-3.5.0.tgz",
+		example.PlatformDir() + "/chart/values.yaml", "apps/harbor-two/chart/values.yaml"} {
+		got, err := orchestrator.LayersForPaths("local", []string{file})
 		if err != nil || len(got) != 1 || got[0] != second.Layer {
-			t.Errorf("%s: layers = %v, %v, want the layer of the pack", file, got, err)
+			t.Errorf("%s: layers = %v, %v, want the layer of the packs", file, got, err)
 		}
 	}
-	example := packtest.Example(t)
-	for _, path := range []string{example.PlatformDir() + "/chart/values.yaml",
-		"apps/harbor-two/chart/values.yaml", "apps/harbor"} {
-		other, err := orchestrator.LayersForPaths("local", second, []string{path})
-		if err != nil || len(other) != 0 {
-			t.Errorf("%s touched %v, %v", path, other, err)
-		}
+	if other, err := orchestrator.LayersForPaths("local", []string{"apps/harbor"}); err != nil ||
+		len(other) != 0 {
+		t.Errorf("a file apps/harbor touched %v, %v", other, err)
 	}
 }
 

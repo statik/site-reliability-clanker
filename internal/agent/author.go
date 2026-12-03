@@ -239,6 +239,7 @@ func (a *Agent) submit(ctx context.Context, d *draft) (orchestrator.WorkItem, er
 // forecast becomes a typed change, and another finding with a fix goes to the Author. It is
 // the OnFinding callback of the detector.
 func (a *Agent) HandleFinding(ctx context.Context, f detect.Finding) {
+	a = a.forFinding(f)
 	var err error
 	switch f.Detail["kind"] {
 	case "incident":

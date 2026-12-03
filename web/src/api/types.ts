@@ -245,6 +245,11 @@ export interface WorkItemDetail {
   verify_again: ActionCheck;
   /** Only for an incident: whether a person can act on it now, and the routine runbooks. */
   incident?: IncidentOffer;
+  /**
+   * Only for a run of a runbook: the person who asked for it, and whether that person may
+   * approve it, which only the settings of one person who approves alone allow.
+   */
+  requester?: { name: string; may_approve: boolean };
   deferred_layers: string[] | null;
   /** What the configuration of each layer in deferred_layers declares. */
   layer_previews: LayerPreview[] | null;

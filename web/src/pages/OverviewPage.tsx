@@ -208,6 +208,10 @@ function waitsFor(item: WorkItem, decides: boolean): string {
   if (item.state === "NeedsHuman") {
     return decides ? "This incident needs your decision" : "This incident waits for an approver";
   }
+  // The person who asked for a run may not be the one who approves it.
+  if (item.kind.startsWith("runbook:")) {
+    return decides ? "This run waits for a decision" : "This run waits for an approver";
+  }
   return decides ? "Waits for your decision" : "Waits for an approver";
 }
 

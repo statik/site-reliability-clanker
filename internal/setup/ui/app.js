@@ -181,8 +181,10 @@ function approversBlock() {
   return [
     el("h2", {}, APPROVERS_LABEL),
     el("div", { class: "choices", role: "radiogroup", "aria-label": APPROVERS_LABEL },
-      approversChoice(1, "1 person", "You approve a high-risk change alone.", fixed),
-      approversChoice(2, "2 people", "A second person must approve each high-risk change too.", fixed)),
+      approversChoice(1, "1 person", "You approve a high-risk change alone, and a runbook run that you ask for.",
+        fixed),
+      approversChoice(2, "2 people", "A second person must approve each high-risk change too, and another person " +
+        "approves each runbook run that you ask for.", fixed)),
     el("p", { class: "help" }, "One approver lets you apply a high-risk change alone; two approvers catch more " +
       "mistakes, but a second person must be there to approve. ", fixed
       ? "This environment keeps the number it started with: the runbooks repository of the control plane holds it."

@@ -78,9 +78,10 @@ func (o *Orchestrator) SignStandingApproval(name, user string) error {
 }
 
 // RevokeStandingApproval removes the standing approval of a runbook. A run that started
-// before goes on; no run starts after it until somebody signs again. Any approver or admin
-// can revoke a signature, also the signature of another person. The runbook needs no
-// definition, so the approval of a runbook that was removed from the repository can go too.
+// before goes on; a later run waits for a decision until somebody signs again. Any approver
+// or admin can revoke a signature, also the signature of another person. The runbook needs
+// no definition, so the approval of a runbook that was removed from the repository can go
+// too.
 func (o *Orchestrator) RevokeStandingApproval(name, user string) error {
 	u, err := o.standingSigner(user, "revoke")
 	if err != nil {
@@ -224,12 +225,12 @@ func (o *Orchestrator) runbookJob(req RunbookRequest, commit string) (jobspec.Jo
 			"in the runbooks repository at %s", req.Name, req.Name, commit[:8])
 	}
 	if _, configured := o.Envs[req.Env]; !configured {
-		return jobspec.Job{}, fmt.Errorf("runbook %s: environment %q is not configured",
-			req.Name, req.Env)
+		return jobspec.Job{}, fmt.Errorf("%w: runbook %s: environment %q is not configured",
+			ErrInvalid, req.Name, req.Env)
 	}
 	targets, err := o.Targets(req.Env)
 	if err != nil {
-		return jobspec.Job{}, fmt.Errorf("runbook %s: %w", req.Name, err)
+		return jobspec.Job{}, fmt.Errorf("%w: runbook %s: %w", ErrConflict, req.Name, err)
 	}
 	archive, err := o.Forge.Archive(RunbooksRepo, commit)
 	if err != nil {
@@ -252,15 +253,18 @@ type RunbookRequest struct {
 	// Incident is the incident that the run is for, or empty. The incident then records
 	// incident.runbook_started with the work item of the run.
 	Incident string
+	// RetryOf names the run that this one runs again, or is empty.
+	RetryOf string
 }
 
-// RunRunbook runs a recorded, parameterised job under a standing approval. A runbook is tier
-// T1: routine and reversible. Each use is logged and has its own short-lived grant. The
-// request is checked against the definition of the runbook before a work item or a grant
-// exists.
+// RunRunbook runs a recorded, parameterised job under a standing approval, and returns
+// when the run ended. A runbook with a standing approval is tier T1: routine and
+// reversible. Each use is logged and has its own short-lived grant. The request is checked
+// against the definition of the runbook before a work item or a grant exists, and a runbook
+// that no standing approval covers is refused: the Investigator and an incident run only
+// routine runbooks. A run that fails is a work item in Failed, with no error.
 func (o *Orchestrator) RunRunbook(ctx context.Context, req RunbookRequest) (WorkItem, error) {
-	definition, commit, err := o.checkRunbook(req.Name, req.Params)
-	if err != nil {
+	if _, _, err := o.checkRunbook(req.Name, req.Params); err != nil {
 		return WorkItem{}, err
 	}
 	approver, err := o.StandingApprover(req.Name)
@@ -271,58 +275,19 @@ func (o *Orchestrator) RunRunbook(ctx context.Context, req RunbookRequest) (Work
 		return WorkItem{}, fmt.Errorf("runbook %s has no standing approval: an approver must "+
 			"sign one first", req.Name)
 	}
-	job, err := o.runbookJob(req, commit)
+	wi, err := o.RequestRunbook(req)
 	if err != nil {
 		return WorkItem{}, err
 	}
-	if req.Title == "" {
-		req.Title = "Runbook: " + req.Name
-	}
-	wi, err := o.Create(NewWorkItem{Title: req.Title, Kind: "runbook:" + req.Name, Env: req.Env,
-		Trigger: req.Trigger, Actor: req.Actor})
-	if err != nil {
-		return WorkItem{}, err
-	}
-	if req.Incident != "" {
-		o.emit(audit.Event{Type: "incident.runbook_started", Actor: req.Actor, Env: req.Env,
-			WorkItem: req.Incident, Summary: fmt.Sprintf("Runbook %s started as %s", req.Name,
-				wi.ID), Data: map[string]any{"runbook": req.Name, "params": req.Params,
-				"run": wi.ID}})
-	}
-	unlock := o.lockEnv(req.Env)
-	defer unlock()
-	wi.Tier, wi.TierRule, wi.Commit = definition.Tier, "standing-approval", commit
-	wi.Summary = fmt.Sprintf("Runs the %s runbook under the standing approval that %s signed.",
-		req.Name, approver)
-	return o.runApprovedRunbook(ctx, wi, definition, job, approver)
-}
-
-// runApprovedRunbook moves the work item of a runbook from the approval to its end.
-func (o *Orchestrator) runApprovedRunbook(ctx context.Context, wi WorkItem,
-	definition runbook.Definition, job jobspec.Job, approver string) (WorkItem, error) {
-	if err := o.setState(&wi, StateApproved, "orchestrator",
-		"covered by the standing approval of "+approver); err != nil {
-		return WorkItem{}, err
-	}
-	if err := o.setState(&wi, StateApplying, "orchestrator", "runbook started"); err != nil {
-		return WorkItem{}, err
-	}
-	if runErr := o.execRunbook(ctx, wi, definition, job, "standing:"+approver); runErr != nil {
-		return wi, o.setState(&wi, StateFailed, "runner", runErr.Error())
-	}
-	if err := o.setState(&wi, StateDone, "orchestrator", "runbook finished"); err != nil {
-		return WorkItem{}, err
-	}
-	if o.Hooks.Applied != nil {
-		o.Hooks.Applied(ctx, wi)
-	}
-	return wi, nil
+	return o.Apply(ctx, wi.ID)
 }
 
 // runbookGrant issues the short-lived grant of one run and records it.
-func (o *Orchestrator) runbookGrant(wi WorkItem, name, approver string) (broker.Grant, error) {
+func (o *Orchestrator) runbookGrant(wi WorkItem, name string, approval runApproval) (
+	broker.Grant, error) {
 	grant, err := o.Broker.Issue(broker.Request{WorkItem: wi.ID, Env: wi.Env, Layer: "runbook",
-		Kind: broker.KindRunbook, Commit: wi.Commit, Tier: wi.Tier, Approvers: []string{approver},
+		Kind: broker.KindRunbook, Commit: wi.Commit, Tier: wi.Tier,
+		Approvers: approval.approvers, Requester: approval.requester,
 		Duration: 15 * time.Minute})
 	if err != nil {
 		return broker.Grant{}, err
@@ -393,8 +358,8 @@ func writeSorted[V any](log io.Writer, label string, values map[string]V) {
 // execRunbook runs the job of a runbook under its own grant. It records the inputs, the
 // outputs and the result of the run in the audit log.
 func (o *Orchestrator) execRunbook(ctx context.Context, wi WorkItem,
-	definition runbook.Definition, spec jobspec.Job, approver string) error {
-	grant, err := o.runbookGrant(wi, definition.Name, approver)
+	definition runbook.Definition, spec jobspec.Job, approval runApproval) error {
+	grant, err := o.runbookGrant(wi, definition.Name, approval)
 	if err != nil {
 		return err
 	}
@@ -434,14 +399,34 @@ func lastPart(text string) string {
 	return "(earlier output left out)\n" + cut
 }
 
-// Targets returns where the components of the application run on an environment: the
+// AllTargets returns where each pack of an environment runs, by the name of the pack: the
 // output of the layer of the platform, as the last apply of that layer wrote it.
+func (o *Orchestrator) AllTargets(env string) (map[string]pack.Targets, error) {
+	outputs, err := store.LayerOutputs(o.DB, env, pack.TargetsLayer)
+	if err != nil {
+		return nil, err
+	}
+	all, err := pack.ParseAllTargets(outputs)
+	if err != nil {
+		return nil, fmt.Errorf("environment %s: %w", env, err)
+	}
+	return all, nil
+}
+
+// Targets returns where the components of the first application pack run on an
+// environment: the output of the layer of the platform, as the last apply of that layer
+// wrote it.
 func (o *Orchestrator) Targets(env string) (pack.Targets, error) {
+	return o.PackTargets(env, o.App.Name)
+}
+
+// PackTargets returns where the components of a pack run on an environment.
+func (o *Orchestrator) PackTargets(env, name string) (pack.Targets, error) {
 	outputs, err := store.LayerOutputs(o.DB, env, pack.TargetsLayer)
 	if err != nil {
 		return pack.Targets{}, err
 	}
-	targets, err := pack.ParseTargets(outputs)
+	targets, err := pack.ParseTargets(outputs, name)
 	if err != nil {
 		return pack.Targets{}, fmt.Errorf("environment %s: %w", env, err)
 	}
@@ -497,7 +482,8 @@ func writeTranscript(out io.Writer, namespace string, reads []jobspec.Read,
 // scrubbed transcript.
 func (o *Orchestrator) DebugSession(ctx context.Context, wi WorkItem, actor, reason string) (
 	string, error) {
-	targets, err := o.Targets(wi.Env)
+	app := o.packOf(wi)
+	targets, err := o.PackTargets(wi.Env, app.Name)
 	if err != nil {
 		return "", err
 	}
@@ -519,7 +505,7 @@ func (o *Orchestrator) DebugSession(ctx context.Context, wi WorkItem, actor, rea
 		return "", err
 	}
 	var transcript strings.Builder
-	reads := debugReads(o.App)
+	reads := debugReads(app)
 	runErr := func() error {
 		cred, err := o.Broker.Exchange(ctx, grant, broker.Presentation{})
 		if err != nil {

@@ -579,6 +579,14 @@ Limits:
   Since #320 an incident never ends `Failed`: a debug session, a diagnosis or a mitigation
   that fails or does not help also hands it to a person, with what was tried and why it did
   not help, and the start moves every `Failed` incident to `NeedsHuman`.
+- The Runbooks page has Run for each runbook (#320): under a standing approval the run
+  starts at once; without one it waits for the decision of an approver, and an approval runs
+  the requested commit with the requested inputs. A failed run offers Run again on its page.
+  `POST /runbooks/{name}` answers with the work item of the run, no longer 409 without a
+  standing approval. This ran in the Go tests and the dashboard tests only.
+  Since #326 the person who asked for such a run does not count among its approvers unless
+  `{"t3_approvers": 1}` lets one person approve alone, the broker checks the approvers of
+  the grant of a decided run, and an incident records each run again of its runbook runs.
 - The failed blank slate of #305 stayed `Failed` after a later update of `40-platform` ended
   `Done` (#314). A failed work item now becomes `Superseded` when a later work item of its
   environment ends `Done` after it applied at least one of its layers and every layer that
@@ -784,9 +792,32 @@ The packs:
 
 To run a pack: `clanker destroy --env local`, then
 `CLANKER_AGENT_MODE=replay clanker up --pack packs/<name> --data <new directory>`, then
-`scripts/verify/pack_check.py packs/<name>`. One pack runs in one environment.
+`scripts/verify/pack_check.py packs/<name>`. A new environment with several packs starts
+with one `--pack` for each, in the order of installation (`docs/PACKS.md` part C).
+
+Several packs in one environment (#315, `docs/PACKS.md` part C). An approver adds a pack
+with `POST /api/v1/environments/{env}/packs` `{"name"}` and removes one with
+`DELETE /api/v1/environments/{env}/packs/{name}`; each is a T3 work item with a pull
+request. Ran on kind with Paperboat and nginx (one data directory, replay mode):
+
+- The core of `main` from before several packs deployed Paperboat; the new core on the same
+  data opened its update, whose plans were 1 to add in `40-platform` (the drop hook) and
+  nothing in `50-app`; the pods, the password and the Helm revisions stayed (#322).
+- A new environment with both packs: Paperboat at `http://localhost:8088`, nginx at
+  `http://nginx.127-0-0-1.sslip.io:8088` (#322).
+- Removal of nginx: the plans destroyed only `module.app_nginx` and the objects of nginx in
+  `40-platform`, the drop hook dropped its database and role, Paperboat kept its pods and
+  passed its check. Addition of nginx again: `Done`, its check passed (40 of 40). Upgrade of
+  nginx 1.30.5 to 1.30.6 and a bad 1.30.7 that ended `RolledBack`: each plan changed only
+  `module.app_nginx`, and the pods of Paperboat did not restart.
 
 Not done:
+
+- The runbooks of a pack that is added after the first start do not reach the runbooks
+  repository, and the runbooks are not yet in `jobs/<name>/`.
+- Host names on AWS: no layer of AWS has `app_domain`, so an environment on AWS can have one
+  pack (`docs/PACKS.md` C.3). It needs a DNS record in the zone of the account, which the
+  owner approves first.
 
 - Open OnDemand waits for the runtime on hosts (`docs/PACKS.md` section B.14, steps 4 to 6).
 - No pack other than Paperboat ran on a cloud. The AWS checks use fixture stacks.

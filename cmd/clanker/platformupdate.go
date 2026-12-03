@@ -7,11 +7,11 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/statik/site-reliability-clanker/internal/applayer"
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/detect"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
-	"github.com/statik/site-reliability-clanker/internal/pack"
 )
 
 // platformUpdates brings the platform code of this release into the forge of environment
@@ -19,13 +19,13 @@ import (
 // left without a work item. Then it opens the pull request of this release when its
 // platform code differs from the release that the core imported last. It returns what it
 // did, also when it fails part of the way.
-func platformUpdates(orch *orchestrator.Orchestrator, source fs.FS, app pack.Pack,
-	env string) ([]orchestrator.PlatformUpdate, error) {
+func platformUpdates(orch *orchestrator.Orchestrator, source fs.FS,
+	packs []applayer.Installed, env string) ([]orchestrator.PlatformUpdate, error) {
 	updates, err := orch.FinishReleases(env)
 	if err != nil {
 		return updates, err
 	}
-	tree, err := platformRelease(source, app)
+	tree, err := platformRelease(source, packs)
 	if err != nil {
 		return updates, err
 	}
@@ -40,7 +40,7 @@ func platformUpdates(orch *orchestrator.Orchestrator, source fs.FS, app pack.Pac
 // item in the background. A failure does not stop the core: the log, the audit log and a
 // finding for a person say what failed.
 func updatePlatformCode(ctx context.Context, c *components, o options) {
-	updates, err := platformUpdates(c.orch, o.source, o.app, o.env)
+	updates, err := platformUpdates(c.orch, o.source, c.packs, o.env)
 	for _, update := range updates {
 		followUpdate(ctx, c, o.env, update)
 	}

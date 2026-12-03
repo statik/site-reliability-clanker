@@ -1,14 +1,17 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/statik/site-reliability-clanker/internal/applayer"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
 	"github.com/statik/site-reliability-clanker/internal/store/storetest"
 )
@@ -28,7 +31,7 @@ func checkoutWith(t *testing.T, packs ...string) string {
 		"runbooks/README.md": "# Runbooks\n",
 		"platform/stacks/local/50-app/terraform.tfvars": "env_name = \"local\"\n" +
 			"paperboat_version = \"1.0.0\"\n",
-		"platform/stacks/local/40-platform/terraform.tfvars": "app_name = \"paperboat\"\n"} {
+		"platform/stacks/local/40-platform/terraform.tfvars": "packs = [\"paperboat\"]\n"} {
 		path := filepath.Join(dir, file)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -41,34 +44,92 @@ func checkoutWith(t *testing.T, packs ...string) string {
 }
 
 func TestTheCommandFindsTheOnePackOfTheSourceFiles(t *testing.T) {
-	source := os.DirFS(checkoutWith(t, "harbor"))
-	app, err := loadPack(source, "")
+	app, err := startingPack(t, os.DirFS(checkoutWith(t, "harbor")))
 	if err != nil || app.Name != "harbor" || app.Dir() != "apps/harbor" {
 		t.Fatalf("pack %q in %q, %v", app.Name, app.Dir(), err)
 	}
-	two := os.DirFS(checkoutWith(t, "harbor", "quay"))
-	if _, err := loadPack(two, ""); err == nil || !strings.Contains(err.Error(), "--pack") {
+	two := options{source: os.DirFS(checkoutWith(t, "harbor", "quay"))}
+	if err := locatePacks(&two); err == nil || !strings.Contains(err.Error(), "--pack") {
 		t.Errorf("two packs and no flag: %v", err)
 	}
-	if app, err := loadPack(two, "apps/quay"); err != nil || app.Dir() != "apps/quay" {
-		t.Errorf("two packs and --pack: %q, %v", app.Dir(), err)
+	two.packDirs = packFlags{"apps/quay"}
+	if err := locatePacks(&two); err != nil || two.app.Dir() != "apps/quay" ||
+		len(two.catalog) != 1 || !slices.Equal(two.starting, []string{"harbor"}) {
+		t.Errorf("two packs and --pack: %q, %v, %v", two.app.Dir(), two.starting, err)
 	}
-	example, err := loadPack(os.DirFS(packtest.Root(t)), "")
+	example, err := startingPack(t, os.DirFS(packtest.Root(t)))
 	if err != nil || example.Name != packtest.Example(t).Name {
 		t.Errorf("the example pack of the repository: %q, %v", example.Name, err)
 	}
+}
+
+// The catalog of the repository has the example pack and each pack in packs/, and a new
+// environment starts with the packs of --pack in their order.
+func TestTheCatalogHasEachPackOfTheSourceFiles(t *testing.T) {
+	root := packtest.Root(t)
+	o := options{sourceDir: root, source: os.DirFS(root),
+		packDirs: packFlags{"packs/nginx", "apps/paperboat"}}
+	if err := locatePacks(&o); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, entry := range o.catalog {
+		names = append(names, entry.pack.Name)
+	}
+	for _, want := range []string{"paperboat", "nginx", "keycloak", "jupyterhub", "coder"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("the catalog %v has no %s", names, want)
+		}
+	}
+	if !slices.Equal(o.starting, []string{"nginx", "paperboat"}) || o.app.Name != "nginx" {
+		t.Errorf("the packs of the start are %v, the first %s", o.starting, o.app.Name)
+	}
+}
+
+// Each pack of the catalog of the repository can be installed beside each other.
+func TestThePacksOfTheRepositoryFitBesideEachOther(t *testing.T) {
+	root := packtest.Root(t)
+	o := options{sourceDir: root, source: os.DirFS(root)}
+	if err := locatePacks(&o); err != nil {
+		t.Fatal(err)
+	}
+	installed := []pack.Pack{}
+	for _, entry := range o.catalog {
+		if err := pack.Fits(installed, entry.pack); err != nil {
+			t.Error(err)
+		}
+		installed = append(installed, entry.pack)
+	}
+}
+
+// startingPack returns the pack that a start with no --pack reads from the source files.
+func startingPack(t *testing.T, source fs.FS) (pack.Pack, error) {
+	t.Helper()
+	o := options{source: source}
+	err := locatePacks(&o)
+	return o.app, err
+}
+
+// placedPacks returns the packs that a new environment with the start options gets.
+func placedPacks(t *testing.T, o options) []applayer.Installed {
+	t.Helper()
+	if err := locatePacks(&o); err != nil {
+		t.Fatal(err)
+	}
+	manifests := []pack.Pack{}
+	for _, name := range o.starting {
+		manifests = append(manifests, o.catalogPack(name).pack)
+	}
+	return applayer.Place(manifests)
 }
 
 func TestTheForgeIsSeededFromThePack(t *testing.T) {
 	dir := checkoutWith(t, "harbor")
 	packtest.AddRecords(t, filepath.Join(dir, "apps", "harbor"))
 	source := os.DirFS(dir)
-	app, err := loadPack(source, "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	f := forge.New(storetest.Open(t))
-	if err := seedForge(f, source, app, approvalSeed{}); err != nil {
+	if err := seedForge(f, source, placedPacks(t, options{source: source}),
+		approvalSeed{}); err != nil {
 		t.Fatal(err)
 	}
 	repos, err := f.Repos()
@@ -91,16 +152,18 @@ func TestTheForgeIsSeededFromThePack(t *testing.T) {
 		}
 	}
 	wantOutside := []string{"platform/CONTRACT.md",
+		"platform/stacks/local/40-platform/moved.tf",
 		"platform/stacks/local/40-platform/terraform.tfvars",
-		"platform/stacks/local/50-app/app.tf", "platform/stacks/local/50-app/terraform.tfvars"}
+		"platform/stacks/local/50-app/app-harbor.tf",
+		"platform/stacks/local/50-app/terraform.tfvars"}
 	if !slices.Equal(outside, wantOutside) {
 		t.Errorf("the platform repository has %v outside the pack, want %v", outside,
 			wantOutside)
 	}
 	// The application layer has the names of the pack, not those of the source files.
-	platformVars := "app_name            = \"harbor\"\nworkloads_namespace = true\n"
+	platformVars := "packs                = [\"harbor\"]\nworkloads_namespaces = [\"harbor\"]\n"
 	for file, want := range map[string]string{
-		"platform/stacks/local/50-app/app.tf":                `variable "harbor_release" {`,
+		"platform/stacks/local/50-app/app-harbor.tf":         `variable "harbor_release" {`,
 		"platform/stacks/local/50-app/terraform.tfvars":      "harbor_release   = \"3.4.0\"\n",
 		"platform/stacks/local/40-platform/terraform.tfvars": platformVars,
 	} {

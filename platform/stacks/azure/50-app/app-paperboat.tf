@@ -1,5 +1,6 @@
 # The control plane writes this file from the manifest of the application pack paperboat.
-# Do not edit it: the seed of a new control plane writes it again.
+# Do not edit it: the control plane writes it again when it adds the pack and when it brings
+# the platform code of a release.
 
 variable "paperboat_version" {
   type        = string
@@ -46,7 +47,9 @@ variable "loadgen_enabled" {
   description = "Sets the Helm value loadgen.enabled."
 }
 
-locals {
+module "app_paperboat" {
+  source = "../../../modules/shared/app"
+
   app = {
     name            = "paperboat"
     version         = var.paperboat_version
@@ -70,14 +73,31 @@ locals {
       wildcard        = false
     }
   }
+  platform = local.app_platform
+  # The objects that 40-platform makes for the pack have these names (platform/CONTRACT.md,
+  # 40-platform). The plan of the addition of a pack is made before 40-platform has them.
+  pack = {
+    namespace           = "paperboat"
+    workloads_namespace = ""
+    secret_name         = "paperboat-db"
+    shared_volume_claim = "paperboat-shared"
+  }
+  pack_dir    = "${path.root}/../../../../apps/paperboat"
+  admin_token = local.admin_token
+}
+
+# Before the layer had several packs, its one pack had the module app.
+moved {
+  from = module.app
+  to   = module.app_paperboat
 }
 
 output "app_url" {
-  value       = module.app.url
+  value       = module.app_paperboat.url
   description = "URL that serves Paperboat."
 }
 
 output "paperboat_version" {
-  value       = module.app.version
+  value       = module.app_paperboat.version
   description = "Release of Paperboat that runs now."
 }

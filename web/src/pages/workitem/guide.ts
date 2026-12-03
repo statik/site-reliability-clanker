@@ -12,6 +12,16 @@ export const MOVING_STATES = [...PLANNING_STATES, "Approved", "Applying", "Verif
 
 const ALL_ACTIONS: DecisionAction[] = ["approve", "schedule", "request_changes", "reject"];
 
+/** A run of a runbook has no change to request: a person approves or rejects it. */
+const RUNBOOK_ACTIONS: DecisionAction[] = ["approve", "schedule", "reject"];
+
+/** Reports whether a work item is a run of a runbook, of kind runbook:<name>. */
+function isRunbook(item: WorkItemDetail["work_item"]): boolean {
+  return item.kind.startsWith("runbook:");
+}
+
+const RUNBOOKS_LINK = { to: "/runbooks", label: "Open the runbooks" };
+
 /** The roles that may open a debug session, as the server checks them. */
 export const DEBUG_ROLES: Role[] = ["approver", "admin"];
 
@@ -265,11 +275,39 @@ function closedNote(detail: WorkItemDetail): Note {
     return { title: "This incident does not need approval.",
       subtitle: "A person decides its next step with the actions at the top of the page." };
   }
+  if (isRunbook(item)) {
+    return runbookNote(detail);
+  }
   if ((item.layers ?? []).length === 0) {
     return { title: "This work item does not need approval.",
       subtitle: "It changes no layer of the environment, so there is nothing to decide." };
   }
   return item.rollback_of === "" ? afterDecisionNote(detail) : rollbackNote(detail);
+}
+
+/** What a run of a runbook does now, or did, for each state after its approval. */
+const RUNBOOK_AFTER: Record<string, string> = {
+  Approved: "It runs now.",
+  Applying: "It runs now.",
+  Done: "It ran.",
+  Failed: "Then it failed.",
+};
+
+/**
+ * Says who approved a run of a runbook: a standing approval, or the decision of approvers. A
+ * rejected run says who rejected it.
+ */
+function runbookNote(detail: WorkItemDetail): Note {
+  const item = detail.work_item;
+  if (item.state === "Rejected") {
+    return rejectedNote(detail);
+  }
+  const after = RUNBOOK_AFTER[item.state] ?? "";
+  if (item.tier_rule === "standing-approval") {
+    return { title: "A standing approval covers this run.",
+      subtitle: join(item.summary, "Nobody needs to decide.", after) };
+  }
+  return { title: "This run was approved.", subtitle: join(approvedText(detail), after) };
 }
 
 /**
@@ -279,15 +317,18 @@ function closedNote(detail: WorkItemDetail): Note {
  * the form is hidden and the note says what happened to the work item and who decided.
  *
  * @param role The role of the person, or undefined while the users are not loaded.
+ * @param name The name of the person, to tell the person who asked for a run of a runbook.
  */
-export function decisionGate(detail: WorkItemDetail, role: Role | undefined): DecisionGate {
+export function decisionGate(detail: WorkItemDetail, role: Role | undefined,
+  name?: string): DecisionGate {
   const item = detail.work_item;
   if (planning(detail)) {
     return { open: [], form: "disabled", note: { title: "The plan is still running.",
       subtitle: `${planProgress(detail)} The buttons turn on when the work item waits for ` +
         "approval. The page follows it by itself." } };
   }
-  const open: DecisionAction[] = item.state === "AwaitingApproval" ? ALL_ACTIONS
+  const waiting = isRunbook(item) ? RUNBOOK_ACTIONS : ALL_ACTIONS;
+  const open: DecisionAction[] = item.state === "AwaitingApproval" ? waiting
     : item.state === "Scheduled" ? ["reject"] : [];
   if (open.length === 0) {
     return { open, form: "hidden", note: closedNote(detail) };
@@ -296,12 +337,46 @@ export function decisionGate(detail: WorkItemDetail, role: Role | undefined): De
     return { open: [], form: "disabled", note: { title: "You are signed in as a viewer.",
       subtitle: "Only an approver or an admin can decide. The server refuses a viewer." } };
   }
+  if (isRunbook(item) && item.state === "AwaitingApproval") {
+    return runDecision(detail, open, name);
+  }
   if (item.state === "Scheduled") {
     return { open, form: "open", note: { title: sentence(waitNote(item)),
       subtitle: join(approvedText(detail) || "The change is approved.", "To cancel the " +
         "apply, an approver or an admin can reject it. The other decisions are off.") } };
   }
   return { open, form: "open", note: null };
+}
+
+/** Says who asked for a run of a runbook and who may approve it. */
+function requesterText(detail: WorkItemDetail): string {
+  const requester = detail.requester;
+  if (requester === undefined) {
+    return "";
+  }
+  return requester.may_approve
+    ? `${requester.name} asked for it. The approval settings let one person approve alone, ` +
+      `so ${requester.name} may approve it too.`
+    : `${requester.name} asked for it, so another approver decides. ${requester.name} can ` +
+      "still reject it.";
+}
+
+/**
+ * The decision of a run of a runbook: approve or reject, and no change to request. The person
+ * who asked for it may only reject it, unless the approval settings let one person approve
+ * alone.
+ */
+function runDecision(detail: WorkItemDetail, open: DecisionAction[],
+  name: string | undefined): DecisionGate {
+  const requester = detail.requester;
+  if (requester !== undefined && requester.name === name && !requester.may_approve) {
+    return { open: ["reject"], form: "open", note: { title: "You asked for this run.",
+      subtitle: "The approval settings need another person to approve it. Ask another " +
+        "approver or an admin to decide on this page. You can still reject it." } };
+  }
+  return { open, form: "open", note: { title: "This run waits for a decision.",
+    subtitle: join(requesterText(detail), "Approve it to run the runbook with the inputs in " +
+      "section 1, or reject it. A run has no change to request.") } };
 }
 
 /** Lists the people whose approval was for an older plan of the work item and no longer counts. */
@@ -351,8 +426,8 @@ const DEBUG_NEXT = "Open a debug session to find the cause. It reads the environ
 function otherKindStep(detail: WorkItemDetail): Partial<NextStep> | null {
   const kind = detail.work_item.kind;
   if (kind.startsWith("runbook:")) {
-    return { next: "Fix the cause, then start the runbook again on the Runbooks page.",
-      link: { to: "/runbooks", label: "Open the runbooks" } };
+    return { next: sentence(detail.run_again.reason ?? "this run cannot run again"),
+      link: RUNBOOKS_LINK };
   }
   if (kind === "debug-session") {
     return { next: "Open a new debug session.", action: "debug-session" };
@@ -376,6 +451,13 @@ function verifyFailedStep(detail: WorkItemDetail, reason: string): Partial<NextS
     ...(blocker === undefined ? {} : { link: workLink(blocker) }) };
 }
 
+const LAYERS_AGAIN = "Run again opens a new work item for the same layers, with a new plan " +
+  "and a new approval. This work item stays as it is.";
+
+const RUNBOOK_AGAIN = "Run again starts the runbook again with the same inputs on the same " +
+  "environment: at once under a standing approval, or after a new decision. This work item " +
+  "stays as it is.";
+
 /** The next step of a work item that failed or has changes requested. */
 function stoppedStep(detail: WorkItemDetail): Partial<NextStep> {
   const { links, run_again: again, verify_again: verify, outcome } = detail;
@@ -383,8 +465,8 @@ function stoppedStep(detail: WorkItemDetail): Partial<NextStep> {
     return { next: `It runs again as ${links.retried_by}.`, link: workLink(links.retried_by) };
   }
   if (again.possible) {
-    return { next: "Run again opens a new work item for the same layers, with a new plan and " +
-      "a new approval. This work item stays as it is.", action: "run-again" };
+    return { next: isRunbook(detail.work_item) ? RUNBOOK_AGAIN : LAYERS_AGAIN,
+      action: "run-again" };
   }
   if (verify.possible) {
     return { next: VERIFY_NEXT, action: "verify-again", alternative: "debug-session" };
@@ -458,6 +540,9 @@ function needsHumanStep(detail: WorkItemDetail): NextStep {
 
 /** Says what a work item does while it moves on by itself. */
 function movingTitle(item: WorkItemDetail["work_item"]): string {
+  if (isRunbook(item)) {
+    return "The runbook runs.";
+  }
   if (item.state === "Verifying") {
     return "The change is being verified.";
   }
@@ -494,6 +579,11 @@ function closedStep(detail: WorkItemDetail): NextStep {
     return { kind: "info", title: "Rejected.", happened, next: "Nothing runs. To deploy this " +
       "environment later, start a new deployment on the Overview.",
     link: { to: "/", label: "Open the Overview" } };
+  }
+  if (isRunbook(item)) {
+    return { kind: "info", title: "Rejected.", happened,
+      next: "Nothing runs. To run it later, start it again on the Runbooks page.",
+      link: RUNBOOKS_LINK };
   }
   return { kind: "info", title: "Rejected.", happened,
     next: "Nothing runs. To make this change, open a new pull request." };

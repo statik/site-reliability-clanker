@@ -140,17 +140,19 @@ func TestAnImportedPackStartsTheControlPlane(t *testing.T) {
 		t.Error("an import with no tag did not fail")
 	}
 	// The pack of a start can be a directory outside the source files.
-	o := options{sourceDir: packtest.Root(t), source: os.DirFS(packtest.Root(t)), packDir: dir}
-	if err := locatePack(&o); err != nil {
+	o := options{sourceDir: packtest.Root(t), source: os.DirFS(packtest.Root(t)),
+		packDirs: packFlags{dir}}
+	if err := locatePacks(&o); err != nil {
 		t.Fatal(err)
 	}
-	if o.app.Name != "harbor" || o.packDisk != dir || o.packOrigin.Source != repo ||
-		o.packOrigin.Tag != "v0.1.0" {
-		t.Fatalf("pack %q on %q from %+v", o.app.Name, o.packDisk, o.packOrigin)
+	entry := o.catalogPack(o.app.Name)
+	if o.app.Name != "harbor" || entry.disk != dir || entry.origin.Source != repo ||
+		entry.origin.Tag != "v0.1.0" {
+		t.Fatalf("pack %q on %q from %+v", o.app.Name, entry.disk, entry.origin)
 	}
 	db := storetest.Open(t)
 	f := forge.New(db)
-	if err := seedForge(f, o.source, o.app, approvalSeed{}); err != nil {
+	if err := seedForge(f, o.source, placedPacks(t, o), approvalSeed{}); err != nil {
 		t.Fatal(err)
 	}
 	for repository, path := range map[string]string{
@@ -167,7 +169,7 @@ func TestAnImportedPackStartsTheControlPlane(t *testing.T) {
 	}
 	log := audit.New(db, fixedClock{})
 	for range 2 {
-		if err := recordPack(db, log, o); err != nil {
+		if err := recordPack(db, log, o.env, entry); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -177,7 +179,7 @@ func TestAnImportedPackStartsTheControlPlane(t *testing.T) {
 	}
 	data0 := events[0].Data
 	if data0["name"] != "harbor" || data0["tag"] != "v0.1.0" || data0["source"] != repo ||
-		data0["sha256"] != o.packOrigin.SHA256 {
+		data0["sha256"] != entry.origin.SHA256 {
 		t.Errorf("the event has %v", data0)
 	}
 }
@@ -185,15 +187,19 @@ func TestAnImportedPackStartsTheControlPlane(t *testing.T) {
 func TestThePackOfTheSourceFilesIsBuiltIn(t *testing.T) {
 	root := packtest.Root(t)
 	o := options{sourceDir: root, source: os.DirFS(root)}
-	if err := locatePack(&o); err != nil {
+	if err := locatePacks(&o); err != nil {
 		t.Fatal(err)
 	}
-	if o.packOrigin.Source != packstore.BuiltIn || len(o.packOrigin.SHA256) != 64 ||
-		o.packDisk != filepath.Join(root, "apps", o.app.Name) {
-		t.Errorf("pack on %q from %+v", o.packDisk, o.packOrigin)
+	entry := o.catalogPack(o.app.Name)
+	if entry.origin.Source != packstore.BuiltIn || len(entry.origin.SHA256) != 64 ||
+		entry.disk != filepath.Join(root, "apps", o.app.Name) {
+		t.Errorf("pack on %q from %+v", entry.disk, entry.origin)
 	}
-	named := options{sourceDir: root, source: os.DirFS(root), packDir: "apps/" + o.app.Name}
-	if err := locatePack(&named); err != nil || named.packOrigin != o.packOrigin {
-		t.Errorf("--pack with a directory of the source files: %+v, %v", named.packOrigin, err)
+	named := options{sourceDir: root, source: os.DirFS(root),
+		packDirs: packFlags{"apps/" + o.app.Name}}
+	if err := locatePacks(&named); err != nil ||
+		named.catalogPack(o.app.Name).origin != entry.origin {
+		t.Errorf("--pack with a directory of the source files: %+v, %v",
+			named.catalogPack(o.app.Name).origin, err)
 	}
 }

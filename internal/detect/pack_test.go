@@ -100,7 +100,8 @@ func TestAReleaseWithNoRecordGoesToAPerson(t *testing.T) {
 	want := "Harbor 3.5.0 is published; add its record apps/harbor/releases/3.5.0.json in a " +
 		"pull request"
 	if got.Title != want || got.Detail["kind"] != ReleaseRecordKind ||
-		got.Detail["variable"] != nil || got.Key != "release-record:local:3.5.0" {
+		got.Detail["variable"] != nil || got.Key != "release-record:local:harbor:3.5.0" ||
+		got.Detail["pack"] != "harbor" {
 		t.Errorf("finding %+v", got)
 	}
 	select {

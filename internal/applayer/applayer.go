@@ -1,9 +1,10 @@
-// Package applayer writes the part of the application layer that comes from the manifest of
-// a pack. OpenTofu needs declared names, so for each target the stack of the layer has a
-// file app.tf with the version variable, the settings, the URL and version outputs and the
-// local value app that main.tf gives the shared module. The package also writes the lines
-// of the pack in terraform.tfvars of the layer, and the line app_name of 40-platform with
-// the line workloads_namespace when the pack asks for that namespace.
+// Package applayer writes the parts of the layers that come from the manifests of the packs
+// of an environment (docs/PACKS.md part C). OpenTofu needs declared names, so for each
+// target the stack of the application layer has a file app-<name>.tf for each pack, with
+// its variables, its module app_<name> and its URL and version outputs. The package also
+// writes the lines of the packs in terraform.tfvars of the layer, the lines packs and
+// workloads_namespaces of 40-platform, and moved.tf of 40-platform, which moves the
+// objects of a layer of one pack into the module of that pack.
 //
 // Every name and value that goes into a file comes from a pack that Load checked, so each
 // is a name, a number or a path of a fixed pattern. The package starts no program: the
@@ -14,188 +15,189 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"path"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"testing/fstest"
 	"text/template"
 
 	"github.com/statik/site-reliability-clanker/internal/pack"
 )
 
 const (
-	// AppFile is the generated file of each stack of the layer of the pack.
-	AppFile = "app.tf"
 	// VarsFile is the file of the values of a stack.
 	VarsFile = "terraform.tfvars"
-	// PlatformLayer is the layer whose app_name line names the pack.
+	// PlatformLayer is the layer whose packs line names the packs.
 	PlatformLayer = "40-platform"
+	// MovedFile is the generated file of 40-platform with the moves of the first pack.
+	MovedFile = "moved.tf"
 )
+
+// AppFile returns the name of the generated file of a pack in the stack of its layer.
+func AppFile(name string) string { return "app-" + name + ".tf" }
+
+// isAppFile reports whether the name of a file of the stack of the application layer is a
+// generated file of a pack, or app.tf of the layout of one pack.
+func isAppFile(name string) bool {
+	return name == "app.tf" || strings.HasPrefix(name, "app-") && strings.HasSuffix(name, ".tf")
+}
 
 //go:embed app.tf.tmpl
 var appTemplate string
 
+//go:embed moved.tf.tmpl
+var movedTemplate string
+
 var (
-	render = template.Must(template.New(AppFile).Funcs(template.FuncMap{
-		"quote": quote, "list": list}).Parse(appTemplate))
+	funcs  = template.FuncMap{"quote": quote, "list": list}
+	render = template.Must(template.New("app").Funcs(funcs).Parse(appTemplate))
+	moves  = template.Must(template.New("moved").Funcs(funcs).Parse(movedTemplate))
 	// assignment is a line of a tfvars file that sets one variable on one line.
-	assignment    = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(\S.*)$`)
-	appNameLine   = regexp.MustCompile(`(?m)^(app_name\s*=\s*)"[^"\n]*"$`)
-	workloadsLine = regexp.MustCompile(`(?m)^workloads_namespace\s*=.*(\n|$)`)
+	assignment      = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(\S.*)$`)
+	packsLine       = regexp.MustCompile(`(?m)^(packs\s*=\s*)\[[^\]\n]*\]$`)
+	workloadsLine   = regexp.MustCompile(`(?m)^workloads_namespaces\s*=.*(\n|$)`)
+	errNoPacks      = errors.New("an environment has at least one pack")
+	errOtherLayers  = errors.New("the packs of an environment deploy in one layer")
+	errNoRoute      = errors.New("the pack has no deploy.route")
+	errNoLayerStack = errors.New("the platform has no stack of the layer of the packs")
 )
 
-// Files returns the generated files of the pack by their path in the platform tree (the
+// Installed is a pack of an environment as the layers deploy it.
+type Installed struct {
+	Pack pack.Pack
+	// Hostname says that the route of the pack has the host name <name>.<app_domain> of
+	// the target although its manifest asks for none (docs/PACKS.md C.3).
+	Hostname bool
+}
+
+// Place returns the packs of a new environment, in the order of their installation, with
+// their routes: the first pack whose manifest asks for no host name gets the address of
+// the gateway, and each other pack gets a host name.
+func Place(packs []pack.Pack) []Installed {
+	placed := []Installed{}
+	for _, p := range packs {
+		placed = append(placed, Next(placed, p))
+	}
+	return placed
+}
+
+// Next returns the route of a pack that is added to the installed packs: a host name, unless
+// its manifest asks for none and no installed pack routes without one.
+func Next(installed []Installed, p pack.Pack) Installed {
+	if p.Deploy.Route == nil || p.Deploy.Route.Hostname {
+		return Installed{Pack: p}
+	}
+	taken := slices.ContainsFunc(installed, func(i Installed) bool { return !i.routesByHost() })
+	return Installed{Pack: p, Hostname: taken}
+}
+
+// routesByHost reports whether the route of the pack has a host name of its own.
+func (i Installed) routesByHost() bool {
+	return i.Hostname || i.Pack.Deploy.Route != nil && i.Pack.Deploy.Route.Hostname
+}
+
+// Files returns the generated files of the packs by their path in the platform tree (the
 // directory platform of the source files): for each target whose stack of the layer of the
-// pack is in the tree, app.tf and terraform.tfvars of that stack and terraform.tfvars of
-// 40-platform. It reads the tfvars files of the tree.
-func Files(app pack.Pack, platform fs.FS) (map[string][]byte, error) {
-	appTF, err := AppTF(app)
+// packs is in the tree, app-<name>.tf of each pack and terraform.tfvars of that stack, and
+// terraform.tfvars and moved.tf of 40-platform. It reads the tfvars files of the tree.
+func Files(packs []Installed, platform fs.FS) (map[string][]byte, error) {
+	layer, err := layerOf(packs)
 	if err != nil {
 		return nil, err
 	}
+	apps := map[string][]byte{}
+	for i, p := range packs {
+		if apps[AppFile(p.Pack.Name)], err = AppTF(p, i == 0); err != nil {
+			return nil, err
+		}
+	}
 	files := map[string][]byte{}
 	for _, cloud := range pack.Clouds {
-		stack := path.Join("stacks", cloud, app.Layer)
+		stack := path.Join("stacks", cloud, layer)
 		if _, err := fs.Stat(platform, stack); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		files[path.Join(stack, AppFile)] = appTF
-		layerVars := path.Join(stack, VarsFile)
-		if files[layerVars], err = rewrite(platform, layerVars, app, LayerVars); err != nil {
-			return nil, err
-		}
-		platformVars := path.Join("stacks", cloud, PlatformLayer, VarsFile)
-		if files[platformVars], err = rewrite(platform, platformVars, app,
-			PlatformVars); err != nil {
+		if err := stackFiles(files, platform, cloud, stack, packs, apps); err != nil {
 			return nil, err
 		}
 	}
 	if len(files) == 0 {
-		return nil, fmt.Errorf("the platform has no stack of the layer %s of the pack %s for "+
-			"any target (%s)", app.Layer, app.Name, strings.Join(pack.Clouds, ", "))
+		return nil, fmt.Errorf("%w %s for any target (%s)", errNoLayerStack, layer,
+			strings.Join(pack.Clouds, ", "))
 	}
 	return files, nil
 }
 
+// stackFiles adds the generated files of one target to files.
+func stackFiles(files map[string][]byte, platform fs.FS, cloud, stack string,
+	packs []Installed, apps map[string][]byte) error {
+	for name, data := range apps {
+		files[path.Join(stack, name)] = data
+	}
+	var err error
+	layerVars := path.Join(stack, VarsFile)
+	if files[layerVars], err = rewrite(platform, layerVars, packs, LayerVars); err != nil {
+		return err
+	}
+	platformStack := path.Join("stacks", cloud, PlatformLayer)
+	platformVars := path.Join(platformStack, VarsFile)
+	if files[platformVars], err = rewrite(platform, platformVars, packs, PlatformVars); err != nil {
+		return err
+	}
+	files[path.Join(platformStack, MovedFile)], err = MovedTF(cloud, packs[0].Pack.Name)
+	return err
+}
+
+// layerOf returns the layer of the packs, which must be one.
+func layerOf(packs []Installed) (string, error) {
+	if len(packs) == 0 {
+		return "", errNoPacks
+	}
+	layer := packs[0].Pack.Layer
+	for _, p := range packs[1:] {
+		if p.Pack.Layer != layer {
+			return "", fmt.Errorf("%w: %s has %s, %s has %s", errOtherLayers,
+				packs[0].Pack.Name, layer, p.Pack.Name, p.Pack.Layer)
+		}
+	}
+	return layer, nil
+}
+
 // rewrite returns a file of the platform tree after change.
-func rewrite(platform fs.FS, file string, app pack.Pack,
-	change func(pack.Pack, []byte) ([]byte, error)) ([]byte, error) {
+func rewrite(platform fs.FS, file string, packs []Installed,
+	change func([]Installed, []byte) ([]byte, error)) ([]byte, error) {
 	text, err := fs.ReadFile(platform, file)
 	if err == nil {
-		text, err = change(app, text)
+		text, err = change(packs, text)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("write platform/%s for the pack %s: %w", file, app.Name, err)
+		return nil, fmt.Errorf("write platform/%s for the packs %s: %w", file,
+			strings.Join(names(packs), ", "), err)
 	}
 	return text, nil
 }
 
-// Platform returns the platform tree with the generated files of the pack in place of the
-// files of the same path. Each generated file is in a directory of the tree.
-func Platform(app pack.Pack, platform fs.FS) (fs.FS, error) {
-	files, err := Files(app, platform)
-	if err != nil {
-		return nil, err
+// names returns the names of the packs.
+func names(packs []Installed) []string {
+	out := []string{}
+	for _, p := range packs {
+		out = append(out, p.Pack.Name)
 	}
-	generated := fstest.MapFS{}
-	for name, data := range files {
-		generated[name] = &fstest.MapFile{Data: data, Mode: 0o644}
-	}
-	return overlay{base: platform, generated: generated}, nil
+	return out
 }
 
-// overlay is a file system with the files of generated in place of those of base.
-type overlay struct {
-	base      fs.FS
-	generated fstest.MapFS
-}
-
-func (o overlay) Open(name string) (fs.File, error) {
-	if _, ok := o.generated[name]; ok {
-		return o.generated.Open(name)
-	}
-	file, err := o.base.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	dir, ok := file.(fs.ReadDirFile)
-	if info, err := file.Stat(); !ok || err != nil || !info.IsDir() {
-		return file, nil
-	}
-	return &overlayDir{ReadDirFile: dir, list: func() ([]fs.DirEntry, error) {
-		return o.ReadDir(name)
-	}}, nil
-}
-
-// overlayDir is an open directory of an overlay. It lists the entries of ReadDir.
-type overlayDir struct {
-	fs.ReadDirFile
-	list    func() ([]fs.DirEntry, error)
-	entries []fs.DirEntry
-	listed  bool
-}
-
-func (d *overlayDir) ReadDir(count int) ([]fs.DirEntry, error) {
-	if !d.listed {
-		entries, err := d.list()
-		if err != nil {
-			return nil, err
-		}
-		d.entries, d.listed = entries, true
-	}
-	if count <= 0 {
-		entries := d.entries
-		d.entries = nil
-		return entries, nil
-	}
-	if len(d.entries) == 0 {
-		return nil, io.EOF
-	}
-	entries := d.entries[:min(count, len(d.entries))]
-	d.entries = d.entries[len(entries):]
-	return entries, nil
-}
-
-// ReadDir lists a directory of base, with the generated files of the directory in it.
-func (o overlay) ReadDir(name string) ([]fs.DirEntry, error) {
-	entries, err := fs.ReadDir(o.base, name)
-	if err != nil {
-		return nil, err
-	}
-	added, err := fs.ReadDir(o.generated, name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return entries, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range added {
-		if entry.IsDir() {
-			continue
-		}
-		entries = slices.DeleteFunc(entries, func(e fs.DirEntry) bool {
-			return e.Name() == entry.Name()
-		})
-		entries = append(entries, entry)
-	}
-	slices.SortFunc(entries, func(a, b fs.DirEntry) int {
-		return strings.Compare(a.Name(), b.Name())
-	})
-	return entries, nil
-}
-
-// layer holds the values of app.tf.
+// layer holds the values of app-<name>.tf.
 type layer struct {
 	Name, Title, VersionVariable, URLOutput, ReleasePattern string
-	Values, Extras, Records                                 bool
-	TimeoutSeconds                                          int
-	Secrets                                                 []string
-	Settings                                                []setting
-	Route                                                   route
+	// WorkloadsNamespace is the namespace <name>-workloads, or "".
+	WorkloadsNamespace             string
+	Values, Extras, Records, First bool
+	TimeoutSeconds                 int
+	Secrets                        []string
+	Settings                       []setting
+	Route                          route
 }
 
 type setting struct {
@@ -215,21 +217,27 @@ type route struct {
 	Hostname, Wildcard bool
 }
 
-// AppTF returns app.tf of the stacks of the layer of the pack.
-func AppTF(app pack.Pack) ([]byte, error) {
+// AppTF returns app-<name>.tf of the stacks of the layer of a pack. The file of the first
+// pack of the environment moves the module of the layout of one pack to its module.
+func AppTF(p Installed, first bool) ([]byte, error) {
+	app := p.Pack
 	deploy := app.Deploy
 	if deploy.Route == nil {
-		return nil, fmt.Errorf("the pack %s has no deploy.route", app.Name)
+		return nil, fmt.Errorf("%w: %s", errNoRoute, app.Name)
 	}
 	values := layer{Name: app.Name, Title: app.Title, VersionVariable: app.VersionVariable,
-		URLOutput: app.URLOutput, ReleasePattern: pack.ReleasePattern(), Values: deploy.Values != "",
-		Extras: deploy.Extras != "", Records: app.HasRecords(),
+		URLOutput: app.URLOutput, ReleasePattern: pack.ReleasePattern(),
+		Values: deploy.Values != "", Extras: deploy.Extras != "", Records: app.HasRecords(),
+		First:          first,
 		TimeoutSeconds: deploy.HelmTimeout(), Secrets: deploy.Secrets,
 		Route: route{Service: deploy.Route.Service, Port: deploy.Route.Port,
-			Paths: deploy.Route.Paths, Timeout: "null", Hostname: deploy.Route.Hostname,
+			Paths: deploy.Route.Paths, Timeout: "null", Hostname: p.routesByHost(),
 			Wildcard: deploy.Route.Wildcard}}
 	if deploy.Route.TimeoutSeconds != nil {
 		values.Route.Timeout = strconv.Itoa(*deploy.Route.TimeoutSeconds)
+	}
+	if deploy.WorkloadsNamespace {
+		values.WorkloadsNamespace = app.Name + pack.WorkloadsSuffix
 	}
 	for _, s := range deploy.Settings {
 		entry := setting{Variable: s.Variable, Path: s.Value, Number: s.Type == pack.SettingNumber}
@@ -240,15 +248,41 @@ func AppTF(app pack.Pack) ([]byte, error) {
 	}
 	var out strings.Builder
 	if err := render.Execute(&out, values); err != nil {
-		return nil, fmt.Errorf("write %s for the pack %s: %w", AppFile, app.Name, err)
+		return nil, fmt.Errorf("write %s: %w", AppFile(app.Name), err)
 	}
 	return []byte(Align(out.String())), nil
 }
 
-// LayerVars returns terraform.tfvars of a stack of the layer of the pack: the lines of the
-// given file that set a variable of the core, then the version of the first release and
-// the default of each setting. It keeps no other line.
-func LayerVars(app pack.Pack, text []byte) ([]byte, error) {
+// movedObjects are the objects of the module platform that belonged to its one pack, before
+// it had several. They are in the module pack now.
+var movedObjects = []string{"kubernetes_namespace_v1.app", "kubernetes_namespace_v1.workloads",
+	"kubernetes_persistent_volume_claim_v1.shared", "kubernetes_role_binding_v1.collector_view",
+	"random_password.database", "kubernetes_secret_v1.database_job",
+	"kubernetes_config_map_v1.database_job", "kubernetes_job_v1.database",
+	"kubernetes_secret_v1.database"}
+
+// movedRootObjects are the objects of the stack of a target that belonged to its one pack.
+// They have one instance for each pack now.
+var movedRootObjects = map[string][]string{"aws": {"kubernetes_role_v1.runbook",
+	"kubernetes_role_binding_v1.runbook", "kubernetes_role_binding_v1.debugger"}}
+
+// MovedTF returns moved.tf of the stack of 40-platform of a target. It moves the objects
+// that the layer had for its one pack, before it had several, into the module of the first
+// pack. A move whose object is not in the state does nothing.
+func MovedTF(cloud, first string) ([]byte, error) {
+	var out strings.Builder
+	err := moves.Execute(&out, map[string]any{"Name": first, "Module": movedObjects,
+		"Root": movedRootObjects[cloud]})
+	if err != nil {
+		return nil, fmt.Errorf("write %s of %s: %w", MovedFile, PlatformLayer, err)
+	}
+	return []byte(Align(out.String())), nil
+}
+
+// LayerVars returns terraform.tfvars of a stack of the layer of the packs: the lines of the
+// given file that set a variable of the core, then for each pack the version of its first
+// release and the default of each setting. It keeps no other line.
+func LayerVars(packs []Installed, text []byte) ([]byte, error) {
 	lines := []string{}
 	core := pack.CoreVariables()
 	for _, line := range strings.Split(string(text), "\n") {
@@ -257,7 +291,20 @@ func LayerVars(app pack.Pack, text []byte) ([]byte, error) {
 			lines = append(lines, match[1]+" = "+match[2])
 		}
 	}
-	lines = append(lines, app.VersionVariable+" = "+quote(app.Releases.First))
+	for _, p := range packs {
+		packLines, err := PackVars(p.Pack)
+		if err != nil {
+			return nil, err
+		}
+		lines = append(lines, packLines...)
+	}
+	return []byte(Align(strings.Join(lines, "\n") + "\n")), nil
+}
+
+// PackVars returns the lines of a pack in terraform.tfvars of its layer: the version of its
+// first release and the default of each setting.
+func PackVars(app pack.Pack) ([]string, error) {
+	lines := []string{app.VersionVariable + " = " + quote(app.Releases.First)}
 	for _, s := range app.Deploy.Settings {
 		value, err := settingDefault(s)
 		if err != nil {
@@ -265,7 +312,7 @@ func LayerVars(app pack.Pack, text []byte) ([]byte, error) {
 		}
 		lines = append(lines, s.Variable+" = "+value)
 	}
-	return []byte(Align(strings.Join(lines, "\n") + "\n")), nil
+	return lines, nil
 }
 
 // settingDefault returns the default of a setting as an HCL value.
@@ -283,21 +330,27 @@ func settingDefault(s pack.Setting) (string, error) {
 	return strconv.FormatInt(value, 10), nil
 }
 
-// PlatformVars returns terraform.tfvars of 40-platform with the name of the pack in the
-// line app_name, and the line workloads_namespace = true after it when the pack asks for
-// that namespace. The file must have the line app_name exactly once. It keeps no other
-// line workloads_namespace.
-func PlatformVars(app pack.Pack, text []byte) ([]byte, error) {
-	if found := len(appNameLine.FindAll(text, -1)); found != 1 {
-		return nil, fmt.Errorf("the file must set app_name = \"...\" on one line; it does %d "+
+// PlatformVars returns terraform.tfvars of 40-platform with the names of the packs in the
+// line packs, and the line workloads_namespaces after it when a pack asks for that
+// namespace. The file must have the line packs exactly once. It keeps no other line
+// workloads_namespaces.
+func PlatformVars(packs []Installed, text []byte) ([]byte, error) {
+	if found := len(packsLine.FindAll(text, -1)); found != 1 {
+		return nil, fmt.Errorf("the file must set packs = [...] on one line; it does %d "+
 			"times", found)
 	}
-	line := "${1}" + quote(app.Name)
-	if app.Deploy.WorkloadsNamespace {
-		line += "\nworkloads_namespace = true"
+	workloads := []string{}
+	for _, p := range packs {
+		if p.Pack.Deploy.WorkloadsNamespace {
+			workloads = append(workloads, p.Pack.Name)
+		}
+	}
+	line := "${1}" + list(names(packs))
+	if len(workloads) > 0 {
+		line += "\nworkloads_namespaces = " + list(workloads)
 	}
 	text = workloadsLine.ReplaceAll(text, nil)
-	return []byte(Align(string(appNameLine.ReplaceAll(text, []byte(line))))), nil
+	return []byte(Align(string(packsLine.ReplaceAll(text, []byte(line))))), nil
 }
 
 // quote returns a string as an HCL string literal. The values of a checked pack have no
