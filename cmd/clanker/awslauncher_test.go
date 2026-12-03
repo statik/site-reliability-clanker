@@ -80,7 +80,7 @@ func TestWithTheRunnerSettingRunnersStartOnFargate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fargate, isFargate := launcher.(awsrunner.Fargate)
+	fargate, isFargate := launcher.(*awsrunner.Fargate)
 	if !isFargate || region != "eu-west-1" || fargate.Env != "prod" ||
 		fargate.CoreURL != "http://10.0.1.5:7070" || fargate.Config.Cluster != "runners" {
 		t.Fatalf("launcher = %#v, ECS region = %q", launcher, region)
@@ -95,7 +95,7 @@ func TestTheDispatcherOnAWSUsesFargateWithTheRunnerSetting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fargate, isFargate := d.Launcher.(awsrunner.Fargate)
+	fargate, isFargate := d.Launcher.(*awsrunner.Fargate)
 	if !isFargate || fargate.ECS == nil || fargate.CoreURL != "http://10.0.1.5:7070" {
 		t.Fatalf("launcher = %#v, want Fargate with an ECS client", d.Launcher)
 	}
@@ -112,7 +112,7 @@ func TestTheCoreURLSettingReplacesTheAddressOfTheInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fargate := launcher.(awsrunner.Fargate); fargate.CoreURL != "http://core.internal:7070" ||
+	if fargate := launcher.(*awsrunner.Fargate); fargate.CoreURL != "http://core.internal:7070" ||
 		meta.asked {
 		t.Fatalf("core URL = %q, metadata asked = %v", fargate.CoreURL, meta.asked)
 	}

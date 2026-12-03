@@ -2802,6 +2802,16 @@ entries:
     source: [SAR ssm GetCommandInvocation]
   - layer: 50-app
     roles: [applier]
+    resource: clanker host run
+    phases: [create, update, delete]
+    actions: [ec2:DescribeInstances, ec2:DescribeVolumes]
+    arn: "*"
+    source: [SAR ec2 DescribeInstances, SAR ec2 DescribeVolumes]
+    note: >-
+      The host and its data volume by their Name tags, when the step runs: the plan of the
+      addition of a pack is made before 40-platform makes the host.
+  - layer: 50-app
+    roles: [applier]
     resource: clanker host snapshot
     phases: [update]
     actions: [ec2:CreateSnapshot]

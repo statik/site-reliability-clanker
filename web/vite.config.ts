@@ -6,7 +6,13 @@ const proxy = { "/api": backend, "/git": backend };
 
 export default defineConfig({
   plugins: [react()],
-  resolve: { alias: { "@": new URL("./src", import.meta.url).pathname } },
+  resolve: {
+    alias: {
+      "@": new URL("./src", import.meta.url).pathname,
+      // The facts that the core reads from real plans, for the tests of the approval page.
+      "@planfacts": new URL("../internal/planfacts/testdata", import.meta.url).pathname,
+    },
+  },
   server: { proxy },
   preview: { proxy },
   build: { outDir: "dist", chunkSizeWarningLimit: 4000 },

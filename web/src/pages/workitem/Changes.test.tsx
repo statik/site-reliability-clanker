@@ -4,6 +4,9 @@ import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import type { LayerPreview, Plan, PlanFacts } from "@/api/types";
 import { Changes } from "@/pages/workitem/Changes";
+// The facts that planfacts.Parse reads from real plans of OpenTofu. A Go test keeps this
+// file equal to the output of Parse, so these tests read the action names of the core.
+import realFacts from "@planfacts/facts.json";
 
 function plan(facts: Partial<PlanFacts>): Plan {
   return {
@@ -151,4 +154,48 @@ it("keeps the create-only explanation for a layer without a preview", () => {
   const text = textOf([], ["30-data"], []);
   expect(text).toContain("Layer 30-data: planned at apply time");
   expect(text).toContain("Its plan must only create resources.");
+});
+
+function realPlan(fixture: keyof typeof realFacts): Plan {
+  const base = plan({});
+  base.layer = "30-data";
+  base.facts = realFacts[fixture] as PlanFacts;
+  return base;
+}
+
+function render(plans: Plan[]): HTMLElement {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement("div");
+  act(() => createRoot(host).render(<Changes plans={plans} deferred={[]} previews={[]} />));
+  return host;
+}
+
+function tags(host: HTMLElement, color: string): string[] {
+  return [...host.querySelectorAll(`.cds--tag--${color}`)].map((tag) => tag.textContent ?? "");
+}
+
+// Issue 172: the page said that nothing is destroyed for a plan that only destroys.
+it("names the resource of a real plan that only destroys", () => {
+  const host = render([realPlan("destroy-only")]);
+  const text = host.textContent ?? "";
+  expect(text).toContain("1 resource is destroyed or replaced.");
+  expect(text).toContain("Destroy terraform_data.destroyed in layer 30-data");
+  expect(text).not.toContain("Nothing is destroyed or replaced.");
+  expect(text).toContain("The plan destroys it");
+  expect(tags(host, "red")).toEqual(["Destroy"]);
+});
+
+it("shows each action of a real plan with its own tag", () => {
+  const host = render([realPlan("every-action")]);
+  const text = host.textContent ?? "";
+  expect(text).toContain("3 resources are destroyed or replaced.");
+  expect(text).toContain("Destroy terraform_data.destroyed in layer 30-data");
+  expect(text).toContain("Replace terraform_data.replaced in layer 30-data");
+  expect(text).toContain("Replace terraform_data.replaced_first in layer 30-data");
+  expect(text).toContain("Layer 30-data: 1 to create, 1 to change, 1 to destroy, 2 to replace");
+  expect(tags(host, "green")).toEqual(["Create"]);
+  expect(tags(host, "blue")).toEqual(["Change"]);
+  expect(tags(host, "red")).toEqual(["Destroy"]);
+  expect(tags(host, "magenta")).toEqual(["Replace", "Replace"]);
+  expect(tags(host, "gray")).toEqual([]);
 });

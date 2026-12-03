@@ -52,7 +52,7 @@ func awsLauncher(ctx context.Context, o options, clients awsClients) (dispatch.L
 	slog.Info("runners start as ECS tasks on Fargate", "region", region,
 		"cluster", config.Cluster, "task_definition", config.TaskDefinition,
 		"core_url", coreURL)
-	return awsrunner.Fargate{ECS: clients.ecs(region), Config: config, Env: o.env,
+	return &awsrunner.Fargate{ECS: clients.ecs(region), Config: config, Env: o.env,
 		CoreURL: coreURL}, nil
 }
 

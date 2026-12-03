@@ -1,7 +1,9 @@
 // Package dispatch gives jobs to runners and takes their results. It is the side of the
 // core: it starts no program itself. A Launcher starts a runner, and the runner then talks
 // to this package over HTTP with the token of its one job. The first fetch of the job gives
-// the runner a runner key, and each later request must carry it as well.
+// the runner a runner key, and each later request must carry it as well. When the launcher
+// knows where its runners run (a Locator), only the runner that it started can make that
+// first fetch.
 package dispatch
 
 import (
@@ -15,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +32,17 @@ import (
 // means that no runner will report for this job.
 type Launcher interface {
 	Launch(ctx context.Context, token string) error
+}
+
+// A Locator is a Launcher that knows the network address of each runner that it started, as
+// the core sees the requests of that runner. The dispatcher then gives a job only to a first
+// fetch from that address, so a job token that someone else read, for example in the
+// request of the launch, opens nothing. On AWS the address is the private address of the
+// runner task, which reaches the core directly, not through a load balancer.
+type Locator interface {
+	// Locate returns the address of the runner that the launcher started with token. It
+	// fails when the launcher started no runner with token, or cannot tell its address.
+	Locate(ctx context.Context, token string) (netip.Addr, error)
 }
 
 // Environment variables that tell a runner where its core is and which job is its own.
@@ -238,18 +252,45 @@ func outcome(job jobspec.Job, result jobspec.Result) (jobspec.Result, error) {
 	}
 }
 
-// open returns the job of the token of a request. For a request without the token of a
-// running job it answers 401 Unauthorized and returns nil.
-func (d *Dispatcher) open(w http.ResponseWriter, r *http.Request) *pending {
+// open returns the job of the token of a request, and the token. For a request without the
+// token of a running job it answers 401 Unauthorized and returns nil.
+func (d *Dispatcher) open(w http.ResponseWriter, r *http.Request) (*pending, string) {
 	token, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	d.mu.Lock()
 	p := d.pending[key(token)]
 	d.mu.Unlock()
 	if !found || p == nil {
 		http.Error(w, "the token opens no running job", http.StatusUnauthorized)
-		return nil
+		return nil, ""
 	}
-	return p
+	return p, token
+}
+
+// origin returns why the first fetch of a job cannot have the job, with the status of the
+// answer, or "" when it can. With a Locator as the launcher, the fetch must come from the
+// address of the runner that the launcher started with the token. The reason holds no
+// secret.
+func (d *Dispatcher) origin(r *http.Request, token string) (string, int) {
+	locator, locates := d.Launcher.(Locator)
+	if !locates {
+		return "", 0
+	}
+	remote, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return fmt.Sprintf("the core cannot read the address %q of the request", r.RemoteAddr),
+			http.StatusForbidden
+	}
+	want, err := locator.Locate(r.Context(), token)
+	if err != nil {
+		return "the core cannot tell the address of the runner that it started for the job: " +
+			err.Error(), http.StatusServiceUnavailable
+	}
+	if got := remote.Addr().Unmap(); got != want.Unmap() {
+		return fmt.Sprintf("the first fetch of the job comes from %s, not from %s, the runner "+
+			"that the core started. A runner must reach the core directly, not through a load "+
+			"balancer or a proxy", got, want.Unmap()), http.StatusForbidden
+	}
+	return "", 0
 }
 
 // refuse answers a request that had the token of the job of p with status and reason, and
@@ -271,32 +312,41 @@ func (d *Dispatcher) refuse(p *pending, w http.ResponseWriter, r *http.Request, 
 	}
 }
 
+// fetchJob answers the first fetch of a job with its specification and a new runner key,
+// when the fetch comes from the runner of the job.
+func (d *Dispatcher) fetchJob(w http.ResponseWriter, r *http.Request) {
+	p, token := d.open(w, r)
+	if p == nil {
+		return
+	}
+	if reason, status := d.origin(r, token); reason != "" {
+		d.refuse(p, w, r, status, reason)
+		return
+	}
+	runnerKey, given := p.bind()
+	if !given {
+		d.refuse(p, w, r, http.StatusConflict, "the job was given to a runner already")
+		return
+	}
+	p.touch(time.Now())
+	w.Header().Set(jobspec.RunnerKeyHeader, runnerKey)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(p.job.Spec)
+}
+
 // Handler serves the runners. Mount it at "/runner/v1/". A request carries the token of its
 // job as a bearer token, and reaches only that job. The first GET of the job specification
 // binds the job to its runner: the answer has a new runner key in the header
-// jobspec.RunnerKeyHeader, and a later GET gets 409 Conflict. Every other request must
-// carry that key in the same header, or it gets 403 Forbidden. A refused request does not
-// count as a sign of life of the runner.
+// jobspec.RunnerKeyHeader, and a later GET gets 409 Conflict. With a Locator as the
+// launcher, a GET from another address than the runner's gets 403 Forbidden and binds
+// nothing. Every other request must carry the runner key in the same header, or it gets
+// 403 Forbidden. A refused request does not count as a sign of life of the runner.
 func (d *Dispatcher) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /runner/v1/job", func(w http.ResponseWriter, r *http.Request) {
-		p := d.open(w, r)
-		if p == nil {
-			return
-		}
-		runnerKey, given := p.bind()
-		if !given {
-			d.refuse(p, w, r, http.StatusConflict, "the job was given to a runner already")
-			return
-		}
-		p.touch(time.Now())
-		w.Header().Set(jobspec.RunnerKeyHeader, runnerKey)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(p.job.Spec)
-	})
+	mux.HandleFunc("GET /runner/v1/job", d.fetchJob)
 	route := func(pattern string, handle func(p *pending, w http.ResponseWriter, r *http.Request)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			p := d.open(w, r)
+			p, _ := d.open(w, r)
 			if p == nil {
 				return
 			}

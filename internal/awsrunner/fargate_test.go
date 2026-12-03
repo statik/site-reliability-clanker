@@ -102,8 +102,8 @@ func exampleConfig() awsrunner.Config {
 		SecurityGroups: []string{"sg-0123456789abcdef0"}}
 }
 
-func launcher(fake *fakeECS) awsrunner.Fargate {
-	return awsrunner.Fargate{ECS: fake, Config: exampleConfig(), Env: "test",
+func launcher(fake *fakeECS) *awsrunner.Fargate {
+	return &awsrunner.Fargate{ECS: fake, Config: exampleConfig(), Env: "test",
 		CoreURL: "http://10.0.1.5:7070", Poll: time.Millisecond}
 }
 

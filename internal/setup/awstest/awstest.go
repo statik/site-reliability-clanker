@@ -90,6 +90,10 @@ type Account struct {
 	Aliases          []string
 	// Keys are the states of the KMS keys by their ARNs.
 	Keys map[string]string
+	// TagPolicy is the content of the effective tag policy of the account, or "" when no
+	// tag policy applies. NoOrganization says that the account is in no organization.
+	TagPolicy      string
+	NoOrganization bool
 	// Tagged are the tags of the resources that the tagging API finds, by their ARNs.
 	Tagged    map[string]map[string]string
 	Images    []Image

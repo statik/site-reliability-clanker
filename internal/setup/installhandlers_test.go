@@ -125,6 +125,68 @@ func TestDetailsChooseTheDatabase(t *testing.T) {
 	}
 }
 
+// The step Names and tags shows the tag policy of the organization, and refuses a tag that
+// it refuses, also one whose value home.tfvars keeps. The answer names the key and what the
+// policy allows, never the value.
+func TestDetailsRefuseATagThatTheTagPolicyRefuses(t *testing.T) {
+	server, handler, _ := placedServer(t)
+	account := surveyAccount()
+	account.TagPolicy = examplePolicy
+	awstest.Start(t, account)
+	_, details := request(t, handler, server.Token(), http.MethodGet, "/api/aws/details", "")
+	policy, _ := details["tag_policy"].(map[string]any)
+	if rules, _ := policy["rules"].([]any); policy["known"] != true || len(rules) != 5 {
+		t.Fatalf("the details show the tag policy %v", details["tag_policy"])
+	}
+	home := filepath.Join(server.installer.Root, "prod-1")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteHomeVars(filepath.Join(home, "home.tfvars"), HomeVars{Env: "prod-1",
+		Tags: map[string]string{"CostCenter": "kept-999"}}); err != nil {
+		t.Fatal(err)
+	}
+	checkout := `,"checkout":"` + repoRoot(t) + `"}`
+	for tags, want := range map[string]string{
+		`{"CostCenter":"refused-400"}`: "it allows 100, 200, 300*",
+		`{"costcenter":"100"}`:         "writes the key costcenter as CostCenter",
+		`{"CostCenter":""}`:            "the value of the tag CostCenter",
+	} {
+		code, answer := post(t, server, handler, "/api/aws/details",
+			`{"zone_id":"ZLIVE","tags":`+tags+checkout)
+		message, _ := answer["error"].(string)
+		if code != http.StatusBadRequest || !strings.Contains(message, want) ||
+			strings.Contains(message, "refused-400") || strings.Contains(message, "kept-999") {
+			t.Errorf("%s: status = %d, error = %q, want %q and no value", tags, code, message,
+				want)
+		}
+	}
+	body := `{"zone_id":"ZLIVE","tags":{"CostCenter":"300-west"}` + checkout
+	if code, answer := post(t, server, handler, "/api/aws/details", body); code != http.StatusOK {
+		t.Fatalf("an allowed value: status = %d, body = %v", code, answer)
+	}
+}
+
+// A tag policy that the wizard cannot read does not block the step: the details say why.
+func TestDetailsGoOnWhenTheTagPolicyCannotBeRead(t *testing.T) {
+	server, handler, _ := placedServer(t)
+	account := surveyAccount()
+	account.TagPolicy = examplePolicy
+	awstest.Start(t, account).Fail("organizations DescribeEffectivePolicy", awstest.Error{
+		Status: 400, Code: "AccessDeniedException", Message: "You don't have permissions."})
+	_, details := request(t, handler, server.Token(), http.MethodGet, "/api/aws/details", "")
+	policy, _ := details["tag_policy"].(map[string]any)
+	if note, _ := policy["note"].(string); policy["known"] != false ||
+		!strings.Contains(note, "could not be read") {
+		t.Errorf("the details show the tag policy %v", details["tag_policy"])
+	}
+	body := `{"zone_id":"ZLIVE","tags":{"CostCenter":"refused-400"},"checkout":"` +
+		repoRoot(t) + `"}`
+	if code, answer := post(t, server, handler, "/api/aws/details", body); code != http.StatusOK {
+		t.Errorf("status = %d, body = %v, want the step to go on", code, answer)
+	}
+}
+
 func TestCreateOnAWSNeedsNoRouter(t *testing.T) {
 	server, handler, _ := placedServer(t)
 	body := `{"zone_id":"ZLIVE","tags":{},"checkout":"` + repoRoot(t) + `"}`
