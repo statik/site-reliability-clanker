@@ -515,7 +515,7 @@ Assigned by policy from the plan. A model never lowers a tier. Since 2026-11-17 
 | Tier | Meaning | Examples | Approval |
 |---|---|---|---|
 | T0 | Read-only | Detectors, diagnostics, Q&A | None |
-| T1 | Routine and reversible | Restart a deployment, run a backup verification, scale within set bounds | Covered by a standing approval a human signed once; each use logged. A run of a runbook without a standing approval waits for the decision of one approver |
+| T1 | Routine and reversible | Restart a deployment, run a backup verification, scale within set bounds | Covered by a standing approval a human signed once; each use logged. A run of a runbook without a standing approval waits for the decision of one approver other than the person who asked for it, or of that person when one person approves alone |
 | T2 | Normal change | App release, node pool roll, add-on upgrade, parameter change | One approver |
 | T3 | High risk | Anything replacing or destroying stateful resources, database major version, network or IAM changes | Two approvers, or one when the approval settings say so, and a maintenance window |
 
@@ -527,6 +527,15 @@ give it, with 1 as their default. A file that is not valid is an error: no work 
 is approved and the broker issues no apply grant until the file is correct. The
 orchestrator and the broker each read the file when they need the number. No other tier
 has a setting.
+
+The same file says whether one person approves alone: `{"t3_approvers": 1}` is the setting
+of a team of one, as the wizard describes it. It decides who approves a run of a runbook
+that no standing approval covers. Such a run needs the approvers of its tier and at least
+one. With 2, the person who asked for the run does not count: another approver decides,
+and the broker refuses a grant without enough approvers besides that person. With 1, the
+person who asked may approve the run, and its page says so. A change has no such rule: its
+author is the Author role or the person behind a pull request, and the approvers of its
+tier decide.
 
 The maintenance windows for tier T3 come from the file `policy/maintenance-windows.json`
 of the `runbooks` repository. Each window is weekly: days, a start time, a length in

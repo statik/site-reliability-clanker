@@ -89,7 +89,9 @@ func (o *Orchestrator) Binding(wi WorkItem) (string, error) {
 func (o *Orchestrator) ValidApprovers(wi WorkItem) ([]string, error) { return o.validApprovers(wi) }
 
 // validApprovers returns the distinct people whose approval covers the current commit and
-// the current plan hashes. An approval of an older commit or plan does not count.
+// the current plan hashes. An approval of an older commit or plan does not count, and
+// neither does the person who asked for a run of a runbook, unless one person approves
+// alone.
 func (o *Orchestrator) validApprovers(wi WorkItem) ([]string, error) {
 	plans, err := o.Plans(wi.ID, false)
 	if err != nil {
@@ -110,7 +112,7 @@ func (o *Orchestrator) validApprovers(wi WorkItem) ([]string, error) {
 		}
 		approvers = append(approvers, a.Approver)
 	}
-	return approvers, nil
+	return o.runApprovers(wi, approvers)
 }
 
 // Decision is what an approver submits.
@@ -166,9 +168,8 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 	if err := checkDecision(user, d, id); err != nil {
 		return WorkItem{}, err
 	}
-	if _, isRunbook := RunbookName(wi); isRunbook && d.Decision == "request_changes" {
-		return WorkItem{}, fmt.Errorf("%w: %s is a run of a runbook and has no change to "+
-			"make: approve or reject it", ErrInvalid, id)
+	if err := o.checkRunDecision(wi, user, d); err != nil {
+		return WorkItem{}, err
 	}
 	if err := o.checkScheduledFor(d.ScheduledFor); err != nil {
 		return WorkItem{}, err

@@ -28,6 +28,11 @@ is not valid, no work item is approved and the broker issues no apply grant.
 
 Tier T2 always needs one approver. No other tier has a setting.
 
+The value also says whether one person approves alone. A run of a runbook that no standing
+approval covers needs the approvers of its tier and at least one. With `2`, the person who
+asked for the run does not count, so another approver decides. With `1`, the person who
+asked may approve the run.
+
 The control plane copies this directory into the forge only at the first start. The
 setting `CLANKER_T3_APPROVERS` of that start (1 or 2) replaces this file: the forge gets
 `{"t3_approvers": N}` with the number of the setting. The wizard and `clanker install

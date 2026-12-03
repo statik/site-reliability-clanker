@@ -254,6 +254,11 @@ func TestAnIncidentWhoseMitigationFailedNeedsAHuman(t *testing.T) {
 	if incident.Explanation.Sentence != d.Diagnosis {
 		t.Errorf("explanation = %+v, want the diagnosis", incident.Explanation)
 	}
+	// The run names its incident, so a run again of it is recorded there too.
+	if started := incidentEvents(t, a, "incident.runbook_started"); len(started) != 1 ||
+		started[0].Data["run"] != "WI-0002" {
+		t.Errorf("incident.runbook_started = %+v, want the mitigation WI-0002", started)
+	}
 }
 
 // A step before the diagnosis that fails goes to a person too, with a sentence that says

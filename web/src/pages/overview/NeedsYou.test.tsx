@@ -123,6 +123,15 @@ describe("Needs you", () => {
     expect(host.textContent).toContain("This incident waits for an approver");
   });
 
+  it("does not tell the person who asked for a run that it waits for that person", () => {
+    const run: WorkItem = { ...testDetail().work_item, id: "WI-0011",
+      kind: "runbook:restart-component", state: "AwaitingApproval", tier: "T1",
+      title: "Runbook: restart-component", layers: [] };
+    show(<NeedsYou waiting={[run]} />);
+    expect(host.textContent).toContain("This run waits for a decision");
+    expect(host.textContent).not.toContain("your decision");
+  });
+
   it("does not ask a viewer to decide", () => {
     session.role = "viewer";
     show(<NeedsYou waiting={waiting("WI-0007")} />);

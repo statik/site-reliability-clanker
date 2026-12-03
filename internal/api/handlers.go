@@ -208,6 +208,24 @@ func (s *Server) addNextStep(detail map[string]any, wi orchestrator.WorkItem) er
 	detail["outcome"], detail["links"] = outcome, links
 	detail["run_again"] = offer{ActionCheck: again, Roles: runAgainRoles(wi.Kind)}
 	detail["verify_again"] = offer{ActionCheck: verify, Roles: verifyAgainRoles}
+	return s.addRequester(detail, wi)
+}
+
+// requester is the person who asked for a run of a runbook, and whether that person may
+// approve it: only when the approval settings let one person approve alone.
+type requester struct {
+	Name       string `json:"name"`
+	MayApprove bool   `json:"may_approve"`
+}
+
+// addRequester adds the requester of a run of a runbook to the detail. Another work item,
+// and a run from before the request was recorded, add nothing.
+func (s *Server) addRequester(detail map[string]any, wi orchestrator.WorkItem) error {
+	name, mayApprove, err := s.Orch.RunRequester(wi)
+	if err != nil || name == "" {
+		return err
+	}
+	detail["requester"] = requester{Name: name, MayApprove: mayApprove}
 	return nil
 }
 

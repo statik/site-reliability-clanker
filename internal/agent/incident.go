@@ -254,7 +254,7 @@ func (a *Agent) mitigate(ctx context.Context, wi orchestrator.WorkItem, f detect
 	mitigation, err := a.Orch.RunRunbook(ctx, orchestrator.RunbookRequest{Env: f.Env,
 		Name: d.ProposedRunbook, Params: mitigationParams(d),
 		Actor: RoleInvestigator, Trigger: "Mitigation for " + wi.ID,
-		Title: mitigationTitle(definition, d, wi.ID)})
+		Title: mitigationTitle(definition, d, wi.ID), Incident: wi.ID})
 	if err == nil && mitigation.State != orchestrator.StateDone {
 		err = a.runbookFailure(mitigation)
 	}

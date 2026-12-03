@@ -39,6 +39,32 @@ func TestParseApprovalsAcceptsOneAndTwo(t *testing.T) {
 	}
 }
 
+// One approver for tier T3 is the setting of a team where one person approves alone. A run
+// of a runbook needs the approvers of its tier and at least one.
+func TestOnePersonApprovesAloneOnlyWithOneApproverForT3(t *testing.T) {
+	var absent policy.Approvals
+	for source, alone := range map[string]bool{`{"t3_approvers": 1}`: true,
+		`{"t3_approvers": 2}`: false} {
+		approvals, err := policy.ParseApprovals([]byte(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if approvals.OnePersonAlone() != alone {
+			t.Errorf("%s: one person alone = %v, want %v", source, !alone, alone)
+		}
+		want := map[string]int{"T0": 1, "T1": 1, "T2": 1, "T3": approvals.Required("T3")}
+		for tier, need := range want {
+			if got := approvals.RunApprovers(tier); got != need {
+				t.Errorf("%s: a run of tier %s needs %d approvers, want %d", source, tier, got,
+					need)
+			}
+		}
+	}
+	if absent.OnePersonAlone() {
+		t.Error("settings without a file let one person approve alone")
+	}
+}
+
 func TestParseApprovalsRefusesEverythingElse(t *testing.T) {
 	cases := map[string]string{
 		`{"t3_approvers": 0}`:                    "t3_approvers = 0",
