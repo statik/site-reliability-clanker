@@ -777,6 +777,7 @@ The packs:
 | `packs/keycloak` | Blank slate, upgrade 26.8.1 to 26.8.2, `--bad 26.8.3` ended `Failed` with `rollback.refused`; backup and restore drill; the admin console through the route in a browser (#196) |
 | `packs/jupyterhub` | Blank slate 5.5.4, upgrade to 5.5.5, `--bad 5.5.6` `RolledBack`; login, spawn and a kernel in a browser (#192) |
 | `packs/coder` | Blank slate 2.38.10, upgrade to 2.38.11, `--bad 2.38.12` `Failed`; backup; a workspace in `coder-workloads` with `coder ssh` through the relay; an incident with the database down (#200) |
+| `packs/connect` | No real licence (#316). With no licence the core refused to start. With a licence file that is a random marker: blank slate 2026.11.0 `Failed` on the canary (402 without a valid licence) after the server connected to its database, migrated it and read the file from `connect-inputs`; the marker was in no plan, state, log, core database, audit event or Helm release; the incident ran `restart-component`; `db-backup`; upgrade to 2026.11.1 `Failed` with `rollback.refused`. `packs/connect/PACK.md` lists what needs a licence |
 
 To run a pack: `clanker destroy --env local`, then
 `CLANKER_AGENT_MODE=replay clanker up --pack packs/<name> --data <new directory>`, then
@@ -788,6 +789,11 @@ Not done:
 - No pack other than Paperboat ran on a cloud. The AWS checks use fixture stacks.
 - Not run: two or three Keycloak replicas, the version warning of a drift plan, a Coder
   workspace across a restart of coderd.
+- Posit Connect with a valid licence: the canary, the upgrade, the first user, content as
+  a Job and a full restore wait for a licence from the owner. It goes only into the local
+  `secrets.env` of the run (`packs/connect/PACK.md`).
+- No form writes the input of a pack; a person sets `CLANKER_PACK_<NAME>_<KEY>`
+  (`docs/PACKS.md` part C).
 
 ## Decisions of the owner
 

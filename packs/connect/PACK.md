@@ -51,8 +51,9 @@ How the value travels, and where it is not:
    of them is in the Secret. The chart gets no licence value, so the Helm release holds
    none.
 5. The startup script of the image activates a key with the licence service of Posit (it
-   needs outbound HTTPS, and it deactivates the key when the pod stops), or copies the file
-   into the data directory on the shared storage. Posit recommends the file.
+   needs outbound HTTPS; the script deactivates the key when it exits), or copies the file
+   into the data directory on the shared storage. Posit recommends the file: it needs no
+   network and no deactivation.
 
 A new licence: change the setting, start the core again, apply a change of `40-platform`,
 then restart the server with the runbook `restart-component`. The startup script reads the
@@ -154,8 +155,13 @@ random marker (`docs/HANDOFF.md`, "Application packs"):
   stop on SIGTERM: Kubernetes stopped it after the grace period of 120 seconds.
 - `db-backup` dumped 889 objects. A restore of the dump into a scratch database had the
   107 tables of the live database.
+- The upgrade to 2026.11.1 installed chart 0.21.6, the new server ran and checked its
+  schema, and the core read the version 2026.11.1. The canary failed on the status 402,
+  and the work item ended `Failed` with `rollback.refused`, because the record says
+  `schema_change: true`.
 
 These need a valid licence and did not run: the checks and the canary passing, a key
-(its activation calls the licence service of Posit), the upgrade to 2026.11.1 passing its
-canary, the first user, content that runs as a Job (with an execution environment), and a
-full restore with the data directory.
+(its activation calls the licence service of Posit, and whether the image deactivates it
+when the pod stops was not seen), the upgrade passing its canary, the first user, content
+that runs as a Job (with an execution environment), and a full restore with the data
+directory.
