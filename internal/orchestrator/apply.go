@@ -525,7 +525,8 @@ func (o *Orchestrator) backToApproval(ctx context.Context, wi WorkItem, cause er
 		// that the new plan does not undo another approved change.
 		pr, err := o.Forge.SyncPull(wi.PRID)
 		if err != nil {
-			return wi, o.setState(&wi, StateChangesRequested, "forge", err.Error())
+			return wi, o.setState(&wi, StateChangesRequested, "forge",
+				o.pullConflictReason(wi.PRID, err))
 		}
 		if pr.HeadCommit != wi.Commit {
 			o.emit(audit.Event{Type: "pr.updated", Actor: "orchestrator", Env: wi.Env,

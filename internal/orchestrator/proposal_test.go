@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/forge"
+	"github.com/statik/site-reliability-clanker/internal/jobspec"
 )
 
 const (
@@ -18,11 +21,12 @@ const (
 )
 
 // proposalOrchestrator has the local environment with the layers below 10-network and
-// 50-app applied, runners whose plans create one output, and the people alice, bob and
-// carol. A plan of 50-app is of tier T2, a plan of 10-network of tier T3.
+// 50-app applied, a broker that gives each grant a credential, runners whose plans create
+// one output, and the people alice, bob and carol. A plan of 50-app is of tier T2, a plan of
+// 10-network of tier T3.
 func proposalOrchestrator(t *testing.T) *Orchestrator {
 	t.Helper()
-	o, _ := cloudOrchestrator(t, localEnv, nil, "00-bootstrap", "40-platform")
+	o, _ := cloudOrchestrator(t, localEnv, &sessionIssuer{}, "00-bootstrap", "40-platform")
 	o.Runners = &outputRunners{}
 	t.Cleanup(o.WaitForApplies)
 	addPeople(t, o)
@@ -396,6 +400,86 @@ func TestAPushAfterTheWorkItemFailedRunsItAgainAsANewOne(t *testing.T) {
 	if check.Possible {
 		t.Fatalf("the failed work item can still run again: %+v", check)
 	}
+}
+
+// staleApplies run the jobs as outputRunners do, except that each apply finds a stale plan:
+// the state of its layer changed since the plan.
+type staleApplies struct{ outputRunners }
+
+func (r *staleApplies) Run(ctx context.Context, job jobspec.Job) (jobspec.Result, error) {
+	if job.Spec.Kind == jobspec.KindApply {
+		return jobspec.Result{}, fmt.Errorf("%w: the state has a new serial", jobspec.ErrStalePlan)
+	}
+	return r.outputRunners.Run(ctx, job)
+}
+
+func TestAConflictWithMainAtTheApplyAsksTheAuthorToRebase(t *testing.T) {
+	o := proposalOrchestrator(t)
+	wi := proposeAndPlan(t, o, "propose/replicas",
+		map[string]string{appVars: "api_replicas = 2\n"})
+	// An update of the platform code merges a change of the same line while the change waits.
+	commitToMain(t, o, appVars, "api_replicas = 5\n")
+	o.Runners = &staleApplies{}
+	_, err := approve(t, o, wi.ID, "alice")
+	must(t, err)
+	o.WaitForApplies()
+	wi, err = o.Get(wi.ID)
+	must(t, err)
+	expectOutcome(t, o, wi, StateChangesRequested, "forge",
+		"git rebase origin/main; git push --force-with-lease origin HEAD:propose/replicas")
+}
+
+// heldPlans run the jobs as outputRunners do, except that the first plan waits until the
+// test releases it.
+type heldPlans struct {
+	outputRunners
+	started, release chan struct{}
+	once             sync.Once
+}
+
+func (h *heldPlans) Run(ctx context.Context, job jobspec.Job) (jobspec.Result, error) {
+	if job.Spec.Kind == jobspec.KindPlan {
+		h.once.Do(func() {
+			close(h.started)
+			<-h.release
+		})
+	}
+	return h.outputRunners.Run(ctx, job)
+}
+
+// nextInBackground runs the work that follows a push in a goroutine and returns its end.
+func nextInBackground(proposal Proposal) chan error {
+	done := make(chan error, 1)
+	go func() { done <- proposal.Next(context.Background()) }()
+	return done
+}
+
+func TestAPushDuringThePlanOfTheFirstPushPlansTheNewCommit(t *testing.T) {
+	o := proposalOrchestrator(t)
+	held := &heldPlans{started: make(chan struct{}), release: make(chan struct{})}
+	o.Runners = held
+	pushTo(t, o, "propose/replicas", map[string]string{appVars: "api_replicas = 2\n"})
+	first, err := receive(t, o, "propose/replicas", carol, false)
+	must(t, err)
+	firstDone := nextInBackground(first)
+	<-held.started
+	second := pushTo(t, o, "propose/replicas", map[string]string{appVars: "api_replicas = 3\n"})
+	again, err := receive(t, o, "propose/replicas", carol, false)
+	must(t, err)
+	if again.WorkItem != first.WorkItem {
+		t.Fatalf("the second push opened %s, want %s planned again", again.WorkItem,
+			first.WorkItem)
+	}
+	secondDone := nextInBackground(again)
+	close(held.release)
+	must(t, <-firstDone)
+	must(t, <-secondDone)
+	wi, err := o.Get(first.WorkItem)
+	must(t, err)
+	expectView(t, wi, itemView{ID: first.WorkItem, State: StateAwaitingApproval, Tier: "T2",
+		Kind: KindChange, Layers: AppLayer, Commit: second})
+	_, err = approve(t, o, wi.ID, "alice")
+	must(t, err)
 }
 
 func TestOnlyABranchWithANameAfterTheProposalPrefixIsAProposal(t *testing.T) {

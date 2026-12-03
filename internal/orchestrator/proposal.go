@@ -288,6 +288,17 @@ func ConflictReason(branch string, err error) string {
 	return err.Error()
 }
 
+// pullConflictReason returns the reason of a work item whose pull request does not merge
+// with main, with how to rebase for the branch of a proposal. When the pull request cannot be
+// read, the reason is the error of the merge alone.
+func (o *Orchestrator) pullConflictReason(prID int64, err error) string {
+	pr, readErr := o.Forge.Pull(prID)
+	if readErr != nil {
+		return err.Error()
+	}
+	return ConflictReason(pr.Branch, err)
+}
+
 // planProposal plans a work item of a proposal for the newest commit of its branch. Under
 // the lock of the environment, so that no earlier plan of the work item still runs, it
 // supersedes the plans of the work item, brings the branch up to date with main and links
