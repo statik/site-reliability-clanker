@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 
@@ -25,8 +26,12 @@ type Clock interface{ Now() time.Time }
 type Monitor struct {
 	DB    *sql.DB
 	Clock Clock
-	// App is the application pack. It names the layer, the outputs and the checks.
+	// App is the application pack that the methods probe and check. It names the layer, the
+	// outputs and the checks. ForPack returns the monitor of another pack.
 	App pack.Pack
+	// Packs returns the installed packs of an environment. Run probes each one, and Verify
+	// checks those of a work item. Nil: the environment has App only.
+	Packs func(env string) ([]pack.Pack, error)
 	// Wall gives the wall-clock time for the age of an observation. Nil is time.Now.
 	Wall   func() time.Time
 	client *http.Client
@@ -43,6 +48,21 @@ func New(db *sql.DB, clock Clock) *Monitor {
 	return &Monitor{DB: db, Clock: clock, client: &http.Client{Timeout: 4 * time.Second},
 		verifyWait: 90 * time.Second, verifyPause: 3 * time.Second,
 		firstAnswerWait: 10 * time.Minute}
+}
+
+// ForPack returns a monitor of the same environments for another pack.
+func (m *Monitor) ForPack(p pack.Pack) *Monitor {
+	other := *m
+	other.App = p
+	return &other
+}
+
+// packsOf returns the installed packs of env.
+func (m *Monitor) packsOf(env string) ([]pack.Pack, error) {
+	if m.Packs == nil {
+		return []pack.Pack{m.App}, nil
+	}
+	return m.Packs(env)
 }
 
 // AppURL returns the URL of the application in env, or "" when it is not deployed.
@@ -77,10 +97,12 @@ func (m *Monitor) getJSON(ctx context.Context, url string, into any) (int, error
 	return resp.StatusCode, nil
 }
 
-// Sample is the result of one round of probes.
+// Sample is the result of one round of probes of one pack.
 type Sample struct {
-	TS      string  `json:"ts"`
-	Env     string  `json:"env"`
+	TS  string `json:"ts"`
+	Env string `json:"env"`
+	// App is the name of the pack.
+	App     string  `json:"app"`
 	OK      int     `json:"ok"`
 	Total   int     `json:"total"`
 	P95MS   float64 `json:"p95_ms"`
@@ -97,8 +119,8 @@ func (m *Monitor) Probe(ctx context.Context, env string, count int) (Sample, err
 	if err != nil {
 		return Sample{}, err
 	}
-	sample := Sample{TS: store.FormatTime(m.Clock.Now()), Env: env, Total: count,
-		Version: version}
+	sample := Sample{TS: store.FormatTime(m.Clock.Now()), Env: env, App: m.App.Name,
+		Total: count, Version: version}
 	durations := []float64{}
 	primary := m.App.PrimaryCheck()
 	for range count {
@@ -118,15 +140,15 @@ func (m *Monitor) Probe(ctx context.Context, env string, count int) (Sample, err
 
 // Record stores a sample in the health history.
 func (m *Monitor) Record(s Sample) error {
-	_, err := m.DB.Exec(`INSERT INTO health (ts, env, ok, total, p95_ms, version)
-		VALUES ($1,$2,$3,$4,$5,$6)`, s.TS, s.Env, s.OK, s.Total, s.P95MS, s.Version)
+	_, err := m.DB.Exec(`INSERT INTO health (ts, env, app, ok, total, p95_ms, version)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)`, s.TS, s.Env, s.App, s.OK, s.Total, s.P95MS, s.Version)
 	if err != nil {
-		return fmt.Errorf("record health sample for %s: %w", s.Env, err)
+		return fmt.Errorf("record health sample of %s for %s: %w", s.App, s.Env, err)
 	}
 	return nil
 }
 
-// Run probes every environment on an interval until ctx ends.
+// Run probes each pack of every environment on an interval until ctx ends.
 func (m *Monitor) Run(ctx context.Context, envs []string, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -136,26 +158,38 @@ func (m *Monitor) Run(ctx context.Context, envs []string, interval time.Duration
 			return
 		case <-ticker.C:
 			for _, env := range envs {
-				sample, err := m.Probe(ctx, env, 8)
-				if err != nil {
-					continue
-				}
-				if err := m.Record(sample); err != nil {
-					store.Unwritable(m.DB, "health table", err)
-				}
+				m.probeEach(ctx, env)
 			}
 		}
 	}
 }
 
-// History returns the health samples of env between from and to, oldest first.
+// probeEach probes each pack of env once and records the samples. A pack that is not
+// deployed has no sample.
+func (m *Monitor) probeEach(ctx context.Context, env string) {
+	packs, err := m.packsOf(env)
+	if err != nil {
+		return
+	}
+	for _, p := range packs {
+		sample, err := m.ForPack(p).Probe(ctx, env, 8)
+		if err != nil {
+			continue
+		}
+		if err := m.Record(sample); err != nil {
+			store.Unwritable(m.DB, "health table", err)
+		}
+	}
+}
+
+// History returns the health samples of the pack in env between from and to, oldest first.
 func (m *Monitor) History(env, from, to string, limit int) ([]Sample, error) {
 	if to == "" {
 		to = "9999"
 	}
-	rows, err := m.DB.Query(`SELECT ts, env, ok, total, p95_ms, version FROM (
-		SELECT * FROM health WHERE env = $1 AND ts >= $2 AND ts <= $3 ORDER BY ts DESC LIMIT $4)
-		ORDER BY ts ASC`, env, from, to, limit)
+	rows, err := m.DB.Query(`SELECT ts, env, app, ok, total, p95_ms, version FROM (
+		SELECT * FROM health WHERE env = $1 AND app = $2 AND ts >= $3 AND ts <= $4
+		ORDER BY ts DESC LIMIT $5) ORDER BY ts ASC`, env, m.App.Name, from, to, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read health history of %s: %w", env, err)
 	}
@@ -163,7 +197,8 @@ func (m *Monitor) History(env, from, to string, limit int) ([]Sample, error) {
 	samples := []Sample{}
 	for rows.Next() {
 		var s Sample
-		if err := rows.Scan(&s.TS, &s.Env, &s.OK, &s.Total, &s.P95MS, &s.Version); err != nil {
+		if err := rows.Scan(&s.TS, &s.Env, &s.App, &s.OK, &s.Total, &s.P95MS,
+			&s.Version); err != nil {
 			return nil, fmt.Errorf("scan health sample: %w", err)
 		}
 		samples = append(samples, s)
@@ -220,16 +255,63 @@ func instancesOf(record observation.Observation, component string) []observation
 	return nil
 }
 
-// Verify is the check after an apply. When the application is deployed it must answer the
-// health check, report the version that the application layer declares, and answer the
-// probe with an error rate under ten percent. With the version source image, only an
+// Verify is the check after an apply of each pack that the work item changed, or of each
+// pack of the environment when it changed shared code or removed a pack. Each must pass;
+// with several packs, each line and a failure start with the title of the pack. See
+// verifyPack for one pack.
+func (m *Monitor) Verify(ctx context.Context, wi orchestrator.WorkItem) (orchestrator.VerifyResult, error) {
+	packs, err := m.verifiedPacks(wi)
+	if err != nil {
+		return orchestrator.VerifyResult{}, err
+	}
+	total := orchestrator.VerifyResult{OK: true, Checks: []string{}}
+	for _, p := range packs {
+		result, err := m.ForPack(p).verifyPack(ctx, wi)
+		if err != nil {
+			return orchestrator.VerifyResult{}, err
+		}
+		prefix := ""
+		if len(packs) > 1 {
+			prefix = p.Title + ": "
+		}
+		for _, check := range result.Checks {
+			total.Checks = append(total.Checks, prefix+check)
+		}
+		if !result.OK {
+			total.OK, total.Reason = false, prefix+result.Reason
+			return total, nil
+		}
+	}
+	return total, nil
+}
+
+// verifiedPacks returns the packs that the check after the apply of a work item checks: the
+// packs of the work item, or every pack of the environment when it has none or removed one.
+func (m *Monitor) verifiedPacks(wi orchestrator.WorkItem) ([]pack.Pack, error) {
+	installed, err := m.packsOf(wi.Env)
+	if err != nil || len(wi.Packs) == 0 || wi.Kind == orchestrator.KindPackRemove {
+		return installed, err
+	}
+	packs := []pack.Pack{}
+	for _, p := range installed {
+		if slices.Contains(wi.Packs, p.Name) {
+			packs = append(packs, p)
+		}
+	}
+	return packs, nil
+}
+
+// verifyPack is the check after an apply of one pack. When the application is deployed it
+// must answer the health check, report the version that the application layer declares, and
+// answer the probe with an error rate under ten percent. With the version source image, only an
 // observation that arrived after the start of Verify, which is the end of the apply,
 // counts: each instance of the component must be ok there and run the wanted version.
 //
 // On a first deployment, Verify first waits up to firstAnswerWait for the address of the
 // application to answer at all, and the wait of verifyWait for a healthy application starts
 // after that. See firstAnswer.
-func (m *Monitor) Verify(ctx context.Context, wi orchestrator.WorkItem) (orchestrator.VerifyResult, error) {
+func (m *Monitor) verifyPack(ctx context.Context, wi orchestrator.WorkItem) (
+	orchestrator.VerifyResult, error) {
 	applied := m.wallNow()
 	outputs, err := store.LayerOutputs(m.DB, wi.Env, m.App.Layer)
 	if err != nil {
@@ -264,7 +346,7 @@ func (m *Monitor) Verify(ctx context.Context, wi orchestrator.WorkItem) (orchest
 // the Reason of the failure.
 func (m *Monitor) firstAnswer(ctx context.Context, wi orchestrator.WorkItem,
 	base string) (orchestrator.VerifyResult, error) {
-	if wi.Kind != orchestrator.KindBlankSlate {
+	if wi.Kind != orchestrator.KindBlankSlate && wi.Kind != orchestrator.KindPackAdd {
 		return orchestrator.VerifyResult{}, nil
 	}
 	waited, answered, err := m.waitForAnswer(ctx, base, m.firstAnswerWait)
@@ -485,7 +567,24 @@ type Snapshot struct {
 	Env    string                    `json:"env"`
 	Reason string                    `json:"reason"`
 	Layers map[string]map[string]any `json:"layers"`
-	Health *Sample                   `json:"health,omitempty"`
+	// Health is the health of the first pack, and Packs the health of each pack by its name.
+	Health *Sample            `json:"health,omitempty"`
+	Packs  map[string]*Sample `json:"packs,omitempty"`
+}
+
+// packHealth probes each pack of env, and returns nil when env has one pack.
+func (m *Monitor) packHealth(ctx context.Context, env string) map[string]*Sample {
+	packs, err := m.packsOf(env)
+	if err != nil || len(packs) < 2 {
+		return nil
+	}
+	health := map[string]*Sample{}
+	for _, p := range packs {
+		if sample, err := m.ForPack(p).Probe(ctx, env, 5); err == nil {
+			health[p.Name] = &sample
+		}
+	}
+	return health
 }
 
 // TakeSnapshot records the outputs of every layer and the current health.
@@ -504,6 +603,7 @@ func (m *Monitor) TakeSnapshot(ctx context.Context, env, reason string) (Snapsho
 	if sample, err := m.Probe(ctx, env, 5); err == nil {
 		snap.Health = &sample
 	}
+	snap.Packs = m.packHealth(ctx, env)
 	data, err := json.Marshal(snap)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("encode snapshot of %s: %w", env, err)

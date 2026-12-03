@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS work_items (
 ALTER TABLE work_items ADD COLUMN IF NOT EXISTS maintenance_window TEXT NOT NULL DEFAULT '';
 -- A database from before 2026-11-30 has the table without this column.
 ALTER TABLE work_items ADD COLUMN IF NOT EXISTS retry_of TEXT NOT NULL DEFAULT '';
+-- A database from before several packs has the table without this column.
+ALTER TABLE work_items ADD COLUMN IF NOT EXISTS packs TEXT NOT NULL DEFAULT '[]';
 
 CREATE TABLE IF NOT EXISTS plans (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, work_item TEXT NOT NULL, layer TEXT NOT NULL,
@@ -85,14 +87,22 @@ CREATE TABLE IF NOT EXISTS health (
   ts TEXT NOT NULL, env TEXT NOT NULL, ok BIGINT NOT NULL, total BIGINT NOT NULL,
   p95_ms DOUBLE PRECISION NOT NULL, version TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS health_ts ON health(env, ts);
+-- A database from before several packs has no pack in a sample. The core gives the rows
+-- with none the name of the first pack of their environment at its start.
+ALTER TABLE health ADD COLUMN IF NOT EXISTS app TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS health_app_ts ON health(env, app, ts);
 
 CREATE TABLE IF NOT EXISTS volume_samples (
   ts TEXT NOT NULL, env TEXT NOT NULL, volume TEXT NOT NULL, used_bytes BIGINT NOT NULL,
   total_bytes BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS volume_samples_ts ON volume_samples(env, volume, ts);
 
-CREATE TABLE IF NOT EXISTS observations (
-  env TEXT PRIMARY KEY, at TEXT NOT NULL, data TEXT NOT NULL);
+-- The newest observation of each pack. The table observations of one pack for each
+-- environment is gone: an observation is only the newest data of the collector.
+DROP TABLE IF EXISTS observations;
+CREATE TABLE IF NOT EXISTS pack_observations (
+  env TEXT NOT NULL, app TEXT NOT NULL, at TEXT NOT NULL, data TEXT NOT NULL,
+  PRIMARY KEY (env, app));
 
 CREATE TABLE IF NOT EXISTS deliveries (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, event_seq BIGINT NOT NULL, channel TEXT NOT NULL,

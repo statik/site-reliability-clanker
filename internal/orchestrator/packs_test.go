@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
 	"github.com/statik/site-reliability-clanker/internal/store/storetest"
 )
@@ -60,7 +59,8 @@ func TestThePacksOfAnEnvironmentKeepTheOrderOfTheirInstallation(t *testing.T) {
 
 func TestThePlacedPacksHaveTheirManifestsAndRoutes(t *testing.T) {
 	example, harbor := packtest.Example(t), packtest.Second(t)
-	catalog := map[string]pack.Pack{example.Name: example, harbor.Name: harbor}
+	catalog := map[string]CatalogPack{example.Name: {Pack: example},
+		harbor.Name: {Pack: harbor}}
 	placed, err := Placed([]InstalledPack{{Env: "local", Name: "harbor"},
 		{Env: "local", Name: "paperboat", Hostname: true}}, catalog)
 	if err != nil || len(placed) != 2 || placed[0].Pack.Name != "harbor" ||

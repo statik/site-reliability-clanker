@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"sync"
 	"time"
@@ -25,6 +26,13 @@ import (
 // KindBlankSlate is the kind of the work item that deploys an environment for the
 // first time.
 const KindBlankSlate = "blank-slate"
+
+// KindPackAdd and KindPackRemove are the kinds of the work items that add an application
+// pack to an environment and remove one with its database (docs/PACKS.md C.5).
+const (
+	KindPackAdd    = "pack-add"
+	KindPackRemove = "pack-remove"
+)
 
 // KindDebugSession is the kind of the work item of a read-only debug session.
 const KindDebugSession = "debug-session"
@@ -97,11 +105,16 @@ type Explanation struct {
 
 // WorkItem is one unit of work on the dashboard.
 type WorkItem struct {
-	ID           string      `json:"id"`
-	Title        string      `json:"title"`
-	Kind         string      `json:"kind"`
-	Env          string      `json:"env"`
-	Layers       []string    `json:"layers"`
+	ID     string   `json:"id"`
+	Title  string   `json:"title"`
+	Kind   string   `json:"kind"`
+	Env    string   `json:"env"`
+	Layers []string `json:"layers"`
+	// Packs are the application packs whose files alone the change touches in the
+	// application layer. The plan of that layer has their modules only, and the check
+	// after the apply checks them. Empty: the change plans the whole layer and the check
+	// after the apply checks every pack of the environment.
+	Packs        []string    `json:"packs"`
 	State        string      `json:"state"`
 	Tier         string      `json:"tier"`
 	TierRule     string      `json:"tier_rule"`
@@ -233,6 +246,10 @@ type Hooks struct {
 	// apply: one block of lines for each denial. Nil explains nothing, as on the local
 	// target.
 	Denials func(ctx context.Context, output string) []string
+	// PacksChanged runs after the pull request of an addition or a removal of a pack
+	// merged and the core recorded the packs of the environment. An error fails the work
+	// item.
+	PacksChanged func(ctx context.Context, env string) error
 }
 
 // Tiers are the risk tiers, from the lowest to the highest. They sort as text.
@@ -271,8 +288,16 @@ type Orchestrator struct {
 	Runners Executor
 	Broker  *broker.Broker
 	Clock   Clock
-	// App is the application pack of the environments.
+	// App is the first application pack of the environments, for the parts that read one.
 	App pack.Pack
+	// Catalog has each pack that the control plane can install, by its name.
+	Catalog map[string]CatalogPack
+	// PlatformSource is the platform directory of the source files of the release of the
+	// core. The addition and the removal of a pack write the layer files from it.
+	PlatformSource fs.FS
+	// PackInputs says why a pack cannot run with the settings of the core, for example a
+	// licence that no setting has (deploy.inputs), or returns nil. Nil: every pack can.
+	PackInputs func(p pack.Pack) error
 	// DataDir is the data directory of the control plane. The API hides it in job logs.
 	DataDir string
 	Envs    map[string]EnvConfig
@@ -305,17 +330,20 @@ func (o *Orchestrator) now() string { return store.FormatTime(o.Clock.Now()) }
 
 const workItemColumns = `id, title, kind, env, layers, state, tier, tier_rule, trigger, pr_id,
 	commit_sha, base_commit, summary, explanation, scheduled_for, maintenance_window,
-	rollback_of, retry_of, created_at, updated_at`
+	rollback_of, retry_of, created_at, updated_at, packs`
 
 func scanWorkItem(row interface{ Scan(...any) error }) (WorkItem, error) {
 	var wi WorkItem
-	var layers, explanation string
+	var layers, explanation, packs string
 	err := row.Scan(&wi.ID, &wi.Title, &wi.Kind, &wi.Env, &layers, &wi.State, &wi.Tier,
 		&wi.TierRule, &wi.Trigger, &wi.PRID, &wi.Commit, &wi.BaseCommit, &wi.Summary,
 		&explanation, &wi.ScheduledFor, &wi.MaintenanceWindow, &wi.RollbackOf, &wi.RetryOf,
-		&wi.CreatedAt, &wi.UpdatedAt)
+		&wi.CreatedAt, &wi.UpdatedAt, &packs)
 	if err != nil {
 		return WorkItem{}, err
+	}
+	if err := json.Unmarshal([]byte(packs), &wi.Packs); err != nil {
+		return WorkItem{}, fmt.Errorf("decode packs of %s: %w", wi.ID, err)
 	}
 	if err := json.Unmarshal([]byte(layers), &wi.Layers); err != nil {
 		return WorkItem{}, fmt.Errorf("decode layers of %s: %w", wi.ID, err)
@@ -358,13 +386,14 @@ func (o *Orchestrator) List() ([]WorkItem, error) {
 func (o *Orchestrator) save(wi WorkItem) error {
 	layers, _ := json.Marshal(wi.Layers)
 	explanation, _ := json.Marshal(wi.Explanation)
+	packs, _ := json.Marshal(packList(wi.Packs))
 	wi.UpdatedAt = o.now()
 	_, err := o.DB.Exec(`UPDATE work_items SET title=$1, layers=$2, state=$3, tier=$4, tier_rule=$5,
 		pr_id=$6, commit_sha=$7, base_commit=$8, summary=$9, explanation=$10, scheduled_for=$11,
-		rollback_of=$12, updated_at=$13, maintenance_window=$14 WHERE id=$15`,
+		rollback_of=$12, updated_at=$13, maintenance_window=$14, packs=$15 WHERE id=$16`,
 		wi.Title, string(layers), wi.State, wi.Tier, wi.TierRule, wi.PRID, wi.Commit,
 		wi.BaseCommit, wi.Summary, string(explanation), wi.ScheduledFor, wi.RollbackOf,
-		wi.UpdatedAt, wi.MaintenanceWindow, wi.ID)
+		wi.UpdatedAt, wi.MaintenanceWindow, string(packs), wi.ID)
 	if err != nil {
 		return fmt.Errorf("save work item %s: %w", wi.ID, err)
 	}
@@ -381,6 +410,16 @@ type NewWorkItem struct {
 	Actor   string
 	// RetryOf names the work item that the new one runs again, or is empty.
 	RetryOf string
+	// Packs are the packs of the work item (WorkItem.Packs).
+	Packs []string
+}
+
+// packList returns the packs of a work item, an empty list for none.
+func packList(packs []string) []string {
+	if packs == nil {
+		return []string{}
+	}
+	return packs
 }
 
 // Create records a new work item in state Detected.
@@ -404,10 +443,12 @@ func (o *Orchestrator) Create(n NewWorkItem) (WorkItem, error) {
 		wi.Layers = []string{}
 	}
 	layers, _ := json.Marshal(wi.Layers)
+	wi.Packs = packList(n.Packs)
+	packs, _ := json.Marshal(wi.Packs)
 	_, err := o.DB.Exec(`INSERT INTO work_items (id, title, kind, env, layers, state, trigger,
-		retry_of, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		retry_of, created_at, updated_at, packs) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 		wi.ID, wi.Title, wi.Kind, wi.Env, string(layers), wi.State, wi.Trigger, wi.RetryOf, now,
-		now)
+		now, string(packs))
 	if err != nil {
 		return WorkItem{}, fmt.Errorf("insert work item %s: %w", wi.ID, err)
 	}

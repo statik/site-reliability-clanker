@@ -143,7 +143,7 @@ func TestAFailedUpgradeToASchemaChangeEndsFailedAndIsNotRolledBack(t *testing.T)
 		"3.5.0": schemaChange})
 	wi := verifyFails(t, o, appliedChange(t, o,
 		map[string]string{harborTfvars: harborVars("3.5.0", 2)}))
-	want := "release 3.5.0 changed the database schema; the control plane does not roll " +
+	want := "release 3.5.0 of Harbor changed the database schema; the control plane does not roll " +
 		"back; restore the backup from before the apply (T3) or fix forward"
 	if wi.State != StateFailed || storedState(t, o, wi.ID) != StateFailed {
 		t.Fatalf("state %s, stored %s; want Failed", wi.State, storedState(t, o, wi.ID))

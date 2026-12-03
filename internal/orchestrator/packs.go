@@ -71,20 +71,31 @@ func (o *Orchestrator) RemoveInstalledPack(env, name string) error {
 	return nil
 }
 
+// packOf returns the pack of a work item that changes one pack, such as the incident of a
+// pack or its upgrade, or the first pack.
+func (o *Orchestrator) packOf(wi WorkItem) pack.Pack {
+	if len(wi.Packs) == 1 {
+		if entry, ok := o.Catalog[wi.Packs[0]]; ok {
+			return entry.Pack
+		}
+	}
+	return o.App
+}
+
 // Placed returns the installed packs of an environment with their manifests from the
 // catalog, as the layers deploy them. A pack of the environment that the catalog does not
 // have is an error: the core cannot deploy or check it.
-func Placed(installed []InstalledPack, catalog map[string]pack.Pack) ([]applayer.Installed,
-	error) {
+func Placed(installed []InstalledPack, catalog map[string]CatalogPack) (
+	[]applayer.Installed, error) {
 	placed := []applayer.Installed{}
 	for _, p := range installed {
-		manifest, ok := catalog[p.Name]
+		entry, ok := catalog[p.Name]
 		if !ok {
 			return nil, fmt.Errorf("environment %s has the pack %s, and this control plane "+
 				"does not carry it; start it with --pack and the directory of the pack",
 				p.Env, p.Name)
 		}
-		placed = append(placed, applayer.Installed{Pack: manifest, Hostname: p.Hostname})
+		placed = append(placed, applayer.Installed{Pack: entry.Pack, Hostname: p.Hostname})
 	}
 	return placed, nil
 }

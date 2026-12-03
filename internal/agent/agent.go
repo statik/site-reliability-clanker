@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
+	"github.com/statik/site-reliability-clanker/internal/detect"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/monitor"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
@@ -48,6 +49,31 @@ type Agent struct {
 	// DailyBudgetTokens stops model calls for the day when the calls that report no cost
 	// reach this number of tokens. Zero means no limit.
 	DailyBudgetTokens int64
+}
+
+// forPack returns the agent of a pack of the catalog: the roles read its names, and the
+// monitor probes it. A name that the catalog does not have gives the agent itself.
+func (a *Agent) forPack(name string) *Agent {
+	if a.Orch == nil {
+		return a
+	}
+	entry, ok := a.Orch.Catalog[name]
+	if !ok {
+		return a
+	}
+	other := *a
+	other.App = entry.Pack
+	if a.Monitor != nil {
+		other.Monitor = a.Monitor.ForPack(entry.Pack)
+	}
+	return &other
+}
+
+// forFinding returns the agent of the pack that a finding names (detail "pack"), or the
+// agent itself for a finding of no pack.
+func (a *Agent) forFinding(f detect.Finding) *Agent {
+	name, _ := f.Detail["pack"].(string)
+	return a.forPack(name)
 }
 
 // DefaultDailyTokens is the daily token limit for calls that report no cost. An endpoint
@@ -273,6 +299,9 @@ func deferredLayers(wi orchestrator.WorkItem, plans []orchestrator.Plan) []strin
 // Without a recording in replay mode it returns the template text.
 func (a *Agent) Explain(ctx context.Context, wi orchestrator.WorkItem,
 	plans []orchestrator.Plan) (orchestrator.Explanation, error) {
+	if len(wi.Packs) == 1 {
+		a = a.forPack(wi.Packs[0])
+	}
 	deferred := deferredLayers(wi, plans)
 	detail := detailKey(wi, plans)
 	input := map[string]any{"title": wi.Title, "kind": wi.Kind, "env": wi.Env,

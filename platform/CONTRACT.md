@@ -299,10 +299,13 @@ are in `apps/<name>/` of the platform repository.
 The layer has one state for every pack of the environment, with one module for each pack
 (`docs/PACKS.md` C.2). The static files of the root (`main.tf`, `variables.tf`,
 `versions.tf`) have only the inputs of the environment; `main.tf` gives the local values
-`app_platform` (the inputs of the platform for every pack), `admin_token` and `packs` (the
-output `packs` of `40-platform`). The control plane writes `app-<name>.tf` of each pack
-from its manifest (`internal/applayer`), because OpenTofu needs declared names: the
-variables of the pack, `module "app_<name>"` and the two outputs. The file of the first
+`app_platform` (the inputs of the platform for every pack) and `admin_token`. The control
+plane writes `app-<name>.tf` of each pack from its manifest (`internal/applayer`), because
+OpenTofu needs declared names: the variables of the pack, `module "app_<name>"` with the
+names of the objects that `40-platform` makes for the pack (`<name>`, `<name>-workloads`,
+`<name>-db`, `<name>-shared`), and the two outputs. The names are in the file, not read
+from the output `packs`, so the plan of an addition is made before `40-platform` applies
+the new pack. The file of the first
 pack also has `moved { from = module.app, to = module.app_<name> }`, for a layer from
 before several packs. The control plane also writes the lines of each pack in
 `terraform.tfvars`, and the lines `packs` and `workloads_namespaces` and `moved.tf` of

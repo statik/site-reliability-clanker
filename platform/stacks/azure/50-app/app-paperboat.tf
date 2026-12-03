@@ -73,8 +73,15 @@ module "app_paperboat" {
       wildcard        = false
     }
   }
-  platform    = local.app_platform
-  pack        = local.packs["paperboat"]
+  platform = local.app_platform
+  # The objects that 40-platform makes for the pack have these names (platform/CONTRACT.md,
+  # 40-platform). The plan of the addition of a pack is made before 40-platform has them.
+  pack = {
+    namespace           = "paperboat"
+    workloads_namespace = ""
+    secret_name         = "paperboat-db"
+    shared_volume_claim = "paperboat-shared"
+  }
   pack_dir    = "${path.root}/../../../../apps/paperboat"
   admin_token = local.admin_token
 }

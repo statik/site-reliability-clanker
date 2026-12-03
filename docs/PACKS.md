@@ -1056,28 +1056,30 @@ state for each pack. One state wins because:
 
 **Blast radius.**
 
-- A work item whose diff changes only files of packs plans `50-app` with
-  `-target=module.app_<name>` for each of those packs. OpenTofu then reads and plans only
-  those modules: it does not read the releases of another pack, does not fetch its remote
-  chart, and the apply of the saved plan cannot change it. A target of a module that the
-  change removes plans its destroy. Both were tried with OpenTofu 1.12.
-- The core checks the plan of such a work item: a change of an address outside the modules
-  of its packs fails the plan. This check is the guard; the targets only keep the plan
-  small.
+- A plan of `50-app` has the whole layer. When the diff of a work item changes only files of
+  packs, the work item has those packs (`WorkItem.Packs`), and the core checks its plan: a
+  change of an address outside the modules `module.app_<name>` of its packs fails the plan.
+  So the apply of the saved plan of an upgrade of one pack cannot change another pack. The
+  same check guards the plan of `40-platform` of an addition or a removal: it may change
+  `module.platform.module.pack["<name>"]`, the roles of the pack on AWS and the
+  configuration of the collector, which lists the namespaces of the packs.
 - A change of shared code (a stack file other than the files of a pack, or
-  `modules/shared/app`) plans the whole layer, so every pack.
-- An addition or a removal also plans `40-platform`, with the targets
-  `module.platform.module.pack["<name>"]` and the configuration of the collector, which
-  lists the namespaces of the packs.
+  `modules/shared/app`) may change every pack, and the check after the apply checks each.
+- Targeted plans (`-target=module.app_<name>`) were tried on kind and are not used: the
+  apply of a targeted plan left the version output of the new pack out of the state, so the
+  check after the apply found no version to compare. A plan of the whole layer reads every
+  pack and fetches the remote chart of each, so a chart repository that does not answer
+  stops the plans of every pack.
+- The generated file of a pack names the objects that `40-platform` makes for it
+  (`<name>`, `<name>-db`, `<name>-shared`, `<name>-workloads`), so the plan of `50-app` of
+  an addition is made before `40-platform` applies the new pack.
 - The cost of one state: the state lock and the rule of one open work item for each layer
   make the changes of all packs wait for each other. An addition of Coder, with a Helm
-  timeout of 900 s, makes a rollback of Paperboat wait. A plan without targets reads every
-  pack. The log of a targeted plan has the warning of OpenTofu "Resource targeting is in
-  effect"; it is expected.
+  timeout of 900 s, makes a rollback of Paperboat wait.
 
 The files of a pack, by which the core finds the packs of a diff:
 
-- `platform/apps/<name>/` and everything below it;
+- `apps/<name>/` of the platform repository and everything below it;
 - `platform/stacks/<cloud>/50-app/app-<name>.tf`;
 - the lines of its variables in `platform/stacks/<cloud>/50-app/terraform.tfvars`. The core
   compares the lines of the two commits; a changed line of a variable of the core is
@@ -1220,9 +1222,11 @@ platform/stacks/<cloud>/50-app/terraform.tfvars the lines of the core and of eac
 - **The update of the platform code (#258)** builds the release tree from the source files
   and the files of every installed pack, in the order of installation, not from the pack of
   the start. When an addition or a removal merges, the core also commits that tree, for the
-  release that runs, on `upstream`. So the next release merges the changes of its templates
-  into the files of every pack without a conflict. A release whose merge with `main`
-  changes nothing opens no pull request, so a start after an addition opens none.
+  release that runs, on `upstream`, and makes that commit a parent of `main` with a commit
+  that keeps the files of `main`. So the next release merges the changes of its templates
+  into the files of every pack from that commit, without a conflict. A release whose merge
+  with `main` changes nothing and has no conflict opens no pull request, so a start after an
+  addition opens none.
 
 ### C.9 Migration of an environment with one pack
 
@@ -1273,8 +1277,15 @@ on the same data, and check the plans of its update pull request.
 
 1. The model, the catalog, the layout of the forge, the layers `40-platform` and `50-app` for
    several packs on the four targets, and the migration. Checked on kind with two packs.
+   Built (#322).
 2. The work items of each pack, the verification and the health of each pack, the detector
-   and the Investigator.
+   and the Investigator. Built so far: the addition and the removal, the scope of a change,
+   the check after an apply, the health samples, the observation and the release and
+   incident checks of each pack, the debug session in the namespace of the pack of an
+   incident, and the pack endpoints of the API. Not built yet: the runbooks of a pack that
+   is added after the first start, and the runbooks in `jobs/<name>/` (C.8); until then the
+   runbooks repository has the runbooks of the first pack, and a mitigation of an incident
+   of another pack is refused before it runs.
 3. The dashboard, the wizard and the API documents.
 4. Host names on AWS (C.3). It needs the approval of the owner for the DNS record.
 

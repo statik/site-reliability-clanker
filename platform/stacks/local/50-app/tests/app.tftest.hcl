@@ -53,7 +53,8 @@ run "the_root_gives_the_module_the_example_pack" {
 }
 
 # Until the update of the platform code to several packs applies 40-platform, its state has
-# the outputs of its one pack. The plan of this layer in that update reads them.
+# the outputs of its one pack. The plan of this layer in that update needs none of them for
+# the pack, whose objects have fixed names.
 run "the_root_reads_the_outputs_of_a_platform_of_one_pack" {
   command = plan
 
@@ -77,18 +78,6 @@ run "the_root_reads_the_outputs_of_a_platform_of_one_pack" {
         app_domain          = "127-0-0-1.sslip.io"
       }
     }
-  }
-
-  assert {
-    condition = local.packs == {
-      paperboat = {
-        namespace           = "paperboat"
-        workloads_namespace = ""
-        secret_name         = "paperboat-db"
-        shared_volume_claim = "paperboat-shared"
-      }
-    }
-    error_message = "The outputs of a platform of one pack must give the objects of that pack."
   }
 
   assert {
