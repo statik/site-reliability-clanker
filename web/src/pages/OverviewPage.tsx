@@ -11,17 +11,18 @@ import {
   Tag,
   Tile,
 } from "@carbon/react";
-import { CloudOffline, Launch, TaskComplete, UserAvatar } from "@carbon/icons-react";
+import { CloudOffline, TaskComplete, UserAvatar } from "@carbon/icons-react";
 import { Link as RouterLink, useNavigate } from "react-router-dom";
 import { apiPost, errorMessage } from "@/api/client";
 import type { CatchUp, EnvironmentSummary, Overview, Posture, WorkItem } from "@/api/types";
 import { AiMark, AppLink, Empty, ErrorNote,
   Loaded, PageHeader, ScrollRegion, Section } from "@/components/common";
 import { ReleaseNotice } from "@/components/ReleaseNotice";
-import { IconTag, StatusTag, TierTag } from "@/components/status";
+import { HealthTag, IconTag, StatusTag, TierTag } from "@/components/status";
 import { anyEvent, useApi } from "@/hooks/useApi";
 import { counted, waitingText } from "@/lib/count";
 import { formatTime, shortHash } from "@/lib/time";
+import { ApplicationsPanel } from "@/pages/overview/ApplicationsPanel";
 import { ComponentsPanel } from "@/pages/overview/ComponentsPanel";
 import { HealthChart } from "@/pages/overview/HealthChart";
 import { useSession } from "@/state/session";
@@ -30,8 +31,17 @@ const COMPONENT_LABEL: Record<string, string> = {
   kubernetes: "Kubernetes",
   node_image: "Node image",
   postgres: "Postgres",
-  paperboat: "Paperboat",
 };
+
+/**
+ * The name of a component for a person: a part of the platform, or an application by the
+ * title of its pack.
+ *
+ * @param titles The title of each installed pack, by the name of the pack.
+ */
+export function componentLabel(component: string, titles: Record<string, string>): string {
+  return COMPONENT_LABEL[component] ?? titles[component] ?? component;
+}
 
 function Count({ label, value, to }: { label: string; value: number; to?: string }) {
   return (
@@ -69,15 +79,7 @@ function healthOf(env: EnvironmentSummary) {
   if (!env.deployed) {
     return <StatusTag status="not deployed" />;
   }
-  const health = env.health;
-  if (health === null || health.total === 0) {
-    return <StatusTag status="open" label="No health sample yet" />;
-  }
-  const rate = (health.ok / health.total) * 100;
-  return (
-    <StatusTag status={rate >= 99 ? "ok" : rate >= 90 ? "degraded" : "failed"}
-      label={`${rate.toFixed(1)}% success, p95 ${Math.round(health.p95_ms)} ms`} />
-  );
+  return <HealthTag health={env.health} />;
 }
 
 /**
@@ -123,6 +125,7 @@ export function StartDeployment({ env }: { env: EnvironmentSummary }) {
 
 export function EnvironmentTile({ env }: { env: EnvironmentSummary }) {
   const layers = Object.values(env.layers);
+  const titles = Object.fromEntries(env.packs.map((pack) => [pack.name, pack.title]));
   return (
     <Tile className="app-stack-tight">
       <div className="app-row app-spread">
@@ -137,18 +140,11 @@ export function EnvironmentTile({ env }: { env: EnvironmentSummary }) {
       <div className="app-row">
         {Object.entries(env.versions).map(([component, version]) => (
           <Tag key={component} type="gray" size="sm">
-            {COMPONENT_LABEL[component] ?? component} {version === "" ? "–" : version}
+            {componentLabel(component, titles)} {version === "" ? "–" : version}
           </Tag>
         ))}
       </div>
-      <div className="app-row app-spread">
-        <AppLink to="/activity">{counted(env.open_work_items, "open work item")}</AppLink>
-        {env.app_url !== "" && (
-          <Link href={env.app_url} target="_blank" rel="noreferrer" renderIcon={Launch}>
-            Open the application
-          </Link>
-        )}
-      </div>
+      <AppLink to="/activity">{counted(env.open_work_items, "open work item")}</AppLink>
       <StartDeployment env={env} />
     </Tile>
   );
@@ -247,7 +243,8 @@ export function NeedsYou({ waiting }: { waiting: WorkItem[] }) {
   );
 }
 
-function PostureMatrix({ posture }: { posture: Posture }) {
+/** The version of each component in each environment, against the latest version. */
+export function PostureMatrix({ posture }: { posture: Posture }) {
   return (
     <ScrollRegion label="Version posture">
       <StructuredListWrapper aria-label="Version posture">
@@ -256,7 +253,7 @@ function PostureMatrix({ posture }: { posture: Posture }) {
             <StructuredListCell head>Environment</StructuredListCell>
             {posture.components.map((component) => (
               <StructuredListCell head key={component}>
-                {COMPONENT_LABEL[component] ?? component}
+                {componentLabel(component, posture.labels)}
               </StructuredListCell>
             ))}
           </StructuredListRow>
@@ -344,6 +341,13 @@ function Body({ overview }: { overview: Overview }) {
         <div className="app-grid">
           {overview.environments.map((env) => <EnvironmentTile key={env.name} env={env} />)}
           {overview.planned_clouds.map((cloud) => <PlannedCloud key={cloud} cloud={cloud} />)}
+        </div>
+      </Section>
+      <Section title="Applications">
+        <div className="app-stack">
+          {overview.environments.map((env) => (
+            <ApplicationsPanel key={env.name} env={env.name} packs={env.packs} />
+          ))}
         </div>
       </Section>
       <ComponentsPanel envs={deployed} />

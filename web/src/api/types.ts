@@ -267,6 +267,54 @@ export interface HealthSample {
   version: string;
 }
 
+/** An application pack of the catalog, as `GET /packs` offers it to one environment. */
+export interface CatalogPack {
+  name: string;
+  title: string;
+  description: string;
+  /** The version of the pack. */
+  version: string;
+  /** The release of the application that an addition installs. */
+  first_release: string;
+  origin: string;
+  /** What the platform makes for the pack, and the values that a person gives, each a
+   *  sentence. */
+  needs: string[];
+  installed: boolean;
+  /** Why the pack cannot be added now. Absent or "" when it can, and for an installed pack. */
+  blocked?: string;
+}
+
+/** The answer of `GET /packs`: the catalog for one environment. */
+export interface PackCatalog {
+  env: string;
+  packs: CatalogPack[];
+}
+
+/** An installed pack of an environment, as `GET /environments/{env}/packs` lists it. */
+export interface InstalledPack {
+  env: string;
+  name: string;
+  /** The place of the pack in the order of installation, from 1. */
+  position: number;
+  version: string;
+  sha256: string;
+  origin: string;
+  /** The core gave the pack a host name of its own. */
+  hostname: boolean;
+  /** The work item that added the pack. */
+  work_item: string;
+  added_at: string;
+  title: string;
+  /** The address of the application, or "" before the layer applied the pack. */
+  url: string;
+  /** The version of the application that the layer declares. */
+  release: string;
+  /** The newest health sample of the pack, or null. */
+  health: HealthSample | null;
+  routes_by_host: boolean;
+}
+
 export interface EnvironmentSummary {
   name: string;
   cloud: string;
@@ -279,6 +327,8 @@ export interface EnvironmentSummary {
   snapshot_ts: string;
   /** Why a first deployment cannot start now, or "" when it can. */
   start_blocker: string;
+  /** The installed packs, in the order of their installation. */
+  packs: InstalledPack[];
 }
 
 export interface CatchUp {
@@ -475,6 +525,8 @@ export interface PostureCell {
 
 export interface Posture {
   components: string[];
+  /** The title of each component that is an installed pack, by the name of the pack. */
+  labels: Record<string, string>;
   rows: { env: string; cells: Record<string, PostureCell> }[];
   as_of: string;
 }
