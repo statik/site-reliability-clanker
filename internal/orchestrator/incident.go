@@ -177,41 +177,49 @@ func (o *Orchestrator) RoutineRunbooks() ([]runbook.Definition, error) {
 	return routine, nil
 }
 
-// escalatedBefore reports whether an incident failed because the Investigator escalated it,
-// before the state NeedsHuman existed: it is Failed and has an incident.escalated event.
-func (o *Orchestrator) escalatedBefore(wi WorkItem) (bool, error) {
+// waitingReason says why an incident that ended Failed before a failed incident waited for a
+// person now waits for one. It keeps the reason of the failure. found is false for a work
+// item that is not a failed incident.
+func (o *Orchestrator) waitingReason(wi WorkItem) (reason string, found bool, err error) {
 	if wi.Kind != KindIncident || wi.State != StateFailed {
-		return false, nil
+		return "", false, nil
 	}
 	events, err := o.Audit.Query(audit.Filter{WorkItem: wi.ID,
 		Types: []string{"incident.escalated"}, Limit: 1})
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	return len(events) > 0, nil
+	if len(events) > 0 {
+		return "the Investigator escalated this incident before the state Needs a human " +
+			"existed; a person decides the next step", true, nil
+	}
+	outcome, err := o.Outcome(wi)
+	if err != nil {
+		return "", false, err
+	}
+	return fmt.Sprintf("this incident failed before a failed incident waited for a person "+
+		"(%s); a person decides the next step", outcome.Reason), true, nil
 }
 
-// MoveEscalatedIncidents moves each incident that the Investigator escalated before the
-// state NeedsHuman existed from Failed to NeedsHuman, so that it offers the actions of an
-// incident that needs a human. It returns the incidents that it moved. Call it at start; a
-// second call moves nothing.
-func (o *Orchestrator) MoveEscalatedIncidents() ([]string, error) {
+// MoveFailedIncidents moves each incident that ended Failed, before an incident that the
+// Investigator cannot end waited for a person, from Failed to NeedsHuman, so that it offers
+// the actions of an incident that needs a human. The reason keeps the reason of the failure.
+// It returns the incidents that it moved. Call it at start; a second call moves nothing.
+func (o *Orchestrator) MoveFailedIncidents() ([]string, error) {
 	items, err := o.List()
 	if err != nil {
 		return nil, err
 	}
 	moved := []string{}
 	for _, wi := range items {
-		escalated, err := o.escalatedBefore(wi)
+		reason, found, err := o.waitingReason(wi)
 		if err != nil {
 			return moved, err
 		}
-		if !escalated {
+		if !found {
 			continue
 		}
-		if err := o.setState(&wi, StateNeedsHuman, "orchestrator", "the Investigator "+
-			"escalated this incident before the state Needs a human existed; a person "+
-			"decides the next step"); err != nil {
+		if err := o.setState(&wi, StateNeedsHuman, "orchestrator", reason); err != nil {
 			return moved, err
 		}
 		moved = append(moved, wi.ID)

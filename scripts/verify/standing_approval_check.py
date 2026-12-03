@@ -6,7 +6,8 @@ Run it from the root of the checkout after scripts/verify/fresh-run.sh:
 
 It restarts the control plane on the local target with --demo=false and the sign-in (the
 fake identity provider). The approver alice signs in and revokes the standing approval of
-db-backup, and a run of db-backup is refused. A viewer cannot sign. Then alice signs the
+db-backup, and a run of db-backup waits for a decision; alice rejects it. A viewer cannot
+sign. Then alice signs the
 standing approval through the API, and db-backup runs to its end under her signature. At
 the end it restarts the control plane as the demo. It stops only the control plane that
 listens on the port of the demo.
@@ -119,7 +120,7 @@ def runbook_row(client):
 
 
 def refusals(alice, dave):
-    """A viewer cannot sign, and a runbook with no standing approval does not run."""
+    """A viewer cannot sign, and a runbook with no standing approval waits for a decision."""
     status, answer = dave.call("POST", APPROVAL)
     check(status == 403, f"a viewer cannot sign: {status} {answer}")
     before = runbook_row(alice)["standing_approver"]
@@ -128,8 +129,12 @@ def refusals(alice, dave):
         check(answer["signer"] == "", f"alice revoked the signature of {before}")
     check(runbook_row(alice)["standing_approver"] == "", "the list shows no standing approval")
     status, answer = alice.call("POST", f"/runbooks/{RUNBOOK}", {"env": "local"})
-    check(status == 409 and "has no standing approval" in str(answer),
-          f"a run with no standing approval is refused: {status} {answer}")
+    waits = status == 200 and isinstance(answer, dict) and answer.get("state") == "AwaitingApproval"
+    check(waits, f"a run with no standing approval waits for a decision: {status} {answer}")
+    if waits:
+        rejected = alice.api("POST", f"/work-items/{answer['id']}/decision",
+                             {"decision": "reject", "comment": "checked by the script"})
+        check(rejected["state"] == "Rejected", f"alice rejected the run: {rejected['state']}")
     return before
 
 

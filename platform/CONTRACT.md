@@ -197,6 +197,8 @@ application. `40-platform` makes that database.
 | `public_port` | `number` | Port of the public listener. Default `80` |
 | `collector_endpoint` | `string` | Address of the control plane for the data of the collector, for example `http://host:7070/otlp`. Default empty: no collector |
 | `collector_token` | `string`, sensitive | Token that the collector sends to the control plane. Default empty |
+| `pack_inputs` | `map(map(string))`, sensitive, ephemeral | The inputs that a person gave for each pack (`deploy.inputs`), by the name of the pack and the key of the input. Default `{}`. The control plane gives it in each job from its settings `CLANKER_PACK_<NAME>_<KEY>`. It is ephemeral: no plan file and no state holds it |
+| `pack_inputs_revision` | `map(number)` | For each pack with inputs, a keyed hash of the values from the control plane, 1 or more. Default `{}`. The layer writes the secret `<name>-inputs` again when it changes |
 | `eks_token_command` | `string` | AWS only. The program that the `kubernetes` and `helm` providers run for the token of the EKS cluster (`eks token`). Default `clanker`. The runner gives its own path (section 2) |
 
 | Output | Type | Meaning | Local |
@@ -276,6 +278,11 @@ The database of each pack is the same on every target:
   `PGSSLMODE` and `DATABASE_URL` =
   `postgresql://<name>:<password>@<host>:<port>/<name>?sslmode=<postgres_sslmode>`. The
   layer writes it after the Job.
+- When `pack_inputs_revision` has an entry for the pack, the layer writes the secret
+  `<name>-inputs` in the namespace of the pack with one key for each input in
+  `pack_inputs`. It writes the values through the write-only argument `data_wo` of
+  `kubernetes_secret_v1`, so the plan and the state have the revision and not the values. A
+  revision without inputs stops the plan.
 - The Helm release `<name>-database` in `clanker-platform` holds no object. Its chart
   (`modules/shared/platform/pack/drop`) has one pre-delete hook: a Job that runs
   `drop.sql` with `psql` as the admin user, with `DROP DATABASE <name> WITH (FORCE)` and
@@ -377,6 +384,7 @@ it to these objects in the namespace of the pack, by name, with `env` and `envFr
 | Secret `<name>-db` | `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGSSLMODE`, `DATABASE_URL` (see `40-platform`) |
 | ConfigMap `<name>-platform` | `APP_URL` (`platform.url`), `APP_HOSTNAME` (`platform.hostname`), `APP_WILDCARD_HOST` (`*.<name>.<app_domain>` for a route with `wildcard`, else empty), `APP_VERSION`. The host names have no port |
 | Secret `<name>-generated` | One key for each entry of `deploy.secrets`, each with a random value of 32 letters and digits that the state of the layer keeps |
+| Secret `<name>-inputs` | One key for each input of `deploy.inputs` that a person gave, from `40-platform`. Only a pack with inputs has it. A chart reads a key that can be absent with `optional: true` |
 | PersistentVolumeClaim `<name>-shared` | `ReadWriteMany` |
 
 The chart makes no Gateway, no route and no Service of type `NodePort` or `LoadBalancer`.

@@ -79,6 +79,7 @@ func packFacts(app pack.Pack) []string {
 		"settings: " + settingsFact(app.Deploy.Settings),
 		"route: " + routeFact(*app.Deploy.Route),
 		"secrets: " + listOrNone(app.Deploy.Secrets),
+		"inputs: " + inputsFact(app),
 		fmt.Sprintf("releases: repository %s, first release %s", app.Releases.Repository,
 			app.Releases.First),
 		"release records: " + recordsFact(app),
@@ -154,6 +155,28 @@ func routeFact(route pack.Route) string {
 		parts = append(parts, "every name below it")
 	}
 	return strings.Join(parts, ", ")
+}
+
+// inputsFact returns what a person must give when the pack is installed: for each need its
+// alternatives, each with its title, its kind and the setting of the core that holds it.
+func inputsFact(app pack.Pack) string {
+	needs := []string{}
+	for _, need := range app.Deploy.InputNeeds() {
+		alternatives := []string{}
+		for _, input := range need {
+			kind := input.Kind
+			if kind == pack.InputFile {
+				kind += " in base64"
+			}
+			alternatives = append(alternatives, fmt.Sprintf("%s (%s, %s, %s)", input.Key,
+				input.Title, kind, input.Setting(app.Name)))
+		}
+		needs = append(needs, strings.Join(alternatives, " or "))
+	}
+	if len(needs) == 0 {
+		return "none"
+	}
+	return strings.Join(needs, "; ") + "; into the Secret " + app.Name + "-inputs"
 }
 
 // recordsFact returns each release record with the chart that it pins, so a person sees

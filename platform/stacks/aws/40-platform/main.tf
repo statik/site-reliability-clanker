@@ -144,6 +144,9 @@ module "platform" {
   collector_endpoint = var.collector_endpoint
   collector_token    = var.collector_token
 
+  pack_inputs          = var.pack_inputs
+  pack_inputs_revision = var.pack_inputs_revision
+
   service_annotations = local.service_annotations
 }
 

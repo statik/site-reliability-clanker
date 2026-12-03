@@ -37,6 +37,9 @@ module "pack" {
   rwx_storage_class       = var.rwx_storage_class
   shared_fs_capacity_gb   = var.shared_fs_capacity_gb
 
+  inputs          = lookup(var.pack_inputs, each.key, {})
+  inputs_revision = lookup(var.pack_inputs_revision, each.key, 0)
+
   collector = local.collector_count == 0 ? null : {
     name      = kubernetes_service_account_v1.collector[0].metadata[0].name
     namespace = kubernetes_namespace_v1.observe[0].metadata[0].name

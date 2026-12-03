@@ -198,6 +198,15 @@ func installStarting(orch *orchestrator.Orchestrator, o options) (
 	return orch.InstalledPacks(o.env)
 }
 
+// manifests returns the manifests of placed packs.
+func manifests(placed []applayer.Installed) []pack.Pack {
+	packs := []pack.Pack{}
+	for _, p := range placed {
+		packs = append(packs, p.Pack)
+	}
+	return packs
+}
+
 // packLoadedKey holds, after a dot and the name of a pack, the pack that the last start
 // recorded in the audit log.
 const packLoadedKey = "pack.loaded"

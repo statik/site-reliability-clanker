@@ -1,0 +1,8 @@
+# Values of the local target, after values.yaml. The one node of kind also runs the
+# platform and the content jobs.
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    memory: 2Gi

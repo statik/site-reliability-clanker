@@ -449,7 +449,7 @@ func machineModel(o options) *ollama.Control {
 // this machine, or nil.
 func build(ctx context.Context, o options, gate *startGate, model *ollama.Control) (
 	_ *components, err error) {
-	approvals, err := approvalsSetting(o.t3Approvers, os.Getenv)
+	approvals, err := startSettings(o)
 	if err != nil {
 		return nil, err
 	}
@@ -477,10 +477,30 @@ func build(ctx context.Context, o options, gate *startGate, model *ollama.Contro
 		return nil, err
 	}
 	c.orch.App = c.packs[0].Pack
+	if err := addPackInputs(c.orch, manifests(c.packs), secret.signingKey,
+		os.Getenv); err != nil {
+		return nil, err
+	}
 	if err := buildWatchers(ctx, c, o, on, approvals); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// startSettings checks the settings that stop a start before anything starts: the number of
+// approvers, and the inputs of the pack, such as a licence, without which its application
+// does not run.
+func startSettings(o options) (approvalSeed, error) {
+	approvals, err := approvalsSetting(o.t3Approvers, os.Getenv)
+	if err != nil {
+		return approvalSeed{}, err
+	}
+	for _, name := range o.starting {
+		if _, err := packInputs(o.catalogPack(name).pack, os.Getenv); err != nil {
+			return approvalSeed{}, err
+		}
+	}
+	return approvals, nil
 }
 
 // releaseOnError ends the session of the writer lock when *err is not nil: a start that
@@ -790,25 +810,26 @@ func schedulerLoop(ctx context.Context, c *components) {
 }
 
 // reconcile ends the work that the last stop of the control plane interrupted, plans again
-// what was not yet in the apply, moves the incidents that were escalated before the state
-// NeedsHuman existed to that state, and marks the failed work items that later work
+// what was not yet in the apply, moves the incidents that ended Failed before an incident
+// waited for a person to NeedsHuman, and marks the failed work items that later work
 // superseded.
 func reconcile(ctx context.Context, c *components) error {
 	ended, err := c.orch.Reconcile(ctx)
 	if err != nil {
 		return err
 	}
-	if ended.Jobs+ended.Grants+len(ended.Failed)+len(ended.Replan) > 0 {
+	if ended.Jobs+ended.Grants+len(ended.Failed)+len(ended.Replan)+len(ended.NeedsHuman) > 0 {
 		slog.Warn("ended the work that the last stop interrupted", "jobs", ended.Jobs,
 			"grants", ended.Grants, "failed", strings.Join(ended.Failed, ","),
-			"planned_again", strings.Join(ended.Replan, ","))
+			"planned_again", strings.Join(ended.Replan, ","),
+			"incidents_for_a_person", strings.Join(ended.NeedsHuman, ","))
 	}
-	moved, err := c.orch.MoveEscalatedIncidents()
+	moved, err := c.orch.MoveFailedIncidents()
 	if err != nil {
 		return err
 	}
 	if len(moved) > 0 {
-		slog.Info("escalated incidents now need a human", "incidents", strings.Join(moved, ","))
+		slog.Info("failed incidents now need a human", "incidents", strings.Join(moved, ","))
 	}
 	superseded, err := c.orch.SupersedeFailures()
 	if err != nil {

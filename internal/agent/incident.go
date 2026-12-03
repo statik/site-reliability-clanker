@@ -223,31 +223,50 @@ func (a *Agent) HandleIncident(ctx context.Context, f detect.Finding) error {
 	}
 	transcript, err := a.Orch.DebugSession(ctx, wi, RoleInvestigator, f.Title)
 	if err != nil {
-		return a.failIncident(wi, err)
+		return a.handOver(wi, f, attempt{tried: "a read-only debug session", cause: err})
 	}
 	d, model, err := a.diagnose(ctx, wi, f, transcript)
 	if err != nil {
-		return a.failIncident(wi, err)
+		return a.handOver(wi, f, attempt{tried: "a diagnosis of the debug session", cause: err})
 	}
 	a.emit(audit.Event{Type: "incident.diagnosed", Actor: RoleInvestigator, Env: f.Env,
 		WorkItem: wi.ID, Summary: "Diagnosis: " + d.Diagnosis,
 		Data: map[string]any{"evidence": d.Evidence, "proposed_runbook": d.ProposedRunbook,
 			"component": d.Component, "model": model}})
+	return a.mitigate(ctx, wi, f, incidentEnd{diagnosis: d, model: model, opened: opened})
+}
+
+// mitigate runs the mitigation that the diagnosis proposes and writes the incident up when
+// the environment recovers. A mitigation that is not a routine runbook goes to a person, and
+// so does one that fails or does not help.
+func (a *Agent) mitigate(ctx context.Context, wi orchestrator.WorkItem, f detect.Finding,
+	end incidentEnd) error {
+	d := end.diagnosis
+	tried := attempt{tried: fmt.Sprintf("the mitigation runbook %s on %s", d.ProposedRunbook,
+		d.Component), diagnosis: d, model: end.model}
 	definition, err := a.checkMitigation(d)
 	if errors.Is(err, orchestrator.ErrInvalid) {
-		return a.escalate(wi, f, d, model)
+		return a.escalate(wi, f, d, end.model)
 	} else if err != nil {
-		return a.failIncident(wi, err)
+		tried.cause = err
+		return a.handOver(wi, f, tried)
 	}
 	mitigation, err := a.Orch.RunRunbook(ctx, orchestrator.RunbookRequest{Env: f.Env,
 		Name: d.ProposedRunbook, Params: mitigationParams(d),
 		Actor: RoleInvestigator, Trigger: "Mitigation for " + wi.ID,
 		Title: mitigationTitle(definition, d, wi.ID)})
-	if err != nil {
-		return a.failIncident(wi, err)
+	if err == nil && mitigation.State != orchestrator.StateDone {
+		err = a.runbookFailure(mitigation)
 	}
-	return a.resolve(ctx, wi, f, incidentEnd{diagnosis: d, model: model,
-		runbook: definition.Name, mitigation: mitigation.ID, opened: opened})
+	if mitigation.ID != "" {
+		tried.tried += " (" + mitigation.ID + ")"
+	}
+	if err != nil {
+		tried.cause = err
+		return a.handOver(wi, f, tried)
+	}
+	end.runbook, end.mitigation, end.tried = definition.Name, mitigation.ID, tried
+	return a.resolve(ctx, wi, f, end)
 }
 
 // incidentEnd is what the write-up of a mitigated incident needs.
@@ -258,6 +277,8 @@ type incidentEnd struct {
 	runbook    string
 	mitigation string
 	opened     time.Time
+	// tried is the mitigation, for the hand-over to a person when it did not help.
+	tried attempt
 }
 
 // resolve waits for the recovery after a mitigation and writes the incident up.
@@ -265,14 +286,15 @@ func (a *Agent) resolve(ctx context.Context, wi orchestrator.WorkItem, f detect.
 	end incidentEnd) error {
 	ok, check := a.recovered(ctx, f.Env)
 	if !ok {
-		return a.failIncident(wi, fmt.Errorf("mitigation %s did not help: %s", end.mitigation,
-			check))
+		end.tried.cause = errors.New(check)
+		return a.handOver(wi, f, end.tried)
 	}
 	minutes := int(a.Clock.Now().Sub(end.opened).Minutes()) + 1
 	// The debug session of this incident read the targets a moment ago.
 	targets, err := a.Orch.Targets(f.Env)
 	if err != nil {
-		return a.failIncident(wi, err)
+		return a.handOver(wi, f, attempt{tried: "the write-up after the recovery (" + check +
+			")", cause: err, diagnosis: end.diagnosis, model: end.model})
 	}
 	explanation := orchestrator.Explanation{
 		Sentence: end.diagnosis.Diagnosis,
@@ -302,12 +324,53 @@ func (a *Agent) resolve(ctx context.Context, wi orchestrator.WorkItem, f detect.
 	return err
 }
 
-func (a *Agent) failIncident(wi orchestrator.WorkItem, cause error) error {
-	if _, err := a.Orch.Transition(wi.ID, orchestrator.StateFailed, RoleInvestigator,
-		cause.Error()); err != nil {
+// attempt is what the Investigator tried for an incident and why it did not help.
+type attempt struct {
+	// tried names the step, such as "the mitigation runbook restart-component on api".
+	tried string
+	cause error
+	// diagnosis is the diagnosis when the step came after one, and model the model of it.
+	diagnosis diagnosis
+	model     string
+}
+
+// runbookFailure says why the work item of a mitigation runbook did not end Done.
+func (a *Agent) runbookFailure(run orchestrator.WorkItem) error {
+	outcome, err := a.Orch.Outcome(run)
+	if err != nil {
 		return err
 	}
-	return cause
+	return fmt.Errorf("%s ended %s: %s", run.ID, run.State, outcome.Reason)
+}
+
+// handOver hands an incident that the Investigator could not end to a person, as escalate
+// does: it records incident.escalated with what it tried and why that did not help, and the
+// incident waits in NeedsHuman. The incident page says both. The failure belongs to the
+// incident, so the agent reports no error of its own.
+func (a *Agent) handOver(wi orchestrator.WorkItem, f detect.Finding, step attempt) error {
+	why := step.cause.Error()
+	a.emit(audit.Event{Type: "incident.escalated", Actor: RoleInvestigator, Env: f.Env,
+		WorkItem: wi.ID, Summary: fmt.Sprintf("Incident needs a human: tried %s; it did not "+
+			"help: %s", step.tried, why),
+		Data: map[string]any{"tried": step.tried, "reason": why}})
+	sentence, source := step.diagnosis.Diagnosis, step.model
+	if sentence == "" {
+		sentence, source = fmt.Sprintf("The Investigator tried %s, and it did not help.",
+			step.tried), "template"
+	}
+	explanation := orchestrator.Explanation{Sentence: sentence, Why: step.diagnosis.WriteUp,
+		UserEffect: f.Title, Source: source,
+		Rollback: "What the Investigator tried did not help. A human must decide the next step."}
+	if step.diagnosis.Evidence != "" {
+		explanation.IfDeferred = "Evidence: " + step.diagnosis.Evidence
+	}
+	if err := a.Orch.SetExplanation(wi.ID, explanation); err != nil {
+		return err
+	}
+	_, err := a.Orch.Transition(wi.ID, orchestrator.StateNeedsHuman, RoleInvestigator,
+		fmt.Sprintf("tried %s; it did not help: %s. A person decides the next step",
+			step.tried, why))
+	return err
 }
 
 // incidentChangeFinding is what the Author gets for an incident that a person handed to it:
