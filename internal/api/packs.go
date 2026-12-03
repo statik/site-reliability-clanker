@@ -98,7 +98,7 @@ func packNeeds(route applayer.Installed) []string {
 			"starts", p.Name))
 	}
 	if n := len(p.Deploy.Secrets); n > 0 {
-		needs = append(needs, fmt.Sprintf("%d generated secrets", n))
+		needs = append(needs, counted(n, "generated secret", "generated secrets"))
 	}
 	for _, alternatives := range p.Deploy.InputNeeds() {
 		names := []string{}

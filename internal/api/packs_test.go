@@ -77,6 +77,9 @@ func TestTheCatalogSaysWhatEachPackNeedsAndWhyItCannotBeAdded(t *testing.T) {
 		!strings.Contains(strings.Join(coder.Needs, "; "), "coder-workloads") {
 		t.Errorf("a pack on a target with no domain: %+v", coder)
 	}
+	if !slices.Contains(coder.Needs, "1 generated secret") {
+		t.Errorf("the count of the generated secrets: %v", coder.Needs)
+	}
 	if !strings.Contains(strings.Join(connect.Needs, "; "), "a value that a person gives: "+
 		"Licence key (the setting CLANKER_PACK_CONNECT_LICENSE_KEY) or Licence file") {
 		t.Errorf("the needs of a pack with a licence: %v", connect.Needs)
