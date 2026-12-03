@@ -524,6 +524,14 @@ issues credentials that expire with the grant and are revoked when the job ends.
 | Guard rail | Permission boundary on every agent role | Deny policies, org constraints | Role-assignment conditions limiting what the broker may assign | RBAC per namespace | Role membership |
 | Audit correlation | Work item ID as role session name | Impersonation chain in audit logs | Assignment description and tags | Token audience and audit log | Session `application_name` |
 
+On AWS the core rehearses the permissions of each plan before the approval. It maps the
+resource changes of the plan through the permission table `platform/stacks/aws/permissions.yaml`
+of the platform code at the commit of the plan, and asks the IAM simulator
+(`iam:SimulatePrincipalPolicy`) whether the applier role of the layer may make each call.
+A call that the simulator refuses is a warning on the approval page and in the approval
+request: "This apply would be refused: <action> on <resource> by <what refuses it>". The
+warning does not block the approval, because the simulator can be wrong both ways.
+
 ### 6.3 Risk tiers
 
 Assigned by policy from the plan. A model never lowers a tier. Since 2026-11-17 an adversarial review can raise it: after the policy engine sets the tier, the Reviewer role (a second model call with its own prompt) reads the plans and the diff and looks for reasons for a higher tier. The orchestrator takes the higher of the two tiers. When the review fails, the tier of the policy engine stands. The owner asked for this step.

@@ -12,8 +12,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/iam/types"
 )
 
-// Simulator is the part of the IAM client that the audit calls.
-type Simulator interface {
+// IAM is the call of the IAM client that a simulation makes.
+type IAM interface {
 	SimulatePrincipalPolicy(ctx context.Context, input *iam.SimulatePrincipalPolicyInput,
 		optFns ...func(*iam.Options)) (*iam.SimulatePrincipalPolicyOutput, error)
 }
@@ -134,13 +134,24 @@ type LiveVerdict struct {
 	Err     string
 }
 
-// Simulate asks IAM to simulate each request for its role, a batch at a time. A batch that
-// IAM refuses gives an error verdict for each of its requests, and the audit goes on.
-func Simulate(ctx context.Context, client Simulator, vars Vars, table Table,
-	requests []Request) []LiveVerdict {
+// Simulator asks the IAM simulator about requests, a batch at a time.
+type Simulator struct {
+	IAM IAM
+	// RoleARN returns the ARN of the role of a request: planner, applier-<layer>, debugger
+	// or runbook.
+	RoleARN func(role string) string
+	// Pause waits before the next attempt of a call that IAM throttled. Nil is Sleep.
+	Pause Pause
+}
+
+// Run asks IAM to simulate each request for its role, a batch at a time. A batch that IAM
+// refuses, or still throttles after the last attempt, gives an error verdict for each of
+// its requests, and the simulation goes on. Once ctx ends, each request left gets an error
+// verdict.
+func (s Simulator) Run(ctx context.Context, table Table, requests []Request) []LiveVerdict {
 	var verdicts []LiveVerdict
 	for _, b := range batchesOf(requests) {
-		results, err := simulateBatch(ctx, client, vars, b)
+		results, err := s.batch(ctx, b)
 		for _, request := range b.requests {
 			verdicts = append(verdicts, verdictFor(table, request, results, err))
 		}
@@ -162,23 +173,36 @@ func verdictFor(table Table, request Request, results []types.EvaluationResult,
 		Outcome: liveOutcome(table.Entries[request.Entry], result)}
 }
 
-func simulateBatch(ctx context.Context, client Simulator, vars Vars, b *batch) (
-	[]types.EvaluationResult, error) {
+// actionsOf returns the actions of the requests, each once, in their order.
+func actionsOf(requests []Request) []string {
 	var actions []string
-	for _, request := range b.requests {
+	for _, request := range requests {
 		if !slices.Contains(actions, request.Action) {
 			actions = append(actions, request.Action)
 		}
 	}
-	input := &iam.SimulatePrincipalPolicyInput{PolicySourceArn: aws.String(RoleARN(vars, b.role)),
+	return actions
+}
+
+func (s Simulator) batch(ctx context.Context, b *batch) ([]types.EvaluationResult, error) {
+	actions := actionsOf(b.requests)
+	role := s.RoleARN(b.role)
+	input := &iam.SimulatePrincipalPolicyInput{PolicySourceArn: aws.String(role),
 		ActionNames: actions, ResourceArns: []string{b.resource},
 		PolicyExclusionList: exclusions(b.without), ContextEntries: contextEntries(b.context)}
 	var results []types.EvaluationResult
 	for {
-		output, err := client.SimulatePrincipalPolicy(ctx, input)
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("simulate %s on %s for %s: the simulation stopped: %w",
+				strings.Join(actions, ", "), b.resource, role, err)
+		}
+		output, err := retryThrottled(ctx, s.Pause,
+			func() (*iam.SimulatePrincipalPolicyOutput, error) {
+				return s.IAM.SimulatePrincipalPolicy(ctx, input)
+			})
 		if err != nil {
 			return nil, fmt.Errorf("simulate %s on %s for %s: %w", strings.Join(actions, ", "),
-				b.resource, RoleARN(vars, b.role), err)
+				b.resource, role, err)
 		}
 		results = append(results, output.EvaluationResults...)
 		if !output.IsTruncated || output.Marker == nil {

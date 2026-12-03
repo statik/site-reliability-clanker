@@ -266,7 +266,9 @@ check. A change to a layer that makes a new call adds
 it to the table: a new AWS resource or data source type without an entry fails a Go test of
 `internal/permtable`. A change to a policy that drops a needed call fails the check.
 `docs/HANDOFF.md`, "The AWS permission audit", tells how to check the roles of a live
-environment with `iam:SimulatePrincipalPolicy`.
+environment with `iam:SimulatePrincipalPolicy`. The core does the same for the applier of
+each plan before its approval, with the table at the commit of the plan ("The rehearsal of a
+plan").
 
 ## Bootstrap sequence
 

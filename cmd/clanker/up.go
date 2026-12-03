@@ -645,7 +645,8 @@ func orchestratorHooks(c *components, o options) orchestrator.Hooks {
 			}
 		},
 		Denials:      denialsHook(o, c.orch.Envs[o.env].Region),
-		PacksChanged: func(_ context.Context, env string) error { return packsChanged(c, o, env) }}
+		PacksChanged: func(_ context.Context, env string) error { return packsChanged(c, o, env) },
+		Rehearse:     rehearseHook(c.db, o)}
 }
 
 // packsChanged follows a change of the packs of the environment: each pack gets its
