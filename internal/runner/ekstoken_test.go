@@ -15,10 +15,10 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
 )
 
-// tokenCommandTofu stands in for tofu. For each call it appends the value of
-// TF_VAR_eks_token_command to $FAKE_TOFU_CALLS, or "unset".
-const tokenCommandTofu = `#!/bin/sh
-echo "${TF_VAR_eks_token_command-unset}" >> "$FAKE_TOFU_CALLS"
+// variableTofu stands in for tofu. For each call it appends the value of the variable
+// NAME of its environment to $FAKE_TOFU_CALLS, or "unset".
+const variableTofu = `#!/bin/sh
+echo "${NAME-unset}" >> "$FAKE_TOFU_CALLS"
 if [ "$1" = output ]; then echo '{}'; fi
 `
 
@@ -27,9 +27,18 @@ if [ "$1" = output ]; then echo '{}'; fi
 // TF_VAR_eks_token_command in each call of tofu.
 func tokenCommands(t *testing.T, r *Runner, cloud string, backend map[string]string) []string {
 	t.Helper()
+	return variableInCalls(t, r, cloud, backend, "TF_VAR_eks_token_command")
+}
+
+// variableInCalls applies and destroys as tokenCommands does, and returns the value of the
+// variable name in each call of tofu.
+func variableInCalls(t *testing.T, r *Runner, cloud string, backend map[string]string,
+	name string) []string {
+	t.Helper()
 	checkout, calls := withFakeTofu(t, cloud)
 	r.Tofu = filepath.Join(t.TempDir(), "tofu")
-	if err := os.WriteFile(r.Tofu, []byte(tokenCommandTofu), 0o755); err != nil {
+	script := strings.ReplaceAll(variableTofu, "NAME", name)
+	if err := os.WriteFile(r.Tofu, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	job := Job{Env: "prod", Cloud: cloud, Layer: "10-network", Checkout: Checkout{Dir: checkout},
@@ -65,6 +74,24 @@ func TestALayerOnAWSGetsThisProgramForTheTokenOfTheCluster(t *testing.T) {
 	for _, call := range tokenCommands(t, r, "aws", s3Backend()) {
 		if call != r.Clanker {
 			t.Errorf("a call of tofu got the token command %q, want %q", call, r.Clanker)
+		}
+	}
+}
+
+// The destroy-time step of the claim of a pack runs this program on every target.
+func TestEachLayerGetsThisProgramAsClankerProgram(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLANKER_PROGRAM", "from-the-machine")
+	for cloud, backend := range map[string]map[string]string{"local": nil, "aws": s3Backend()} {
+		r := newRunner(t)
+		for _, call := range variableInCalls(t, r, cloud, backend, "CLANKER_PROGRAM") {
+			if call != self {
+				t.Errorf("a call of tofu on %s got CLANKER_PROGRAM %q, want this program %q",
+					cloud, call, self)
+			}
 		}
 	}
 }

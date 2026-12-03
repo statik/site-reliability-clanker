@@ -66,6 +66,11 @@ variables {
 run "no_record_and_one_pack_without_a_zone" {
   command = apply
 
+  # The destroy-time step of the claim runs `clanker claim release` against a cluster.
+  override_module {
+    target = module.platform.module.pack.module.claim
+  }
+
   assert {
     condition     = length(aws_route53_record.apps) == 0 && output.app_domain == ""
     error_message = "Without dns_zone_id there is no record and no domain for the packs."
@@ -74,6 +79,11 @@ run "no_record_and_one_pack_without_a_zone" {
 
 run "one_record_for_every_name_below_the_domain" {
   command = apply
+
+  # The destroy-time step of the claim runs `clanker claim release` against a cluster.
+  override_module {
+    target = module.platform.module.pack.module.claim
+  }
 
   variables {
     dns_zone_id = "Z00000000000TEST"

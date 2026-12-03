@@ -137,6 +137,12 @@ func (a AWS) config(ctx context.Context, region string) (aws.Config, error) {
 	return a.SDK.profile(ctx, a.Profile, region)
 }
 
+// SDKConfig returns the configuration of the AWS SDK for the sign-in of the session in its
+// region, for a caller outside this package such as the token of an EKS cluster.
+func (a AWS) SDKConfig(ctx context.Context) (aws.Config, error) {
+	return a.config(ctx, a.Region)
+}
+
 // profile returns the configuration of a profile, loaded once for each region.
 func (s *SDK) profile(ctx context.Context, profile, region string) (aws.Config, error) {
 	key := profile + "\x00" + region

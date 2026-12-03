@@ -14,6 +14,11 @@ variables {
 run "the_local_root_names_everything_after_the_pack" {
   command = apply
 
+  # The destroy-time step of the claim runs `clanker claim release` against a cluster.
+  override_module {
+    target = module.platform.module.pack.module.claim
+  }
+
   override_data {
     target = data.terraform_remote_state.data
     values = {
@@ -55,6 +60,11 @@ run "the_local_root_names_everything_after_the_pack" {
 
 run "each_pack_gets_its_own_objects" {
   command = apply
+
+  # The destroy-time step of the claim runs `clanker claim release` against a cluster.
+  override_module {
+    target = module.platform.module.pack.module.claim
+  }
 
   variables {
     packs                = ["paperboat", "nginx"]

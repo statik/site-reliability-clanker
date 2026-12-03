@@ -21,6 +21,11 @@ variables {
 run "the_local_root_has_the_domain_of_sslip_io_and_the_port_of_the_host" {
   command = apply
 
+  # The destroy-time step of the claim runs `clanker claim release` against a cluster.
+  override_module {
+    target = module.platform.module.pack.module.claim
+  }
+
   override_data {
     target = data.terraform_remote_state.data
     values = {

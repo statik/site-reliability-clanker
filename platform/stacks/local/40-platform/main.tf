@@ -43,4 +43,8 @@ module "platform" {
   # serves the gateway. CoreDNS answers them in the cluster with the Service of Envoy.
   app_domain          = "127-0-0-1.sslip.io"
   rewrite_cluster_dns = true
+
+  # Before the destroy of the claim of a pack, `clanker claim release` ends the pods that
+  # still mount it. It reads the kubeconfig that the runner gives in KUBE_CONFIG_PATH.
+  claim_release = {}
 }
