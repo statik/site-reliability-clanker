@@ -10,6 +10,7 @@ import { stateLabel } from "@/components/status";
 import { formatTime, toLocalInput } from "@/lib/time";
 import { useServerNow } from "@/state/clock";
 import { UnverifiedTag } from "@/components/Unverified";
+import { permissionRefusals } from "@/pages/workitem/Changes";
 import { decisionGate, shownApprovers } from "@/pages/workitem/guide";
 import { useSession } from "@/state/session";
 
@@ -38,9 +39,10 @@ function ApproverProgress({ detail }: { detail: WorkItemDetail }) {
   );
 }
 
-function ConfirmModal({ pending, workItem, busy, onClose, onConfirm }: {
+function ConfirmModal({ pending, workItem, refused, busy, onClose, onConfirm }: {
   pending: Pending | null;
   workItem: WorkItem;
+  refused: number;
   busy: boolean;
   onClose: () => void;
   onConfirm: () => void;
@@ -66,6 +68,12 @@ function ConfirmModal({ pending, workItem, busy, onClose, onConfirm }: {
           <p>The change will wait for the window at {formatTime(body.scheduled_for)}.</p>
         )}
         {body !== undefined && body.comment !== "" && <p>Comment: {body.comment}</p>}
+        {pending?.action !== "reject" && refused > 0 && (
+          <p>
+            The IAM simulator refuses {refused} {refused === 1 ? "call" : "calls"} of this
+            apply. See What changes.
+          </p>
+        )}
       </div>
     </Modal>
   );
@@ -90,6 +98,8 @@ export function Decide({ detail, onDecided }: { detail: WorkItemDetail; onDecide
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const gate = decisionGate(detail, user?.role, user?.name);
+  const refused = permissionRefusals((detail.plans ?? []).filter((plan) => !plan.superseded))
+    .length;
 
   const start = (action: DecisionAction) => {
     setDone(null);
@@ -135,6 +145,11 @@ export function Decide({ detail, onDecided }: { detail: WorkItemDetail; onDecide
               </p>
             </div>
           )}
+          {refused > 0 && (
+            <InlineNotification kind="warning" lowContrast hideCloseButton className="app-note"
+              title="The IAM simulator says this apply would be refused."
+              subtitle="Read the refusals under What changes. You can still approve." />
+          )}
           {asOf !== null && (
             <InlineNotification kind="warning" lowContrast hideCloseButton className="app-note"
               title="You are viewing a past time." subtitle="A decision acts on the live state." />
@@ -163,7 +178,7 @@ export function Decide({ detail, onDecided }: { detail: WorkItemDetail; onDecide
         <InlineNotification kind="success" lowContrast hideCloseButton className="app-note"
           title={done} />
       )}
-      <ConfirmModal pending={pending} workItem={item} busy={busy}
+      <ConfirmModal pending={pending} workItem={item} refused={refused} busy={busy}
         onClose={() => setPending(null)} onConfirm={confirm} />
     </Tile>
   );

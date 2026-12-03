@@ -9,7 +9,7 @@ import type { Role, User, WorkItemDetail } from "@/api/types";
 import { Decide } from "@/pages/workitem/Decide";
 import { NextStep } from "@/pages/workitem/NextStep";
 import { MOVING_POLL_MS, WorkItemPage } from "@/pages/workitem/WorkItemPage";
-import { testApproval, testDetail, testJob } from "@/pages/workitem/testDetail";
+import { testApproval, testDetail, testJob, testPlan } from "@/pages/workitem/testDetail";
 
 const client = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const session = vi.hoisted(() => ({ user: null as unknown }));
@@ -117,6 +117,18 @@ describe("the decision buttons", () => {
     expect(enabled()).toEqual(DECISIONS);
     expect(fieldsEnabled()).toEqual(FIELDS);
     expect(host.textContent).toContain("If you leave it: The certificate expires on Friday.");
+  });
+
+  it("stay on and warn when the IAM simulator refuses a call of the apply", () => {
+    const refused = testPlan("10-network");
+    refused.rehearsal = { role: "applier-10-network", calls: 3, refusals: [{
+      action: "ec2:CreateVpc", resource: "arn:aws:ec2:eu-west-1:111122223333:vpc/*",
+      by: "a service control policy of the organization",
+      text: "This apply would be refused: ec2:CreateVpc" }] };
+    show(<Decide detail={testDetail({ state: "AwaitingApproval" }, { plans: [refused] })}
+      onDecided={() => undefined} />);
+    expect(enabled()).toEqual(DECISIONS);
+    expect(host.textContent).toContain("The IAM simulator says this apply would be refused.");
   });
 
   it("are shown but off for a viewer while the work item waits for approval", () => {

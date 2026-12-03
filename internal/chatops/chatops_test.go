@@ -191,9 +191,8 @@ func TestTwoClicksAtTheSameMomentDecideOnce(t *testing.T) {
 
 func TestTheRequestClosesWhenTheChangeIsDecidedElsewhere(t *testing.T) {
 	each(t, func(t *testing.T, w *world, c chat) {
-		ctx, stop := context.WithCancel(context.Background())
-		defer stop()
-		go w.service.Run(ctx)
+		runLoop(t, w.service.Run)
+		ctx := context.Background()
 		w.workItem("WI-0001", "T2")
 		w.workItem("WI-0002", "T2")
 		w.announce(c, "WI-0001")
@@ -249,12 +248,11 @@ func TestTheNotifierGivesARequestForApprovalToTheApp(t *testing.T) {
 			Audience: "approvers", Urgency: "immediate"}}}
 		notifier := notify.New(w.db, w.log, fixedClock{}, w.url, []notify.Adapter{adapter},
 			func() (notify.Rules, error) { return rules, nil })
-		ctx, stop := context.WithCancel(context.Background())
-		defer stop()
-		go notifier.Run(ctx)
+		halt := runLoop(t, notifier.Run)
 		w.workItem("WI-0001", "T2")
 		// The notifier subscribes in its own goroutine. An event before that is lost, so the
-		// event is sent until the request is there.
+		// event is sent until the notifier recorded a delivery. The app remembers the request
+		// after the chat has it, so the test stops the notifier only after the whole delivery.
 		w.eventually("the request is posted", func() bool {
 			if _, err := w.log.Append(audit.Event{Type: "approval.requested", Actor: "orchestrator",
 				WorkItem: "WI-0001", Summary: "Approval needed: Upgrade Paperboat",
@@ -262,9 +260,17 @@ func TestTheNotifierGivesARequestForApprovalToTheApp(t *testing.T) {
 				t.Fatal(err)
 			}
 			time.Sleep(50 * time.Millisecond)
-			return c.offers("WI-0001")
+			var sent int
+			if err := w.db.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE channel = $1
+				AND status = 'sent'`, c.name()).Scan(&sent); err != nil {
+				t.Fatal(err)
+			}
+			return sent > 0
 		})
-		stop()
+		halt()
+		if !c.offers("WI-0001") {
+			t.Fatal("the delivery was recorded, and the chat has no request with its actions")
+		}
 		w.link(c, "alice", "WI-0001")
 		if answer := w.click(c, "alice", "WI-0001", "approve"); !strings.Contains(answer, "is recorded") {
 			t.Fatalf("the click on the request of the notifier: %s", answer)

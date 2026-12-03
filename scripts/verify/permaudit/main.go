@@ -181,7 +181,9 @@ func runSimulate(ctx context.Context, args []string, stdout io.Writer) error {
 	if err := checkAccount(ctx, sts.NewFromConfig(cfg), opts.vars.Account); err != nil {
 		return err
 	}
-	verdicts := permtable.Simulate(ctx, iam.NewFromConfig(cfg), opts.vars, table, requests)
+	simulation := permtable.Simulator{IAM: iam.NewFromConfig(cfg),
+		RoleARN: func(role string) string { return permtable.RoleARN(opts.vars, role) }}
+	verdicts := simulation.Run(ctx, table, requests)
 	return writeLive(opts, table, requests, verdicts, stdout)
 }
 

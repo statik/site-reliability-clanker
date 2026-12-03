@@ -46,6 +46,7 @@ func withRunbooks(t *testing.T, identify func(*http.Request) (orchestrator.User,
 	log := audit.New(db, clock)
 	orch := &orchestrator.Orchestrator{DB: db, Forge: f, Audit: log, Clock: clock}
 	server := &Server{Forge: f, Orch: orch, Audit: log, Identify: identify}
+	t.Cleanup(server.WaitForBackground)
 	if identify != nil {
 		server.SignIn = http.NotFoundHandler()
 	}

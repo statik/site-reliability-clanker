@@ -18,6 +18,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
 	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 	"github.com/statik/site-reliability-clanker/internal/planfacts"
 	"github.com/statik/site-reliability-clanker/internal/policy"
 	"github.com/statik/site-reliability-clanker/internal/store"
@@ -138,15 +139,18 @@ type WorkItem struct {
 
 // Plan is a saved plan for one layer of a work item.
 type Plan struct {
-	ID         int64           `json:"id"`
-	WorkItem   string          `json:"work_item"`
-	Layer      string          `json:"layer"`
-	Commit     string          `json:"commit"`
-	SHA256     string          `json:"plan_sha256"`
-	Facts      planfacts.Facts `json:"facts"`
-	Policy     policy.Decision `json:"policy"`
-	Superseded bool            `json:"superseded"`
-	CreatedAt  string          `json:"created_at"`
+	ID       int64           `json:"id"`
+	WorkItem string          `json:"work_item"`
+	Layer    string          `json:"layer"`
+	Commit   string          `json:"commit"`
+	SHA256   string          `json:"plan_sha256"`
+	Facts    planfacts.Facts `json:"facts"`
+	Policy   policy.Decision `json:"policy"`
+	// Rehearsal is what the IAM simulator says about the calls of the apply of the plan.
+	// It is nil when the core did not rehearse the plan, as on the local target.
+	Rehearsal  *permtable.Rehearsal `json:"rehearsal,omitempty"`
+	Superseded bool                 `json:"superseded"`
+	CreatedAt  string               `json:"created_at"`
 }
 
 // Approval is one decision by a human.
@@ -250,6 +254,12 @@ type Hooks struct {
 	// merged and the core recorded the packs of the environment. An error fails the work
 	// item.
 	PacksChanged func(ctx context.Context, env string) error
+	// Rehearse asks the cloud whether the applier role of a layer may make the calls of the
+	// apply of a plan, with the permission table of the platform code of the plan. It
+	// never fails: a rehearsal that cannot run says why. Nil rehearses nothing, as on the
+	// local target.
+	Rehearse func(ctx context.Context, env EnvConfig, layer string, table permtable.Table,
+		changes []permtable.Change) permtable.Rehearsal
 }
 
 // Tiers are the risk tiers, from the lowest to the highest. They sort as text.
@@ -500,7 +510,7 @@ func (o *Orchestrator) closeFindings(wi WorkItem) error {
 // Plans returns the plans of a work item. Superseded plans are included when all is set.
 func (o *Orchestrator) Plans(workItem string, all bool) ([]Plan, error) {
 	query := `SELECT id, work_item, layer, commit_sha, plan_sha256, facts,
-		policy, superseded, created_at FROM plans WHERE work_item = $1`
+		policy, rehearsal, superseded, created_at FROM plans WHERE work_item = $1`
 	if !all {
 		query += ` AND superseded = 0`
 	}
@@ -512,20 +522,35 @@ func (o *Orchestrator) Plans(workItem string, all bool) ([]Plan, error) {
 	plans := []Plan{}
 	for rows.Next() {
 		var p Plan
-		var facts, decision string
+		var facts, decision, rehearsal string
 		if err := rows.Scan(&p.ID, &p.WorkItem, &p.Layer, &p.Commit, &p.SHA256, &facts,
-			&decision, &p.Superseded, &p.CreatedAt); err != nil {
+			&decision, &rehearsal, &p.Superseded, &p.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan plan: %w", err)
 		}
-		if err := json.Unmarshal([]byte(facts), &p.Facts); err != nil {
-			return nil, fmt.Errorf("decode facts of plan %d: %w", p.ID, err)
-		}
-		if err := json.Unmarshal([]byte(decision), &p.Policy); err != nil {
-			return nil, fmt.Errorf("decode policy of plan %d: %w", p.ID, err)
+		if err := p.decode(facts, decision, rehearsal); err != nil {
+			return nil, err
 		}
 		plans = append(plans, p)
 	}
 	return plans, rows.Err()
+}
+
+// decode reads the JSON columns of a plan. An empty rehearsal leaves Rehearsal nil.
+func (p *Plan) decode(facts, decision, rehearsal string) error {
+	if err := json.Unmarshal([]byte(facts), &p.Facts); err != nil {
+		return fmt.Errorf("decode facts of plan %d: %w", p.ID, err)
+	}
+	if err := json.Unmarshal([]byte(decision), &p.Policy); err != nil {
+		return fmt.Errorf("decode policy of plan %d: %w", p.ID, err)
+	}
+	if rehearsal == "" {
+		return nil
+	}
+	p.Rehearsal = &permtable.Rehearsal{}
+	if err := json.Unmarshal([]byte(rehearsal), p.Rehearsal); err != nil {
+		return fmt.Errorf("decode the rehearsal of plan %d: %w", p.ID, err)
+	}
+	return nil
 }
 
 // Approvals returns the decisions on a work item, oldest first.

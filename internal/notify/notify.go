@@ -197,11 +197,32 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 		m.Sentence = m.Body
 	}
 	if e.Type == "approval.requested" {
+		for _, warning := range textList(e.Data["permission_warnings"]) {
+			add("Warning", warning)
+		}
 		m.Body += " Open the dashboard and sign in to decide. You cannot approve from this message."
 		m.Body = strings.TrimSpace(m.Body)
 	}
 	add("Time", e.TS)
 	return m
+}
+
+// textList returns the strings of a list in the data of an event: a []string as the core
+// writes it, or a []any as it reads back from JSON.
+func textList(value any) []string {
+	switch list := value.(type) {
+	case []string:
+		return list
+	case []any:
+		texts := []string{}
+		for _, item := range list {
+			if text, ok := item.(string); ok {
+				texts = append(texts, text)
+			}
+		}
+		return texts
+	}
+	return nil
 }
 
 func severity(eventType string) string {
