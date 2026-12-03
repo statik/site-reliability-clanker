@@ -2,6 +2,9 @@
 # decides each call. scripts/verify/aws-permissions-check.sh checks offline, in CI, that the
 # policies of 00-bootstrap allow each entry (`permaudit check`). `permaudit simulate` asks IAM
 # the same for the roles of a live environment (docs/HANDOFF.md, "The AWS permission audit").
+# The core reads this file at the commit of each plan on AWS and asks the IAM simulator about
+# the entries of the applier that the resource changes of the plan need, before the approval
+# (docs/HANDOFF.md, "The rehearsal of a plan").
 #
 # Each entry is a group of actions on one resource with one request context:
 #

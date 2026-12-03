@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -27,7 +26,7 @@ func TestAFailedBatchIsReportedAndTheAuditGoesOn(t *testing.T) {
 			}
 			return nil
 		}}
-	verdicts := permtable.Simulate(context.Background(), client, testVars, table, requests)
+	verdicts := simulate(client, table, requests)
 	var report strings.Builder
 	failures := WriteLiveReport(&report, table, verdicts)
 	text := report.String()

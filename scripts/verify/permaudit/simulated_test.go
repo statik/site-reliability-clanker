@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -31,7 +30,7 @@ func TestTheReportSaysWhatTheSimulatorGot(t *testing.T) {
 	client := &permtabletest.IAM{Decide: func(_, action, _ string) types.EvaluationResult {
 		return permtabletest.Result(types.PolicyEvaluationDecisionTypeImplicitDeny, true)
 	}}
-	verdicts := permtable.Simulate(context.Background(), client, testVars, table, requests)
+	verdicts := simulate(client, table, requests)
 	var report strings.Builder
 	WriteLiveReport(&report, table, verdicts)
 	for _, line := range []string{
@@ -52,7 +51,7 @@ func TestAnAllowedSimulatedCallIsANote(t *testing.T) {
 	}}
 	var report strings.Builder
 	failures := WriteLiveReport(&report, table,
-		permtable.Simulate(context.Background(), client, testVars, table, requests))
+		simulate(client, table, requests))
 	want := "note  eks:CreateCluster on arn:aws:eks:us-east-1:000000000000:cluster/mine: " +
 		"allowed; the simulator got the resource *"
 	if failures != 0 || !strings.Contains(report.String(), want) {

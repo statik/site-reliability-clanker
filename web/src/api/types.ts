@@ -116,6 +116,26 @@ export interface PolicyDecision {
   refusals?: PolicyRefusal[];
 }
 
+/** One call of the apply of a plan that the IAM simulator refuses. */
+export interface PermissionRefusal {
+  action: string;
+  resource: string;
+  by: string;
+  text: string;
+}
+
+/** What the IAM simulator says about the calls of the apply of a plan, for the applier role
+ *  of its layer. It never blocks an approval. */
+export interface Rehearsal {
+  role: string;
+  calls: number;
+  refusals?: PermissionRefusal[];
+  /** The AWS resource types of the plan that the permission table has no entry for. */
+  unchecked?: string[];
+  /** Why the rehearsal did not run, or did not finish. */
+  error?: string;
+}
+
 export interface Plan {
   id: number;
   work_item: string;
@@ -124,6 +144,8 @@ export interface Plan {
   plan_sha256: string;
   facts: PlanFacts;
   policy: PolicyDecision;
+  /** Set only for a plan on AWS that the core rehearsed. */
+  rehearsal?: Rehearsal;
   superseded: boolean;
   created_at: string;
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/iamtoolbox"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -27,6 +28,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/awsrunner"
 	"github.com/statik/site-reliability-clanker/internal/awstarget"
 	"github.com/statik/site-reliability-clanker/internal/dispatch"
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 )
 
 // The settings of the checks in scripts/verify that run the core against a stand-in for AWS
@@ -34,8 +36,8 @@ import (
 // core uses them only when it starts with the flag --fake-aws, and only addresses on the
 // loopback interface. Parameter Store cannot give them.
 const (
-	// testEndpointEnv sends every call of the core to Parameter Store, STS, ECS, Bedrock and
-	// the IAM toolbox to the stand-in at this address, http or https.
+	// testEndpointEnv sends every call of the core to Parameter Store, STS, ECS, Bedrock,
+	// the IAM toolbox and IAM to the stand-in at this address, http or https.
 	testEndpointEnv = "CLANKER_TEST_AWS_ENDPOINT"
 	// testCAEnv names a PEM file with the certificate of a stand-in that serves https. The
 	// core then trusts only that certificate.
@@ -47,7 +49,7 @@ const (
 // testServices are the services that a setting CLANKER_TEST_AWS_ENDPOINT_<SERVICE> sends to
 // another stand-in than the one of testEndpointEnv, for example ECS to the stand-in that runs
 // the runner tasks with Docker.
-var testServices = []string{"SSM", "STS", "ECS", "BEDROCK", "IAM_TOOLBOX"}
+var testServices = []string{"SSM", "STS", "ECS", "BEDROCK", "IAM_TOOLBOX", "IAM"}
 
 // awsAPIs make the clients of the AWS services that the core calls.
 type awsAPIs struct {
@@ -60,13 +62,15 @@ type awsAPIs struct {
 	// toolbox and decode read the reasons of the access denials of a failed job.
 	toolbox func(region string) awsdenial.ToolboxAPI
 	decode  func(region string) awsdenial.STSAPI
+	// iam rehearses the calls of the apply of a plan with the IAM simulator.
+	iam func(region string) permtable.IAM
 }
 
 // realAWS are the clients of AWS, with the credentials of the role of the instance.
 var realAWS = awsAPIs{parameters: awsparams.NewStore, sts: awstarget.NewSTS,
 	ecs: awsrunner.NewECS, metadata: awsrunner.NewMetadata, userData: newUserData,
 	bedrock: agent.NewBedrockRuntime,
-	toolbox: awsdenial.NewToolbox, decode: awsdenial.NewSTS}
+	toolbox: awsdenial.NewToolbox, decode: awsdenial.NewSTS, iam: newIAM}
 
 // chooseAWSAPIs returns the clients of AWS, or with --fake-aws the clients of the
 // stand-ins that the settings of the checks name. A setting of the checks without the flag,
@@ -193,6 +197,10 @@ func fakeAWSAPIs(endpoints map[string]string, keys aws.CredentialsProvider,
 		},
 		decode: func(region string) awsdenial.STSAPI {
 			return sts.New(sts.Options{Region: region, BaseEndpoint: aws.String(endpoints["STS"]),
+				Credentials: keys, HTTPClient: client})
+		},
+		iam: func(region string) permtable.IAM {
+			return iam.New(iam.Options{Region: region, BaseEndpoint: aws.String(endpoints["IAM"]),
 				Credentials: keys, HTTPClient: client})
 		},
 	}
