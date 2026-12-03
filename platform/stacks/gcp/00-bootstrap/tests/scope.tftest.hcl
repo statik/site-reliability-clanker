@@ -66,9 +66,18 @@ run "no_project_role_reads_or_changes_a_secret_a_bucket_or_a_key" {
       !startswith(binding.role, "roles/secretmanager.") &&
       !startswith(binding.role, "roles/storage.") &&
       !startswith(binding.role, "roles/cloudkms.") &&
-      !contains(["roles/owner", "roles/editor"], binding.role)
+      (!startswith(binding.role, "roles/artifactregistry.") || binding.role == "roles/artifactregistry.reader") &&
+      !contains(["roles/owner", "roles/editor", "roles/compute.networkAdmin", "roles/compute.loadBalancerAdmin"], binding.role)
     ])
-    error_message = "No agent identity may have a Secret Manager, Cloud Storage or Cloud KMS role, or owner or editor, on the whole project."
+    error_message = "No agent identity may have a Secret Manager, Cloud Storage or Cloud KMS role, write Artifact Registry, or change networks and load balancers on the whole project."
+  }
+
+  assert {
+    condition = toset([
+      for key, binding in google_project_iam_member.project : binding.role
+      if startswith(key, "applier-10-network/")
+    ]) == toset(["roles/compute.networkUser", "roles/compute.viewer"])
+    error_message = "applier-10-network may only read and make an internal address in the existing subnet."
   }
 
   assert {

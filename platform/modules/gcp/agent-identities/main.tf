@@ -33,10 +33,12 @@ locals {
     observer = local.observer_roles
     planner  = concat(local.observer_roles, ["roles/iam.securityReviewer"])
     debugger = ["roles/container.clusterViewer"]
+    # 10-network makes only the internal address of the gateway in the existing subnet:
+    # compute.addresses.createInternal and compute.subnetworks.use. It changes no network,
+    # firewall or load balancer, and no Artifact Registry repository.
     "applier-10-network" = [
-      "roles/artifactregistry.admin",
-      "roles/compute.networkAdmin",
-      "roles/servicenetworking.networksAdmin",
+      "roles/compute.networkUser",
+      "roles/compute.viewer",
     ]
     "applier-20-cluster" = [
       "roles/compute.viewer",

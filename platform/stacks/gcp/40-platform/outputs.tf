@@ -14,7 +14,7 @@ output "gateway_namespace" {
 }
 
 output "public_address" {
-  description = "IP address that serves the application."
+  description = "Internal IP address that serves the application, inside the network only."
   value       = module.platform.public_address
 }
 

@@ -11,10 +11,10 @@ Each root takes `project_id` and `region` in addition to the contract inputs.
 | Layer | Resources |
 |---|---|
 | `00-bootstrap` | The service APIs. The state bucket, the evidence bucket and the backup bucket of `30-data` (versioned, uniform bucket-level access, no public access; with `ttl_hours` above 0 a destroy removes the backup bucket with its objects). The Secret Manager secret `clanker-<env>-postgres-admin` for the database password of `30-data`. Service accounts `clanker-<env>-observer`, `clanker-<env>-planner`, `clanker-<env>-debugger`, `clanker-<env>-apply-<number>` for each layer from 10 to 50, and `clanker-<env>-node`. The IAM bindings, and the IAM deny policy `clanker-<env>-agent-guard` unless `deny_guard` is `false` |
-| `10-network` | A custom-mode VPC network. One regional subnet with secondary ranges `pods` and `services`. A Cloud Router and Cloud NAT. A private services access range and connection for Cloud SQL and Filestore. One reserved regional external IP address. An Artifact Registry Docker repository |
-| `20-cluster` | A GKE Standard cluster with private nodes and a public control plane endpoint. One node pool. Workload Identity. The Filestore CSI driver add-on. The cluster is zonal when `zone_count` in `10-network` is `1`, and regional when it is larger |
+| `10-network` | Only the internal address `clanker-<env>-gateway` in the existing subnet, for the load balancer of the gateway. The layer uses the network, the subnet, its secondary ranges and the private services access range of the person, and makes none of them: no network, subnet, router, NAT gateway, external IP address or Artifact Registry repository. It reads the subnet and the range, and the plan stops when the subnet is not in the network or the region, has no secondary range `pods_range_name` or `services_range_name`, or has no Private Google Access, or when the range is not for private services access of the network |
+| `20-cluster` | A GKE Standard cluster with private nodes and a public control plane endpoint, GKE subsetting, Workload Identity and the Filestore CSI driver add-on. One node pool of Arm nodes (C4A or T2A), because every release image is arm64. C4A boots from Hyperdisk Balanced, T2A from Persistent Disk Balanced. The nodes do not get the taint `kubernetes.io/arch=arm64:NoSchedule`, because all nodes are Arm and the charts set no toleration. The cluster is zonal when `zone_count` in `10-network` is `1`, and regional when it is larger |
 | `30-data` | A Cloud SQL for PostgreSQL instance `clanker-<env>-30-postgres-<suffix>` (`db-f1-micro`, private IP only, daily backups). Cloud SQL sets the password of the `postgres` user when it creates the instance, and the layer writes it as a new version of the secret of `00-bootstrap`. A Filestore `BASIC_HDD` instance, the `StorageClass` `clanker-rwx` and one `ReadWriteMany` `PersistentVolume`. Its output `backup_bucket` is the backup bucket of `00-bootstrap` |
-| `40-platform` | Nothing on Google Cloud. It calls `modules/shared/platform` with the reserved IP address as `public_address`. That module installs Envoy Gateway and the Gateway of the platform, and a Job in the cluster makes the database and the role of the application in Cloud SQL |
+| `40-platform` | Nothing with the `google` provider. It calls `modules/shared/platform` with the internal address of `10-network` as `public_address` and two annotations on the Envoy Service: `networking.gke.io/load-balancer-type: Internal` and `networking.gke.io/load-balancer-ip-addresses: clanker-<env>-gateway`. The GKE service controller then makes an internal passthrough Network Load Balancer on that address. The shared module installs Envoy Gateway and the Gateway of the platform, and a Job in the cluster makes the database and the role of the application in Cloud SQL |
 | `50-app` | Nothing on Google Cloud. It calls `modules/shared/app` |
 
 Layers `30-data` and `40-platform` configure the `kubernetes` provider with the cluster
@@ -31,22 +31,29 @@ in the same way. Layer `20-cluster` makes no Kubernetes object and has no `kuber
 | `00-bootstrap` | `broker_principal` must be `serviceAccount:<email>` | Only the service account of the control plane mints tokens. See "How an applier gets access" |
 | `00-bootstrap` | Input `deny_guard`, output `deny_guard`. `permission_guard` is empty when `deny_guard` is `false` | See "Guard" |
 | `00-bootstrap` | Outputs `clanker_ttl`, `node_service_account`, `backup_bucket`, `postgres_admin_secret` | Layers 10 to 30 read the label value. Layer 20 reads the node account. Layer 30 reads the bucket and the secret |
-| `10-network` | Outputs `zones`, `pods_range_name`, `services_range_name`, `private_services_range_name`, `public_address` | Layers 20, 30 and 40 read them |
-| `10-network` | `network_cidr` must be /18 or larger | The module divides it into node, pod, service and private services ranges |
+| `10-network` | Inputs `existing_network_id`, `existing_subnet_id`, `pods_range_name`, `services_range_name`, `private_services_range_name`, `image_registry`. `network_cidr` is not used | The layer uses the existing network of the person, as AWS does with `existing_network_id`. The installer makes the registry, as on AWS |
+| `10-network` | Outputs `zones`, `pods_range_name`, `services_range_name`, `private_services_range_name`, `gateway_address`, `gateway_address_name` | Layers 20, 30 and 40 read them |
 | `20-cluster` | Input `deletion_protection`, output `cluster_location` | An environment with a TTL must be destroyable |
 | `20-cluster` | `kubernetes_version` must be `1.36` or later | The cluster is made with no default node pool. See "What is validated and what is not" |
 | `20-cluster` | `node_image_version` is a full GKE version | On GKE the node version sets the node OS image |
+| `20-cluster` | `node_size` is a C4A or T2A machine type | Every release image is arm64 |
 | `30-data` | `postgres_version` uses only the major version | Cloud SQL selects the minor version |
 | `30-data` | `shared_fs_capacity_gb` must be 1024 or more | Minimum of the Filestore `BASIC_HDD` tier |
 | `30-data` | Input `deletion_protection`, output `shared_fs_capacity_gb` | Layer 40 gives the capacity to the shared module |
 
-`public_subnet_ids` is an empty list. A passthrough Network Load Balancer has no subnet.
+`public_subnet_ids` is an empty list: the load balancer is internal.
+
+The inputs of `10-network` that name the network, the subnet, the ranges and the registry
+belong to one project. They are not in a file of this repository: the job gives them, and
+the installer finds them.
 
 ### Labels
 
 The `google` provider puts `clanker_env`, `clanker_layer` and `clanker_ttl` on each resource
 through `default_labels`. The node VMs and the Cloud SQL instance do not get provider default
-labels, so their modules set the labels directly. A label value cannot hold a timestamp, so
+labels, so their modules set the labels directly. The GKE service controller makes the
+forwarding rule of the internal load balancer of the gateway, and it gets no `clanker_*`
+labels. A label value cannot hold a timestamp, so
 `clanker_ttl` is the lifetime: `72h` for `ttl_hours = 72`, and `none` for `0`.
 
 ## Agent identities
@@ -90,8 +97,10 @@ database of that home:
   rendered conditions and check that none matches a name of the home or of another
   environment, and that no condition has a clause on the type of a resource.
 
-Still open: `applier-10-network` has Artifact Registry and network admin roles on the whole
-project until `10-network` uses the existing network (#386).
+`applier-10-network` has `roles/compute.networkUser` and `roles/compute.viewer`: it can make
+an internal address in a subnet and read the network. It cannot change a network, a firewall,
+a load balancer or an Artifact Registry repository. No agent identity can write to Artifact
+Registry.
 
 ### How an applier gets access
 
@@ -128,21 +137,22 @@ use these numbers for a decision.
 | Item | Size in `terraform.tfvars` | Per hour (USD) | Per month, 730 h (USD) |
 |---|---|---|---|
 | GKE cluster management fee | 1 zonal cluster | 0.10 | 73 |
-| GKE nodes | 2 x `e2-standard-2` | 0.134 | 98 |
-| Node boot disks | 2 x 30 GB `pd-balanced` | 0.008 | 6 |
+| GKE nodes | 2 x `c4a-standard-2` (Arm) | 0.18 | 131 |
+| Node boot disks | 2 x 30 GB Hyperdisk Balanced | 0.006 | 4 |
 | Cloud SQL | `db-f1-micro`, 10 GB SSD, 7 backups | 0.015 | 11 |
 | Filestore | `BASIC_HDD`, 1024 GiB | 0.224 | 164 |
-| Load balancer forwarding rule and IP address | 1 rule | 0.025 | 18 |
-| Cloud NAT | 1 gateway, 2 VMs, low traffic | 0.005 | 4 |
-| Buckets, Artifact Registry, Secret Manager, logs | Small volumes | 0.005 | 4 |
-| **Total** | | **about 0.52** | **about 380** |
+| Internal load balancer forwarding rule | 1 rule | 0.025 | 18 |
+| Buckets, Secret Manager, logs | Small volumes | 0.005 | 4 |
+| **Total** | | **about 0.56** | **about 405** |
 
 Notes:
 
 - Filestore is the largest item. `BASIC_HDD` has a 1 TiB minimum and is the cheapest tier.
 - The GKE free tier pays the management fee of one zonal cluster for each billing account.
-  If it applies, the total is about 305 USD for each month.
-- Network egress and load generator traffic are not in the table.
+  If it applies, the total is about 330 USD for each month.
+- The network, its NAT gateway or proxy, and the image registry belong to the person and the
+  installer, so they are not in the table. Network egress and load generator traffic are not
+  in the table.
 
 ## What is validated and what is not
 
@@ -152,8 +162,9 @@ Validated, with no cloud credentials:
 - `tofu init -backend=false`, `tofu validate` and `tofu test` (with `mock_provider "google"`)
   in each of the six roots, with no errors and no warnings
 - Each `terraform.tfvars` sets no unknown variable. It sets each variable that has no
-  default, except `env_name`, `state_location`, `broker_principal`, `project_id` and
-  `region`: the job gives them, because a value in the file replaces a `TF_VAR_*` value
+  default, except `env_name`, `state_location`, `broker_principal`, `project_id`, `region`
+  and the inputs of `10-network` that name the network, the subnet, the ranges and the
+  registry: the job gives them, because a value in the file replaces a `TF_VAR_*` value
 
 Not done:
 
@@ -172,6 +183,17 @@ Not done:
   `1.36.4-gke.1469000` and later permit this, so `kubernetes_version` must be `1.36` or later.
   This was not tested.
 - The names of GKE versions, the Cloud SQL tier and the Filestore tier are not checked for
-  availability in the project and region.
+  availability in the project and region. `zones` are the first zones of the region, and
+  C4A or T2A is not in every zone.
+- Arm nodes: the taint setting `architecture_taint_behavior = "NONE"` (GKE documents it from
+  `1.35.0-gke.2141000`), the Hyperdisk Balanced boot disk of C4A, and Shielded GKE nodes on
+  Arm were not tried. The add-ons in `kube-system` and the charts of the packs were not run
+  on Arm nodes.
+- The internal load balancer: the annotations, GKE subsetting and the reserved address were
+  not tried. Whether `applier-10-network` also needs `compute.addresses.setLabels` to create
+  the address with its labels is not known; `roles/compute.networkUser` does not have it.
+- The existing network must give the nodes a path to the registries of the images of the
+  packs that are not in Artifact Registry, for example Cloud NAT. The layer does not check
+  this; the installer tests reachability.
 - The conformance suite did not run.
 - `modules/shared/platform` and `modules/shared/app` were stubs during validation.
