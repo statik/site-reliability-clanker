@@ -70,6 +70,10 @@ type Record struct {
 	ChartDigest     string `json:"chart_digest,omitempty"`
 	// Values are Helm values for this release, for example the image tag and digest.
 	Values json.RawMessage `json:"values,omitempty"`
+	// Packages are the packages of the application, for a pack of the kind DeployHost.
+	Packages []HostPackage `json:"packages,omitempty"`
+	// Runtimes are the runtimes that a host gets beside the application, such as R.
+	Runtimes []HostRuntime `json:"runtimes,omitempty"`
 	// SchemaChange says that the release changes the schema of the database, so the core
 	// does not roll it back by itself. It is required.
 	SchemaChange *bool `json:"schema_change"`
@@ -203,6 +207,13 @@ func (p Pack) checkReleaseSet(notes []string, records map[string]release) error 
 			return err
 		}
 	}
+	if p.IsHost() {
+		if len(records) == 0 {
+			return fmt.Errorf("a host pack needs a record <version>.json with the packages " +
+				"of each release")
+		}
+		return nil
+	}
 	if p.Deploy.Chart == "" && !everyReleaseNamesAChart(notes, records) {
 		return fmt.Errorf("deploy.chart is required unless every release has a record that " +
 			"names a chart")
@@ -255,7 +266,7 @@ func (p Pack) readRecord(file string) (release, error) {
 	}
 	record, err := ParseRecord(raw)
 	if err == nil {
-		err = p.checkChart(record)
+		err = p.checkRecordOfTheKind(record)
 	}
 	if err != nil {
 		return release{}, fmt.Errorf("%s: %w", file, err)
@@ -284,6 +295,18 @@ func ParseRecord(raw []byte) (Record, error) {
 		return Record{}, fmt.Errorf("values must be an object of Helm values")
 	}
 	return record, nil
+}
+
+// checkRecordOfTheKind checks the packages of a record of a host pack, or the chart of a
+// record of a Helm pack.
+func (p Pack) checkRecordOfTheKind(record Record) error {
+	if p.IsHost() {
+		return checkHostRecord(record, p.HostArch())
+	}
+	if len(record.Packages) > 0 || len(record.Runtimes) > 0 {
+		return fmt.Errorf("packages and runtimes are only for deploy.kind %q", DeployHost)
+	}
+	return p.checkChart(record)
 }
 
 // checkChart checks the chart of a record: an archive of the pack, a chart in a

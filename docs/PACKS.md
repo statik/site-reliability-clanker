@@ -1732,9 +1732,10 @@ people with a production install both use the tool. At the install the person ch
 | Evaluate | Nothing | It leaves the licence initialization of the package on, so Connect starts its automatic evaluation on this machine | The evaluation is only for deciding whether to buy Connect (the trial terms of Posit's EULA). One copy. Connect counts the days, and the core warns before the end. At the end Connect stops serving, and the person gives a licence or removes the pack. The machine is never replaced to start a new evaluation |
 | Use a licence | A licence file, which Posit recommends, or a key | It skips the licence initialization, puts the file into the data directory or activates the key, and only then starts Connect | A file needs no network. A key needs outbound HTTPS to Posit, and the core deactivates it when the pack is removed |
 
-- The input group `license` of Part D gets `"optional": true` with a label for the choice
-  without a value: "Evaluate". The core then starts without the setting, and the check of
-  D.3 does not stop it. The row of the installed pack (C.1) records the mode.
+- `deploy.optional_groups` names the input group `license` of Part D with the title of the
+  choice without a value: `{"group": "license", "title": "Evaluate"}`. The core then starts
+  without the setting, and the check of D.3 does not stop it. The row of the installed pack
+  (C.1) records the mode.
 - To go from Evaluate to a licence is the normal path: rule 5.
 
 The rules:

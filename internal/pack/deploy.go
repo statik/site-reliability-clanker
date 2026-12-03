@@ -12,7 +12,12 @@ import (
 )
 
 // Deploy kinds.
-const DeployHelm = "helm"
+const (
+	// DeployHelm installs a chart with Helm.
+	DeployHelm = "helm"
+	// DeployHost makes a machine and installs packages on it (host.go).
+	DeployHost = "host"
+)
 
 // The Helm timeout of an apply, in seconds. The apply grant of a change lasts 30 minutes,
 // so a timeout must end well inside it.
@@ -101,8 +106,11 @@ var (
 // Deploy says how the layer of the application deploys it. Every file that it names goes
 // to the directory PlatformDir of the platform repository (see PlatformFiles).
 type Deploy struct {
-	// Kind is DeployHelm: the layer installs a chart with Helm.
+	// Kind is DeployHelm, the layer installs a chart with Helm, or DeployHost, the layers
+	// make a machine and install packages on it.
 	Kind string `json:"kind"`
+	// Host is the machine and the software of DeployHost.
+	Host *Host `json:"host,omitempty"`
 	// Chart is the directory of the main chart, inside the pack. It is optional when every
 	// release has a record that names a chart.
 	Chart string `json:"chart,omitempty"`
@@ -123,6 +131,9 @@ type Deploy struct {
 	// Inputs are the values that a person gives when the pack is installed, such as a
 	// licence. The platform puts them into the Secret <name>-inputs.
 	Inputs []Input `json:"inputs,omitempty"`
+	// OptionalGroups are groups of inputs that can have no value at all: the person
+	// chooses the option of the title instead, such as an evaluation without a licence.
+	OptionalGroups []OptionalGroup `json:"optional_groups,omitempty"`
 	// Route is the route of the application on the gateway of the platform.
 	Route *Route `json:"route"`
 	// TimeoutSeconds is the Helm timeout of an apply. HelmTimeout gives the default.
@@ -161,6 +172,13 @@ type Input struct {
 	Group string `json:"group,omitempty"`
 }
 
+// OptionalGroup is a group of inputs that can have no value. Title names the choice
+// without a value in a form, such as "Evaluate".
+type OptionalGroup struct {
+	Group string `json:"group"`
+	Title string `json:"title"`
+}
+
 // Setting returns the name of the setting of the core that holds the value of the input
 // for the pack name: CLANKER_PACK_<NAME>_<KEY> in capitals, with _ for each -. The value
 // of a file is in base64.
@@ -171,11 +189,14 @@ func (i Input) Setting(name string) string {
 
 // InputNeeds returns the inputs that need a value, as lists of alternatives: one list for
 // each group, in the order of its first input, and one list for each input with no group.
-// A value for one input of each list is enough.
+// A value for one input of each list is enough. An optional group needs no value.
 func (d Deploy) InputNeeds() [][]Input {
 	needs := [][]Input{}
 	groups := map[string]int{}
 	for _, input := range d.Inputs {
+		if d.optionalGroup(input.Group) {
+			continue
+		}
 		if index, grouped := groups[input.Group]; grouped {
 			needs[index] = append(needs[index], input)
 			continue
@@ -186,6 +207,16 @@ func (d Deploy) InputNeeds() [][]Input {
 		needs = append(needs, []Input{input})
 	}
 	return needs
+}
+
+// optionalGroup reports whether the group is one of deploy.optional_groups.
+func (d Deploy) optionalGroup(group string) bool {
+	for _, optional := range d.OptionalGroups {
+		if group != "" && optional.Group == group {
+			return true
+		}
+	}
+	return false
 }
 
 // Route is the route of the application on the gateway of the platform.
@@ -220,8 +251,15 @@ func (d Deploy) HelmTimeout() int {
 // checkDeploy checks the values of the deployment. It reads no file.
 func (p Pack) checkDeploy() error {
 	deploy := p.Deploy
+	if deploy.Kind == DeployHost {
+		return p.checkHostDeploy()
+	}
 	if deploy.Kind != DeployHelm {
-		return fmt.Errorf("deploy.kind is %q; this version reads %q", deploy.Kind, DeployHelm)
+		return fmt.Errorf("deploy.kind is %q; this version reads %q or %q", deploy.Kind,
+			DeployHelm, DeployHost)
+	}
+	if deploy.Host != nil {
+		return fmt.Errorf("deploy.host is only for deploy.kind %q", DeployHost)
 	}
 	if outOfRange(deploy.TimeoutSeconds, minHelmTimeout, maxHelmTimeout) {
 		return fmt.Errorf("deploy.timeout_seconds is %d; it must be from %d to %d",
@@ -230,7 +268,7 @@ func (p Pack) checkDeploy() error {
 	if err := checkSecrets(deploy.Secrets); err != nil {
 		return err
 	}
-	if err := checkInputs(deploy.Inputs); err != nil {
+	if err := checkInputs(deploy.Inputs, deploy.OptionalGroups); err != nil {
 		return err
 	}
 	// The targets of the platform name the namespace, and a target must be a name.
@@ -259,16 +297,35 @@ func checkSecrets(secrets []string) error {
 	return nil
 }
 
-func checkInputs(inputs []Input) error {
+func checkInputs(inputs []Input, optional []OptionalGroup) error {
 	if badLength(inputs, maxInputs) {
 		return fmt.Errorf("deploy.inputs must have 1 to %d inputs", maxInputs)
 	}
-	keys := []string{}
+	keys, groups := []string{}, []string{}
 	for _, input := range inputs {
 		if err := checkInput(input, keys); err != nil {
 			return err
 		}
-		keys = append(keys, input.Key)
+		keys, groups = append(keys, input.Key), append(groups, input.Group)
+	}
+	return checkOptionalGroups(optional, groups)
+}
+
+// checkOptionalGroups checks that each optional group is a group of the inputs, one time,
+// with a title of one to three words.
+func checkOptionalGroups(optional []OptionalGroup, groups []string) error {
+	seen := []string{}
+	for _, group := range optional {
+		if group.Group == "" || !slices.Contains(groups, group.Group) ||
+			slices.Contains(seen, group.Group) {
+			return fmt.Errorf("deploy.optional_groups names %q, which must be a group of "+
+				"deploy.inputs, one time", group.Group)
+		}
+		if !titlePattern.MatchString(group.Title) {
+			return fmt.Errorf("the title %q of the optional group %s must be one to three "+
+				"words that match %s", group.Title, group.Group, titlePattern)
+		}
+		seen = append(seen, group.Group)
 	}
 	return nil
 }
@@ -442,6 +499,9 @@ func checkNumberSetting(setting Setting) error {
 
 // checkDeployFiles checks the directories of the deployment, which are files of the pack.
 func (p Pack) checkDeployFiles() error {
+	if p.IsHost() {
+		return p.checkHostFilesOfThePack()
+	}
 	for field, dir := range map[string]string{"deploy.chart": p.Deploy.Chart,
 		"deploy.extras": p.Deploy.Extras} {
 		if dir == "" {
