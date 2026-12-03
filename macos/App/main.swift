@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let updater = Updater()
     private var windows: [WebWindow] = []
     private var main: WebWindow?
+    /// The address of the wizard with the token of this run, once the program printed it.
+    private var wizard: URL?
     private var quitting = false
     private var resetting = false
     private var signals: [DispatchSourceSignal] = []
@@ -49,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func handle(_ event: Backend.Event) {
         switch event {
         case let .ready(url):
+            wizard = url
             mainWindow().load(url, retries: 20)
         case let .exited(status, output):
             if quitting || resetting { return }
@@ -99,14 +102,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return true
     }
 
-    /// The menu item Settings. It shows the page Settings of the dashboard in the window
-    /// that shows the dashboard, or in a new window when no window shows it.
+    /// The menu item Settings. The wizard says where the control plane runs. On this
+    /// machine, the page Settings of the dashboard shows in the window that shows the
+    /// dashboard, or in a new window. On AWS, it opens in the default browser.
     @objc func showSettings(_: Any?) {
-        let port = Backend.dashboardURL.port
-        let window = windows.first { $0.webView.url?.port == port }
+        guard let request = wizard.flatMap(SettingsPage.stateRequest(wizard:)) else {
+            showLocalSettings(Backend.dashboardURL.appendingPathComponent("settings"))
+            return
+        }
+        Task { @MainActor in
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard status == 200 else { throw SettingsError.status(status) }
+                show(try SettingsPage.from(state: data, local: Backend.dashboardURL))
+            } catch {
+                explain(
+                    title: "Settings did not open",
+                    body: "The setup wizard did not say where the control plane runs: "
+                        + "\(error.localizedDescription) Quit the app and open it again."
+                )
+            }
+        }
+    }
+
+    private func show(_ page: SettingsPage) {
+        switch page {
+        case let .local(url):
+            showLocalSettings(url)
+        case let .browser(url):
+            NSWorkspace.shared.open(url)
+        case .noControlPlane:
+            explain(
+                title: "No control plane runs yet",
+                body: "The installation on AWS has not ended. When it ends, Settings… opens "
+                    + "the page Settings of its dashboard in your browser."
+            )
+        }
+    }
+
+    private func showLocalSettings(_ url: URL) {
+        let window = windows.first { $0.webView.url?.port == url.port }
             ?? open(configuration: WKWebViewConfiguration())
         window.show()
-        window.load(Backend.dashboardURL.appendingPathComponent("settings"))
+        window.load(url)
+    }
+
+    private func explain(title: String, body: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = body
+        alert.runModal()
     }
 
     /// The menu item Reset Demo Environment. After a confirmation it stops the program,
