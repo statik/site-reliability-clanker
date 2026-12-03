@@ -1,11 +1,13 @@
-output "app_namespace" {
-  value       = kubernetes_namespace_v1.app.metadata[0].name
-  description = "Namespace of the application. It has the name of the pack."
-}
-
-output "workloads_namespace" {
-  value       = try(kubernetes_namespace_v1.workloads[0].metadata[0].name, "")
-  description = "Namespace <name>-workloads for the pods that the application starts. Empty when workloads_namespace is false."
+output "packs" {
+  value = {
+    for name in var.packs : name => {
+      namespace           = module.pack[name].namespace
+      workloads_namespace = module.pack[name].workloads_namespace
+      secret_name         = module.pack[name].secret_name
+      shared_volume_claim = module.pack[name].shared_volume_claim
+    }
+  }
+  description = "The objects of each pack by its name: its namespace (the name of the pack, with the label clanker.dev/application=true), its namespace <name>-workloads or \"\", the Secret <name>-db with the credential of its database role, and its ReadWriteMany claim."
 }
 
 output "gateway_name" {
@@ -36,16 +38,6 @@ output "app_domain" {
 output "envoy_service" {
   value       = "${local.envoy_namespace}/${local.envoy_service_name}"
   description = "Namespace and name of the Service of Envoy."
-}
-
-output "app_secret_name" {
-  value       = kubernetes_secret_v1.database.metadata[0].name
-  description = "Secret with the credential of the role of the application: PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD, PGSSLMODE and DATABASE_URL."
-}
-
-output "shared_volume_claim" {
-  value       = kubernetes_persistent_volume_claim_v1.shared.metadata[0].name
-  description = "ReadWriteMany claim of the application."
 }
 
 output "collector_namespace" {

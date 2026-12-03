@@ -82,7 +82,8 @@ func collect(t *testing.T) *collected {
 func (c *collected) setTargets(t *testing.T, env string) {
 	t.Helper()
 	err := store.SetLayerOutputs(c.db, env, pack.TargetsLayer, map[string]any{
-		pack.TargetsOutput: map[string]any{"application": "paperboat"}}, "2026-11-20")
+		pack.TargetsOutput: map[string]any{"harbor": map[string]any{
+			"application": "paperboat"}}}, "2026-11-20")
 	if err != nil {
 		t.Fatal(err)
 	}

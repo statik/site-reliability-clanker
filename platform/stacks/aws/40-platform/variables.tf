@@ -22,15 +22,15 @@ variable "eks_token_command" {
   default     = "clanker"
 }
 
-variable "app_name" {
-  description = "Name of the application pack. The namespace, the database role, the database, the Secret <name>-db and the claim <name>-shared have this name."
-  type        = string
+variable "packs" {
+  type        = list(string)
+  description = "Names of the application packs of the environment, in the order of their installation. Each gets its namespace, its database role, its database, the Secret <name>-db and the claim <name>-shared. The control plane writes this line."
 }
 
-variable "workloads_namespace" {
-  type        = bool
-  description = "Make the namespace <name>-workloads for the pods that the application starts. The control plane writes this line from deploy.workloads_namespace of the pack."
-  default     = false
+variable "workloads_namespaces" {
+  type        = list(string)
+  description = "Packs that get the namespace <name>-workloads for the pods that the application starts. The control plane writes this line from deploy.workloads_namespace of each pack."
+  default     = []
 }
 
 variable "public_port" {

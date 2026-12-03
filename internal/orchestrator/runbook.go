@@ -434,14 +434,14 @@ func lastPart(text string) string {
 	return "(earlier output left out)\n" + cut
 }
 
-// Targets returns where the components of the application run on an environment: the
+// Targets returns where the components of the application pack run on an environment: the
 // output of the layer of the platform, as the last apply of that layer wrote it.
 func (o *Orchestrator) Targets(env string) (pack.Targets, error) {
 	outputs, err := store.LayerOutputs(o.DB, env, pack.TargetsLayer)
 	if err != nil {
 		return pack.Targets{}, err
 	}
-	targets, err := pack.ParseTargets(outputs)
+	targets, err := pack.ParseTargets(outputs, o.App.Name)
 	if err != nil {
 		return pack.Targets{}, fmt.Errorf("environment %s: %w", env, err)
 	}

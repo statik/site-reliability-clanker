@@ -1,2 +1,2 @@
-app_name    = "paperboat"
+packs       = ["paperboat"]
 public_port = 80

@@ -81,7 +81,7 @@ func TestTheRecordNeedsOneAnswerForEachRead(t *testing.T) {
 // The namespace of a debug session comes from the output of the layer of the platform, as
 // an approved apply wrote it. With no such output there is no session.
 func TestTheTargetsOfAnEnvironmentComeFromThePlatformLayer(t *testing.T) {
-	o := &Orchestrator{DB: storetest.Open(t)}
+	o := &Orchestrator{DB: storetest.Open(t), App: packtest.Second(t)}
 	if _, err := o.Targets("local"); err == nil || !strings.Contains(err.Error(),
 		"environment local") {
 		t.Errorf("an environment with no platform layer: %v", err)
@@ -89,7 +89,8 @@ func TestTheTargetsOfAnEnvironmentComeFromThePlatformLayer(t *testing.T) {
 	set := func(targets any) {
 		t.Helper()
 		err := store.SetLayerOutputs(o.DB, "local", "40-platform",
-			map[string]any{"targets": targets}, "2026-11-20T12:00:00Z")
+			map[string]any{"targets": map[string]any{"harbor": targets}},
+			"2026-11-20T12:00:00Z")
 		if err != nil {
 			t.Fatal(err)
 		}

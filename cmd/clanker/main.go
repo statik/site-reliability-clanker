@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/bundle"
 	"github.com/statik/site-reliability-clanker/internal/pack"
-	"github.com/statik/site-reliability-clanker/internal/packstore"
 	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/setup"
 	"github.com/statik/site-reliability-clanker/internal/tofu"
@@ -205,14 +203,15 @@ type options struct {
 	// instanceSettings makes `up` on AWS read env, the region and the path of the settings
 	// from the user data of its instance (see readInstanceSettings).
 	instanceSettings bool
-	// packDir is the directory of the application pack: in the source files, or on this
-	// machine. Empty means the one pack in the directory apps of the source files. app is
-	// the pack that was read from it, packOrigin says where it came from, and packDisk is
-	// its directory on this machine (empty for the core on a cloud, which has no disk).
-	packDir    string
-	app        pack.Pack
-	packOrigin packstore.Origin
-	packDisk   string
+	// packDirs are the directories of --pack: in the source files, or on this machine. They
+	// name the packs that a new environment starts with, in their order; with none, it
+	// starts with the one pack in the directory apps of the source files. catalog holds the
+	// packs that this start can install (docs/PACKS.md C.1), starting the names of the packs
+	// that a new environment starts with, and app the first of them.
+	packDirs packFlags
+	catalog  []catalogPack
+	starting []string
+	app      pack.Pack
 	// operator is the name of the person who ran the wizard for the local target, and
 	// t3Approvers the number of approvers of tier T3 that the person chose there.
 	operator    string
@@ -261,8 +260,9 @@ func parse(command string, args []string) (options, error) {
 	flags.StringVar(&o.addr, "addr", "127.0.0.1:7070", "listen address of the control plane")
 	flags.StringVar(&o.sinkAddr, "sink-addr", "127.0.0.1:7071", "listen address of the sink")
 	flags.StringVar(&o.env, "env", "local", "environment name")
-	flags.StringVar(&o.packDir, "pack", "", "directory of the application pack, in the "+
-		"source files or on this machine (default: the one pack in apps)")
+	flags.Var(&o.packDirs, "pack", "directory of an application pack that a new "+
+		"environment starts with, in the source files or on this machine; repeat it for "+
+		"several packs (default: the one pack in apps)")
 	flags.StringVar(&o.cloud, "cloud", "local", "cloud of the environment")
 	flags.BoolVar(&o.demo, "demo", true, "demo mode: simulator, local mail and webhook sink")
 	flags.DurationVar(&o.exitDelay, "exit-delay", 0, "up: after a failed start, wait this "+
@@ -344,56 +344,7 @@ func locateFiles(command string, o *options) error {
 		return fmt.Errorf("the files of this repository are not at %q: run clanker "+
 			"from the repository root or set --source", o.sourceDir)
 	}
-	return locatePack(o)
-}
-
-// locatePack reads the application pack of this start. A directory that the source files
-// have is the pack that comes with the control plane. Any other directory is a pack on
-// this machine, for example one that `clanker pack import` put in the data directory.
-func locatePack(o *options) error {
-	inSource := o.packDir == ""
-	if !inSource && fs.ValidPath(o.packDir) {
-		_, err := fs.Stat(o.source, path.Join(o.packDir, pack.ManifestName))
-		inSource = err == nil
-	}
-	if !inSource {
-		app, origin, err := packstore.Open(o.packDir)
-		if err != nil {
-			return err
-		}
-		o.app, o.packOrigin = app, origin
-		o.packDisk, err = filepath.Abs(o.packDir)
-		return err
-	}
-	app, err := loadPack(o.source, o.packDir)
-	if err != nil {
-		return err
-	}
-	hash, err := pack.Hash(app.Files())
-	if err != nil {
-		return err
-	}
-	o.app, o.packOrigin = app, packstore.Origin{Source: packstore.BuiltIn, SHA256: hash}
-	if o.sourceDir != "" {
-		o.packDisk = filepath.Join(o.sourceDir, filepath.FromSlash(app.Dir()))
-	}
-	return nil
-}
-
-// packsRoot is the directory of the source files that holds the application packs.
-const packsRoot = "apps"
-
-// loadPack reads the application pack. With no directory it reads the one pack in the
-// directory of the packs.
-func loadPack(source fs.FS, dir string) (pack.Pack, error) {
-	if dir == "" {
-		found, err := pack.Discover(source, packsRoot)
-		if err != nil {
-			return pack.Pack{}, err
-		}
-		dir = found
-	}
-	return pack.Load(source, dir)
+	return locatePacks(o)
 }
 
 // locateCore fills in the source files of the core on a cloud. That core has no disk to

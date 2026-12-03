@@ -49,7 +49,7 @@ variables {
   env_name       = "test-env"
   state_location = "test-state"
   region         = "us-east-1"
-  app_name       = "paperboat"
+  packs          = ["paperboat"]
 }
 
 run "load_balancer_is_an_internal_nlb_in_the_private_subnets" {

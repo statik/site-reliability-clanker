@@ -1,5 +1,6 @@
 # The control plane writes this file from the manifest of the application pack {{.Name}}.
-# Do not edit it: the seed of a new control plane writes it again.
+# Do not edit it: the control plane writes it again when it adds the pack and when it brings
+# the platform code of a release.
 
 variable "{{.VersionVariable}}" {
   type = string
@@ -28,7 +29,9 @@ variable "{{.Variable}}" {
 }
 {{- end}}
 
-locals {
+module "app_{{.Name}}" {
+  source = "../../../modules/shared/app"
+
   app = {
     name = {{quote .Name}}
     version = var.{{.VersionVariable}}
@@ -55,14 +58,26 @@ locals {
       wildcard = {{.Route.Wildcard}}
     }
   }
+  platform = local.app_platform
+  pack = local.packs[{{quote .Name}}]
+  pack_dir = "${path.root}/../../../../apps/{{.Name}}"
+  admin_token = local.admin_token
 }
+{{- if .First}}
+
+# Before the layer had several packs, its one pack had the module app.
+moved {
+  from = module.app
+  to = module.app_{{.Name}}
+}
+{{- end}}
 
 output "{{.URLOutput}}" {
-  value = module.app.url
+  value = module.app_{{.Name}}.url
   description = {{quote (printf "URL that serves %s." .Title)}}
 }
 
 output "{{.VersionVariable}}" {
-  value = module.app.version
+  value = module.app_{{.Name}}.version
   description = {{quote (printf "Release of %s that runs now." .Title)}}
 }

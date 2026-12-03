@@ -780,7 +780,8 @@ The packs:
 
 To run a pack: `clanker destroy --env local`, then
 `CLANKER_AGENT_MODE=replay clanker up --pack packs/<name> --data <new directory>`, then
-`scripts/verify/pack_check.py packs/<name>`. One pack runs in one environment.
+`scripts/verify/pack_check.py packs/<name>`. A new environment with several packs starts
+with one `--pack` for each, in the order of installation (`docs/PACKS.md` part C).
 
 Not done:
 

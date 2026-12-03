@@ -14,7 +14,7 @@ demo: build web
 # The files that a released binary carries, so that it needs no checkout. Only committed
 # files go in, and the built dashboard.
 bundle: web
-	git archive --format=tar HEAD platform runbooks apps/paperboat > internal/bundle/bundle.tar
+	git archive --format=tar HEAD platform runbooks apps/paperboat packs > internal/bundle/bundle.tar
 	tar -rf internal/bundle/bundle.tar web/dist
 	gzip -9 -f internal/bundle/bundle.tar
 

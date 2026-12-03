@@ -6,7 +6,7 @@
   "description": "JupyterHub from the Zero to JupyterHub chart: a hub and a proxy that start one JupyterLab server for each user.",
   "layer": "50-app",
   "version_variable": "jupyterhub_version",
-  "url_output": "app_url",
+  "url_output": "jupyterhub_url",
   "releases": {
     "repository": "jupyterhub",
     "directory": "releases",
