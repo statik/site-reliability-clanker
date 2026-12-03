@@ -80,6 +80,27 @@ entries:
     permissions: [storage.buckets.create, storage.buckets.get, storage.buckets.update,
       storage.buckets.delete]
     source: [provider storage/resource_storage_bucket.go, map storage.buckets.insert]
+    note: The state, evidence and backup buckets. With force_destroy, a delete lists and deletes each object first.
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_storage_bucket
+    phases: [delete]
+    permissions: [storage.objects.list, storage.objects.delete]
+    source: [provider storage/resource_storage_bucket.go]
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_secret_manager_secret
+    phases: [create, read, update, delete]
+    permissions: [secretmanager.secrets.create, secretmanager.secrets.get,
+      secretmanager.secrets.update, secretmanager.secrets.delete]
+    source: [provider secretmanager/resource_secret_manager_secret.go]
+    note: The secret of the admin password of the database of 30-data.
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_secret_manager_secret_iam_member
+    phases: [create, read, update, delete]
+    permissions: [secretmanager.secrets.getIamPolicy, secretmanager.secrets.setIamPolicy]
+    source: [map secretmanager.projects.secrets.setIamPolicy]
   - layer: 00-bootstrap
     roles: [person]
     resource: google_service_account
@@ -118,7 +139,9 @@ entries:
     permissions: [iam.denypolicies.create, iam.denypolicies.get, iam.denypolicies.update,
       iam.denypolicies.delete]
     source: ["doc https://cloud.google.com/iam/docs/deny-access", "design #388"]
-    note: Google grants roles/iam.denyAdmin, which holds these, only on the organization.
+    note: >-
+      Only with deny_guard. Google grants roles/iam.denyAdmin, which holds these, only on the
+      organization.
 
   # ---------------------------------------------------------------------------------------
   # State of the layers 10 to 50: the gcs backend (prefix <env>/<layer>, workspace default)
@@ -146,7 +169,6 @@ entries:
     permissions: [storage.objects.create, storage.objects.delete]
     on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/10-network/default.tflock"
     source: ["tofu gcs backend", "map storage.objects.insert"]
-    gap: "#386: the planner has roles/storage.objectViewer on the state bucket, so a plan cannot take the lock"
   - layer: 10-network
     roles: [applier]
     resource: gcs backend
@@ -183,7 +205,6 @@ entries:
     permissions: [storage.objects.create, storage.objects.delete]
     on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/20-cluster/default.tflock"
     source: ["tofu gcs backend", "map storage.objects.insert"]
-    gap: "#386: the planner has roles/storage.objectViewer on the state bucket, so a plan cannot take the lock"
   - layer: 20-cluster
     roles: [applier]
     resource: gcs backend
@@ -227,7 +248,6 @@ entries:
     permissions: [storage.objects.create, storage.objects.delete]
     on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/30-data/default.tflock"
     source: ["tofu gcs backend", "map storage.objects.insert"]
-    gap: "#386: the planner has roles/storage.objectViewer on the state bucket, so a plan cannot take the lock"
   - layer: 30-data
     roles: [applier]
     resource: gcs backend
@@ -278,7 +298,6 @@ entries:
     permissions: [storage.objects.create, storage.objects.delete]
     on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/40-platform/default.tflock"
     source: ["tofu gcs backend", "map storage.objects.insert"]
-    gap: "#386: the planner has roles/storage.objectViewer on the state bucket, so a plan cannot take the lock"
   - layer: 40-platform
     roles: [applier]
     resource: gcs backend
@@ -329,7 +348,6 @@ entries:
     permissions: [storage.objects.create, storage.objects.delete]
     on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/50-app/default.tflock"
     source: ["tofu gcs backend", "map storage.objects.insert"]
-    gap: "#386: the planner has roles/storage.objectViewer on the state bucket, so a plan cannot take the lock"
   - layer: 50-app
     roles: [applier]
     resource: gcs backend
@@ -535,7 +553,8 @@ entries:
     note: The provider reads the node count from the managed instance groups of the pool.
 
   # ---------------------------------------------------------------------------------------
-  # 30-data: modules/gcp/postgres, modules/gcp/shared-file-system and the backup bucket.
+  # 30-data: modules/gcp/postgres and modules/gcp/shared-file-system. The secret of the
+  # database and the backup bucket are made by 00-bootstrap.
   # ---------------------------------------------------------------------------------------
   - layer: 30-data
     roles: [planner, applier]
@@ -549,61 +568,36 @@ entries:
     resource: google_sql_database_instance
     phases: [create, update, delete]
     permissions: [cloudsql.instances.create, cloudsql.instances.get,
-      cloudsql.instances.update, cloudsql.instances.delete, cloudsql.users.list,
-      compute.networks.list]
+      cloudsql.instances.update, cloudsql.instances.delete]
+    on: "//cloudsql.googleapis.com/projects/{project}/instances/clanker-{env}-30-postgres-*"
+    source: [provider sql/resource_sql_database_instance.go]
+    note: >-
+      The name ends with a random suffix. root_password sets the password of postgres in the
+      create. An operation of Cloud SQL is read with cloudsql.instances.get.
+  - layer: 30-data
+    roles: [applier]
+    resource: google_sql_database_instance
+    phases: [create]
+    permissions: [cloudsql.users.list, compute.networks.list]
     source: [provider sql/resource_sql_database_instance.go,
       "doc https://cloud.google.com/sql/docs/postgres/configure-private-ip"]
     note: >-
-      An operation of Cloud SQL is read with cloudsql.instances.get. After the create, the
-      provider lists the users to remove a default user. A private IP needs
-      compute.networks.list.
+      After the create, the provider lists the users to remove a default user. A private IP
+      needs compute.networks.list.
   - layer: 30-data
     roles: [planner, applier]
     resource: google_sql_database_instance
     phases: [read]
     permissions: [cloudsql.instances.get]
+    on: "//cloudsql.googleapis.com/projects/{project}/instances/clanker-{env}-30-postgres-*"
     source: [provider sql/resource_sql_database_instance.go]
-  - layer: 30-data
-    roles: [applier]
-    resource: google_sql_user
-    phases: [create, update, delete]
-    permissions: [cloudsql.users.create, cloudsql.users.update, cloudsql.users.delete,
-      cloudsql.instances.get]
-    source: [provider sql/resource_sql_user.go]
-  - layer: 30-data
-    roles: [planner, applier]
-    resource: google_sql_user
-    phases: [read]
-    permissions: [cloudsql.users.list, cloudsql.instances.get]
-    source: [provider sql/resource_sql_user.go]
-  - layer: 30-data
-    roles: [applier]
-    resource: google_secret_manager_secret
-    phases: [create]
-    permissions: [secretmanager.secrets.create]
-    source: [provider secretmanager/resource_secret_manager_secret.go]
-  - layer: 30-data
-    roles: [applier]
-    resource: google_secret_manager_secret
-    phases: [update, delete]
-    permissions: [secretmanager.secrets.get, secretmanager.secrets.update,
-      secretmanager.secrets.delete]
-    on: "//secretmanager.googleapis.com/projects/{project}/secrets/{env}-postgres-admin-password"
-    source: [provider secretmanager/resource_secret_manager_secret.go]
-  - layer: 30-data
-    roles: [planner, applier]
-    resource: google_secret_manager_secret
-    phases: [read]
-    permissions: [secretmanager.secrets.get]
-    on: "//secretmanager.googleapis.com/projects/{project}/secrets/{env}-postgres-admin-password"
-    source: [provider secretmanager/resource_secret_manager_secret.go]
   - layer: 30-data
     roles: [applier]
     resource: google_secret_manager_secret_version
     phases: [create, update, delete]
     permissions: [secretmanager.versions.add, secretmanager.versions.enable,
       secretmanager.versions.disable, secretmanager.versions.destroy]
-    on: "//secretmanager.googleapis.com/projects/{project}/secrets/{env}-postgres-admin-password"
+    on: "//secretmanager.googleapis.com/projects/{project}/secrets/clanker-{env}-postgres-admin"
     source: [provider secretmanager/resource_secret_manager_secret_version.go]
     note: Every change but enabled replaces the version; enabled calls enable or disable.
   - layer: 30-data
@@ -611,7 +605,7 @@ entries:
     resource: google_secret_manager_secret_version
     phases: [read]
     permissions: [secretmanager.versions.get, secretmanager.versions.access]
-    on: "//secretmanager.googleapis.com/projects/{project}/secrets/{env}-postgres-admin-password"
+    on: "//secretmanager.googleapis.com/projects/{project}/secrets/clanker-{env}-postgres-admin"
     source: [provider secretmanager/resource_secret_manager_secret_version.go]
     note: The read accesses the payload, so a refresh reads the password.
   - layer: 30-data
@@ -654,28 +648,6 @@ entries:
     phases: [read]
     permissions: [container.persistentVolumes.get]
     source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
-  - layer: 30-data
-    roles: [applier]
-    resource: google_storage_bucket
-    phases: [create]
-    permissions: [storage.buckets.create]
-    source: [provider storage/resource_storage_bucket.go, map storage.buckets.insert]
-  - layer: 30-data
-    roles: [applier]
-    resource: google_storage_bucket
-    phases: [update, delete]
-    permissions: [storage.buckets.get, storage.buckets.update, storage.buckets.delete,
-      storage.objects.list, storage.objects.delete]
-    on: "//storage.googleapis.com/projects/_/buckets/{project}-{env}-backup"
-    source: [provider storage/resource_storage_bucket.go]
-    note: With force_destroy, the delete lists and deletes each object first.
-  - layer: 30-data
-    roles: [planner, applier]
-    resource: google_storage_bucket
-    phases: [read]
-    permissions: [storage.buckets.get]
-    on: "//storage.googleapis.com/projects/_/buckets/{project}-{env}-backup"
-    source: [provider storage/resource_storage_bucket.go]
 
   # ---------------------------------------------------------------------------------------
   # 40-platform: modules/shared/platform and its modules pack and claim, in the GKE cluster.
@@ -699,10 +671,9 @@ entries:
     resource: data.google_secret_manager_secret_version
     phases: [data]
     permissions: [secretmanager.versions.get, secretmanager.versions.access]
-    on: "//secretmanager.googleapis.com/projects/{project}/secrets/{env}-postgres-admin-password"
+    on: "//secretmanager.googleapis.com/projects/{project}/secrets/clanker-{env}-postgres-admin"
     source: [provider secretmanager/data_source_secret_manager_secret_version.go]
     note: With no version, the data source gets the version latest and then accesses it.
-    gap: "#386: applier-40-platform has roles/secretmanager.secretAccessor, which lacks secretmanager.versions.get"
   - layer: 40-platform
     roles: [applier]
     resource: kubernetes_namespace_v1
@@ -1084,63 +1055,62 @@ entries:
 
 overgrants:
   - identity: planner
-    role: roles/secretmanager.secretAccessor
-    issue: "#385"
-    note: Reads every secret of the project; the layers need one secret of the environment.
-  - identity: planner
     role: roles/iam.securityReviewer
     issue: "#386"
-    note: Reads every IAM policy; no layer from 10 to 50 has an IAM resource.
+    note: Reads every IAM policy of the project; no layer from 10 to 50 has an IAM resource.
   - identity: planner
     role: roles/storage.objectViewer
-    issue: "#385"
-    note: Reads the state of every environment and layer in the bucket.
+    issue: "#386"
+    note: Reads every object below <env>/ in the state bucket, not only the states of 10 to 50.
+  - identity: planner
+    role: roles/storage.objectUser
+    issue: "#386"
+    note: >-
+      Can create, change and delete each .tflock below <env>/, and holds the other rights of
+      objectUser on them.
   - identity: applier-10-network
     role: roles/artifactregistry.admin
     issue: "#386"
+    note: Can change the IAM policy of every repository, and make Cloud KMS keys with Autokey.
   - identity: applier-10-network
     role: roles/compute.networkAdmin
     issue: "#386"
+    note: Can change the IAM policy of subnetworks, backend services and other resources.
   - identity: applier-10-network
     role: roles/storage.objectUser
-    issue: "#385"
-    note: Can write the state of every layer in the bucket.
+    issue: "#386"
+    note: Can write the state of every layer of the environment, not only its own.
   - identity: applier-20-cluster
     role: roles/container.admin
     issue: "#386"
+    note: Can read and change the Kubernetes Secrets of the cluster, which 20-cluster does not need.
   - identity: applier-20-cluster
     role: roles/storage.objectUser
-    issue: "#385"
+    issue: "#386"
   - identity: applier-30-data
     role: roles/cloudsql.admin
     issue: "#386"
+    note: Can make Cloud KMS keys with Autokey.
   - identity: applier-30-data
     role: roles/container.admin
     issue: "#386"
   - identity: applier-30-data
     role: roles/file.editor
     issue: "#386"
+    note: Can make Cloud KMS keys with Autokey.
   - identity: applier-30-data
-    role: roles/secretmanager.admin
-    issue: "#385"
-    note: Can read, change and delete every secret of the project.
-  - identity: applier-30-data
-    role: roles/storage.admin
-    issue: "#385"
-    note: Can change every bucket of the project, the state bucket too.
+    role: roles/secretmanager.secretVersionManager
+    issue: "#386"
+    note: Can rotate the secret of the database, which 30-data does not do.
   - identity: applier-30-data
     role: roles/storage.objectUser
-    issue: "#385"
+    issue: "#386"
   - identity: applier-40-platform
     role: roles/container.admin
     issue: "#386"
   - identity: applier-40-platform
-    role: roles/secretmanager.secretAccessor
-    issue: "#385"
-    note: Reads every secret of the project; the layer needs one.
-  - identity: applier-40-platform
     role: roles/storage.objectUser
-    issue: "#385"
+    issue: "#386"
   - identity: applier-50-app
     role: roles/storage.objectUser
-    issue: "#385"
+    issue: "#386"

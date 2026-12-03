@@ -13,6 +13,7 @@ import (
 // and the problems. It returns the number of problems.
 func WriteReport(w io.Writer, table Table, report Report) int {
 	writeRefused(w, table, report.Entries)
+	writeUnverified(w, table, report.Entries)
 	writeFindings(w, report.Findings)
 	if len(report.Unjudged) > 0 {
 		fmt.Fprintln(w, "\nNot judged, because the table names no call of theirs:")
@@ -49,12 +50,31 @@ func writeRefused(w io.Writer, table Table, results []EntryResult) {
 		fmt.Fprintln(w)
 		for _, verdict := range result.Refused {
 			fmt.Fprintf(w, "    %s %s on %s: %s\n", verdict.Identity, verdict.Permission,
-				resourceName(verdict.Resource), verdict.Reason)
+				resourceLabel(verdict.Resource), verdict.Reason)
 		}
 	}
 }
 
-func resourceName(resource string) string {
+// writeUnverified lists the needs that only a binding with a condition that the check
+// cannot evaluate grants; `clanker gcp audit troubleshoot` checks them live.
+func writeUnverified(w io.Writer, table Table, results []EntryResult) {
+	var lines []string
+	for _, result := range results {
+		for _, verdict := range result.Unverified {
+			lines = append(lines, fmt.Sprintf("  entry %d (%s): %s %s on %s, by %s",
+				result.Entry+1, table.Entries[result.Entry].Title(), verdict.Identity,
+				verdict.Permission, resourceLabel(verdict.Resource),
+				strings.Join(verdict.By, ", ")))
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\nGranted only if a condition holds that this check cannot evaluate "+
+		"(%d):\n%s\n", len(lines), strings.Join(lines, "\n"))
+}
+
+func resourceLabel(resource string) string {
 	if resource == "" {
 		return "the project"
 	}

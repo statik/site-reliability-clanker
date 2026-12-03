@@ -49,14 +49,19 @@ type Verdict struct {
 	Granted bool
 	// Reason says why the permission is refused.
 	Reason string
-	// By names the roles that grant it, with the condition of a conditional binding.
+	// By names the roles that grant it.
 	By []string
+	// Unverified means that only bindings whose condition the check cannot evaluate grant
+	// it: a live check must tell.
+	Unverified bool
 }
 
-// EntryResult is the verdict of an entry: Refused holds the needs that no binding grants.
+// EntryResult is the verdict of an entry: Refused holds the needs that no binding grants,
+// and Unverified the needs that only a condition that the check cannot evaluate grants.
 type EntryResult struct {
-	Entry   int
-	Refused []Verdict
+	Entry      int
+	Refused    []Verdict
+	Unverified []Verdict
 }
 
 // RoleFinding is what one role of an agent identity grants beyond its entries.
@@ -172,51 +177,35 @@ func (c checker) verdict(need Need) Verdict {
 		verdict.Reason = "the deny policy of the module refuses it"
 		return verdict
 	}
+	best := no
 	for _, binding := range c.rendered.Bindings {
-		if binding.Identity != need.Identity || !c.covers(binding, need.Resource) {
-			continue
+		holds := c.grants(binding, need)
+		if holds != no {
+			verdict.By = append(verdict.By, binding.Role)
 		}
-		permissions, _ := c.permissionsOf(binding.Role)
-		if !slices.Contains(permissions, need.Permission) {
-			continue
-		}
-		verdict.Granted = true
-		verdict.By = append(verdict.By, describeGrant(binding))
+		best = max(best, holds)
 	}
+	verdict.Granted, verdict.Unverified = best != no, best == maybe
 	if !verdict.Granted {
 		verdict.Reason = "no role of " + need.Identity + " that applies to the resource holds it"
 	}
 	return verdict
 }
 
-// describeGrant names a binding in a verdict: its role, and the kind of its condition.
-func describeGrant(binding Binding) string {
-	switch conditionKind(binding.Condition) {
-	case conditionWindow:
-		return binding.Role + " (inside the grant window)"
-	case conditionResource:
-		return binding.Role + " (if its resource condition matches, which only a live check tells)"
+// grants tells whether a binding grants a need: yes, no, or maybe when its condition is one
+// that the check cannot evaluate.
+func (c checker) grants(binding Binding, need Need) truth {
+	if binding.Identity != need.Identity || !c.covers(binding, need.Resource) {
+		return no
 	}
-	return binding.Role
-}
-
-// Kinds of the condition of a binding.
-const (
-	conditionNone     = ""
-	conditionWindow   = "window"
-	conditionResource = "resource"
-)
-
-// conditionKind tells a condition that limits the resources from one that tests only the
-// time of the request. The check counts a conditional binding as granting.
-func conditionKind(expression string) string {
-	switch {
-	case expression == "":
-		return conditionNone
-	case strings.Contains(expression, "resource."):
-		return conditionResource
+	permissions, _ := c.permissionsOf(binding.Role)
+	if !slices.Contains(permissions, need.Permission) {
+		return no
 	}
-	return conditionWindow
+	if binding.Condition == "" {
+		return yes
+	}
+	return evaluate(binding.Condition, resourceName(need.Resource, c.vars.Project))
 }
 
 // covers tells whether a binding applies to a resource: a binding on the project applies to
@@ -231,8 +220,18 @@ func (c checker) covers(binding Binding, resource string) bool {
 		return resource == bucket || strings.HasPrefix(resource, bucket+"/")
 	case LevelServiceAccount:
 		return resource == c.accountName(binding.Target)
+	case LevelSecret:
+		return resource == c.secretName(binding.Target)
 	}
 	return false
+}
+
+// secretName is the full resource name of a secret, given by its ID or by its name.
+func (c checker) secretName(secret string) string {
+	if !strings.HasPrefix(secret, "projects/") {
+		secret = "projects/" + c.vars.Project + "/secrets/" + secret
+	}
+	return "//secretmanager.googleapis.com/" + secret
 }
 
 // accountName is the full resource name of the service account of an identity.
@@ -255,8 +254,11 @@ func (c checker) entryResults(needs []Need, problems []string) ([]EntryResult, [
 			result = &EntryResult{Entry: need.Entry}
 			byEntry[need.Entry] = result
 		}
-		if verdict := c.verdict(need); !verdict.Granted {
+		switch verdict := c.verdict(need); {
+		case !verdict.Granted:
 			result.Refused = append(result.Refused, verdict)
+		case verdict.Unverified:
+			result.Unverified = append(result.Unverified, verdict)
 		}
 	}
 	results := make([]EntryResult, 0, len(byEntry))

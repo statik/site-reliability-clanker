@@ -180,7 +180,7 @@ func TestPlanFromLeavesOutBucketsAndRefusesWhatItCannotMake(t *testing.T) {
 	}
 	var out bytes.Buffer
 	gcpaudit.WritePlan(&out, made)
-	if !strings.Contains(out.String(), "left out: roles/storage.objectViewer") {
+	if !strings.Contains(out.String(), "left out: roles/storage.objectViewer on the bucket") {
 		t.Errorf("plan text:\n%s", out.String())
 	}
 	if _, err := gcpaudit.PlanFrom(rendered(), "other-project"); err == nil {

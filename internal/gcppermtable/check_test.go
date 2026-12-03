@@ -195,10 +195,108 @@ func TestCheckFailsASensitivePermissionGrantedOnTheWholeProject(t *testing.T) {
 	}
 	scoped := basePlan()
 	scoped.projectRole("applier-30-data", "roles/secretmanager.secretAccessor",
-		`resource.name.startsWith("projects/1/secrets/test-env-")`)
+		`resource.name.startsWith("projects/test-project/secrets/test-env-")`)
 	report = runCheck(t, text, scoped)
-	if len(problemsWith(report, "secretAccessor")) != 0 {
-		t.Errorf("a binding with a resource condition is taken as scoped: %v", report.Problems)
+	if len(problemsWith(report, "secretAccessor")) != 0 || len(problemsWith(report,
+		"refused")) != 0 {
+		t.Errorf("a binding on the project with a condition is taken as scoped: %v",
+			report.Problems)
+	}
+}
+
+// stateTable needs the state of the layer 20-cluster in the environment test-env.
+const stateTable = `entries:
+  - layer: 20-cluster
+    roles: [applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "` + stateObject + `"
+    source: [test]
+`
+
+const stateObject = "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/" +
+	"{env}/20-cluster/default.tfstate"
+
+// statePlan binds applier-20-cluster on the state bucket with a condition.
+func statePlan(condition string) *planBuilder {
+	b := basePlan()
+	b.resource("google_storage_bucket_iam_member", "state", "applier-20-cluster/write",
+		map[string]any{"bucket": "test-state", "role": "roles/storage.objectViewer",
+			"member": mockMember, "condition": []any{map[string]any{"title": "t",
+				"expression": condition}}})
+	b.refs("google_storage_bucket_iam_member.state", "member", "google_service_account.agent",
+		"each.value.identity")
+	return b
+}
+
+func TestCheckEvaluatesTheConditionOfABinding(t *testing.T) {
+	other := statePlan(`resource.name.startsWith("projects/_/buckets/test-state/objects/prod/")`)
+	report := runCheck(t, stateTable, other)
+	if len(problemsWith(report, "gcs backend state): 1 refused")) != 1 {
+		t.Errorf("a condition on another environment grants nothing: %v", report.Problems)
+	}
+	layer := statePlan(`resource.name == ` +
+		`"projects/_/buckets/test-state/objects/test-env/20-cluster/default.tfstate"`)
+	report = runCheck(t, stateTable, layer)
+	if len(problemsWith(report, "refused")) != 0 {
+		t.Errorf("a condition on the state of the layer grants it: %v", report.Problems)
+	}
+	if gated := gatedOf(report, "applier-20-cluster", "roles/storage.objectViewer"); strings.
+		Contains(gated, "another") {
+		t.Errorf("a condition on the state of the layer grants no other state: %s", gated)
+	}
+}
+
+// gatedOf returns the gated permissions of a role of an identity, joined.
+func gatedOf(report gcppermtable.Report, identity, role string) string {
+	for _, finding := range report.Findings {
+		if finding.Identity == identity && finding.Role == role {
+			return strings.Join(finding.Gated, "; ")
+		}
+	}
+	return ""
+}
+
+func TestCheckFailsAConditionThatAdmitsTheStateOfAnotherLayer(t *testing.T) {
+	report := runCheck(t, stateTable, statePlan(
+		`resource.name.startsWith("projects/_/buckets/test-state/objects/test-env/")`))
+	if len(problemsWith(report, "applier-20-cluster has roles/storage.objectViewer")) != 1 {
+		t.Fatalf("problems: %v", report.Problems)
+	}
+	if gated := gatedOf(report, "applier-20-cluster", "roles/storage.objectViewer"); !strings.
+		Contains(gated, "another layer") {
+		t.Errorf("gated: %s", gated)
+	}
+}
+
+func TestCheckCountsASecretBindingOnlyForTheSecret(t *testing.T) {
+	b := basePlan()
+	b.resource("google_secret_manager_secret_iam_member", "secret",
+		"applier-30-data/roles/secretmanager.secretAccessor", map[string]any{
+			"secret_id": "clanker-test-env-db", "role": "roles/secretmanager.secretAccessor",
+			"member": mockMember})
+	b.refs("google_secret_manager_secret_iam_member.secret", "member",
+		"google_service_account.agent", "each.value.identity")
+	text := baseTable + `  - layer: 30-data
+    roles: [applier]
+    resource: google_secret_manager_secret_version
+    phases: [read]
+    permissions: [secretmanager.versions.access]
+    on: "//secretmanager.googleapis.com/projects/{project}/secrets/clanker-{env}-db"
+    source: [test]
+  - layer: 30-data
+    roles: [applier]
+    resource: google_secret_manager_secret_version
+    phases: [create]
+    permissions: [secretmanager.versions.access]
+    on: "//secretmanager.googleapis.com/projects/{project}/secrets/other"
+    source: [test]
+`
+	report := runCheck(t, text, b)
+	if len(problemsWith(report, "refused")) != 1 || len(problemsWith(report,
+		"google_secret_manager_secret_version create): 1 refused")) != 1 {
+		t.Errorf("problems: %v", report.Problems)
 	}
 }
 

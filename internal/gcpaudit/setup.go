@@ -22,7 +22,8 @@ const Marker = "Made by clanker gcp audit setup for the permission audit; remove
 
 // Plan is what the setup makes in a project: the service accounts of the module
 // agent-identities and their bindings on the project and on the service accounts. A binding
-// on a bucket is left out: the state bucket of an environment does not exist in the project.
+// on a bucket or a secret is left out: 00-bootstrap makes the state bucket and the secret of
+// an environment, and the setup does not.
 type Plan struct {
 	Project  string
 	Accounts []PlanAccount
@@ -51,9 +52,9 @@ func PlanFrom(rendered gcppermtable.Rendered, project string) (Plan, error) {
 	}
 	for _, binding := range rendered.Bindings {
 		switch binding.Level {
-		case gcppermtable.LevelBucket:
-			plan.Skipped = append(plan.Skipped, fmt.Sprintf("%s on the bucket %s for %s",
-				binding.Role, binding.Target, binding.Identity))
+		case gcppermtable.LevelBucket, gcppermtable.LevelSecret:
+			plan.Skipped = append(plan.Skipped, fmt.Sprintf("%s on the %s %s for %s",
+				binding.Role, binding.Level, binding.Target, binding.Identity))
 			continue
 		case gcppermtable.LevelProject:
 			if binding.Target != project {

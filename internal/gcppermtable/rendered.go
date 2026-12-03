@@ -53,6 +53,7 @@ const (
 	LevelProject        = "project"
 	LevelBucket         = "bucket"
 	LevelServiceAccount = "service account"
+	LevelSecret         = "secret"
 )
 
 // Binding is one role binding of a principal that the module makes.
@@ -64,7 +65,7 @@ type Binding struct {
 	Role     string
 	Level    string
 	// Target is the bucket name for a bucket, the identity of the service account for a
-	// service account, and the project for the project.
+	// service account, the ID of the secret for a secret, and the project for the project.
 	Target    string
 	Condition string
 }
@@ -135,13 +136,19 @@ func indexPlan(plan *testPlan) planIndex {
 // bindingTypes are the IAM resources of a principal, with the attribute that names the
 // principal and the level of the binding.
 var bindingTypes = map[string]struct{ members, level, target string }{
-	"google_project_iam_member":          {"member", LevelProject, "project"},
-	"google_project_iam_binding":         {"members", LevelProject, "project"},
-	"google_storage_bucket_iam_member":   {"member", LevelBucket, "bucket"},
-	"google_storage_bucket_iam_binding":  {"members", LevelBucket, "bucket"},
-	"google_service_account_iam_member":  {"member", LevelServiceAccount, "service_account_id"},
-	"google_service_account_iam_binding": {"members", LevelServiceAccount, "service_account_id"},
+	"google_project_iam_member":         {"member", LevelProject, "project"},
+	"google_project_iam_binding":        {"members", LevelProject, "project"},
+	"google_storage_bucket_iam_member":  {"member", LevelBucket, "bucket"},
+	"google_storage_bucket_iam_binding": {"members", LevelBucket, "bucket"},
+	"google_service_account_iam_member": {"member", LevelServiceAccount, accountTarget},
+	"google_service_account_iam_binding": {"members", LevelServiceAccount,
+		accountTarget},
+	"google_secret_manager_secret_iam_member":  {"member", LevelSecret, "secret_id"},
+	"google_secret_manager_secret_iam_binding": {"members", LevelSecret, "secret_id"},
 }
+
+// accountTarget is the attribute that names the service account of a binding on it.
+const accountTarget = "service_account_id"
 
 // unsupportedIAM are IAM resources that replace a whole policy. The check cannot tell what
 // they grant, so a module that uses one fails it.

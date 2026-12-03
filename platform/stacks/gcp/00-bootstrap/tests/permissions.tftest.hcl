@@ -5,9 +5,8 @@
 #
 # scripts/verify/gcp-permissions-check.sh runs this file with `tofu test -json -verbose` and
 # checks each entry of platform/stacks/gcp/permissions.yaml against the bindings of the run
-# "bindings". The values here are the defaults of `permaudit gcp-check`. The grant windows
-# are open, so that `clanker gcp audit setup` can make bindings from the same plan that the
-# troubleshooter finds usable.
+# "bindings". The values here are the defaults of `permaudit gcp-check`; with --render, the
+# script gives the project and the environment of a live check instead.
 
 mock_provider "google" {
   mock_resource "google_service_account" {
@@ -20,16 +19,12 @@ mock_provider "google" {
 }
 
 variables {
-  project_id       = "test-project"
-  state_bucket     = "test-state"
-  broker_principal = ""
-  grant_windows = {
-    for identity in concat(["debugger"], [
-      for layer in ["10-network", "20-cluster", "30-data", "40-platform", "50-app"] :
-      "applier-${layer}"
-    ]) :
-    identity => { not_before = "2026-01-01T00:00:00Z", expires = "2030-01-01T00:00:00Z" }
-  }
+  project_id            = "test-project"
+  env_name              = "test-env"
+  state_bucket          = "test-state"
+  broker_principal      = "serviceAccount:clanker-test-env-core@test-project.iam.gserviceaccount.com"
+  postgres_admin_secret = "clanker-test-env-postgres-admin"
+  deny_guard            = true
 }
 
 run "bindings" {

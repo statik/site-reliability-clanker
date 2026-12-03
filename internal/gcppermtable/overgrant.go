@@ -77,29 +77,59 @@ func (c checker) listed(key roleKey) *Overgrant {
 }
 
 // wider says how a binding grants a permission on more resources than the entries need it
-// on, or "". A binding with a resource condition is taken as scoped: only a live check can
-// evaluate it.
+// on, or "". A binding on the project with a condition, and one on a single account or
+// secret, are taken as scoped.
 func (c checker) wider(bindings []Binding, resources []string) string {
 	for _, binding := range bindings {
-		if conditionKind(binding.Condition) == conditionResource {
-			continue
-		}
 		switch binding.Level {
 		case LevelProject:
-			if !slices.Contains(resources, "") {
+			if binding.Condition == "" && !slices.Contains(resources, "") {
 				return fmt.Sprintf("granted on the whole project, needed on %d named resources",
 					len(slices.Compact(slices.Sorted(slices.Values(resources)))))
 			}
 		case LevelBucket:
-			objects := "//storage.googleapis.com/projects/_/buckets/" + binding.Target +
-				"/objects/"
-			if allHavePrefix(resources, objects) {
-				return "granted on every object of the bucket " + binding.Target +
-					", needed on the objects of its layer"
+			if reason := c.widerInBucket(binding, resources); reason != "" {
+				return reason
 			}
 		}
 	}
 	return ""
+}
+
+// widerInBucket says how a binding on a bucket grants objects that the entries do not name:
+// every object, the objects of another environment, or those of another layer.
+func (c checker) widerInBucket(binding Binding, resources []string) string {
+	objects := "//storage.googleapis.com/projects/_/buckets/" + binding.Target + "/objects/"
+	if !allHavePrefix(resources, objects) {
+		return ""
+	}
+	if binding.Condition == "" {
+		return "granted on every object of the bucket " + binding.Target
+	}
+	for _, probe := range []struct {
+		depth int
+		what  string
+	}{
+		{3, "another environment"}, {2, "another layer"}} {
+		name := swapSegment(resources[0], probe.depth)
+		if name != "" && !slices.Contains(resources, name) &&
+			evaluate(binding.Condition, resourceName(name, c.vars.Project)) == yes {
+			return "granted on the objects of " + probe.what + " too, such as " + name
+		}
+	}
+	return ""
+}
+
+// swapSegment replaces the segment of the object name at depth from its end, 1 being the
+// last, with "another", or returns "" when the object name is not that deep.
+func swapSegment(name string, depth int) string {
+	parts := strings.Split(name, "/")
+	at := len(parts) - depth
+	if objects := slices.Index(parts, "objects"); objects < 0 || at <= objects {
+		return ""
+	}
+	parts[at] = "another"
+	return strings.Join(parts, "/")
 }
 
 func allHavePrefix(values []string, prefix string) bool {
