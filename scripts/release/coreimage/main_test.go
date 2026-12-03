@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -34,9 +35,16 @@ if [ -n "${FAKE_OPS_QUIET_FAILURE:-}" ]; then
   echo "an error that ops prints and then ends with 0"
   exit 0
 fi
+image=""
+previous=""
+for option in "$@"; do
+  if [ "$previous" = -i ]; then image="$OPS_HOME/.ops/images/$option"; fi
+  previous="$option"
+done
 mkdir -p "$OPS_HOME/.ops/images"
-head -c 3000000 /dev/zero >"$OPS_HOME/.ops/images/clanker-core"
-printf 'nanos disk' | dd of="$OPS_HOME/.ops/images/clanker-core" conv=notrunc 2>/dev/null
+head -c 3000000 /dev/zero >"$image"
+printf 'nanos disk' | dd of="$image" conv=notrunc 2>/dev/null
+printf 'last partition' | dd of="$image" bs=1 seek=2999986 conv=notrunc 2>/dev/null
 `
 
 // arm64Binary writes the header of a 64-bit ELF program for arm64.
@@ -54,15 +62,19 @@ func arm64Binary(t *testing.T, dir string) string {
 }
 
 type stage struct {
-	dir, ops, work, binary, out, info string
+	cloud, dir, ops, work, binary, out, info string
 }
 
-func newStage(t *testing.T) stage {
+func newStage(t *testing.T, cloud string) stage {
 	t.Helper()
 	dir := t.TempDir()
-	s := stage{dir: dir, ops: filepath.Join(dir, "ops"), work: filepath.Join(dir, "work"),
-		binary: arm64Binary(t, dir), out: filepath.Join(dir, release.CoreImageAsset),
-		info: filepath.Join(dir, "core-image.json")}
+	asset := release.CoreImageAsset
+	if cloud == "gcp" {
+		asset = release.CoreImageGCPAsset
+	}
+	s := stage{cloud: cloud, dir: dir, ops: filepath.Join(dir, "ops"),
+		work: filepath.Join(dir, "work"), binary: arm64Binary(t, dir),
+		out: filepath.Join(dir, asset), info: filepath.Join(dir, "core-image.json")}
 	if err := os.WriteFile(s.ops, []byte(fakeOps), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -70,8 +82,27 @@ func newStage(t *testing.T) stage {
 }
 
 func (s stage) run() error {
-	return run(context.Background(), []string{"-ops", s.ops, "-work", s.work, "-binary",
-		s.binary, "-out", s.out, "-info", s.info})
+	return run(context.Background(), []string{"-cloud", s.cloud, "-ops", s.ops, "-work",
+		s.work, "-binary", s.binary, "-out", s.out, "-info", s.info})
+}
+
+// checkInfo checks that the JSON file of the build describes the asset.
+func (s stage) checkInfo(t *testing.T, diskSize int64) {
+	t.Helper()
+	asset := s.read(t, s.out)
+	var info release.CoreImage
+	if err := json.Unmarshal([]byte(s.read(t, s.info)), &info); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(asset))
+	want := release.CoreImage{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(asset)),
+		DiskSize: diskSize, Nanos: release.Nanos}
+	if info != want {
+		t.Errorf("info = %+v, want %+v", info, want)
+	}
+	if _, err := os.Stat(s.out + ".part"); !os.IsNotExist(err) {
+		t.Errorf("the partial file stays: %v", err)
+	}
 }
 
 func (s stage) read(t *testing.T, path string) string {
@@ -84,12 +115,12 @@ func (s stage) read(t *testing.T, path string) string {
 }
 
 func TestTheDiskImageOfAReleaseIsBuiltWithOpsAndCompressed(t *testing.T) {
-	s := newStage(t)
+	s := newStage(t, "aws")
 	if err := s.run(); err != nil {
 		t.Fatal(err)
 	}
-	wantArgs := "build " + s.binary + " -c " + filepath.Join(s.work, "core.ops.json") +
-		" -i clanker-core --arch arm64 --nanos-version " + release.Nanos + "\n"
+	wantArgs := "build " + s.binary + " -c " + filepath.Join(s.work, "core-aws.ops.json") +
+		" -i clanker-core-aws --arch arm64 --nanos-version " + release.Nanos + "\n"
 	if args := s.read(t, filepath.Join(s.work, "args")); args != wantArgs {
 		t.Errorf("ops got %q, want %q", args, wantArgs)
 	}
@@ -102,33 +133,85 @@ func TestTheDiskImageOfAReleaseIsBuiltWithOpsAndCompressed(t *testing.T) {
 			t.Errorf("the configuration of ops lacks %s:\n%s", want, config)
 		}
 	}
-	asset := s.read(t, s.out)
-	var info release.CoreImage
-	if err := json.Unmarshal([]byte(s.read(t, s.info)), &info); err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256([]byte(asset))
-	want := release.CoreImage{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(asset)),
-		DiskSize: 3000000, Nanos: release.Nanos}
-	if info != want {
-		t.Errorf("info = %+v, want %+v", info, want)
-	}
-	disk, err := gzip.NewReader(strings.NewReader(asset))
+	s.checkInfo(t, 3000000)
+	disk, err := gzip.NewReader(strings.NewReader(s.read(t, s.out)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, err := io.ReadAll(disk)
-	image := s.read(t, filepath.Join(s.work, ".ops", "images", "clanker-core"))
+	image := s.read(t, filepath.Join(s.work, ".ops", "images", "clanker-core-aws"))
 	if err != nil || !bytes.Equal(raw, []byte(image)) {
 		t.Errorf("the asset does not hold the image of ops: %v", err)
 	}
-	if _, err := os.Stat(s.out + ".part"); !os.IsNotExist(err) {
-		t.Errorf("the partial file stays: %v", err)
+}
+
+// The asset for Google Cloud is the form that Compute Engine imports: a gzip'd tar file in
+// the GNU format whose only member is disk.raw, the image of ops padded with zeros to 1 GiB.
+func TestTheDiskImageForGoogleCloudIsDiskRawInATarFile(t *testing.T) {
+	s := newStage(t, "gcp")
+	if err := s.run(); err != nil {
+		t.Fatal(err)
+	}
+	if args := s.read(t, filepath.Join(s.work, "args")); !strings.Contains(args,
+		"core-gcp.ops.json -i clanker-core-gcp --arch arm64 --nanos-version "+release.Nanos) {
+		t.Errorf("ops got %q", args)
+	}
+	config := s.read(t, filepath.Join(s.work, "config"))
+	for _, want := range []string{`"gcp"`, `"169.254.169.254"`, `"Uefi": true`} {
+		if !strings.Contains(config, want) {
+			t.Errorf("the configuration of ops lacks %s:\n%s", want, config)
+		}
+	}
+	if strings.Contains(config, "--instance-settings") {
+		t.Errorf("the image for Google Cloud reads the user data of EC2:\n%s", config)
+	}
+	s.checkInfo(t, release.GCPDiskUnit)
+	compressed, err := gzip.NewReader(strings.NewReader(s.read(t, s.out)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	members := tar.NewReader(compressed)
+	header, err := members.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if header.Name != "disk.raw" || header.Size != release.GCPDiskUnit ||
+		header.Format != tar.FormatGNU || header.Typeflag != tar.TypeReg {
+		t.Errorf("member = %q of %d bytes, format %v, type %c", header.Name, header.Size,
+			header.Format, header.Typeflag)
+	}
+	raw, err := io.ReadAll(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := s.read(t, filepath.Join(s.work, ".ops", "images", "clanker-core-gcp"))
+	if !bytes.Equal(raw[:len(image)], []byte(image)) ||
+		!bytes.Equal(raw[len(image):], make([]byte, len(raw)-len(image))) {
+		t.Error("disk.raw is not the image of ops followed by zeros")
+	}
+	if _, err := members.Next(); err != io.EOF {
+		t.Errorf("the archive has a second member: %v", err)
 	}
 }
 
+// Both images can share one directory of the build, so ops downloads the kernel once.
+func TestTheImagesOfBothCloudsShareTheDirectoryOfTheBuild(t *testing.T) {
+	aws := newStage(t, "aws")
+	gcp := aws
+	gcp.cloud, gcp.out = "gcp", filepath.Join(aws.dir, release.CoreImageGCPAsset)
+	gcp.info = filepath.Join(aws.dir, "gcp.json")
+	if err := aws.run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gcp.run(); err != nil {
+		t.Fatal(err)
+	}
+	aws.checkInfo(t, 3000000)
+	gcp.checkInfo(t, release.GCPDiskUnit)
+}
+
 func TestTheBuildFailsWhenOpsLeavesNoImage(t *testing.T) {
-	s := newStage(t)
+	s := newStage(t, "aws")
 	if err := s.run(); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +223,7 @@ func TestTheBuildFailsWhenOpsLeavesNoImage(t *testing.T) {
 }
 
 func TestTheBuildRefusesABinaryForAnotherArchitecture(t *testing.T) {
-	s := newStage(t)
+	s := newStage(t, "aws")
 	if err := os.WriteFile(s.binary, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -153,9 +236,17 @@ func TestTheBuildRefusesABinaryForAnotherArchitecture(t *testing.T) {
 	}
 }
 
-func TestTheBuildNeedsEveryPath(t *testing.T) {
-	err := run(context.Background(), []string{"-work", "w", "-binary", "b", "-out", "o"})
+func TestTheBuildNeedsEveryPathAndACloud(t *testing.T) {
+	err := run(context.Background(), []string{"-cloud", "aws", "-work", "w", "-binary", "b",
+		"-out", "o"})
 	if err == nil || !strings.Contains(err.Error(), "-info FILE") {
 		t.Fatalf("error = %v", err)
+	}
+	for _, cloud := range []string{"", "azure"} {
+		err := run(context.Background(), []string{"-cloud", cloud, "-work", "w", "-binary",
+			"b", "-out", "o", "-info", "i"})
+		if err == nil || !strings.Contains(err.Error(), "give aws or gcp") {
+			t.Errorf("-cloud %q: error = %v", cloud, err)
+		}
 	}
 }

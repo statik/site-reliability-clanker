@@ -67,7 +67,8 @@ func newReleaseStage(t *testing.T) *releaseStage {
 			s.source.pushImage(t, "release/paperboat", "1.0.0"),
 			s.source.pushIndex(t, "release/paperboat", "1.2.0-bad")}},
 		Binaries:  map[string]string{release.CoreAsset: hex.EncodeToString(sum[:])},
-		CoreImage: coreImage}
+		CoreImage: coreImage, CoreImageGCP: release.CoreImage{SHA256: coreImage.SHA256,
+			Size: coreImage.Size, DiskSize: release.GCPDiskUnit, Nanos: coreImage.Nanos}}
 	if err := s.manifest.Validate(); err != nil {
 		t.Fatal(err)
 	}

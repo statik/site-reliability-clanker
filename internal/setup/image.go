@@ -105,7 +105,12 @@ type opsConfig struct {
 // amazonDNS is the address of the Amazon DNS server that every instance in a VPC reaches.
 // Without a name server in its configuration, ops gives the image 8.8.8.8, which a network
 // ACL that admits only HTTPS out of the VPC blocks. Network ACLs do not filter this address.
-const amazonDNS = "169.254.169.253"
+// gceDNS is the address of the metadata server of Compute Engine, which also answers DNS
+// for each instance, also one without an external address.
+const (
+	amazonDNS = "169.254.169.253"
+	gceDNS    = "169.254.169.254"
+)
 
 // imageName is the value of the tag Name of the machine image of a release. ops cuts an
 // image name at its first dot, so the dots of the release become hyphens.
@@ -113,9 +118,9 @@ func (a AWS) imageName(release string) string {
 	return "clanker-" + a.Env + "-" + strings.ReplaceAll(release, ".", "-")
 }
 
-// imageConfig is the configuration of the disk image of the core: the same for a release
-// and for a build from a checkout, and the same in every account. It has no Env: the core
-// reads the settings of its installation from the user data of its instance.
+// imageConfig is the configuration of the disk image of the core on AWS: the same for a
+// release and for a build from a checkout, and the same in every account. It has no Env:
+// the core reads the settings of its installation from the user data of its instance.
 func imageConfig() opsConfig {
 	return opsConfig{
 		Args: []string{"up", "--cloud", "aws", instanceSettings, "--demo=false", "--addr",
@@ -125,14 +130,36 @@ func imageConfig() opsConfig {
 	}
 }
 
+// gcpImageConfig is the configuration of the disk image of the core on Google Cloud. An
+// Arm instance of Compute Engine boots with UEFI. The core reads no setting yet: it reports
+// what it finds and stands by.
+func gcpImageConfig() opsConfig {
+	return opsConfig{
+		Args: []string{"up", "--cloud", "gcp", "--demo=false", "--addr", coreAddr,
+			coreExitDelay},
+		NameServers: []string{gceDNS},
+		Uefi:        true,
+	}
+}
+
 // ReleaseImageConfig returns the configuration file of ops for the disk image of the core of
-// a release, which scripts/release/coreimage gives `ops build`.
-func ReleaseImageConfig() ([]byte, error) {
-	config, err := json.MarshalIndent(imageConfig(), "", "  ")
+// a release on a cloud, aws or gcp, which scripts/release/coreimage gives `ops build`.
+func ReleaseImageConfig(cloud string) ([]byte, error) {
+	var config opsConfig
+	switch cloud {
+	case "aws":
+		config = imageConfig()
+	case "gcp":
+		config = gcpImageConfig()
+	default:
+		return nil, fmt.Errorf("a release has no disk image of the core for the cloud %q: use "+
+			"aws or gcp", cloud)
+	}
+	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("encode the configuration of ops: %w", err)
 	}
-	return append(config, '\n'), nil
+	return append(data, '\n'), nil
 }
 
 // opsConfig returns the configuration of ops for an image that ops uploads into the account:

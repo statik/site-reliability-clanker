@@ -27,10 +27,19 @@ const CoreAsset = "clanker-linux-arm64"
 // of a release writes it into an EBS snapshot of the account.
 const CoreImageAsset = "clanker-core-arm64.img.gz"
 
+// CoreImageGCPAsset is the release asset with the raw Nanos disk image of the core on Google
+// Cloud, in the form that Compute Engine imports: a tar file, compressed with gzip, whose
+// only member is disk.raw. The size of disk.raw is a multiple of GCPDiskUnit. The installer
+// uploads the asset to a bucket and makes an image from it with images.insert.
+const CoreImageGCPAsset = "clanker-core-gcp-arm64.tar.gz"
+
+// GCPDiskUnit is the unit of the size of a raw disk that Compute Engine imports: 1 GiB.
+const GCPDiskUnit = 1 << 30
+
 // Nanos is the release of the Nanos kernel that the disk image of the core of a release
 // boots, and the default kernel of a build from a checkout. The arm64 kernel of 0.1.56
-// faults on Graviton, so a release pins 0.1.55. Another kernel is a development choice: the
-// installer then makes the image with ops.
+// faults on Graviton, so a release pins 0.1.55, also for the image on Google Cloud. Another
+// kernel is a development choice: the installer on AWS then makes the image with ops.
 const Nanos = "0.1.55"
 
 // maxDiskSize is the largest raw disk image of the core that a manifest accepts. The image
@@ -52,8 +61,8 @@ type Image struct {
 // Reference is the image by its digest, as a registry names it.
 func (i Image) Reference() string { return i.Repository + "@" + i.Digest }
 
-// Manifest is what a release brings for the installer on AWS: the runner image, the images
-// of each application pack that has a build program, and the SHA-256 of the release assets.
+// Manifest is what a release brings for the installer: the runner image, the images of each
+// application pack that has a build program, and the SHA-256 of the release assets.
 // A release build carries it, so the installer trusts no tag of a registry and no file of a
 // download that the manifest does not pin.
 type Manifest struct {
@@ -67,16 +76,19 @@ type Manifest struct {
 	Binaries map[string]string `json:"binaries"`
 	// CoreImage is the asset CoreImageAsset.
 	CoreImage CoreImage `json:"core_image"`
+	// CoreImageGCP is the asset CoreImageGCPAsset.
+	CoreImageGCP CoreImage `json:"core_image_gcp"`
 }
 
-// CoreImage is the disk image of the core in a release: the asset CoreImageAsset.
+// CoreImage is a disk image of the core in a release: the asset CoreImageAsset or
+// CoreImageGCPAsset.
 type CoreImage struct {
 	// SHA256 is the SHA-256 of the asset, in hex.
 	SHA256 string `json:"sha256"`
 	// Size is the size of the asset in bytes.
 	Size int64 `json:"size"`
 	// DiskSize is the size of the raw disk image in the asset, in bytes: the snapshot of the
-	// image needs it before the download starts.
+	// image on AWS needs it before the download starts.
 	DiskSize int64 `json:"disk_size"`
 	// Nanos is the release of the Nanos kernel in the image.
 	Nanos string `json:"nanos"`
@@ -132,21 +144,30 @@ func (m Manifest) Validate() error {
 	if err := m.validateBinaries(); err != nil {
 		return err
 	}
-	return m.CoreImage.validate(m.Version)
+	if err := m.CoreImage.validate(m.Version, CoreImageAsset); err != nil {
+		return err
+	}
+	return m.CoreImageGCP.validate(m.Version, CoreImageGCPAsset)
 }
 
-func (c CoreImage) validate(version string) error {
+// validate checks the disk image in an asset of the release version: its checksum, its sizes
+// and its kernel. The raw disk of CoreImageGCPAsset must fill whole units of GCPDiskUnit.
+func (c CoreImage) validate(version, asset string) error {
 	switch {
 	case !sumPattern.MatchString(c.SHA256):
 		return fmt.Errorf("the release manifest of %s has the checksum %q for %s, which is not "+
-			"a SHA-256 in hex", version, c.SHA256, CoreImageAsset)
+			"a SHA-256 in hex", version, c.SHA256, asset)
 	case c.Size <= 0 || c.DiskSize <= 0 || c.DiskSize > maxDiskSize:
 		return fmt.Errorf("the release manifest of %s gives %s the size %d and the disk size "+
-			"%d: both must be above 0, and the disk at most %d bytes", version, CoreImageAsset,
+			"%d: both must be above 0, and the disk at most %d bytes", version, asset,
 			c.Size, c.DiskSize, int64(maxDiskSize))
+	case asset == CoreImageGCPAsset && c.DiskSize%GCPDiskUnit != 0:
+		return fmt.Errorf("the release manifest of %s gives %s the disk size %d, which is not "+
+			"a multiple of 1 GiB: Compute Engine imports only such a raw disk", version, asset,
+			c.DiskSize)
 	case !nanosPattern.MatchString(c.Nanos):
 		return fmt.Errorf("the release manifest of %s gives %s the Nanos release %q, which is "+
-			"not a version such as %s", version, CoreImageAsset, c.Nanos, Nanos)
+			"not a version such as %s", version, asset, c.Nanos, Nanos)
 	}
 	return nil
 }

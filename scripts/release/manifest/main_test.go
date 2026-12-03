@@ -30,8 +30,10 @@ func TestTheManifestHasTheDiskImageOfTheCore(t *testing.T) {
 		testDigest+`"}, "applications": {}}`)
 	coreImage := writeFile(t, dir, "core-image.json", `{"sha256": "`+testSum+`", "size": 40,`+
 		` "disk_size": 120, "nanos": "`+release.Nanos+`"}`)
+	coreImageGCP := writeFile(t, dir, "core-image-gcp.json", `{"sha256": "`+testSum+`", `+
+		`"size": 41, "disk_size": 1073741824, "nanos": "`+release.Nanos+`"}`)
 	binary := writeFile(t, dir, release.CoreAsset, "core")
-	files := sources{images: images, coreImage: coreImage}
+	files := sources{images: images, coreImage: coreImage, coreImageGCP: coreImageGCP}
 	data, err := build(files, "v0.5.0", strings.Repeat("a", 40), []string{binary})
 	if err != nil {
 		t.Fatal(err)
@@ -41,9 +43,21 @@ func TestTheManifestHasTheDiskImageOfTheCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := release.CoreImage{SHA256: testSum, Size: 40, DiskSize: 120, Nanos: release.Nanos}
-	if manifest.CoreImage != want || manifest.Binaries[release.CoreAsset] == "" {
+	wantGCP := release.CoreImage{SHA256: testSum, Size: 41, DiskSize: release.GCPDiskUnit,
+		Nanos: release.Nanos}
+	if manifest.CoreImage != want || manifest.CoreImageGCP != wantGCP ||
+		manifest.Binaries[release.CoreAsset] == "" {
 		t.Errorf("manifest = %+v", manifest)
 	}
+
+	writeFile(t, dir, "core-image-gcp.json", `{"sha256": "`+testSum+`", "size": 41, `+
+		`"disk_size": 120, "nanos": "`+release.Nanos+`"}`)
+	if _, err := build(files, "v0.5.0", strings.Repeat("a", 40), []string{binary}); err == nil ||
+		!strings.Contains(err.Error(), "not a multiple of 1 GiB") {
+		t.Errorf("a disk image for Google Cloud that is not whole GiB: %v", err)
+	}
+	writeFile(t, dir, "core-image-gcp.json", `{"sha256": "`+testSum+`", "size": 41, `+
+		`"disk_size": 1073741824, "nanos": "`+release.Nanos+`"}`)
 
 	writeFile(t, dir, "core-image.json", `{"sha256": "`+testSum+`", "size": 40}`)
 	if _, err := build(files, "v0.5.0", strings.Repeat("a", 40), []string{binary}); err == nil ||
@@ -58,5 +72,10 @@ func TestTheManifestHasTheDiskImageOfTheCore(t *testing.T) {
 	if err := run([]string{"-images", images, "-out", filepath.Join(dir, "m.json"),
 		binary}); err == nil || !strings.Contains(err.Error(), "-core-image FILE") {
 		t.Errorf("a run without -core-image: %v", err)
+	}
+	if err := run([]string{"-images", images, "-core-image", coreImage, "-out",
+		filepath.Join(dir, "m.json"), binary}); err == nil ||
+		!strings.Contains(err.Error(), "-core-image-gcp FILE") {
+		t.Errorf("a run without -core-image-gcp: %v", err)
 	}
 }

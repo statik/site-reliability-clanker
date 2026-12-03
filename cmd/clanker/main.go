@@ -83,7 +83,10 @@ Usage:
                                     so that the console of a cloud instance keeps the error.
                                     On AWS, --instance-settings reads --env, the region and
                                     the path of the settings in Parameter Store from the
-                                    user data of the instance, which the home stack writes
+                                    user data of the instance, which the home stack writes.
+                                    With --cloud gcp the core on Compute Engine reads its
+                                    project and zone from the metadata server, checks DNS,
+                                    and stands by: it reads no settings there yet
   clanker destroy --env local       destroy every layer of an environment
   clanker destroy --cloud aws --env NAME --profile NAME --region NAME --broker-principal ARN
                                     check the state of each layer of an AWS environment,
@@ -109,6 +112,14 @@ Usage:
                                     delete the pods that still mount a claim, with their
                                     controllers, and wait until none does: the step that
                                     40-platform runs before it destroys the claim of a pack
+  clanker gcp import-image --project ID --bucket NAME --image NAME --env NAME --asset FILE
+          --info FILE               make an image of the core on Compute Engine from the
+                                    disk image of scripts/release/coreimage -cloud gcp: check
+                                    its SHA-256 against the JSON file of -info, upload it to
+                                    the bucket, make the ARM64 image with the label
+                                    clanker_env and delete the uploaded object. It needs no
+                                    gcloud. It signs in with GOOGLE_OAUTH_ACCESS_TOKEN, else
+                                    with the application-default credentials of gcloud
   clanker pack validate DIR         check the application pack in a directory
   clanker pack import URL --tag TAG copy a version of a pack from a git repository to the
                                     data directory; --dir NAME is its directory there
@@ -544,6 +555,10 @@ func run() error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return runClaim(ctx, args[1:], os.Stdout)
+	case "gcp":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runGCPImport(ctx, args[1:], os.Stdout, newGCPImporter)
 	case "password":
 		return runPassword(args[1:], os.Stdout)
 	case "git-credential":

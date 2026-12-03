@@ -264,8 +264,11 @@ func checkImageConfig(t *testing.T, config opsConfig) {
 	}
 }
 
-func TestTheImageOfAReleaseHoldsNoSettingOfAnInstallation(t *testing.T) {
-	data, err := ReleaseImageConfig()
+// releaseImageConfig decodes the configuration of ops of the image of a release on a cloud,
+// which must hold no setting of an installation.
+func releaseImageConfig(t *testing.T, cloud string) opsConfig {
+	t.Helper()
+	data, err := ReleaseImageConfig(cloud)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +283,33 @@ func TestTheImageOfAReleaseHoldsNoSettingOfAnInstallation(t *testing.T) {
 	if err := decoder.Decode(&config); err != nil {
 		t.Fatal(err)
 	}
-	checkImageConfig(t, config)
+	return config
+}
+
+func TestTheImageOfAReleaseHoldsNoSettingOfAnInstallation(t *testing.T) {
+	checkImageConfig(t, releaseImageConfig(t, "aws"))
+}
+
+// The image on Google Cloud boots with UEFI, asks the metadata server for names and reads no
+// settings: it has no --instance-settings, which reads the user data of EC2.
+func TestTheImageOfAReleaseForGoogleCloudStartsTheCoreOnGCP(t *testing.T) {
+	config := releaseImageConfig(t, "gcp")
+	wantArgs := []string{"up", "--cloud", "gcp", "--demo=false", "--addr", "0.0.0.0:7070",
+		"--exit-delay=2m"}
+	if !slices.Equal(config.Args, wantArgs) {
+		t.Errorf("Args = %q, want %q", config.Args, wantArgs)
+	}
+	if !slices.Equal(config.NameServers, []string{"169.254.169.254"}) {
+		t.Errorf("NameServers = %q, want the metadata server of Compute Engine",
+			config.NameServers)
+	}
+	if !config.Uefi {
+		t.Error("the image has no UEFI boot, which an Arm instance of Compute Engine needs")
+	}
+	if _, err := ReleaseImageConfig("azure"); err == nil ||
+		!strings.Contains(err.Error(), "use aws or gcp") {
+		t.Errorf("a cloud without an image: %v", err)
+	}
 }
 
 func TestBuildImageRefusesInputsBeforeItRunsAnything(t *testing.T) {
