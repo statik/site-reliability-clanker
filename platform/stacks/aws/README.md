@@ -170,7 +170,9 @@ request cannot get a secret of the control plane:
 - `ssm:GetParametersByPath` on every path. Parameter Store checks this call against the
   requested path only, so a recursive read of `/` would return the settings anyway.
 - `ecs:DescribeTasks` and `ecs:ListTasks`. The job token of a runner is an environment
-  override of `ecs:RunTask`, and `DescribeTasks` shows it.
+  override of `ecs:RunTask`, and `DescribeTasks` shows it. The token alone opens nothing:
+  the core gives the job only to a first fetch from the private address of the task that it
+  started (#182).
 
 ### The scope of the agent roles
 

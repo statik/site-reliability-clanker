@@ -205,7 +205,12 @@ Limits:
   people, the dashboard, the wizard and the last step of the installer.
 - **Runners.** `build/runner/Dockerfile` (#143). A runner is one Fargate task (#141). The
   state is in S3 (#149). A remote runner has a start grace of 5 minutes, and every runner
-  route is bound to the runner key of the first fetch (#139, #185). A stopped job interrupts
+  route is bound to the runner key of the first fetch (#139, #185). The core gives the job
+  only to a first fetch from the private address of the task that it started: it reads the
+  address of the network interface of the task with `ecs:DescribeTasks` at that fetch. A
+  fetch from another address gets 403 and binds nothing, so a job token that someone read in
+  `RunTask` or `DescribeTasks` opens nothing (#182). The runner must reach the core directly:
+  through a load balancer or a proxy every first fetch is refused. A stopped job interrupts
   its programs and waits for them (#181).
 - **EKS token.** No layer needs the AWS command line, and the runner image has none (#285).
   The `kubernetes` and `helm` providers of layers 30 to 50, the wait for the load balancer
@@ -702,8 +707,6 @@ policy (`PolicyExclusionList`) of that entry has not run live.
 
 ### Before the first live apply
 
-- #182 is open: the first fetch of a job needs only the job token, which `RunTask` carries.
-  The parameter part of #134 is done (#146, #153, #163); #182 is what is left of it.
 - #284 renamed the input `instance_tags` to `required_tags`. The home stack writes the new
   name into `CLANKER_AWS_LAYER_VARIABLES` in the same apply that replaces the core, and a core
   of this release refuses the old name at its start. Until the pull request "Update the
@@ -881,8 +884,6 @@ the same request once for each start.
 | Issue | What |
 |---|---|
 | #133 | The AWS run: plan, steps and decisions in its comments |
-| #182 | Bind the first fetch of a job to the runner task. A gate before an apply on AWS |
-| #134 | The planner could read the secrets of the core. Done except #182 |
 | #162 | Retry the discovery document of the identity provider at start |
 | #206 | `TestTheNumberOfT3ApproversIsOneUnlessThePersonChoosesTwo` depends on map order (flaky in CI) |
 | #179 | `TestTheNotifierGivesARequestForApprovalToTheApp` writes after the database closed (flaky in CI) |
@@ -900,7 +901,7 @@ owner. Several are settled by later decisions; the owner closes them.
 ## How to continue
 
 1. Read this file, section 12 of `docs/PLAN.md`, #133 and #148 with their comments.
-2. Fix #182 before the first live apply. Fix #162 if time allows.
+2. Fix #162 if time allows.
 3. The owner runs the live AWS test. Help with the inputs, read the logs, and prove the
    removal. Do not create or change anything in an AWS account yourself.
 4. The small fixes: #206, #179, #172, #171, #194, #159, #191, #51.
