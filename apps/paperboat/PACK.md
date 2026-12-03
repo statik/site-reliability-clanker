@@ -49,7 +49,7 @@ built.
 | `deploy.extras` | Optional. The directory of a second chart, with a `Chart.yaml`, that the layer installs after the main chart: for objects that a chart of another project does not have |
 | `deploy.build` | Optional. The build program, inside the pack. It gets the registry as its last argument. The installer on AWS gives `--platform linux/arm64` before it. A pack with none has its images in a registry already |
 | `deploy.settings` | Optional. 1 to 16 variables of the layer that a change can set. Each has a `variable` (not the version variable and not a variable of the core), a `type` (`number`, a whole number from `min` to `max` within 0 to 1000000, or `bool` with no bounds), a `default` for a new environment, and the `value`: the dotted Helm path that it sets (names only, not below `platform`, and not inside the path of another setting) |
-| `deploy.secrets` | Optional. 1 to 8 key names. The layer makes a secret with a random value for each key |
+| `deploy.secrets` | Optional. 1 to 8 key names. The layer makes a secret with a random value for each key. The dashboard does not show these values: a password that a person needs to sign in is an input of the kind `generated` |
 | `deploy.inputs` | Optional. 1 to 4 values that a person gives when the pack is installed, such as a licence, or that the core makes. Each has a `key` (a name; the key in the Secret `<name>-inputs`), a `title` (one to three words for a form), a `kind` (`text`, one line that the person pastes; `file`, a text file; or `generated`, a password that the core makes) and optionally a `group`. Each input that a person gives needs a value, except that one input of a group is enough. A generated input has no group. See "Inputs" |
 | `deploy.route` | The route of the application on the gateway of the platform: the `service` and the `port` that get the requests; optionally 1 to 8 path prefixes in `paths` (with none, every path), `timeout_seconds` from 0 (no timeout) to 3600 (with none, the default of the gateway), `hostname` (a host name of its own) and `wildcard` (every name below that host name; needs `hostname`) |
 | `deploy.optional_groups` | Optional. Groups of `deploy.inputs` that can have no value at all. Each has the `group` and a `title` of one to three words for the choice without a value, such as `Evaluate` |
@@ -143,7 +143,10 @@ of base64 for URLs, from HKDF-SHA256 of the signing key of its broker with the n
 pack and the key of the input (`internal/packinputs`). It stores no copy and makes the same
 value at each start, and the value travels like the others. A person reads it with
 `clanker password --pack <name>`, or as an admin in the dashboard. `packs/connect` uses one
-for the password of its first administrator.
+for the password of its first administrator, and `packs/jupyterhub` for its shared password.
+When a new version of a pack reads a generated input that an installed pack did not have,
+the update of the platform code applies `40-platform` before `50-app`, so the Secret
+`<name>-inputs` has the value before the new values files read it (`docs/PACKS.md` D.4).
 
 **Release records.** A pack can have a record `<version>.json` beside the note of each
 release. When a pack has records, every release must have one, and each record must have

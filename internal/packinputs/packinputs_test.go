@@ -2,6 +2,9 @@ package packinputs_test
 
 import (
 	"encoding/base64"
+	"maps"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,4 +155,65 @@ func TestTheRevisionChangesOnlyWithAValueOrTheKey(t *testing.T) {
 	if other := packinputs.Revision([]byte("j"), map[string]string{"license-key": "one"}); other == first {
 		t.Errorf("another key gave the same revision %d", first)
 	}
+}
+
+// The derivation is part of every running install: a core of a later release must make the
+// same value from the same signing key, or the password that the dashboard shows is not the
+// one that the application reads. The value below is HKDF-SHA256 of the test key with the
+// info "clanker pack input jupyterhub/shared-password", computed outside Go.
+func TestTheDerivationOfAGeneratedValueStaysTheSame(t *testing.T) {
+	value, err := packinputs.Generated([]byte("signing-key"), "jupyterhub", "shared-password")
+	if want := "yRYK3OTiUCcscPtisOK4WyiP_IiPFVTi"; err != nil || value != want {
+		t.Errorf("Generated() = %q, %v, want the known value", value, err)
+	}
+}
+
+// jupyterHub returns the manifest of the JupyterHub pack of this repository.
+func jupyterHub(t *testing.T) pack.Pack {
+	t.Helper()
+	app, err := pack.Load(os.DirFS(packtest.Root(t)), "packs/jupyterhub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+// The shared password of JupyterHub is a generated input and no random value of 50-app: the
+// core makes it with no setting, so the pack never stops a start.
+func TestTheSharedPasswordOfJupyterHubIsGenerated(t *testing.T) {
+	app := jupyterHub(t)
+	if len(app.Deploy.Secrets) != 0 {
+		t.Errorf("the pack still has the random secrets %v of 50-app", app.Deploy.Secrets)
+	}
+	if given, err := packinputs.Given(app, settings(nil)); err != nil || len(given) != 0 {
+		t.Errorf("Given() = %d values, %v", len(given), err)
+	}
+	key := []byte("signing-key")
+	values, err := packinputs.Values(app, key, settings(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := packinputs.Generated(key, "jupyterhub", "shared-password")
+	if err != nil || len(values) != 1 || values["shared-password"] != want {
+		t.Errorf("Values() has the keys %v, want only the derived shared-password", keys(values))
+	}
+}
+
+// The same key gives the same revision of the inputs of JupyterHub at each start, so a
+// restart of the core opens no work item of new inputs.
+func TestTheSharedPasswordOfJupyterHubKeepsItsRevision(t *testing.T) {
+	app, key := jupyterHub(t), []byte("signing-key")
+	first, err := packinputs.Values(app, key, settings(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := packinputs.Values(app, key, settings(nil))
+	if err != nil || packinputs.Revision(key, again) != packinputs.Revision(key, first) {
+		t.Error("a second start gave another revision of the same inputs")
+	}
+}
+
+// keys returns the keys of the values, so that a failure prints no value.
+func keys(values map[string]string) []string {
+	return slices.Sorted(maps.Keys(values))
 }

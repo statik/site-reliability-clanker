@@ -3,10 +3,13 @@ package orchestrator
 import (
 	"fmt"
 	"io/fs"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/forge"
+	"github.com/statik/site-reliability-clanker/internal/pack"
 )
 
 // KindPlatformUpdate is the kind of the work item of a pull request that brings the
@@ -37,6 +40,10 @@ type releaseScope struct {
 	// bootstrap is true when the pull request changes layer 00-bootstrap on a cloud. The
 	// installer applies that layer from the same release before the core starts.
 	bootstrap bool
+	// inputs are the installed packs whose inputs changed since the last apply of
+	// 40-platform, when the pull request changes the application layer. The work item plans
+	// 40-platform for them (withNewInputs).
+	inputs []pack.Pack
 }
 
 // releaseScope sorts the touched layers of the environment. A layer that was never
@@ -44,7 +51,11 @@ type releaseScope struct {
 // blank-slate deployment and its approval.
 func (o *Orchestrator) releaseScope(env string, touched map[string]bool) (releaseScope,
 	error) {
-	scope := releaseScope{planned: []string{}, unplanned: []string{}}
+	touched, inputs, err := o.withNewInputs(env, touched)
+	if err != nil {
+		return releaseScope{}, err
+	}
+	scope := releaseScope{planned: []string{}, unplanned: []string{}, inputs: inputs}
 	for _, layer := range applyOrder(touched) {
 		if layer == Layers[0] && o.Envs[env].OnCloud() {
 			scope.bootstrap = true
@@ -61,6 +72,26 @@ func (o *Orchestrator) releaseScope(env string, touched map[string]bool) (releas
 		}
 	}
 	return scope, nil
+}
+
+// withNewInputs adds 40-platform to the layers of a release that changes the application
+// layer while the inputs of an installed pack differ from the last apply of 40-platform,
+// such as the generated password that a new version of a pack brings (docs/PACKS.md D.4).
+// The new deploy files can read that value from the Secret <name>-inputs, and only
+// 40-platform writes it, so its apply comes first. The work item of new inputs cannot run
+// beside the update, which changes the same layers. It returns those packs.
+func (o *Orchestrator) withNewInputs(env string, touched map[string]bool) (map[string]bool,
+	[]pack.Pack, error) {
+	if !touched[AppLayer] {
+		return touched, nil, nil
+	}
+	changed, _, err := o.changedInputs(env)
+	if err != nil || len(changed) == 0 {
+		return touched, nil, err
+	}
+	touched = maps.Clone(touched)
+	touched[pack.TargetsLayer] = true
+	return touched, changed, nil
 }
 
 // hasState reports whether the layer of the environment has state: it has outputs, or an
@@ -127,7 +158,7 @@ func (o *Orchestrator) emitProposal(env string, p forge.Proposal, pr forge.PullR
 		Data: map[string]any{"release": p.Release, "pr": pr.ID, "branch": pr.Branch,
 			"commit": pr.HeadCommit, "paths": p.Paths, "layers": scope.planned,
 			"unplanned_layers": scope.unplanned, "bootstrap": scope.bootstrap,
-			"conflicts": p.Conflicts}})
+			"new_inputs": scope.inputNames(), "conflicts": p.Conflicts}})
 	if len(p.Conflicts) == 0 {
 		return
 	}
@@ -208,6 +239,35 @@ func (o *Orchestrator) mergeUnplanned(env string, pr forge.PullRequest) (Platfor
 	return PlatformUpdate{Pull: pr, Merged: true}, nil
 }
 
+// inputNames returns the names of the packs whose inputs changed.
+func (scope releaseScope) inputNames() []string {
+	names := []string{}
+	for _, p := range scope.inputs {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
+// inputsNote says why the work item of a release plans 40-platform for new inputs of packs,
+// or is empty.
+func (scope releaseScope) inputsNote() string {
+	if len(scope.inputs) == 0 || !slices.Contains(scope.planned, pack.TargetsLayer) {
+		return ""
+	}
+	titles, secrets := []string{}, []string{}
+	for _, p := range scope.inputs {
+		titles, secrets = append(titles, p.Title), append(secrets, p.Name+"-inputs")
+	}
+	noun := "the Secret"
+	if len(secrets) > 1 {
+		noun = "the Secrets"
+	}
+	return fmt.Sprintf("The inputs of %s changed since the last apply of %s. The new deploy "+
+		"files can read them from %s %s, which only that layer writes, so the work item plans "+
+		"%s before %s.", strings.Join(titles, " and "), pack.TargetsLayer, noun,
+		strings.Join(secrets, " and "), pack.TargetsLayer, AppLayer)
+}
+
 // releaseTitle is the title of the pull request of a release. It counts the conflicts, so
 // that an approver sees them in each list.
 func releaseTitle(p forge.Proposal) string {
@@ -239,6 +299,9 @@ func releaseBody(p forge.Proposal, env string, scope releaseScope) string {
 	if scope.bootstrap {
 		parts = append(parts, "Layer 00-bootstrap is applied by the installer from the same "+
 			"release before the core starts. The work item does not plan it.")
+	}
+	if note := scope.inputsNote(); note != "" {
+		parts = append(parts, note)
 	}
 	if len(scope.planned) > 0 {
 		parts = append(parts, fmt.Sprintf("The work item plans %s in environment %s.",

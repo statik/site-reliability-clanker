@@ -1126,8 +1126,8 @@ The gateway has one listener. Each pack has one HTTPRoute in its own namespace.
 
 Isolated between the packs:
 
-- Each pack has its own namespace. The Secrets `<name>-db`, `<name>-generated` and the
-  Secret of the inputs of a person (#316) are there. The pods of a pack run with service
+- Each pack has its own namespace. The Secrets `<name>-db`, `<name>-generated` and
+  `<name>-inputs` (the inputs of a person, #316, and the generated inputs, #325) are there. The pods of a pack run with service
   accounts of its namespace, which have no right in another namespace.
 - Each pack has its own database role, which is not a superuser, and its own database.
   `PUBLIC` cannot connect to the database, so the role of another pack cannot.
@@ -1356,6 +1356,16 @@ home stack on this machine), or as an admin in the Applications panel of the Ove
 `POST /api/v1/environments/{env}/packs/{name}/credentials`, which writes the audit event
 `pack.credentials_read` without the value.
 
+The shared password of JupyterHub is a generated input too (`shared-password`, #382): every
+user signs in with it, and the hub reads it from `jupyterhub-inputs` at each start. Two
+packs keep a random value of `deploy.secrets`, which the dashboard does not show: Coder
+(the password of its first user) and Keycloak (the password of its temporary
+administrator). Each application stores that password in its own database at its first
+start and does not read the Secret again. A derived value in the Secret of a running
+install would not change the password that signs in, and the dashboard would show a value
+that does not work. They need a step that sets the stored password first. nginx reads its
+secret only to show the wiring, and Paperboat has none.
+
 `clanker pack validate` prints each need and its settings. CI validates every pack with no
 secret, so the loader checks only the form of the field, not the values.
 
@@ -1423,6 +1433,19 @@ It opens no work item when the layer has no such output yet (a layer that was ne
 applied, or one from before the output, which gets it at its next apply), when the
 revisions are equal, or when an open work item changes `40-platform`: that apply writes the
 new values too, but no restart follows it.
+
+A new release of the core can give an installed pack a new input, as #382 gave JupyterHub
+its generated `shared-password`. At the start of that core, the update of the platform code
+(`platform-update`) opens first, and its pull request brings the new deploy files of the
+pack, which read the value from `<name>-inputs`. When that pull request changes `50-app` and
+the revision of an installed pack differs from the output of `40-platform` (or the layer has
+no such output yet), the work item plans `40-platform` too, before `50-app`, and its
+description says why (`Orchestrator.withNewInputs`). Without it, `50-app` would start the
+pack with a Secret that does not exist yet, and the work item of new inputs could not open
+beside the update, which changes the same layers. The update runs no incident runbook: the
+new values files change the pod template of each component that reads the input, so its
+pods start again with the value. The audit event `platform.update_proposed` names the packs
+in `new_inputs`.
 
 ### D.5 Not built
 

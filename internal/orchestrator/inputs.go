@@ -31,8 +31,8 @@ const inputsOutput = "pack_inputs_revision"
 // item changes 40-platform: its apply writes the new inputs too. The core calls it at each
 // start, after it read its settings.
 func (o *Orchestrator) ApplyNewInputs(env string) (wi WorkItem, found bool, err error) {
-	changed, err := o.changedInputs(env)
-	if err != nil || len(changed) == 0 {
+	changed, hasOutput, err := o.changedInputs(env)
+	if err != nil || !hasOutput || len(changed) == 0 {
 		return WorkItem{}, false, err
 	}
 	titles := []string{}
@@ -56,21 +56,21 @@ func (o *Orchestrator) ApplyNewInputs(env string) (wi WorkItem, found bool, err 
 }
 
 // changedInputs returns the installed packs of the environment whose inputs have another
-// revision than the one that the last apply of 40-platform wrote.
-func (o *Orchestrator) changedInputs(env string) ([]pack.Pack, error) {
+// revision than the one that the last apply of 40-platform wrote. hasOutput is false when
+// the layer has no output of the revisions: then each installed pack with inputs counts as
+// changed.
+func (o *Orchestrator) changedInputs(env string) (changed []pack.Pack, hasOutput bool,
+	err error) {
 	outputs, err := store.LayerOutputs(o.DB, env, pack.TargetsLayer)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	applied, ok := outputs[inputsOutput].(map[string]any)
-	if !ok {
-		return nil, nil
-	}
+	applied, hasOutput := outputs[inputsOutput].(map[string]any)
 	installed, err := o.InstalledPacks(env)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	changed := []pack.Pack{}
+	changed = []pack.Pack{}
 	for _, row := range installed {
 		entry, inCatalog := o.Catalog[row.Name]
 		revision := o.InputRevisions[row.Name]
@@ -81,7 +81,7 @@ func (o *Orchestrator) changedInputs(env string) ([]pack.Pack, error) {
 			changed = append(changed, entry.Pack)
 		}
 	}
-	return changed, nil
+	return changed, hasOutput, nil
 }
 
 // afterLayer runs what follows the apply of one layer of a work item: after 40-platform
