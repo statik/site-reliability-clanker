@@ -142,60 +142,89 @@ func (s *Server) getChecks(r *http.Request) (any, error) {
 	return map[string]any{"checks": checks, "ready": len(Missing(checks)) == 0}, nil
 }
 
+// targetRequest is the body of a choice of the target.
+type targetRequest struct {
+	Target, Env, Operator string
+	T3Approvers           int      `json:"t3_approvers"`
+	Packs                 []string `json:"packs"`
+}
+
+// targetChoice is a checked choice of the target: the environment, the person who sets it
+// up, the number of people who approve a change of tier T3, and the packs of a new local
+// environment.
+type targetChoice struct {
+	target, env, operator string
+	approvers             int
+	packs                 []string
+}
+
 func (s *Server) postTarget(r *http.Request) (any, error) {
-	var body struct {
-		Target, Env, Operator string
-		T3Approvers           int      `json:"t3_approvers"`
-		Packs                 []string `json:"packs"`
-	}
+	var body targetRequest
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	if body.Target != TargetLocal && body.Target != TargetAWS {
-		return nil, invalid("target %q does not exist: use %s or %s", body.Target, TargetLocal,
-			TargetAWS)
-	}
-	if body.Target == TargetLocal {
-		body.Env = "local"
-	}
-	if !envNamePattern.MatchString(body.Env) {
-		return nil, invalid("the environment name %q is not valid: use 3 to 24 lowercase "+
-			"letters, digits or hyphens, and start with a letter", body.Env)
-	}
-	operator, err := operatorFor(body.Target, body.Operator)
-	if err != nil {
-		return nil, err
-	}
-	approvers, err := t3ApproversFor(body.T3Approvers)
-	if err != nil {
-		return nil, invalid("%v", err)
-	}
-	packs, err := s.packsFor(body.Packs)
+	choice, err := s.checkTarget(body)
 	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state.Deployed && (s.state.Target != body.Target || s.state.Env != body.Env) {
+	if s.state.Deployed && (s.state.Target != choice.target || s.state.Env != choice.env) {
 		return nil, invalid("the environment %s on %s is already set up. Remove it before "+
 			"you set up another", s.state.Env, s.state.Target)
 	}
-	s.state.Target, s.state.Env = body.Target, body.Env
-	// The users and the approvals of an environment that exists do not change here: its
-	// runbooks repository holds the number of approvers since its first start.
-	if !s.state.Deployed {
-		s.state.Operator = operator
+	s.chooseTarget(choice)
+	s.review = nil
+	return s.state, s.save()
+}
+
+// checkTarget checks a choice of the target. The local target is always the environment
+// local.
+func (s *Server) checkTarget(body targetRequest) (targetChoice, error) {
+	if body.Target != TargetLocal && body.Target != TargetAWS {
+		return targetChoice{}, invalid("target %q does not exist: use %s or %s", body.Target,
+			TargetLocal, TargetAWS)
 	}
-	if !s.state.Deployed && (body.Target != TargetAWS || !s.state.Installed) {
-		s.state.T3Approvers = approvers
+	if body.Target == TargetLocal {
+		body.Env = "local"
+	}
+	if !envNamePattern.MatchString(body.Env) {
+		return targetChoice{}, invalid("the environment name %q is not valid: use 3 to 24 "+
+			"lowercase letters, digits or hyphens, and start with a letter", body.Env)
+	}
+	operator, err := operatorFor(body.Target, body.Operator)
+	if err != nil {
+		return targetChoice{}, err
+	}
+	approvers, err := t3ApproversFor(body.T3Approvers)
+	if err != nil {
+		return targetChoice{}, invalid("%v", err)
+	}
+	packs, err := s.packsFor(body.Packs)
+	if err != nil {
+		return targetChoice{}, err
+	}
+	return targetChoice{target: body.Target, env: body.Env, operator: operator,
+		approvers: approvers, packs: packs}, nil
+}
+
+// chooseTarget records a checked choice of the target. The caller holds the lock. The
+// users and the approvals of an environment that exists do not change here: its runbooks
+// repository holds the number of approvers since its first start.
+func (s *Server) chooseTarget(choice targetChoice) {
+	s.state.Target, s.state.Env = choice.target, choice.env
+	if s.state.Deployed {
+		return
+	}
+	s.state.Operator = choice.operator
+	if choice.target != TargetAWS || !s.state.Installed {
+		s.state.T3Approvers = choice.approvers
 	}
 	// Only the local target starts with the packs of a person. On AWS the core starts with
 	// the pack that it carries in apps.
-	if !s.state.Deployed && body.Target == TargetLocal {
-		s.state.Packs = packs
+	if choice.target == TargetLocal {
+		s.state.Packs = choice.packs
 	}
-	s.review = nil
-	return s.state, s.save()
 }
 
 // DefaultT3Approvers is the number of people who must approve a change of tier T3 when
