@@ -174,18 +174,22 @@ func (s gcpStandby) resolve(ctx context.Context) error {
 }
 
 // retry calls check until it succeeds, for up to tryFor, every tryEvery. It returns the last
-// error.
+// error that the end of tryFor did not cause, so that the log says why the check failed.
 func (s gcpStandby) retry(ctx context.Context, check func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, s.tryFor)
 	defer cancel()
+	var last error
 	for {
 		err := check(ctx)
 		if err == nil {
 			return nil
 		}
+		if ctx.Err() == nil || last == nil {
+			last = err
+		}
 		select {
 		case <-ctx.Done():
-			return err
+			return last
 		case <-time.After(s.tryEvery):
 		}
 	}

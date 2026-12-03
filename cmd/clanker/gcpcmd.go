@@ -128,7 +128,11 @@ func gcpTokens(ctx context.Context, getenv func(string) string, home string) (
 			return tokens, err
 		}
 	}
-	return gcpimage.TokenSource(ctx, getenv, home)
+	tokens, err := gcpimage.TokenSource(ctx, getenv, home)
+	if err != nil {
+		return nil, fmt.Errorf("%w. Or sign in with `clanker gcp login`", err)
+	}
+	return tokens, nil
 }
 
 // gcpMain runs `clanker gcp`: import-image, or a command of the sign-in (runGCP).

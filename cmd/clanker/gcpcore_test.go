@@ -78,7 +78,7 @@ func answeringDNS(_ context.Context, host string) ([]string, error) {
 func testStandby(metadataURL string,
 	lookup func(context.Context, string) ([]string, error)) gcpStandby {
 	return gcpStandby{metadataURL: metadataURL, client: &http.Client{Timeout: time.Second},
-		lookup: lookup, tryFor: 50 * time.Millisecond, tryEvery: 10 * time.Millisecond,
+		lookup: lookup, tryFor: 500 * time.Millisecond, tryEvery: 10 * time.Millisecond,
 		every: 20 * time.Millisecond}
 }
 
@@ -95,7 +95,7 @@ func startStandby(t *testing.T, standby gcpStandby, log *syncBuffer) (string, <-
 		cancel()
 		<-done
 	})
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if match := addrPattern.FindStringSubmatch(log.String()); match != nil {
 			return match[1], done

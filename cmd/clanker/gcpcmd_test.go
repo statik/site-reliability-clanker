@@ -141,7 +141,8 @@ func TestTheImportChoosesTheTokenOfThePersonThenTheSignInThenGcloud(t *testing.T
 	home := os.Getenv("HOME")
 	noVariables := func(string) string { return "" }
 	_, err := gcpTokens(ctx, noVariables, home)
-	if err == nil || !strings.Contains(err.Error(), "no Google credentials") {
+	if err == nil || !strings.Contains(err.Error(), "no Google credentials") ||
+		!strings.Contains(err.Error(), "clanker gcp login") {
 		t.Fatalf("without any credentials: %v", err)
 	}
 	if err := runGCP(ctx, []string{"login"}, command); err != nil {

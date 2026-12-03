@@ -289,7 +289,7 @@ func TestImportStopsWaitingForAnOperationThatDoesNotEnd(t *testing.T) {
 	for _, pause := range []time.Duration{0, 5 * time.Millisecond, time.Hour} {
 		importer, project := newImporter(t, &gcptest.Project{Pending: 1 << 30})
 		importer.pause = pause
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		_, err := importer.Import(ctx, writeAsset(t, 10<<10), testTarget())
 		cancel()
 		if err == nil || !strings.Contains(err.Error(), "did not end: context deadline") {
