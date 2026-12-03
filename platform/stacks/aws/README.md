@@ -110,11 +110,12 @@ secret and no log event.
 On Kubernetes the session of `runbook` only signs the tokens of the cluster. `20-cluster`
 gives it an access entry with the Kubernetes group `clanker-runbook` and no access policy, and
 `40-platform` binds that group to the rights of the runbook identity of the local target in
-the application namespace: `get`, `list` and `patch` on deployments, `get` and `list` on pods
-and their logs. Its IAM policy is for the hosts: Run Command with the fixed documents of a
-host (`clanker-<env>-kit-*-read`, `-unit`, `-backup`, `-drill`), a snapshot of a data volume,
-and the volume of a restore drill, which carries the tag `clanker_purpose` = `drill` and is
-the only volume that it can detach or delete.
+the application namespace: `get`, `list`, `watch` and `patch` on deployments (`kubectl rollout
+status` watches the deployment), `get` and `list` on pods and their logs, and `exec` into the
+data pod `<namespace>-data-0` only. Its IAM policy is for the hosts: Run Command with the
+fixed documents of a host (`clanker-<env>-kit-*-read`, `-unit`, `-backup`, `-drill`), a
+snapshot of a data volume, and the volume of a restore drill, which carries the tag
+`clanker_purpose` = `drill` and is the only volume that it can detach or delete.
 
 `debugger` has the same kind of access entry, with the group `clanker-debugger`.
 `40-platform` binds that group to the `ClusterRole` `view` in the application namespace, as
@@ -264,7 +265,7 @@ CI checks that the policies of this README allow each entry
 and tag call, so that a policy that refuses a tag key other than `clanker_*` fails the
 check. A change to a layer that makes a new call adds
 it to the table: a new AWS resource or data source type without an entry fails a Go test of
-`scripts/verify/permaudit`. A change to a policy that drops a needed call fails the check.
+`internal/permtable`. A change to a policy that drops a needed call fails the check.
 `docs/HANDOFF.md`, "The AWS permission audit", tells how to check the roles of a live
 environment with `iam:SimulatePrincipalPolicy`.
 

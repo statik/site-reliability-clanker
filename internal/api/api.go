@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/agent"
@@ -74,6 +75,9 @@ type Server struct {
 	// Generated returns the value of a generated input of a pack, which the core makes from
 	// the signing key of its broker (internal/packinputs). Nil gives no value.
 	Generated func(name, input string) (string, error)
+
+	// tasks are the tasks that requests started in the background.
+	tasks sync.WaitGroup
 }
 
 // ErrNotSignedIn means that a request carries no valid sign-in.

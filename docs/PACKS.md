@@ -1745,7 +1745,7 @@ password, as a SecureString parameter. Secrets Manager stays closed to the agent
 Each new call gets its entry in `permissions.yaml`. Each new resource type of a layer
 (`aws_instance`, `aws_launch_template`, `aws_ebs_volume`, `aws_volume_attachment`,
 `aws_iam_instance_profile`, `aws_ssm_document`, `aws_ssm_parameter`)
-fails the test of `scripts/verify/permaudit` until it has one. The offline check
+fails the test of `internal/permtable` until it has one. The offline check
 (`scripts/verify/aws-permissions-check.sh`) then shows that the policies allow each call,
 with the two made-up required tags on each create.
 

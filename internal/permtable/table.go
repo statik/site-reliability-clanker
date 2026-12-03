@@ -1,9 +1,13 @@
-package main
+// Package permtable reads the table of the AWS calls that the layers of an environment
+// need, platform/stacks/aws/permissions.yaml, and asks the IAM simulator whether the agent
+// roles may make them. The core and the tool scripts/verify/permaudit share it.
+package permtable
 
 import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -11,6 +15,9 @@ import (
 
 	"go.yaml.in/yaml/v3"
 )
+
+// Path is the place of the table in the platform repository.
+const Path = "platform/stacks/aws/permissions.yaml"
 
 // Table is the list of AWS actions that the layers of an environment need:
 // platform/stacks/aws/permissions.yaml. Its header explains each field.
@@ -86,20 +93,26 @@ var (
 // but no Deny may refuse it and the boundary must allow it.
 const ExpectResourcePolicy = "resource-policy"
 
-// LoadTable reads and checks the table. An unknown field is an error.
+// LoadTable reads and checks the table in a file. An unknown field is an error.
 func LoadTable(path string) (Table, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Table{}, fmt.Errorf("read the table: %w", err)
 	}
+	return Parse(data, path)
+}
+
+// Parse reads and checks the text of a table. name says where the text comes from, for the
+// errors. An unknown field is an error.
+func Parse(data []byte, name string) (Table, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	var table Table
 	if err := decoder.Decode(&table); err != nil {
-		return Table{}, fmt.Errorf("read the table %s: %w", path, err)
+		return Table{}, fmt.Errorf("read the table %s: %w", name, err)
 	}
 	if len(table.Entries) == 0 {
-		return Table{}, fmt.Errorf("the table %s has no entries", path)
+		return Table{}, fmt.Errorf("the table %s has no entries", name)
 	}
 	var problems []error
 	for i, entry := range table.Entries {
@@ -284,7 +297,7 @@ func (e Entry) resolveContext(vars Vars, requiredTags map[string]string) (
 // addRequiredTags adds each required tag to the request tags and to aws:TagKeys, unless the
 // context already has a request tag with its key.
 func addRequiredTags(context map[string][]string, requiredTags map[string]string) {
-	for _, key := range sortedKeys(requiredTags) {
+	for _, key := range slices.Sorted(maps.Keys(requiredTags)) {
 		if _, set := context["aws:RequestTag/"+key]; set {
 			continue
 		}

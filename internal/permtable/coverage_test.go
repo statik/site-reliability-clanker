@@ -1,11 +1,14 @@
-package main
+package permtable_test
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 )
 
 var (
@@ -56,8 +59,8 @@ func typeKey(block, kind string) string {
 // Each AWS resource type of a layer, with the modules that it calls, needs an entry in the
 // table, so that a new resource type cannot skip the table.
 func TestEachAWSResourceTypeOfALayerIsInTheTable(t *testing.T) {
-	root := filepath.Join("..", "..", "..")
-	table, err := LoadTable(filepath.Join(root, defaultTable))
+	root := filepath.Join("..", "..")
+	table, err := permtable.LoadTable(repositoryTable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,13 +68,13 @@ func TestEachAWSResourceTypeOfALayerIsInTheTable(t *testing.T) {
 	for _, entry := range table.Entries {
 		listed[entry.Layer+" "+entry.Resource] = true
 	}
-	for _, layer := range Layers {
+	for _, layer := range permtable.Layers {
 		found := map[string]bool{}
 		awsTypes(t, filepath.Join(root, "platform", "stacks", "aws", layer), found,
 			map[string]bool{})
-		for _, kind := range sortedKeys(found) {
+		for _, kind := range slices.Sorted(maps.Keys(found)) {
 			if !slices.Contains(noPermission, kind) && !listed[layer+" "+kind] {
-				t.Errorf("%s uses %s, which has no entry in %s", layer, kind, defaultTable)
+				t.Errorf("%s uses %s, which has no entry in %s", layer, kind, permtable.Path)
 			}
 		}
 	}
