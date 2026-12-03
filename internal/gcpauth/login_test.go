@@ -249,9 +249,9 @@ func TestASignInNeedsTheClientOfSRC(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.StartLogin(context.Background()); err == nil ||
+	if _, err := g.StartLogin(context.Background()); !errors.Is(err, gcpauth.ErrNoClient) ||
 		!strings.Contains(err.Error(), path) {
-		t.Fatalf("error %v, want one that names %s", err, path)
+		t.Fatalf("error %v, want ErrNoClient that names %s", err, path)
 	}
 }
 

@@ -12,6 +12,10 @@ import (
 // ClientFile is the name of the OAuth client of S.R.C. in the directory of the sign-in.
 const ClientFile = "oauth-client.json"
 
+// ErrNoClient says that the OAuth client of S.R.C. is not on this machine. Without it the
+// sign-in cannot start or renew, and a program can use other credentials.
+var ErrNoClient = errors.New("the OAuth client of S.R.C. is not on this machine")
+
 // Client is the OAuth client of S.R.C. at Google: a client of the type Desktop app. Google
 // does not treat the secret of such a client as confidential, but the ID names the project
 // that holds the client, so neither is in the repository.
@@ -31,9 +35,9 @@ func (g *Google) LoadClient() (Client, error) {
 	info, err := os.Stat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return Client{}, fmt.Errorf("the OAuth client of S.R.C. is not at %s: download the "+
-			"JSON of its Desktop app client from the Google Cloud console (APIs & Services, "+
-			"Credentials) and save it there with mode 0600", path)
+		return Client{}, fmt.Errorf("%w: download the JSON of its Desktop app client from "+
+			"the Google Cloud console (APIs & Services, Credentials) and save it at %s with "+
+			"mode 0600", ErrNoClient, path)
 	case err != nil:
 		return Client{}, fmt.Errorf("read the OAuth client of S.R.C.: %w", err)
 	case info.Mode().Perm()&0o077 != 0:

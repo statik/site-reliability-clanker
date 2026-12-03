@@ -113,23 +113,24 @@ func (r Request) Check() error {
 // surveyTime is how long a survey may take. It makes some 50 calls.
 const surveyTime = 2 * time.Minute
 
-// Run surveys the project with the sign-in of g. It gets an access token first, so that a
-// sign-in that is missing or that Google refused ends it with the error of the sign-in,
-// which gcpauth.ErrNotSignedIn or gcpauth.ErrSignInEnded matches, before any call.
-func Run(ctx context.Context, g *gcpauth.Google, r Request) (Report, error) {
+// Run surveys the project with the credentials of source: the Google Cloud sign-in of
+// S.R.C., or other credentials of the person. standIn is the address of a stand-in for the
+// Google APIs, or "" for Google. It gets an access token first, so that credentials that
+// Google refused end it with their error, which gcpauth.ErrSignInEnded matches for the
+// sign-in, before any call.
+func Run(ctx context.Context, source oauth2.TokenSource, standIn string, r Request) (Report,
+	error) {
 	if err := r.Check(); err != nil {
 		return Report{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, surveyTime)
 	defer cancel()
-	source, err := g.TokenSource(ctx)
-	if err != nil {
-		return Report{}, err
-	}
 	if _, err := source.Token(); err != nil {
 		return Report{}, err
 	}
-	services, err := NewServices(ctx, source, g.Client(source), r.Project, g.Endpoints.APIs)
+	vertex := &http.Client{Transport: &oauth2.Transport{Source: source,
+		Base: gcpauth.NewHTTPClient(nil).Transport}}
+	services, err := NewServices(ctx, source, vertex, r.Project, standIn)
 	if err != nil {
 		return Report{}, err
 	}

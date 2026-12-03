@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/gcpauth"
@@ -134,7 +135,15 @@ func (c gcpCommand) survey(ctx context.Context, args []string) error {
 	if err := request.Check(); err != nil {
 		return fmt.Errorf("%w\n%s", err, gcpUsage)
 	}
-	report, err := gcpsurvey.Run(ctx, c.google, request)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("find the home directory for the Google credentials: %w", err)
+	}
+	tokens, err := gcpTokens(ctx, os.Getenv, home)
+	if err != nil {
+		return err
+	}
+	report, err := gcpsurvey.Run(ctx, tokens, c.google.Endpoints.APIs, request)
 	if err != nil {
 		return err
 	}

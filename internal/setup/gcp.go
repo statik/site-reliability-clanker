@@ -211,7 +211,11 @@ func (s *Server) postGCPSurvey(r *http.Request) (any, error) {
 	if err := request.Check(); err != nil {
 		return nil, invalid("%v", err)
 	}
-	report, err := gcpsurvey.Run(r.Context(), s.google, request)
+	source, err := s.google.TokenSource(r.Context())
+	if err != nil {
+		return nil, gcpError(err)
+	}
+	report, err := gcpsurvey.Run(r.Context(), source, s.google.Endpoints.APIs, request)
 	if err != nil {
 		return nil, gcpError(err)
 	}
