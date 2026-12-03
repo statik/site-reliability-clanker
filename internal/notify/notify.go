@@ -205,34 +205,60 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 	return m
 }
 
-// maxDestroysShown is the number of destroyed or replaced resources that a message names.
-// A teardown destroys many; the page of the work item lists them all.
-const maxDestroysShown = 10
+// A message names at most maxDestroysShown destroyed or replaced resources, in at most
+// maxDestroysText characters: a field of Slack holds 2,000 characters, and the Discord
+// adapter cuts a field at 1,000. A teardown destroys many resources with long addresses; the
+// page of the work item lists them all.
+const (
+	maxDestroysShown = 10
+	maxDestroysText  = 900
+)
 
 // destroysText returns the number and the first names of the resources that the plans of a
 // request for approval destroy or replace, or "" when they destroy nothing. The value is the
-// field destroys of the event: a []string, or a []any after a round trip through JSON.
+// field destroys of the event.
 func destroysText(value any) string {
-	lines := []string{}
+	lines := stringList(value)
+	if len(lines) == 0 {
+		return ""
+	}
+	text := fmt.Sprintf("%d:", len(lines))
+	shown := 0
+	for _, line := range lines {
+		if shown == maxDestroysShown || len(text)+len(line)+2 > maxDestroysText {
+			break
+		}
+		if shown > 0 {
+			text += ";"
+		}
+		text += " " + line
+		shown++
+	}
+	switch more := len(lines) - shown; {
+	case shown == 0:
+		text += " the page of the work item lists them"
+	case more > 0:
+		text += fmt.Sprintf(" (%d more on the page of the work item)", more)
+	}
+	return text
+}
+
+// stringList returns the strings of a list in the data of an event: a []string, or a []any
+// after a round trip through JSON.
+func stringList(value any) []string {
 	switch list := value.(type) {
 	case []string:
-		lines = list
+		return list
 	case []any:
+		lines := []string{}
 		for _, item := range list {
 			if line, ok := item.(string); ok {
 				lines = append(lines, line)
 			}
 		}
+		return lines
 	}
-	if len(lines) == 0 {
-		return ""
-	}
-	shown := lines[:min(len(lines), maxDestroysShown)]
-	text := fmt.Sprintf("%d: %s", len(lines), strings.Join(shown, "; "))
-	if more := len(lines) - len(shown); more > 0 {
-		text += fmt.Sprintf("; %d more on the page of the work item", more)
-	}
-	return text
+	return nil
 }
 
 func severity(eventType string) string {
