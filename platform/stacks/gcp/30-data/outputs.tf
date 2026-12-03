@@ -29,8 +29,8 @@ output "rwx_storage_class" {
 }
 
 output "backup_bucket" {
-  description = "Bucket for database backups."
-  value       = module.backup_bucket.name
+  description = "Bucket for database backups. 00-bootstrap makes it, so no agent identity needs a role on the buckets of the project."
+  value       = data.terraform_remote_state.bootstrap.outputs.backup_bucket
 }
 
 output "shared_fs_capacity_gb" {

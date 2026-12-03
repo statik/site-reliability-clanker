@@ -1,6 +1,21 @@
 locals {
   layers = ["10-network", "20-cluster", "30-data", "40-platform", "50-app"]
 
+  # The account ID is clanker-<env>-<suffix>. Google Cloud allows 30 characters, so the
+  # suffix has 8 characters at most and env_name has 13 at most.
+  account_suffixes = merge(
+    { observer = "observer", planner = "planner", debugger = "debugger" },
+    { for layer in local.layers : "applier-${layer}" => "apply-${split("-", layer)[0]}" },
+  )
+
+  account_prefix = "clanker-${var.env_name}"
+
+  # The members of the agent identities and of the node account, known before the apply.
+  own_members = [
+    for suffix in concat(values(local.account_suffixes), ["node"]) :
+    "serviceAccount:${local.account_prefix}-${suffix}@${var.project_id}.iam.gserviceaccount.com"
+  ]
+
   observer_roles = [
     "roles/artifactregistry.reader",
     "roles/cloudsql.viewer",
@@ -11,22 +26,13 @@ locals {
     "roles/monitoring.viewer",
   ]
 
-  # Roles with standing access. None of them can change a resource.
-  standing_roles = {
+  # Roles on the whole project. No role here reads or changes a secret, a bucket or a key:
+  # the agent identities get those on the resources of this environment only (see below), so
+  # they cannot reach the secrets, buckets and keys of the home of the control plane.
+  project_roles = {
     observer = local.observer_roles
-    planner = concat(local.observer_roles, [
-      "roles/iam.securityReviewer",
-      "roles/secretmanager.secretAccessor",
-      "roles/secretmanager.viewer",
-      "roles/storage.bucketViewer",
-    ])
-  }
-
-  # Roles that IAM grants only inside a grant window.
-  elevated_roles = {
-    "debugger" = [
-      "roles/container.clusterViewer",
-    ]
+    planner  = concat(local.observer_roles, ["roles/iam.securityReviewer"])
+    debugger = ["roles/container.clusterViewer"]
     "applier-10-network" = [
       "roles/artifactregistry.admin",
       "roles/compute.networkAdmin",
@@ -37,51 +43,112 @@ locals {
       "roles/container.admin",
     ]
     "applier-30-data" = [
-      "roles/cloudsql.admin",
       "roles/compute.networkViewer",
       "roles/container.admin",
       "roles/file.editor",
-      "roles/secretmanager.admin",
-      "roles/storage.admin",
     ]
     "applier-40-platform" = [
       "roles/container.admin",
-      "roles/secretmanager.secretAccessor",
     ]
     "applier-50-app" = [
       "roles/container.developer",
     ]
   }
 
-  appliers = [for layer in local.layers : "applier-${layer}"]
-
-  identity_names = concat(keys(local.standing_roles), keys(local.elevated_roles))
-
-  standing_bindings = merge([
-    for identity, roles in local.standing_roles : {
+  project_bindings = merge([
+    for identity, roles in local.project_roles : {
       for role in roles : "${identity}/${role}" => { identity = identity, role = role }
     }
   ]...)
 
-  elevated_bindings = merge([
-    for identity, roles in local.elevated_roles : {
+  # 30-data names its Cloud SQL instance clanker-<env>-30-<name>-<suffix>. A Cloud SQL
+  # instance name cannot be used again for a week after a delete, so the name has a random
+  # suffix and the condition tests a prefix. env_name has no part "core" and no part of two
+  # digits, so this prefix matches no instance of another environment and no instance
+  # clanker-<env>-core-* of the home of the control plane. Instances are listed, and perhaps
+  # created, on the project: the project is the resource of those checks. IAM Conditions do
+  # not cover Cloud SQL users, so this binding gives no right on a user: 30-data sets the
+  # password of postgres when it creates the instance.
+  sql_instance_prefix = "${local.account_prefix}-30-"
+
+  scoped_bindings = {
+    "applier-30-data/roles/cloudsql.admin" = {
+      identity    = "applier-30-data"
+      role        = "roles/cloudsql.admin"
+      title       = "clanker-cloud-sql-of-30-data"
+      description = "Only the Cloud SQL instances whose name starts with ${local.sql_instance_prefix}."
+      expression = join(" || ", [
+        "resource.type == \"cloudresourcemanager.googleapis.com/Project\"",
+        "resource.name.startsWith(\"projects/${var.project_id}/instances/${local.sql_instance_prefix}\")",
+      ])
+    }
+  }
+
+  # The state of this environment is below <env_name>/ in the state bucket (the prefix
+  # <env_name>/<layer> of each layer). Objects are listed on the bucket, so the read
+  # condition also matches the bucket.
+  state_bucket_resource = "projects/_/buckets/${var.state_bucket}"
+  state_objects         = "${local.state_bucket_resource}/objects/${var.env_name}/"
+
+  state_read = join(" || ", [
+    "resource.name == \"${local.state_bucket_resource}\"",
+    "resource.name.startsWith(\"${local.state_objects}\")",
+  ])
+
+  # The planner takes the lock of a layer for its plan: an object <layer>/default.tflock.
+  state_lock = join(" && ", [
+    "resource.name.startsWith(\"${local.state_objects}\")",
+    "resource.name.endsWith(\".tflock\")",
+  ])
+
+  state_bindings = merge(
+    {
+      "planner/read" = {
+        identity   = "planner"
+        role       = "roles/storage.objectViewer"
+        title      = "clanker-state-of-${var.env_name}"
+        expression = local.state_read
+      }
+      "planner/lock" = {
+        identity   = "planner"
+        role       = "roles/storage.objectUser"
+        title      = "clanker-state-locks-of-${var.env_name}"
+        expression = local.state_lock
+      }
+    },
+    {
+      for layer in local.layers : "applier-${layer}/write" => {
+        identity   = "applier-${layer}"
+        role       = "roles/storage.objectUser"
+        title      = "clanker-state-of-${var.env_name}"
+        expression = local.state_read
+      }
+    },
+  )
+
+  # The admin password of the database of 30-data: 30-data writes it, and the planner and
+  # 40-platform read it.
+  secret_roles = {
+    planner = [
+      "roles/secretmanager.secretAccessor",
+      "roles/secretmanager.viewer",
+    ]
+    "applier-30-data" = [
+      "roles/secretmanager.secretAccessor",
+      "roles/secretmanager.secretVersionManager",
+      "roles/secretmanager.viewer",
+    ]
+    "applier-40-platform" = [
+      "roles/secretmanager.secretAccessor",
+      "roles/secretmanager.viewer",
+    ]
+  }
+
+  secret_bindings = merge([
+    for identity, roles in local.secret_roles : {
       for role in roles : "${identity}/${role}" => { identity = identity, role = role }
     }
   ]...)
-
-  # A window that starts and ends at the same instant never matches a request.
-  closed_window = {
-    not_before = "1970-01-01T00:00:00Z"
-    expires    = "1970-01-01T00:00:00Z"
-  }
-
-  window_expressions = {
-    for identity in keys(local.elevated_roles) : identity => format(
-      "request.time >= timestamp(\"%s\") && request.time < timestamp(\"%s\")",
-      lookup(var.grant_windows, identity, local.closed_window).not_before,
-      lookup(var.grant_windows, identity, local.closed_window).expires,
-    )
-  }
 
   denied_permissions = [
     "cloudresourcemanager.googleapis.com/projects.delete",
@@ -102,69 +169,88 @@ locals {
 }
 
 resource "google_service_account" "agent" {
-  for_each = toset(local.identity_names)
+  for_each = local.account_suffixes
 
   project      = var.project_id
-  account_id   = "clanker-${each.key}"
-  display_name = "Clanker ${each.key}"
+  account_id   = "${local.account_prefix}-${each.value}"
+  display_name = "Clanker ${var.env_name} ${each.key}"
 }
 
-# The binding is authoritative for the role, so no other member can mint tokens.
+# The control plane mints a short access token for each job (generateAccessToken). Only its
+# service account can: the binding is authoritative for the role, so OpenTofu removes any
+# other member.
 resource "google_service_account_iam_binding" "broker_token_creator" {
-  for_each = toset(var.broker_principal == "" ? [] : local.identity_names)
+  for_each = google_service_account.agent
 
-  service_account_id = google_service_account.agent[each.key].name
+  service_account_id = each.value.name
   role               = "roles/iam.serviceAccountTokenCreator"
   members            = [var.broker_principal]
+
+  lifecycle {
+    precondition {
+      condition     = !contains(local.own_members, var.broker_principal)
+      error_message = "broker_principal must be the service account of the control plane, not an agent identity or the node account."
+    }
+  }
 }
 
-resource "google_project_iam_member" "standing" {
-  for_each = local.standing_bindings
+resource "google_project_iam_member" "project" {
+  for_each = local.project_bindings
 
   project = var.project_id
   role    = each.value.role
   member  = google_service_account.agent[each.value.identity].member
 }
 
-resource "google_storage_bucket_iam_member" "planner_state" {
-  bucket = var.state_bucket
-  role   = "roles/storage.objectViewer"
-  member = google_service_account.agent["planner"].member
-}
-
-resource "google_project_iam_member" "elevated" {
-  for_each = local.elevated_bindings
+resource "google_project_iam_member" "scoped" {
+  for_each = local.scoped_bindings
 
   project = var.project_id
   role    = each.value.role
   member  = google_service_account.agent[each.value.identity].member
 
   condition {
-    title       = "clanker-grant-window"
-    description = "Usable only inside the grant window of ${each.value.identity}."
-    expression  = local.window_expressions[each.value.identity]
+    title       = each.value.title
+    description = each.value.description
+    expression  = each.value.expression
   }
 }
 
-resource "google_storage_bucket_iam_member" "applier_state" {
-  for_each = toset(local.appliers)
+resource "google_storage_bucket_iam_member" "state" {
+  for_each = local.state_bindings
 
   bucket = var.state_bucket
-  role   = "roles/storage.objectUser"
-  member = google_service_account.agent[each.key].member
+  role   = each.value.role
+  member = google_service_account.agent[each.value.identity].member
 
   condition {
-    title       = "clanker-grant-window"
-    description = "Usable only inside the grant window of ${each.key}."
-    expression  = local.window_expressions[each.key]
+    title       = each.value.title
+    description = "Only the state of the environment ${var.env_name}."
+    expression  = each.value.expression
   }
+
+  lifecycle {
+    precondition {
+      condition     = !startswith(var.state_bucket, "${local.account_prefix}-core")
+      error_message = "state_bucket must not be a bucket of the home of the control plane (${local.account_prefix}-core*)."
+    }
+  }
+}
+
+resource "google_secret_manager_secret_iam_member" "postgres_admin" {
+  for_each = local.secret_bindings
+
+  project   = var.project_id
+  secret_id = var.postgres_admin_secret
+  role      = each.value.role
+  member    = google_service_account.agent[each.value.identity].member
 }
 
 # GKE nodes run as this account. It is not an agent identity and no token is minted for it.
 resource "google_service_account" "node" {
   project      = var.project_id
-  account_id   = "clanker-node"
-  display_name = "Clanker GKE nodes"
+  account_id   = "${local.account_prefix}-node"
+  display_name = "Clanker ${var.env_name} GKE nodes"
 }
 
 resource "google_project_iam_member" "node" {
@@ -178,22 +264,21 @@ resource "google_project_iam_member" "node" {
   member  = google_service_account.node.member
 }
 
+# 20-cluster makes the node pool with the node account.
 resource "google_service_account_iam_member" "cluster_applier_uses_node" {
   service_account_id = google_service_account.node.name
   role               = "roles/iam.serviceAccountUser"
   member             = google_service_account.agent["applier-20-cluster"].member
-
-  condition {
-    title       = "clanker-grant-window"
-    description = "Usable only inside the grant window of applier-20-cluster."
-    expression  = local.window_expressions["applier-20-cluster"]
-  }
 }
 
+# Creating a deny policy needs roles/iam.denyAdmin, which Google Cloud grants only on the
+# organization. Without it the person can choose deny_guard = false.
 resource "google_iam_deny_policy" "guard" {
+  count = var.deny_guard ? 1 : 0
+
   parent       = urlencode("cloudresourcemanager.googleapis.com/projects/${var.project_id}")
-  name         = "clanker-agent-guard"
-  display_name = "Clanker agent identities cannot change IAM or mint credentials"
+  name         = "${local.account_prefix}-agent-guard"
+  display_name = "Clanker ${var.env_name}: agent identities cannot change IAM or mint credentials"
 
   rules {
     description = "No agent identity can change IAM, make keys or impersonate an account."

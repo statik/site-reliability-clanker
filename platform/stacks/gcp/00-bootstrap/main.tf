@@ -56,13 +56,52 @@ module "evidence_bucket" {
   depends_on = [google_project_service.required]
 }
 
+# This layer makes the backup bucket of 30-data and the secret of its database password, so
+# that no agent identity needs a role on the buckets or the secrets of the whole project.
+# An IAM condition on a name cannot allow a create of a bucket or a secret: Google Cloud
+# checks those creates on the project.
+module "backup_bucket" {
+  source = "../../../modules/gcp/object-storage"
+
+  name          = "${var.project_id}-${var.env_name}-backup"
+  location      = var.region
+  force_destroy = var.ttl_hours > 0
+
+  depends_on = [google_project_service.required]
+}
+
+resource "google_secret_manager_secret" "postgres_admin" {
+  project   = var.project_id
+  secret_id = "clanker-${var.env_name}-postgres-admin"
+
+  replication {
+    user_managed {
+      replicas {
+        location = var.region
+      }
+    }
+  }
+
+  depends_on = [google_project_service.required]
+}
+
 module "agent_identities" {
   source = "../../../modules/gcp/agent-identities"
 
-  project_id       = var.project_id
-  state_bucket     = module.state_bucket.name
-  broker_principal = var.broker_principal
-  grant_windows    = var.grant_windows
+  project_id            = var.project_id
+  env_name              = var.env_name
+  state_bucket          = module.state_bucket.name
+  broker_principal      = var.broker_principal
+  postgres_admin_secret = google_secret_manager_secret.postgres_admin.secret_id
+  deny_guard            = var.deny_guard
 
   depends_on = [google_project_service.required]
+}
+
+# A plan without the deny policy warns with this message. The installer records the choice.
+check "deny_guard" {
+  assert {
+    condition     = var.deny_guard
+    error_message = "deny_guard is false: no IAM deny policy covers the agent identities of ${var.env_name}. Only their allow bindings limit them. The person chose this."
+  }
 }

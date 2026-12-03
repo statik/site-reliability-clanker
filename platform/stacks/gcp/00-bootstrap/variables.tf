@@ -1,10 +1,16 @@
 variable "env_name" {
-  description = "Environment name, for example gcp-sandbox."
+  description = <<-EOT
+    Environment name, for example gcp-sandbox. The service accounts are
+    clanker-<env_name>-<role>, with 30 characters at most, so it has 13 characters at most.
+  EOT
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{1,19}$", var.env_name))
-    error_message = "env_name must be 2 to 20 characters: lowercase letters, digits and hyphens, with a letter first."
+    condition = (
+      can(regex("^[a-z][a-z0-9-]{1,11}[a-z0-9]$", var.env_name)) &&
+      !can(regex("(^|-)(core|[0-9]{2})(-|$)", var.env_name))
+    )
+    error_message = "env_name must be 3 to 13 lowercase letters, digits or hyphens, start with a letter, not end with a hyphen, and have no part between hyphens that is core or two digits."
   }
 }
 
@@ -15,17 +21,11 @@ variable "state_location" {
 
 variable "broker_principal" {
   description = <<-EOT
-    IAM member that can mint tokens for the agent identities, for example
-    serviceAccount:broker@my-project.iam.gserviceaccount.com. Empty means none.
+    The service account of the control plane, for example
+    serviceAccount:clanker-sandbox-core@my-project.iam.gserviceaccount.com. It is the only
+    member that can mint tokens for the agent identities.
   EOT
   type        = string
-
-  validation {
-    condition = var.broker_principal == "" || can(regex(
-      "^(serviceAccount|user|group|principal|principalSet):", var.broker_principal
-    ))
-    error_message = "broker_principal must be empty or an IAM member such as serviceAccount:<email>."
-  }
 }
 
 variable "ttl_hours" {
@@ -48,15 +48,12 @@ variable "region" {
   type        = string
 }
 
-variable "grant_windows" {
+variable "deny_guard" {
   description = <<-EOT
-    Open grant windows. The key is an elevated identity (`debugger` or `applier-<layer>`).
-    The values are RFC 3339 UTC timestamps. IAM refuses each request that an elevated
-    identity makes outside its window. An identity with no entry has no usable role.
+    Make the IAM deny policy clanker-<env_name>-agent-guard. The identity that applies this
+    layer then needs roles/iam.denyAdmin, which Google Cloud grants only on the organization.
+    false: the person chose to run without the deny policy, and the plan warns.
   EOT
-  type = map(object({
-    not_before = string
-    expires    = string
-  }))
-  default = {}
+  type        = bool
+  default     = true
 }

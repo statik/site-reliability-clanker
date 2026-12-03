@@ -1,10 +1,13 @@
 variable "env_name" {
-  description = "Environment name, for example gcp-sandbox."
+  description = "Environment name, for example gcp-sandbox. 00-bootstrap gives the rule."
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{1,19}$", var.env_name))
-    error_message = "env_name must be 2 to 20 characters: lowercase letters, digits and hyphens, with a letter first."
+    condition = (
+      can(regex("^[a-z][a-z0-9-]{1,11}[a-z0-9]$", var.env_name)) &&
+      !can(regex("(^|-)(core|[0-9]{2})(-|$)", var.env_name))
+    )
+    error_message = "env_name must be 3 to 13 lowercase letters, digits or hyphens, start with a letter, not end with a hyphen, and have no part between hyphens that is core or two digits."
   }
 }
 
