@@ -184,8 +184,14 @@ func environmentPacks(orch *orchestrator.Orchestrator, o options) ([]applayer.In
 func installStarting(orch *orchestrator.Orchestrator, o options) (
 	[]orchestrator.InstalledPack, error) {
 	manifests := []pack.Pack{}
+	cloud := orch.Envs[o.env].Cloud
 	for _, name := range o.starting {
 		candidate := o.catalogPack(name).pack
+		if candidate.IsHost() && cloud != applayer.HostCloud {
+			return nil, fmt.Errorf("the pack %s runs on a machine of its own, which only the "+
+				"layers of the target %s make; the environment %s is on the target %s",
+				name, applayer.HostCloud, o.env, cloud)
+		}
 		if err := pack.Fits(manifests, candidate); err != nil {
 			return nil, err
 		}

@@ -3,8 +3,11 @@
 // target the stack of the application layer has a file app-<name>.tf for each pack, with
 // its variables, its module app_<name> and its URL and version outputs. The package also
 // writes the lines of the packs in terraform.tfvars of the layer, the lines packs and
-// workloads_namespaces of 40-platform, and moved.tf of 40-platform, which moves the
-// objects of a layer of one pack into the module of that pack.
+// workloads_namespaces of 40-platform, the line hosts of 40-platform on AWS, and moved.tf of
+// 40-platform, which moves the objects of a layer of one pack into the module of that pack.
+//
+// A pack of deploy.kind host runs on a machine of its own, which only the layers on AWS
+// make (docs/PACKS.md part E). Its files go into the stacks of AWS only.
 //
 // Every name and value that goes into a file comes from a pack that Load checked, so each
 // is a name, a number or a path of a fixed pattern. The package starts no program: the
@@ -50,20 +53,30 @@ var appTemplate string
 //go:embed moved.tf.tmpl
 var movedTemplate string
 
+//go:embed host.tf.tmpl
+var hostTemplate string
+
+// HostCloud is the only target whose layers make the machine of a host pack.
+const HostCloud = "aws"
+
 var (
 	funcs  = template.FuncMap{"quote": quote, "list": list}
 	render = template.Must(template.New("app").Funcs(funcs).Parse(appTemplate))
 	moves  = template.Must(template.New("moved").Funcs(funcs).Parse(movedTemplate))
+	hosts  = template.Must(template.New("host").Funcs(funcs).Parse(hostTemplate))
 	// assignment is a line of a tfvars file that sets one variable on one line.
-	assignment      = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(\S.*)$`)
-	packsLine       = regexp.MustCompile(`(?m)^(packs\s*=\s*)\[[^\]\n]*\]$`)
-	workloadsLine   = regexp.MustCompile(`(?m)^workloads_namespaces\s*=.*(\n|$)`)
+	assignment    = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(\S.*)$`)
+	packsLine     = regexp.MustCompile(`(?m)^(packs\s*=\s*)\[[^\]\n]*\]$`)
+	workloadsLine = regexp.MustCompile(`(?m)^workloads_namespaces\s*=.*(\n|$)`)
+	hostsLine     = regexp.MustCompile(`(?m)^hosts\s*=.*(\n|$)`)
+	hostEntry     = regexp.MustCompile(`"([a-z][a-z0-9-]{0,30})"\s*=\s*\{\s*` +
+		`instance_type\s*=\s*"([a-z0-9.]{1,20})"\s*,\s*data_gb\s*=\s*([0-9]{1,5})\s*\}`)
 	errNoPacks      = errors.New("an environment has at least one pack")
 	errOtherLayers  = errors.New("the packs of an environment deploy in one layer")
 	errNoRoute      = errors.New("the pack has no deploy.route")
 	errNoLayerStack = errors.New("the platform has no stack of the layer of the packs")
-	errHostPack     = errors.New("the layers for a pack of deploy.kind host are not built " +
-		"yet (docs/PACKS.md E.16)")
+	errHostTarget   = errors.New("a pack of deploy.kind host runs on a machine of its own, " +
+		"which only the layers of the target " + HostCloud + " make")
 )
 
 // Installed is a pack of an environment as the layers deploy it.
@@ -109,19 +122,17 @@ func Files(packs []Installed, platform fs.FS) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	apps := map[string][]byte{}
-	for i, p := range packs {
-		if apps[AppFile(p.Pack.Name)], err = AppTF(p, i == 0); err != nil {
-			return nil, err
-		}
-	}
 	files := map[string][]byte{}
 	for _, cloud := range pack.Clouds {
 		stack := path.Join("stacks", cloud, layer)
 		if _, err := fs.Stat(platform, stack); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err := stackFiles(files, platform, cloud, stack, packs, apps); err != nil {
+		placed := ForCloud(cloud, packs)
+		if len(placed) == 0 {
+			continue
+		}
+		if err := stackFiles(files, platform, cloud, stack, placed); err != nil {
 			return nil, err
 		}
 	}
@@ -132,11 +143,30 @@ func Files(packs []Installed, platform fs.FS) (map[string][]byte, error) {
 	return files, nil
 }
 
+// ForCloud returns the packs that the layers of a target deploy: every pack on AWS, and the
+// packs that are not host packs on the other targets.
+func ForCloud(cloud string, packs []Installed) []Installed {
+	if cloud == HostCloud {
+		return packs
+	}
+	placed := []Installed{}
+	for _, p := range packs {
+		if !p.Pack.IsHost() {
+			placed = append(placed, p)
+		}
+	}
+	return placed
+}
+
 // stackFiles adds the generated files of one target to files.
 func stackFiles(files map[string][]byte, platform fs.FS, cloud, stack string,
-	packs []Installed, apps map[string][]byte) error {
-	for name, data := range apps {
-		files[path.Join(stack, name)] = data
+	packs []Installed) error {
+	for i, p := range packs {
+		data, err := AppTF(cloud, p, i == 0)
+		if err != nil {
+			return err
+		}
+		files[path.Join(stack, AppFile(p.Pack.Name))] = data
 	}
 	var err error
 	layerVars := path.Join(stack, VarsFile)
@@ -219,13 +249,14 @@ type route struct {
 	Hostname, Wildcard bool
 }
 
-// AppTF returns app-<name>.tf of the stacks of the layer of a pack. The file of the first
-// pack of the environment moves the module of the layout of one pack to its module.
-func AppTF(p Installed, first bool) ([]byte, error) {
+// AppTF returns app-<name>.tf of the stack of the layer of a pack on a target. The file of
+// the first pack of the environment moves the module of the layout of one pack to its
+// module. A host pack has its own template, on AWS only.
+func AppTF(cloud string, p Installed, first bool) ([]byte, error) {
 	app := p.Pack
 	deploy := app.Deploy
 	if app.IsHost() {
-		return nil, fmt.Errorf("%w: %s", errHostPack, app.Name)
+		return HostTF(cloud, app)
 	}
 	if deploy.Route == nil {
 		return nil, fmt.Errorf("%w: %s", errNoRoute, app.Name)
@@ -336,13 +367,18 @@ func settingDefault(s pack.Setting) (string, error) {
 }
 
 // PlatformVars returns terraform.tfvars of 40-platform with the names of the packs in the
-// line packs, and the line workloads_namespaces after it when a pack asks for that
-// namespace. The file must have the line packs exactly once. It keeps no other line
-// workloads_namespaces.
+// line packs, the line workloads_namespaces after it when a pack asks for that namespace,
+// and the line hosts after them when a pack is a host pack. The file must have the line
+// packs exactly once. It keeps no other line workloads_namespaces or hosts; an entry of
+// hosts for a pack that stays keeps its values.
 func PlatformVars(packs []Installed, text []byte) ([]byte, error) {
 	if found := len(packsLine.FindAll(text, -1)); found != 1 {
 		return nil, fmt.Errorf("the file must set packs = [...] on one line; it does %d "+
 			"times", found)
+	}
+	existing, err := existingHosts(text)
+	if err != nil {
+		return nil, err
 	}
 	workloads := []string{}
 	for _, p := range packs {
@@ -354,7 +390,11 @@ func PlatformVars(packs []Installed, text []byte) ([]byte, error) {
 	if len(workloads) > 0 {
 		line += "\nworkloads_namespaces = " + list(workloads)
 	}
+	if machines := hostsValue(packs, existing); machines != "" {
+		line += "\nhosts = " + machines
+	}
 	text = workloadsLine.ReplaceAll(text, nil)
+	text = hostsLine.ReplaceAll(text, nil)
 	return []byte(Align(string(packsLine.ReplaceAll(text, []byte(line))))), nil
 }
 

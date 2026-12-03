@@ -26,6 +26,7 @@ const (
 	extrasDir       = "extras"
 	recordsDir      = "releases"
 	archivesDir     = "charts"
+	hostDir         = "host"
 )
 
 // Limits of a release record and of a chart archive.
@@ -401,11 +402,17 @@ func checkRemoteChart(record Record) error {
 
 // PlatformFiles returns the deploy files of the pack, by their directory in the platform
 // repository. Every directory is below PlatformDir: the main chart, the values, the extras
-// chart, the release records and the chart archives that the records name.
+// chart, host/ of a host pack, the release records and the chart archives that the records
+// name.
 func (p Pack) PlatformFiles() (map[string]fs.FS, error) {
 	trees := map[string]fs.FS{}
-	for name, dir := range map[string]string{chartDir: p.Deploy.Chart,
-		valuesDir: p.Deploy.Values, extrasDir: p.Deploy.Extras} {
+	dirs := map[string]string{chartDir: p.Deploy.Chart, valuesDir: p.Deploy.Values,
+		extrasDir: p.Deploy.Extras}
+	if p.IsHost() {
+		// The configuration files and the hooks of a host pack, all below host/.
+		dirs[hostDir] = hostDir
+	}
+	for name, dir := range dirs {
 		if dir == "" {
 			continue
 		}

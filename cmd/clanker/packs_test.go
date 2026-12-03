@@ -100,6 +100,25 @@ func TestPacksThatDoNotFitBesideEachOtherDoNotStart(t *testing.T) {
 	}
 }
 
+// A host pack starts only in an environment on AWS, the only target that makes its machine.
+func TestAHostPackStartsOnAWSOnly(t *testing.T) {
+	o := repositoryStart(t, "apps/paperboat")
+	o.addToCatalog(catalogPack{pack: packtest.Host(t)})
+	o.starting = append(o.starting, "ledger")
+	for cloud, want := range map[string]string{"local": "the environment local is on the " +
+		"target local", "aws": ""} {
+		orch := &orchestrator.Orchestrator{DB: storetest.Open(t), Clock: fixedClock{},
+			Envs: map[string]orchestrator.EnvConfig{"local": {Name: "local", Cloud: cloud}}}
+		packs, err := environmentPacks(orch, o)
+		if want == "" && (err != nil || len(packs) != 2) {
+			t.Errorf("%s: %+v, %v", cloud, packs, err)
+		}
+		if want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: error %v, want %q", cloud, err, want)
+		}
+	}
+}
+
 // The platform repository of an environment with two packs has the deploy files and the
 // layer files of both, and each pack gets its releases repository.
 func TestTheForgeOfTwoPacksHasTheFilesOfBoth(t *testing.T) {

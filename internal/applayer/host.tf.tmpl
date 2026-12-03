@@ -1,0 +1,52 @@
+# The control plane writes this file from the manifest of the host pack {{.Name}}.
+# Do not edit it: the control plane writes it again when it adds the pack and when it brings
+# the platform code of a release.
+
+variable "{{.VersionVariable}}" {
+  type = string
+  description = {{quote (printf "Release of %s to run." .Title)}}
+
+  validation {
+    condition = can(regex({{quote .ReleasePattern}}, var.{{.VersionVariable}}))
+    error_message = {{quote (printf "%s must be a release such as 1.2.3 or 1.2.0-bad." .VersionVariable)}}
+  }
+}
+
+# The machine of the pack is module.host["{{.Name}}"] of 40-platform. This module runs the
+# steps of the pack on it with Run Command (docs/PACKS.md E.5).
+module "app_{{.Name}}" {
+  source = "../../../modules/aws/host-app"
+
+  env_name = var.env_name
+  region = var.region
+  name = {{quote .Name}}
+  release = var.{{.VersionVariable}}
+  pack_dir = "${path.root}/../../../../apps/{{.Name}}"
+  database = local.host_database
+  clanker_command = var.eks_token_command
+  inputs_revision = lookup(var.pack_inputs_revision, {{quote .Name}}, 0)
+  deploy = {
+    port = {{.Port}}
+    data_path = {{quote .DataPath}}
+    units = {{list .Units}}
+    ping_path = {{quote .PingPath}}
+    after_start = {{quote .AfterStart}}
+    database_password_variable = {{quote .PasswordVariable}}
+    timeout_seconds = {{.TimeoutSeconds}}
+    files = [
+{{- range .Files}}
+      { source = {{quote .Source}}, path = {{quote .Path}}, mode = {{quote .Mode}} },
+{{- end}}
+    ]
+  }
+}
+
+output "{{.URLOutput}}" {
+  value = module.app_{{.Name}}.url
+  description = {{quote (printf "URL that serves %s. Empty: the route of a host pack is not built yet." .Title)}}
+}
+
+output "{{.VersionVariable}}" {
+  value = module.app_{{.Name}}.version
+  description = {{quote (printf "Release of %s that runs now." .Title)}}
+}
