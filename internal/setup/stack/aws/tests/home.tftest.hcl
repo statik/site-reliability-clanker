@@ -615,8 +615,8 @@ run "bedrock_models_become_settings_and_a_statement_of_the_core" {
   }
 
   assert {
-    condition     = length(data.aws_iam_policy_document.core.statement) == 8
-    error_message = "With Bedrock the role of the core has its seven statements and the one for the models."
+    condition     = length(data.aws_iam_policy_document.core.statement) == 9
+    error_message = "With Bedrock the role of the core has its eight statements and the one for the models."
   }
 
   assert {
@@ -821,8 +821,18 @@ run "the_core_role_has_only_its_statements" {
         actions   = toset(["iam:GetRequestAuthorizationDetails", "sts:DecodeAuthorizationMessage"])
         resources = toset(["*"])
       }
+      RehearseTheAppliesOfThisEnvironment = {
+        actions = toset(["iam:SimulatePrincipalPolicy"])
+        resources = toset([
+          "arn:aws:iam::123456789012:role/clanker/clanker-test-applier-10-network",
+          "arn:aws:iam::123456789012:role/clanker/clanker-test-applier-20-cluster",
+          "arn:aws:iam::123456789012:role/clanker/clanker-test-applier-30-data",
+          "arn:aws:iam::123456789012:role/clanker/clanker-test-applier-40-platform",
+          "arn:aws:iam::123456789012:role/clanker/clanker-test-applier-50-app",
+        ])
+      }
     }
-    error_message = "The role of the core must have exactly its seven statements."
+    error_message = "The role of the core must have exactly its eight statements."
   }
 
   assert {

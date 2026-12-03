@@ -24,7 +24,7 @@ import (
 func TestTheCoreUsesTheRealAWSWithoutTheFlagAndTheSetting(t *testing.T) {
 	apis, err := chooseAWSAPIs(false, environment(nil))
 	if err != nil || apis.sts == nil || apis.ecs == nil || apis.parameters == nil ||
-		apis.metadata == nil || apis.toolbox == nil || apis.decode == nil {
+		apis.metadata == nil || apis.toolbox == nil || apis.decode == nil || apis.iam == nil {
 		t.Fatalf("clients %+v, error %v; want the clients of AWS", apis, err)
 	}
 }
@@ -120,7 +120,7 @@ func TestTheCoreReadsTheReasonsOfDenialsFromTheStandInWithTheFlag(t *testing.T) 
 func TestEachSettingOfTheChecksNeedsTheFlag(t *testing.T) {
 	for _, name := range []string{testCAEnv, testEndpointEnv + "_ECS",
 		testEndpointEnv + "_BEDROCK", testEndpointEnv + "_SSM", testEndpointEnv + "_STS",
-		testEndpointEnv + "_IAM_TOOLBOX"} {
+		testEndpointEnv + "_IAM_TOOLBOX", testEndpointEnv + "_IAM"} {
 		getenv := environment(map[string]string{name: "http://127.0.0.1:7290"})
 		if _, err := chooseAWSAPIs(false, getenv); err == nil ||
 			!strings.Contains(err.Error(), name+" is set, and it is for the checks only") {

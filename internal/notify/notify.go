@@ -198,6 +198,9 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 		m.Sentence = m.Body
 	}
 	if e.Type == "approval.requested" {
+		for _, warning := range textList(e.Data["permission_warnings"]) {
+			add("Warning", warning)
+		}
 		m.Body += " Open the dashboard and sign in to decide. You cannot approve from this message."
 		m.Body = strings.TrimSpace(m.Body)
 	}
@@ -218,7 +221,7 @@ const (
 // request for approval destroy or replace, or "" when they destroy nothing. The value is the
 // field destroys of the event.
 func destroysText(value any) string {
-	lines := stringList(value)
+	lines := textList(value)
 	if len(lines) == 0 {
 		return ""
 	}
@@ -243,20 +246,20 @@ func destroysText(value any) string {
 	return text
 }
 
-// stringList returns the strings of a list in the data of an event: a []string, or a []any
-// after a round trip through JSON.
-func stringList(value any) []string {
+// textList returns the strings of a list in the data of an event: a []string as the core
+// writes it, or a []any as it reads back from JSON.
+func textList(value any) []string {
 	switch list := value.(type) {
 	case []string:
 		return list
 	case []any:
-		lines := []string{}
+		texts := []string{}
 		for _, item := range list {
-			if line, ok := item.(string); ok {
-				lines = append(lines, line)
+			if text, ok := item.(string); ok {
+				texts = append(texts, text)
 			}
 		}
-		return lines
+		return texts
 	}
 	return nil
 }

@@ -505,17 +505,9 @@ func (o *Orchestrator) runPlan(ctx context.Context, wi WorkItem, layer string,
 		return Plan{}, fmt.Errorf("plan of %s: the runner reported hash %q for a plan of %d "+
 			"bytes with hash %s", layer, result.PlanSHA256, len(result.Plan), sha)
 	}
-	facts, err := planfacts.Parse(result.PlanJSON)
+	facts, err := o.planFacts(wi, layer, result.PlanJSON)
 	if err != nil {
 		return Plan{}, err
-	}
-	if err := checkScope(wi, layer, facts); err != nil {
-		return Plan{}, fmt.Errorf("plan of %s: %w", layer, err)
-	}
-	if layer == o.App.Layer {
-		if facts.Warnings, err = o.versionWarnings(wi, result.PlanJSON); err != nil {
-			return Plan{}, fmt.Errorf("plan of %s: %w", layer, err)
-		}
 	}
 	modules, err := o.policyModules()
 	if err != nil {
@@ -528,19 +520,10 @@ func (o *Orchestrator) runPlan(ctx context.Context, wi WorkItem, layer string,
 	}
 	fmt.Fprintf(logFile, "\npolicy: tier %s by rule %s\n", decision.Tier, decision.Rule)
 	plan := Plan{WorkItem: wi.ID, Layer: layer, Commit: wi.Commit, SHA256: sha,
-		Facts: facts, Policy: decision, CreatedAt: o.now()}
-	factsJSON, _ := json.Marshal(facts)
-	decisionJSON, _ := json.Marshal(decision)
-	if _, err := o.DB.Exec(`UPDATE plans SET superseded = 1 WHERE work_item = $1 AND layer = $2`,
-		wi.ID, layer); err != nil {
-		return Plan{}, fmt.Errorf("supersede old plans of %s %s: %w", wi.ID, layer, err)
-	}
-	err = o.DB.QueryRow(`INSERT INTO plans (work_item, layer, commit_sha, plan_sha256,
-		plan, plan_json, facts, policy, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-		plan.WorkItem, plan.Layer, plan.Commit, plan.SHA256, result.Plan, result.PlanJSON,
-		string(factsJSON), string(decisionJSON), plan.CreatedAt).Scan(&plan.ID)
-	if err != nil {
-		return Plan{}, fmt.Errorf("record plan of %s %s: %w", wi.ID, layer, err)
+		Facts: facts, Policy: decision, CreatedAt: o.now(),
+		Rehearsal: o.rehearse(ctx, wi, layer, facts, logFile)}
+	if err := o.storePlan(&plan, result); err != nil {
+		return Plan{}, err
 	}
 	o.emit(audit.Event{Type: "plan.created", Actor: "runner", Env: wi.Env, Layer: layer,
 		WorkItem: wi.ID,
@@ -552,6 +535,50 @@ func (o *Orchestrator) runPlan(ctx context.Context, wi WorkItem, layer string,
 			"rule": decision.Rule, "tool_digest": job.ToolDigest}})
 	o.reportRefusals(wi, plan, job.ID, logFile)
 	return plan, nil
+}
+
+// planFacts reads the facts of a plan, checks that the plan stays in the scope of the work
+// item, and adds the warnings of the versions of the application layer.
+func (o *Orchestrator) planFacts(wi WorkItem, layer string, planJSON []byte) (
+	planfacts.Facts, error) {
+	facts, err := planfacts.Parse(planJSON)
+	if err != nil {
+		return planfacts.Facts{}, err
+	}
+	if err := checkScope(wi, layer, facts); err != nil {
+		return planfacts.Facts{}, fmt.Errorf("plan of %s: %w", layer, err)
+	}
+	if layer == o.App.Layer {
+		if facts.Warnings, err = o.versionWarnings(wi, planJSON); err != nil {
+			return planfacts.Facts{}, fmt.Errorf("plan of %s: %w", layer, err)
+		}
+	}
+	return facts, nil
+}
+
+// storePlan marks the earlier plans of the layer of the work item superseded and stores the
+// plan with the bytes and the JSON form of the result. It sets the ID of the plan.
+func (o *Orchestrator) storePlan(plan *Plan, result jobspec.Result) error {
+	factsJSON, _ := json.Marshal(plan.Facts)
+	decisionJSON, _ := json.Marshal(plan.Policy)
+	rehearsalJSON := ""
+	if plan.Rehearsal != nil {
+		encoded, _ := json.Marshal(plan.Rehearsal)
+		rehearsalJSON = string(encoded)
+	}
+	if _, err := o.DB.Exec(`UPDATE plans SET superseded = 1 WHERE work_item = $1 AND layer = $2`,
+		plan.WorkItem, plan.Layer); err != nil {
+		return fmt.Errorf("supersede old plans of %s %s: %w", plan.WorkItem, plan.Layer, err)
+	}
+	err := o.DB.QueryRow(`INSERT INTO plans (work_item, layer, commit_sha, plan_sha256,
+		plan, plan_json, facts, policy, rehearsal, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+		plan.WorkItem, plan.Layer, plan.Commit, plan.SHA256, result.Plan, result.PlanJSON,
+		string(factsJSON), string(decisionJSON), rehearsalJSON, plan.CreatedAt).Scan(&plan.ID)
+	if err != nil {
+		return fmt.Errorf("record plan of %s %s: %w", plan.WorkItem, plan.Layer, err)
+	}
+	return nil
 }
 
 // reportRefusals writes the refusals of the plan guard into the log of the plan job and the
@@ -729,6 +756,9 @@ func (o *Orchestrator) requestApproval(ctx context.Context, wi WorkItem, again b
 		"sentence": wi.Explanation.Sentence, "approvers_required": need, "title": wi.Title}
 	if lines := destructiveLines(plans); len(lines) > 0 {
 		data["destroys"] = lines
+	}
+	if warnings := o.permissionWarnings(wi.ID); len(warnings) > 0 {
+		data["permission_warnings"] = warnings
 	}
 	o.emit(audit.Event{Type: "approval.requested", Actor: "orchestrator", Env: wi.Env,
 		WorkItem: wi.ID, Summary: summary, Data: data})

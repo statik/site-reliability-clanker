@@ -210,6 +210,61 @@ function RefusalsCallout({ plans }: { plans: Plan[] }) {
   );
 }
 
+/** The calls of the applies of the plans that the IAM simulator refuses, by layer. */
+export function permissionRefusals(plans: Plan[]): { layer: string; text: string }[] {
+  return plans.flatMap((plan) =>
+    (plan.rehearsal?.refusals ?? []).map((refusal) => ({ layer: plan.layer, text: refusal.text })));
+}
+
+/** What the rehearsal of the permissions of a plan could not check. */
+function rehearsalGaps(plans: Plan[]): { layer: string; text: string }[] {
+  return plans.flatMap((plan) => {
+    const rehearsal = plan.rehearsal;
+    if (rehearsal === undefined) {
+      return [];
+    }
+    const gaps = (rehearsal.unchecked ?? []).map((type) => ({ layer: plan.layer,
+      text: `The permission table has no entry for ${type}, so its calls were not rehearsed.` }));
+    if (rehearsal.error !== undefined && rehearsal.error !== "") {
+      gaps.push({ layer: plan.layer, text: `Not rehearsed in full: ${rehearsal.error}` });
+    }
+    return gaps;
+  });
+}
+
+/** The rehearsal of the permissions: the calls of the apply that IAM would refuse. An
+ *  approver can still approve; the simulator can be wrong. */
+function RehearsalCallout({ plans }: { plans: Plan[] }) {
+  const refusals = permissionRefusals(plans);
+  const gaps = rehearsalGaps(plans);
+  return (
+    <>
+      {refusals.length > 0 && (
+        <InlineNotification kind="warning" lowContrast hideCloseButton className="app-note"
+          title="The IAM simulator refuses calls of this apply."
+          subtitle={"The apply will likely stop at these calls. You can still approve, " +
+            "for example when you know that the simulator is wrong."}>
+          <UnorderedList>
+            {refusals.map(({ layer, text }) => (
+              <ListItem key={`${layer}/${text}`}>Layer {layer}: {text}</ListItem>
+            ))}
+          </UnorderedList>
+        </InlineNotification>
+      )}
+      {gaps.length > 0 && (
+        <InlineNotification kind="info" lowContrast hideCloseButton className="app-note"
+          title="The permissions of this apply were not rehearsed in full.">
+          <UnorderedList>
+            {gaps.map(({ layer, text }) => (
+              <ListItem key={`${layer}/${text}`}>Layer {layer}: {text}</ListItem>
+            ))}
+          </UnorderedList>
+        </InlineNotification>
+      )}
+    </>
+  );
+}
+
 function money(usd: number): string {
   return usd.toFixed(2);
 }
@@ -311,6 +366,7 @@ export function Changes({ plans, deferred, previews }: {
   return (
     <div className="app-stack-tight">
       <RefusalsCallout plans={current} />
+      <RehearsalCallout plans={current} />
       <WarningsCallout plans={current} />
       <DestructiveCallout plans={current} />
       <Accordion align="start">
