@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { act } from "react";
+import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Role, Runbook, User } from "@/api/types";
 import type { ApiState } from "@/hooks/useApi";
@@ -40,9 +42,21 @@ const SIGNED = runbook({ standing_approver: "alice",
 let host: HTMLElement;
 let root: Root;
 
-function show(runbooks: Runbook[], role: Role, reload: () => void = () => undefined): void {
-  act(() => root.render(<RunbookList runbooks={runbooks} user={person(role)} users={[ALICE]}
-    reload={reload} />));
+function routed(node: ReactNode): ReactNode {
+  return (
+    <MemoryRouter initialEntries={["/runbooks"]}>
+      <Routes>
+        <Route path="/runbooks" element={node} />
+        <Route path="/work/:id" element={<p>Page of the work item</p>} />
+      </Routes>
+    </MemoryRouter>
+  );
+}
+
+function show(runbooks: Runbook[], role: Role, reload: () => void = () => undefined,
+  environments = ["local"]): void {
+  act(() => root.render(routed(<RunbookList runbooks={runbooks} user={person(role)}
+    users={[ALICE]} environments={environments} reload={reload} />)));
 }
 
 function button(label: string): HTMLButtonElement {
@@ -89,7 +103,7 @@ describe("the standing approval of a runbook", () => {
     show([runbook()], "approver");
     expect(host.textContent).toContain("Not signed");
     expect(host.textContent)
-      .toContain("Nobody signed a standing approval. The runbook cannot run.");
+      .toContain("Nobody signed a standing approval. A run waits for a decision.");
     expect(button("Sign").disabled).toBe(false);
     expect(button("Revoke").disabled).toBe(true);
   });
@@ -164,7 +178,7 @@ function page(state: Partial<ApiState<Runbook[]>>, role: Role): string {
   api.state = { data: null, error: null, loading: false, reload: () => undefined, ...state };
   session.user = person(role);
   session.users = [ALICE];
-  act(() => root.render(<RunbooksPage />));
+  act(() => root.render(routed(<RunbooksPage />)));
   return host.textContent ?? "";
 }
 
@@ -187,5 +201,64 @@ describe("the page Runbooks", () => {
     expect(button("Revoke").disabled).toBe(false);
     page({ data: [SIGNED] }, "viewer");
     expect(button("Revoke").disabled).toBe(true);
+  });
+});
+
+const RESTART = runbook({ name: "restart-component", title: "Restart a component",
+  inputs: { component: { type: "string", description: "The component.",
+    values: ["api", "worker"] } } });
+
+/** Chooses a value in a select as a person does, so that React sees the change. */
+function choose(id: string, value: string): void {
+  const select = host.querySelector(`#${id}`);
+  if (!(select instanceof HTMLSelectElement)) {
+    throw new Error(`the page has no select ${id}`);
+  }
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set
+      ?.call(select, value);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+describe("the button Run", () => {
+  it("runs a signed runbook at once and opens its work item", async () => {
+    post.mockResolvedValue({ id: "WI-0009", state: "Approved" });
+    show([SIGNED], "approver");
+    expect(host.textContent).toContain("Runs at once on local under the standing approval.");
+    await click(button("Run"));
+    expect(post).toHaveBeenCalledExactlyOnceWith("/runbooks/db-backup",
+      { env: "local", params: {} });
+    expect(host.textContent).toBe("Page of the work item");
+  });
+
+  it("asks for a decision without a standing approval, with the chosen inputs", async () => {
+    post.mockResolvedValue({ id: "WI-0010", state: "AwaitingApproval" });
+    show([RESTART], "admin", () => undefined, ["local", "staging"]);
+    expect(host.textContent).toContain("Waits on local for the decision of an approver");
+    choose("run-restart-component-env", "staging");
+    choose("run-restart-component-component", "worker");
+    await click(button("Run"));
+    expect(post).toHaveBeenCalledExactlyOnceWith("/runbooks/restart-component",
+      { env: "staging", params: { component: "worker" } });
+  });
+
+  it("shows why the server refused", async () => {
+    post.mockRejectedValue(new Error("runbook db-backup: the platform layer is not applied"));
+    show([SIGNED], "admin");
+    await click(button("Run"));
+    expect(host.textContent).toContain("The run did not start.");
+    expect(host.textContent).toContain("the platform layer is not applied");
+  });
+
+  it("is off for a viewer and with no deployed environment, and says why", async () => {
+    show([SIGNED], "viewer");
+    expect(button("Run").disabled).toBe(true);
+    expect(host.textContent).toContain("Only an approver or an admin starts a run.");
+    show([SIGNED], "admin", () => undefined, []);
+    expect(button("Run").disabled).toBe(true);
+    expect(host.textContent).toContain("No environment is deployed, so nothing can run yet.");
+    await click(button("Run"));
+    expect(post).not.toHaveBeenCalled();
   });
 });

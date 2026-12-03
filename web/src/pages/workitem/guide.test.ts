@@ -66,6 +66,25 @@ describe("decisionGate", () => {
       subtitle: "A person decides its next step with the actions at the top of the page." });
   });
 
+  it("offers Approve and Reject for a run of a runbook, and no request for changes", () => {
+    const gate = decisionGate(testDetail({ state: "AwaitingApproval",
+      kind: "runbook:restart-component", layers: [] }), "approver");
+    expect(gate.open).toEqual(["approve", "schedule", "reject"]);
+    expect(gate.form).toBe("open");
+  });
+
+  it("says whether a standing approval or a decision covered a run of a runbook", () => {
+    const runbook = { kind: "runbook:db-backup", layers: [],
+      summary: "Runs the db-backup runbook under the standing approval that alice signed." };
+    expect(decisionGate(testDetail({ ...runbook, state: "Done" }), "admin").note).toEqual({
+      title: "A standing approval covers this run.",
+      subtitle: "Runs the db-backup runbook under the standing approval that alice signed. " +
+        "Nobody needs to decide. It ran." });
+    expect(decisionGate(testDetail({ ...runbook, state: "Applying" },
+      { approvals: [testApproval("alice")] }), "admin").note).toEqual({
+      title: "This run was approved.", subtitle: "Approved by alice. It runs now." });
+  });
+
   it("says that a work item without layers does not need approval, in each state", () => {
     for (const state of ["Detected", "Drafting", "Done", "Failed"]) {
       for (const layers of [[], null]) {
@@ -411,6 +430,35 @@ describe("nextStep", () => {
     expect(step.link?.to).toBe("/work/WI-0004");
     expect(step.next).toBe("Every layer of WI-0001 was applied. Find the cause with a debug " +
       `session. ${later}.`);
+  });
+
+  it("offers Run again for a failed run of a runbook", () => {
+    const step = nextStep(testDetail({ state: "Failed", kind: "runbook:db-backup", layers: [] },
+      { outcome: FAILED, run_again: { possible: true, roles: ["approver", "admin"] } }));
+    expect(step.action).toBe("run-again");
+    expect(step.next).toMatch(/^Run again starts the runbook again with the same inputs/);
+  });
+
+  it("says why a run of a runbook cannot run again and links the runbooks", () => {
+    const step = nextStep(testDetail({ state: "Failed", kind: "runbook:db-backup", layers: [] },
+      { outcome: FAILED, run_again: { possible: false, roles: ["approver", "admin"],
+        reason: "WI-0001 has no record of the inputs of its run. Start the runbook on the " +
+          "Runbooks page" } }));
+    expect(step.action).toBeUndefined();
+    expect(step.next).toBe("WI-0001 has no record of the inputs of its run. Start the " +
+      "runbook on the Runbooks page.");
+    expect(step.link?.to).toBe("/runbooks");
+  });
+
+  it("says what a run of a runbook does, and where to run a rejected one again", () => {
+    const runbook = { kind: "runbook:restart-component", layers: [] };
+    expect(nextStep(testDetail({ ...runbook, state: "Applying" })).title)
+      .toBe("The runbook runs.");
+    const rejected = nextStep(testDetail({ ...runbook, state: "Rejected" }, {
+      outcome: { ...FAILED, state: "Rejected", by: "alice", reason: "not now" } }));
+    expect(rejected.next).toBe("Nothing runs. To run it later, start it again on the " +
+      "Runbooks page.");
+    expect(rejected.link?.to).toBe("/runbooks");
   });
 
   it("sends a failed runbook to the runbooks page", () => {
