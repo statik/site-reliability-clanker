@@ -25,34 +25,83 @@ const inputsOutput = "pack_inputs_revision"
 
 // ApplyNewInputs opens the work item that applies the inputs of the installed packs of the
 // environment whose revision in the settings of the core (InputRevisions) is not the one
-// that the last apply of 40-platform wrote. It plans like any other work item and needs the
-// approvals of its tier. found is false when no input changed, when the layer has no output
-// of the revisions yet (it was never applied, or before the output), or when an open work
-// item changes 40-platform: its apply writes the new inputs too. The core calls it at each
-// start, after it read its settings.
+// that the last apply of 40-platform wrote, and of the host packs whose revision in the
+// database is not the one that the last apply of 50-app brought to their hosts. It plans
+// like any other work item and needs the approvals of its tier; a work item of host packs
+// only plans 50-app. found is false when no input changed, when the layer has no output of
+// the revisions yet (it was never applied, or before the output), or when an open work item
+// changes one of its layers: its apply writes the new inputs too, or ends first. The core
+// calls it at each start, after it read its settings, when a person gives inputs to a host
+// pack, and when a work item on these layers ends.
 func (o *Orchestrator) ApplyNewInputs(env string) (wi WorkItem, found bool, err error) {
 	changed, hasOutput, err := o.changedInputs(env)
-	if err != nil || !hasOutput || len(changed) == 0 {
+	if err != nil {
 		return WorkItem{}, false, err
 	}
-	titles := []string{}
-	for _, p := range changed {
-		titles = append(titles, p.Title)
+	if !hasOutput {
+		changed = nil
 	}
-	names := []string{}
-	for _, p := range changed {
-		names = append(names, p.Name)
+	hosts, err := o.changedHostInputs(env)
+	if err != nil || len(changed)+len(hosts) == 0 {
+		return WorkItem{}, false, err
+	}
+	layers := []string{AppLayer}
+	if len(changed) > 0 {
+		layers = []string{pack.TargetsLayer, AppLayer}
+	}
+	titles, names := []string{}, []string{}
+	for _, p := range append(changed, hosts...) {
+		titles, names = append(titles, p.Title), append(names, p.Name)
 	}
 	wi, err = o.StartWork(NewWorkItem{
 		Title: "Apply the new inputs of " + strings.Join(titles, " and "), Kind: KindPackInputs,
-		Env: env, Layers: []string{pack.TargetsLayer, AppLayer}, Packs: names,
-		Actor: "orchestrator",
-		Trigger: fmt.Sprintf("The settings of the inputs of %s changed since the last apply "+
-			"of %s", strings.Join(titles, " and "), pack.TargetsLayer)})
+		Env: env, Layers: layers, Packs: names, Actor: "orchestrator",
+		Trigger: fmt.Sprintf("The inputs of %s changed since the last apply of %s",
+			strings.Join(titles, " and "), layers[0])})
 	if errors.Is(err, ErrConflict) {
 		return WorkItem{}, false, nil
 	}
 	return wi, err == nil, err
+}
+
+// applyNewInputsAfter opens and plans the work item that brings the new inputs of host packs
+// to their hosts after a work item on 50-app ended, such as an update of the platform code
+// that was planned before a person gave a licence. A work item of new inputs opens a new
+// one only when it applied 50-app: one that ended without an apply, or failed, would open
+// the same work item again; Run again runs it again. The inputs of the packs on Kubernetes
+// keep their trigger at the start of the core (docs/PACKS.md D.4).
+func (o *Orchestrator) applyNewInputsAfter(ctx context.Context, ended WorkItem) {
+	if !slices.Contains(ended.Layers, AppLayer) {
+		return
+	}
+	wi, found, err := o.newHostInputsAfter(ended)
+	if err != nil {
+		o.emit(audit.Event{Type: "inputs.compare_failed", Actor: "orchestrator",
+			Env: ended.Env, WorkItem: ended.ID, Summary: "The core could not compare the " +
+				"inputs of the host packs with the last apply: " + err.Error()})
+		return
+	}
+	if found {
+		o.planInBackground(ctx, wi)
+	}
+}
+
+// newHostInputsAfter opens the work item of new inputs after the end of a work item, when
+// a host pack has inputs that the last apply of 50-app did not bring.
+func (o *Orchestrator) newHostInputsAfter(ended WorkItem) (WorkItem, bool, error) {
+	if ended.Kind == KindPackInputs {
+		var applies int
+		if err := o.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE work_item = $1 AND
+			layer = $2 AND kind = 'apply' AND status = 'succeeded'`, ended.ID,
+			AppLayer).Scan(&applies); err != nil || applies == 0 {
+			return WorkItem{}, false, err
+		}
+	}
+	hosts, err := o.changedHostInputs(ended.Env)
+	if err != nil || len(hosts) == 0 {
+		return WorkItem{}, false, err
+	}
+	return o.ApplyNewInputs(ended.Env)
 }
 
 // changedInputs returns the installed packs of the environment whose inputs have another
@@ -140,6 +189,20 @@ func (o *Orchestrator) startRestart(ctx context.Context, req RunbookRequest) err
 		err = fmt.Errorf("the run %s ended %s", run.ID, run.State)
 	}
 	return err
+}
+
+// hostInputsScope returns the addresses that a plan of 50-app of a work item of new inputs
+// may change: the step licence of each host pack, and the module of each other pack.
+func (o *Orchestrator) hostInputsScope(packs []string) []string {
+	prefixes := []string{}
+	for _, name := range packs {
+		if o.Catalog[name].Pack.IsHost() {
+			prefixes = append(prefixes, "module.app_"+name+".terraform_data.licence")
+			continue
+		}
+		prefixes = append(prefixes, "module.app_"+name+".")
+	}
+	return prefixes
 }
 
 // inputsScope returns the addresses that a plan of 40-platform of a work item of new inputs

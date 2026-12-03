@@ -617,8 +617,8 @@ run "bedrock_models_become_settings_and_a_statement_of_the_core" {
   }
 
   assert {
-    condition     = length(data.aws_iam_policy_document.core.statement) == 10
-    error_message = "With Bedrock the role of the core has its nine statements and the one for the models."
+    condition     = length(data.aws_iam_policy_document.core.statement) == 12
+    error_message = "With Bedrock the role of the core has its eleven statements and the one for the models."
   }
 
   assert {
@@ -720,13 +720,45 @@ run "only_the_core_and_keycloak_decrypt_the_settings" {
     condition = toset(flatten([
       for statement in data.aws_iam_policy_document.settings_key.statement : [
         for principal in statement.principals : principal.identifiers
-      ] if contains(statement.actions, "kms:Decrypt")
+      ] if contains(statement.actions, "kms:Decrypt") && statement.sid != "HostsReadTheirInputs"
       ])) == toset([
       "arn:aws:iam::123456789012:role/admin/operator",
       "arn:aws:iam::123456789012:role/clanker-test-core",
       "arn:aws:iam::123456789012:role/clanker-test-keycloak-execution",
     ])
-    error_message = "Only the operator, the core and Keycloak may decrypt with the key."
+    error_message = "Only the operator, the core and Keycloak may decrypt with the key, besides the hosts."
+  }
+
+  # The hosts of the environment decrypt only the inputs of the host packs, and only through
+  # Parameter Store: a role of another path or account, or another parameter, matches none
+  # of the conditions.
+  assert {
+    condition = anytrue([
+      for statement in data.aws_iam_policy_document.settings_key.statement :
+      statement.sid == "HostsReadTheirInputs" && toset(statement.actions) == toset(["kms:Decrypt"]) &&
+      toset([
+        for condition in statement.condition : jsonencode([condition.test, condition.variable, condition.values])
+        ]) == toset([
+        jsonencode(["ArnLike", "aws:PrincipalArn", ["arn:aws:iam::123456789012:role/clanker-workload/test/clanker-test-*-host"]]),
+        jsonencode(["StringEquals", "kms:CallerAccount", ["123456789012"]]),
+        jsonencode(["StringEquals", "kms:ViaService", ["ssm.us-west-2.amazonaws.com"]]),
+        jsonencode(["StringLike", "kms:EncryptionContext:PARAMETER_ARN", ["arn:aws:ssm:us-west-2:123456789012:parameter/clanker-host/test/*/inputs/*"]]),
+      ])
+    ])
+    error_message = "The hosts of the environment may decrypt only the inputs of the host packs, through Parameter Store."
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in data.aws_iam_policy_document.settings_key.statement :
+      statement.sid == "CoreWritesTheInputsOfTheHosts" &&
+      toset(statement.actions) == toset(["kms:Encrypt", "kms:GenerateDataKey"]) && anytrue([
+        for condition in statement.condition :
+        condition.variable == "kms:EncryptionContext:PARAMETER_ARN" &&
+        toset(condition.values) == toset(["arn:aws:ssm:us-west-2:123456789012:parameter/clanker-host/test/*/inputs/*"])
+      ])
+    ])
+    error_message = "The core may encrypt with the key only the inputs of the host packs."
   }
 
   assert {
@@ -837,8 +869,18 @@ run "the_core_role_has_only_its_statements" {
         actions   = toset(["cloudtrail:LookupEvents"])
         resources = toset(["*"])
       }
+      WriteTheInputsOfTheHosts = {
+        actions = toset(["ssm:PutParameter", "ssm:DeleteParameter"])
+        resources = toset([
+          "arn:aws:ssm:us-west-2:123456789012:parameter/clanker-host/test/*/inputs/*",
+        ])
+      }
+      EncryptTheInputsOfTheHosts = {
+        actions   = toset(["kms:Encrypt", "kms:GenerateDataKey"])
+        resources = toset(["arn:aws:kms:us-west-2:123456789012:key/test"])
+      }
     }
-    error_message = "The role of the core must have exactly its nine statements."
+    error_message = "The role of the core must have exactly its eleven statements."
   }
 
   assert {

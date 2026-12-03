@@ -107,3 +107,44 @@ func TestAHostPackWithoutARouteIsCheckedByItsStepInstall(t *testing.T) {
 		}
 	}
 }
+
+// A host pack that runs without a licence passes the check, which says that it needs one: a
+// finding for a person, not a failure that rolls back or an incident. With a licence on the
+// host the check says nothing of it.
+func TestAHostPackWithoutALicencePassesAndNeedsOne(t *testing.T) {
+	m, _ := twoPacks(t)
+	harbor, host := packtest.Second(t), packtest.Host(t)
+	m.Packs = func(string) ([]pack.Pack, error) { return []pack.Pack{host}, nil }
+	outputs, err := store.LayerOutputs(m.DB, "local", harbor.Layer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs[host.URLOutput], outputs[host.VersionVariable] = "", "4.2.1"
+	verify := func(applied map[string]any) orchestrator.VerifyResult {
+		t.Helper()
+		outputs["host_inputs_revision"] = applied
+		if err := store.SetLayerOutputs(m.DB, "local", harbor.Layer, outputs,
+			"2026-11-20T12:00:00Z"); err != nil {
+			t.Fatal(err)
+		}
+		result, err := m.Verify(context.Background(), orchestrator.WorkItem{Env: "local"})
+		if err != nil || !result.OK {
+			t.Fatalf("Verify() = %+v, %v", result, err)
+		}
+		return result
+	}
+	const needs = "Ledger needs a licence: it runs, and answers 402 until a person gives one"
+	if checks := strings.Join(verify(map[string]any{}).Checks, "\n"); !strings.Contains(checks,
+		needs) {
+		t.Errorf("without a licence: %s", checks)
+	}
+	// The record of the core of a licence that a person gave (internal/orchestrator).
+	if err := store.SetKV(m.DB, "host-inputs/local/ledger",
+		`{"revision": 7, "given": ["license-file"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if checks := strings.Join(verify(map[string]any{"ledger": 7}).Checks,
+		"\n"); strings.Contains(checks, "needs a licence") {
+		t.Errorf("with the licence on the host: %s", checks)
+	}
+}

@@ -48,6 +48,9 @@ type installedEntry struct {
 	// Credentials are the generated inputs of the pack, without their values: an admin
 	// reads a value with postPackCredentials.
 	Credentials []credentialName `json:"credentials"`
+	// Licence is the state of the licence of a host pack whose inputs are a licence, or nil
+	// (docs/PACKS.md E.12).
+	Licence *orchestrator.Licence `json:"licence"`
 }
 
 // credentialName is a generated input of a pack without its value.
@@ -111,8 +114,7 @@ func packNeeds(route applayer.Installed) []string {
 	for _, alternatives := range p.Deploy.InputNeeds() {
 		names := []string{}
 		for _, input := range alternatives {
-			names = append(names, fmt.Sprintf("%s (the setting %s)", input.Title,
-				input.Setting(p.Name)))
+			names = append(names, inputName(p, input))
 		}
 		needs = append(needs, "a value that a person gives: "+strings.Join(names, " or "))
 	}
@@ -122,6 +124,15 @@ func packNeeds(route applayer.Installed) []string {
 	return needs
 }
 
+// inputName names an input that a person gives, with the setting that holds it. The input
+// of a host pack has no setting: the person gives it with the pack or later on the Overview.
+func inputName(p pack.Pack, input pack.Input) string {
+	if p.IsHost() {
+		return input.Title
+	}
+	return fmt.Sprintf("%s (the setting %s)", input.Title, input.Setting(p.Name))
+}
+
 // optionalNeed says which values a person can give for an optional group of inputs, and
 // the choice without a value, such as a licence that a person gives later (docs/PACKS.md
 // E.12).
@@ -129,9 +140,13 @@ func optionalNeed(p pack.Pack, group pack.OptionalGroup) string {
 	names := []string{}
 	for _, input := range p.Deploy.Inputs {
 		if input.Group == group.Group {
-			names = append(names, fmt.Sprintf("%s (the setting %s)", input.Title,
-				input.Setting(p.Name)))
+			names = append(names, inputName(p, input))
 		}
+	}
+	if p.IsHost() {
+		return fmt.Sprintf("a value that a person gives: %s, with the pack or later with "+
+			"\"Give a licence\" on the Overview (%s)", strings.Join(names, " or "),
+			group.Title)
 	}
 	return fmt.Sprintf("a value that a person gives: %s; or none for now: %s",
 		strings.Join(names, " or "), group.Title)
@@ -181,6 +196,13 @@ func (s *Server) environmentPacks(env string) ([]installedEntry, error) {
 			entry.URL, _ = outputs[p.URLOutput].(string)
 			entry.Release, _ = outputs[p.VersionVariable].(string)
 			entry.RoutesByHost = row.Hostname || p.Deploy.Route != nil && p.Deploy.Route.Hostname
+			licence, takes, err := orchestrator.HostLicence(s.Orch.DB, env, p)
+			if err != nil {
+				return nil, err
+			}
+			if takes {
+				entry.Licence = &licence
+			}
 			if s.Monitor != nil {
 				samples, err := s.Monitor.ForPack(p).History(env, "", "", 1)
 				if err != nil {
@@ -295,14 +317,16 @@ func (s *Server) credentials(p pack.Pack) ([]credential, error) {
 	return credentials, nil
 }
 
-// postEnvironmentPack opens the work item that adds a pack of the catalog.
+// postEnvironmentPack opens the work item that adds a pack of the catalog. The inputs of a
+// host pack, such as a licence, can come with it.
 func (s *Server) postEnvironmentPack(r *http.Request) (any, error) {
 	user, err := s.requireRole(r, "approver", "admin")
 	if err != nil {
 		return nil, err
 	}
 	var body struct {
-		Name string `json:"name"`
+		Name   string            `json:"name"`
+		Inputs map[string]string `json:"inputs"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		return nil, err
@@ -311,7 +335,29 @@ func (s *Server) postEnvironmentPack(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.Orch.AddPack(r.Context(), env, body.Name, user.Name)
+	return s.Orch.AddPackWith(r.Context(), env, body.Name, user.Name, body.Inputs)
+}
+
+// postPackInputs saves the inputs that a person gives to an installed host pack, such as a
+// licence file or key after the install, and opens the work item that brings them to its
+// host (docs/PACKS.md E.12). The body is {"values": {"<key>": "<value>"}}, a file in
+// base64. No answer, log or event holds a value.
+func (s *Server) postPackInputs(r *http.Request) (any, error) {
+	user, err := s.requireRole(r, "approver", "admin")
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Values map[string]string `json:"values"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		return nil, err
+	}
+	env, err := s.packEnv(r.PathValue("env"))
+	if err != nil {
+		return nil, err
+	}
+	return s.Orch.GiveInputs(r.Context(), env, r.PathValue("name"), body.Values, user.Name)
 }
 
 // deleteEnvironmentPack opens the work item that removes a pack and its database.

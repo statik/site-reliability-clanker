@@ -56,11 +56,13 @@ var testServices = []string{"SSM", "STS", "ECS", "BEDROCK", "IAM_TOOLBOX", "IAM"
 // awsAPIs make the clients of the AWS services that the core calls.
 type awsAPIs struct {
 	parameters func(region string) awsparams.Store
-	sts        func(region string) awstarget.STS
-	ecs        func(region string) awsrunner.ECS
-	metadata   func() awsrunner.Metadata
-	userData   func() instanceUserData
-	bedrock    func(region string) agent.ConverseAPI
+	// writer writes the inputs of the host packs into the parameters of their hosts.
+	writer   func(region string) awsparams.Writer
+	sts      func(region string) awstarget.STS
+	ecs      func(region string) awsrunner.ECS
+	metadata func() awsrunner.Metadata
+	userData func() instanceUserData
+	bedrock  func(region string) agent.ConverseAPI
 	// toolbox and decode read the reasons of the access denials of a failed job.
 	toolbox func(region string) awsdenial.ToolboxAPI
 	decode  func(region string) awsdenial.STSAPI
@@ -71,7 +73,8 @@ type awsAPIs struct {
 }
 
 // realAWS are the clients of AWS, with the credentials of the role of the instance.
-var realAWS = awsAPIs{parameters: awsparams.NewStore, sts: awstarget.NewSTS,
+var realAWS = awsAPIs{parameters: awsparams.NewStore, writer: awsparams.NewWriter,
+	sts: awstarget.NewSTS,
 	ecs: awsrunner.NewECS, metadata: awsrunner.NewMetadata, userData: newUserData,
 	bedrock: agent.NewBedrockRuntime,
 	toolbox: awsdenial.NewToolbox, decode: awsdenial.NewSTS, iam: newIAM,
@@ -178,6 +181,10 @@ func fakeAWSAPIs(endpoints map[string]string, keys aws.CredentialsProvider,
 	client aws.HTTPClient) awsAPIs {
 	return awsAPIs{
 		parameters: func(region string) awsparams.Store {
+			return ssm.New(ssm.Options{Region: region, BaseEndpoint: aws.String(endpoints["SSM"]),
+				Credentials: keys, HTTPClient: client})
+		},
+		writer: func(region string) awsparams.Writer {
 			return ssm.New(ssm.Options{Region: region, BaseEndpoint: aws.String(endpoints["SSM"]),
 				Credentials: keys, HTTPClient: client})
 		},

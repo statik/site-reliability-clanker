@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/statik/site-reliability-clanker/internal/awsparams"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/packinputs"
@@ -17,6 +18,30 @@ const (
 	packInputsVariable         = "TF_VAR_pack_inputs"
 	packInputsRevisionVariable = "TF_VAR_pack_inputs_revision"
 )
+
+// inputSecrets makes the generated inputs and the revisions of the inputs of the packs with
+// the signing key of the broker.
+type inputSecrets struct{ key []byte }
+
+func (s inputSecrets) Generated(name, input string) (string, error) {
+	return packinputs.Generated(s.key, name, input)
+}
+
+func (s inputSecrets) Revision(values map[string]string) uint32 {
+	return packinputs.Revision(s.key, values)
+}
+
+// giveHostInputs lets the core on AWS give inputs to a host pack, such as a licence after
+// the install: it writes them into the parameters of the host with the key of the settings
+// of the core (docs/PACKS.md E.6 and E.12). On the local target no host pack runs.
+func giveHostInputs(orch *orchestrator.Orchestrator, o options, key []byte) {
+	if o.cloud != "aws" || o.aws.writer == nil {
+		return
+	}
+	orch.InputSecrets = inputSecrets{key: key}
+	orch.HostInputs = awsparams.HostInputs{API: o.aws.writer(orch.Envs[o.env].Region),
+		KeyID: awsparams.SettingsKey(o.env)}
+}
 
 // addPackInputs reads the inputs of the installed packs, and of the other packs of the
 // catalog that can be added, from the settings of the core and gives them to the jobs of the

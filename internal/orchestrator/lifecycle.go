@@ -57,6 +57,14 @@ func (o *Orchestrator) Packs(env string) ([]applayer.Installed, error) {
 // pack. A pack that is installed, that does not fit beside the installed packs, or that
 // needs a host name on a target with no domain, is refused with ErrInvalid.
 func (o *Orchestrator) AddPack(ctx context.Context, env, name, actor string) (WorkItem, error) {
+	return o.AddPackWith(ctx, env, name, actor, nil)
+}
+
+// AddPackWith is AddPack with inputs that a person gives to a host pack with its addition,
+// such as a licence (docs/PACKS.md E.12): the core writes them into the parameters of the
+// host first, so that the apply runs the step licence after the step install.
+func (o *Orchestrator) AddPackWith(ctx context.Context, env, name, actor string,
+	inputs map[string]string) (WorkItem, error) {
 	user, err := o.packChanger(actor)
 	if err != nil {
 		return WorkItem{}, err
@@ -68,6 +76,11 @@ func (o *Orchestrator) AddPack(ctx context.Context, env, name, actor string) (Wo
 	candidate, err := o.addable(env, installed, name)
 	if err != nil {
 		return WorkItem{}, err
+	}
+	if len(inputs) > 0 {
+		if _, err := o.saveHostInputs(ctx, env, candidate.Pack, inputs, user.Name); err != nil {
+			return WorkItem{}, err
+		}
 	}
 	after := append(slices.Clone(installed), candidate)
 	files, err := o.layerFiles(env, after)
@@ -463,6 +476,7 @@ func (o *Orchestrator) packsMerged(ctx context.Context, wi WorkItem) error {
 		if err := o.RemoveInstalledPack(wi.Env, name); err != nil {
 			return err
 		}
+		o.forgetHostInputs(ctx, wi.Env, o.Catalog[name].Pack)
 	}
 	if err := o.packRunbooksMerged(wi, name); err != nil {
 		return err

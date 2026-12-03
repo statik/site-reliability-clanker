@@ -211,8 +211,12 @@ func (o *Orchestrator) pullLayers(wi *WorkItem, prID int64) (forge.PullRequest, 
 // terraform.tfvars files of the stacks hold those inputs.
 func (o *Orchestrator) layerJob(wi WorkItem, kind, layer string) (jobspec.Job, error) {
 	env := o.Envs[wi.Env]
+	variables, err := o.layerInputs(env)
+	if err != nil {
+		return jobspec.Job{}, err
+	}
 	spec := jobspec.Spec{Kind: kind, Env: wi.Env, Cloud: env.Cloud, Layer: layer,
-		CheckoutID: wi.ID + "/" + wi.Commit, Variables: o.layerInputs(env)}
+		CheckoutID: wi.ID + "/" + wi.Commit, Variables: variables}
 	if env.OnCloud() {
 		if len(env.Backend) == 0 {
 			return jobspec.Job{}, fmt.Errorf("%s of environment %s on %s: the control plane "+
@@ -239,12 +243,23 @@ func cloudBackend(env EnvConfig, layer string) map[string]string {
 
 // layerInputs returns the variables that a job of a layer of the environment gets. On the
 // local target they are the shared variables, and the terraform.tfvars files of the
-// stacks hold the inputs of the platform contract.
-func (o *Orchestrator) layerInputs(env EnvConfig) map[string]string {
+// stacks hold the inputs of the platform contract. On a cloud they have the revisions of
+// the inputs of the host packs too, which the core keeps in its database.
+func (o *Orchestrator) layerInputs(env EnvConfig) (map[string]string, error) {
 	if !env.OnCloud() {
-		return o.JobVariables
+		return o.JobVariables, nil
 	}
-	return cloudVariables(env, o.JobVariables)
+	variables := cloudVariables(env, o.JobVariables)
+	revisions, err := o.hostRevisions(env.Name)
+	if err != nil || len(revisions) == 0 {
+		return variables, err
+	}
+	text, err := json.Marshal(revisions)
+	if err != nil {
+		return nil, fmt.Errorf("encode the revisions of the inputs of the host packs: %w", err)
+	}
+	variables[hostInputsVariable] = string(text)
+	return variables, nil
 }
 
 // cloudVariables returns the variables of a job for a layer of an environment on a cloud:
@@ -545,7 +560,7 @@ func (o *Orchestrator) planFacts(wi WorkItem, layer string, planJSON []byte) (
 	if err != nil {
 		return planfacts.Facts{}, err
 	}
-	if err := checkScope(wi, layer, facts); err != nil {
+	if err := o.checkScope(wi, layer, facts); err != nil {
 		return planfacts.Facts{}, fmt.Errorf("plan of %s: %w", layer, err)
 	}
 	if layer == o.App.Layer {

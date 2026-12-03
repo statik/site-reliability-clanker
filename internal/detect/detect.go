@@ -453,14 +453,14 @@ func (d *Detector) Run(ctx context.Context, envs []string, interval time.Duratio
 	}
 }
 
-// RunChecks runs the release, advisory, health and storage checks once.
+// RunChecks runs the release, advisory, health, storage and licence checks once.
 func (d *Detector) RunChecks(ctx context.Context, env string) {
 	type namedCheck struct {
 		name string
 		run  func(context.Context, string) error
 	}
 	checks := []namedCheck{{"advisory", d.CheckAdvisories}, {"release", d.CheckReleases},
-		{"health", d.CheckHealth}, {"storage", d.CheckStorage}}
+		{"health", d.CheckHealth}, {"storage", d.CheckStorage}, {"licence", d.CheckLicences}}
 	for _, check := range checks {
 		name := check.name
 		if err := check.run(ctx, env); err != nil {
