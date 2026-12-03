@@ -135,7 +135,8 @@ func TestPackValidateDescribesAHostPack(t *testing.T) {
 			"LEDGER_DATABASE_PASSWORD",
 		"ok    optional inputs: license-file (Licence file, file, " +
 			"CLANKER_PACK_LEDGER_LICENSE_FILE), or Evaluate with no value",
-		"ok    install: not yet, the layers for hosts are not built",
+		"ok    install: on the target aws only; the route, the first user and the licence " +
+			"steps are not built yet",
 		"ok    version: layer, the version output of the layer",
 		"712e07c1ff3ab7049fd8f32b931112145aca25d45bbdad225dcfc9933061c61c, schema change",
 	} {

@@ -136,6 +136,40 @@ func TestTheAdditionOfAPackIsAPullRequestWithItsFiles(t *testing.T) {
 	}
 }
 
+// A host pack is added on AWS only. Its pull request brings host/ of the pack, the module
+// of its steps and its machine in the stacks of AWS, and nothing for the other targets.
+func TestAHostPackIsAddedOnAWSOnly(t *testing.T) {
+	o := packsOrchestrator(t, "127-0-0-1.sslip.io")
+	o.Catalog["ledger"] = CatalogPack{Pack: packtest.Host(t), Origin: "built in"}
+	if reason, err := o.AddCheck("local", "ledger"); err != nil ||
+		!strings.Contains(reason, "only the layers of the target aws make; local is on the "+
+			"target local") {
+		t.Errorf("a host pack on the local target: %q, %v", reason, err)
+	}
+	o.Envs["local"] = EnvConfig{Name: "local", Cloud: "aws"}
+	wi, err := o.AddPack(context.Background(), "local", "ledger", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.WaitForApplies()
+	files, paths := pullFiles(t, o, wi)
+	for _, want := range []string{"apps/ledger/host/ledger.conf",
+		"apps/ledger/host/after-start.sh", "apps/ledger/releases/4.2.1.json",
+		"platform/stacks/aws/50-app/app-ledger.tf"} {
+		if !slices.Contains(paths, want) {
+			t.Errorf("the pull request does not add %s: %v", want, paths)
+		}
+	}
+	if slices.Contains(paths, "platform/stacks/local/50-app/app-ledger.tf") ||
+		strings.Contains(files["platform/stacks/local/40-platform/terraform.tfvars"], "ledger") {
+		t.Errorf("the local target gets the host pack: %v", paths)
+	}
+	if platform := files["platform/stacks/aws/40-platform/terraform.tfvars"]; !strings.Contains(
+		platform, `hosts       = { "ledger" = { instance_type = "r7g.large", data_gb = 100 } }`) {
+		t.Errorf("40-platform on AWS has no machine for the host pack:\n%s", platform)
+	}
+}
+
 func TestAnAdditionThatCannotWorkIsRefused(t *testing.T) {
 	o := packsOrchestrator(t, "127-0-0-1.sslip.io")
 	ctx := context.Background()
@@ -288,5 +322,13 @@ func TestAPlanOfAPackThatChangesAnotherAddressFails(t *testing.T) {
 	if err := checkScope(add, pack.TargetsLayer, facts(
 		"module.platform.helm_release.gateway")); !errors.Is(err, errOutsideScope) {
 		t.Errorf("an addition that changes the gateway: %v", err)
+	}
+	if err := checkScope(add, pack.TargetsLayer, facts(
+		`module.host["nginx"].aws_instance.host`)); err != nil {
+		t.Errorf("the machine of the pack in 40-platform: %v", err)
+	}
+	if err := checkScope(add, pack.TargetsLayer, facts(
+		`module.host["other"].aws_instance.host`)); !errors.Is(err, errOutsideScope) {
+		t.Errorf("an addition that changes the machine of another pack: %v", err)
 	}
 }

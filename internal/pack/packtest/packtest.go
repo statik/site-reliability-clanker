@@ -60,6 +60,12 @@ func Second(t testing.TB) pack.Pack {
 	return load(t, filepath.Join(Root(t), "internal", "pack", "testdata"), "harbor")
 }
 
+// Host returns a pack of deploy.kind host, which runs on a machine of its own on AWS.
+func Host(t testing.TB) pack.Pack {
+	t.Helper()
+	return load(t, filepath.Join(Root(t), "internal", "pack", "testdata"), "ledger")
+}
+
 // SecondSource returns the file system that holds the second pack, at Second(t).Dir().
 func SecondSource(t testing.TB) string {
 	t.Helper()
