@@ -579,6 +579,11 @@ Limits:
   Since #320 an incident never ends `Failed`: a debug session, a diagnosis or a mitigation
   that fails or does not help also hands it to a person, with what was tried and why it did
   not help, and the start moves every `Failed` incident to `NeedsHuman`.
+- The Runbooks page has Run for each runbook (#320): under a standing approval the run
+  starts at once; without one it waits for the decision of an approver, and an approval runs
+  the requested commit with the requested inputs. A failed run offers Run again on its page.
+  `POST /runbooks/{name}` answers with the work item of the run, no longer 409 without a
+  standing approval. This ran in the Go tests and the dashboard tests only.
 - The failed blank slate of #305 stayed `Failed` after a later update of `40-platform` ended
   `Done` (#314). A failed work item now becomes `Superseded` when a later work item of its
   environment ends `Done` after it applied at least one of its layers and every layer that

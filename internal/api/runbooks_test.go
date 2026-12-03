@@ -14,6 +14,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
 	"github.com/statik/site-reliability-clanker/internal/store"
 	"github.com/statik/site-reliability-clanker/internal/store/storetest"
@@ -241,16 +242,29 @@ func TestAStandingApprovalThatTheRulesDoNotAllowIsRefused(t *testing.T) {
 	}
 }
 
-func TestARunbookWithNoStandingApprovalIsRefusedAtOnce(t *testing.T) {
+func TestARunbookWithNoStandingApprovalWaitsForADecision(t *testing.T) {
 	handler, orch := withRunbooks(t, nil)
-	answer := send(handler, "POST", "/api/v1/runbooks/db-backup", "carol", `{"env":"local"}`)
-	if answer.Code != http.StatusConflict ||
-		!strings.Contains(answer.Body.String(), "an approver must sign one first") {
-		t.Errorf("status %d, body %s; want 409 with the reason", answer.Code, answer.Body)
+	orch.Envs = map[string]orchestrator.EnvConfig{"local": {Name: "local", Cloud: "local"}}
+	if err := store.SetLayerOutputs(orch.DB, "local", pack.TargetsLayer,
+		map[string]any{pack.TargetsOutput: map[string]any{"application": "shop",
+			"data": "shop-data"}}, "2026-11-21T02:00:00.000Z"); err != nil {
+		t.Fatal(err)
 	}
-	var items int
-	if err := orch.DB.QueryRow(`SELECT COUNT(*) FROM work_items`).Scan(&items); err != nil ||
-		items != 0 {
-		t.Errorf("%d work items after the refusal, %v", items, err)
+	answer := send(handler, "POST", "/api/v1/runbooks/db-backup", "alice", `{"env":"local"}`)
+	var wi orchestrator.WorkItem
+	if err := json.Unmarshal(answer.Body.Bytes(), &wi); err != nil ||
+		answer.Code != http.StatusOK || wi.State != orchestrator.StateAwaitingApproval ||
+		wi.Kind != "runbook:db-backup" {
+		t.Fatalf("status %d, body %s; want the work item waiting for a decision", answer.Code,
+			answer.Body)
+	}
+	if answer := send(handler, "POST", "/api/v1/runbooks/db-backup", "dave",
+		`{"env":"local"}`); answer.Code != http.StatusForbidden {
+		t.Errorf("a viewer starts a run: status %d, want 403", answer.Code)
+	}
+	if answer := send(handler, "POST", "/api/v1/runbooks/db-backup", "alice",
+		`{"env":"moon"}`); answer.Code != http.StatusBadRequest {
+		t.Errorf("an unknown environment: status %d, body %s; want 400", answer.Code,
+			answer.Body)
 	}
 }

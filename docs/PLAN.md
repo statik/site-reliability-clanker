@@ -398,6 +398,10 @@ own format:
    that has no definition, with an input that the definition does not name, or with a value
    that is not in the list, is refused before there is a work item or a grant.
 4. **Each run records its inputs, its outputs and its result** in the audit log.
+5. **A standing approval runs it at once; otherwise a person decides.** A run of a tier T1
+   runbook with a signed standing approval starts at once. Any other run waits for the
+   decision of the approvers of its tier, at least one, and then runs the script of the
+   requested commit with the requested inputs. A failed run runs again with the same inputs.
 
 Not built: a change to a runbook cannot go through a pull request. Pull requests work only on
 the platform repository, so the main branch of the `runbooks` repository does not change
@@ -511,7 +515,7 @@ Assigned by policy from the plan. A model never lowers a tier. Since 2026-11-17 
 | Tier | Meaning | Examples | Approval |
 |---|---|---|---|
 | T0 | Read-only | Detectors, diagnostics, Q&A | None |
-| T1 | Routine and reversible | Restart a deployment, run a backup verification, scale within set bounds | Covered by a standing approval a human signed once; each use logged |
+| T1 | Routine and reversible | Restart a deployment, run a backup verification, scale within set bounds | Covered by a standing approval a human signed once; each use logged. A run of a runbook without a standing approval waits for the decision of one approver |
 | T2 | Normal change | App release, node pool roll, add-on upgrade, parameter change | One approver |
 | T3 | High risk | Anything replacing or destroying stateful resources, database major version, network or IAM changes | Two approvers, or one when the approval settings say so, and a maintenance window |
 

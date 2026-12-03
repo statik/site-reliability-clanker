@@ -166,6 +166,10 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 	if err := checkDecision(user, d, id); err != nil {
 		return WorkItem{}, err
 	}
+	if _, isRunbook := RunbookName(wi); isRunbook && d.Decision == "request_changes" {
+		return WorkItem{}, fmt.Errorf("%w: %s is a run of a runbook and has no change to "+
+			"make: approve or reject it", ErrInvalid, id)
+	}
 	if err := o.checkScheduledFor(d.ScheduledFor); err != nil {
 		return WorkItem{}, err
 	}
@@ -276,7 +280,7 @@ func (o *Orchestrator) afterApproval(ctx context.Context, wi WorkItem, d Decisio
 	if err != nil {
 		return WorkItem{}, err
 	}
-	need, err := o.ApproversRequired(wi.Tier)
+	need, err := o.ApproversNeeded(wi)
 	if err != nil {
 		return WorkItem{}, fmt.Errorf("count the approvals of %s: %w", wi.ID, err)
 	}
@@ -350,7 +354,7 @@ const awsApplyMargin = 20 * time.Minute
 // use its apply window, and awsApplyMargin follows. Elsewhere it is defaultApplyTimeout.
 func (o *Orchestrator) applyTimeout(wi WorkItem) time.Duration {
 	env := o.Envs[wi.Env]
-	if env.Cloud != awsCloud {
+	if _, isRunbook := RunbookName(wi); isRunbook || env.Cloud != awsCloud {
 		return defaultApplyTimeout
 	}
 	return time.Duration(len(wi.Layers))*env.ApplyWindow() + awsApplyMargin
@@ -424,6 +428,9 @@ func (o *Orchestrator) Apply(ctx context.Context, id string) (WorkItem, error) {
 	// The apply can wait for the lock of the environment until the window is over.
 	if ready, err := o.ready(&wi); err != nil || !ready {
 		return wi, err
+	}
+	if _, isRunbook := RunbookName(wi); isRunbook {
+		return o.applyRunbook(ctx, wi)
 	}
 	approvers, err := o.validApprovers(wi)
 	if err != nil {
