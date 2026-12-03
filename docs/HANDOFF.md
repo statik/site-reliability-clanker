@@ -1090,7 +1090,8 @@ A destroy with pods that an application started on the claim of its pack (#191,
   - Break check: a core of the branch with the new rule of the update turned off planned
     only `50-app`. The hub pod stayed in `CreateContainerConfigError` with `secret
     "jupyterhub-inputs" not found`, and `jupyterhub-generated` was already gone, so the hub
-    did not run.
+    did not run. The work item ended `Failed` when the Helm upgrade of `jupyterhub` ran out
+    of time.
   - Not run on AWS: the update of the live installation, where JupyterHub runs with the
     random password. Until its platform update applies, the dashboard shows the new value
     while the hub accepts only the old one, so approve the update first.
