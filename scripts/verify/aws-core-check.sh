@@ -56,6 +56,11 @@ minio_secret="aws-check-secret-$$"
 bucket="state"
 region="us-east-1"
 env_name="check"
+# The core hides each secret in what it shows, and a secret shorter than 8 bytes wherever
+# it stands as a whole word (#294). So no secret of the check may be a word of the texts
+# that it reads, such as the name of the environment in an ARN of a denial (#361).
+db_password="aws-check-db-password-$$"
+client_secret="aws-check-client-secret-$$"
 image="${RUNNER_IMAGE:-}"
 own_image=""
 # The values of the account are made up. The check looks for each one in the log of the core.
@@ -191,7 +196,7 @@ docker run -d --name "${minio}" --network "${network}" --network-alias minio \
   --env MINIO_KMS_SECRET_KEY="aws-check:$(head -c 32 /dev/urandom | base64)" \
   "${minio_image}" >/dev/null
 minio_address="$(docker port "${minio}" 9000/tcp | head -n 1)"
-docker run -d --name "${database}" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=check \
+docker run -d --name "${database}" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD="${db_password}" \
   -e POSTGRES_DB=clanker postgres:18.7 >/dev/null
 db_address="$(docker port "${database}" 5432/tcp | head -n 1)"
 for attempt in $(seq 1 30); do
@@ -236,14 +241,14 @@ variables="$(jq -n --arg network "${network_id}" --arg team "${team_tag}" \
   required_tags: {team: $team, purpose: "aws-core-check"},
   operator_principal_arn: "arn:aws:iam::111122223333:role/check-operator",
   fake_cluster_endpoint: $endpoint, fake_cluster_ca_data: $ca}')"
-jq -n --arg db "postgres://postgres:check@${db_address}/clanker?sslmode=disable" \
-  --arg denied_db "postgres://postgres:check@${db_address}/denied?sslmode=disable" \
+jq -n --arg db "postgres://postgres:${db_password}@${db_address}/clanker?sslmode=disable" \
+  --arg denied_db "postgres://postgres:${db_password}@${db_address}/denied?sslmode=disable" \
   --arg key "$("${repo}/scripts/verify/signing-key.sh")" --arg idp "${idp}" \
   --arg base "${base}" --arg core "http://host.docker.internal:${port}" \
   --arg bootstrap "${bootstrap}" --arg runner "${runner}" --arg variables "${variables}" \
-  --arg slack "${aws}/hooks/slack" '{
+  --arg slack "${aws}/hooks/slack" --arg client_secret "${client_secret}" '{
   CLANKER_DATABASE_URL: $db, CLANKER_SIGNING_KEY: $key, CLANKER_OIDC_ISSUER: $idp,
-  CLANKER_OIDC_CLIENT_ID: "clanker", CLANKER_OIDC_CLIENT_SECRET: "check",
+  CLANKER_OIDC_CLIENT_ID: "clanker", CLANKER_OIDC_CLIENT_SECRET: $client_secret,
   CLANKER_PUBLIC_URL: $base, CLANKER_ADMIN_EMAIL: "admin@example.com",
   CLANKER_T3_APPROVERS: "1", CLANKER_CORE_URL: $core, CLANKER_AWS_BOOTSTRAP: $bootstrap, CLANKER_AWS_RUNNER: $runner,
   CLANKER_AWS_LAYER_VARIABLES: $variables, CLANKER_SLACK_WEBHOOK: $slack,
