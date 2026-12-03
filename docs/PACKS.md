@@ -1385,19 +1385,47 @@ below the parameter path of the control plane
 
 In the layer, a revision without inputs stops the plan.
 
-### D.4 Not built
+### D.4 A new value
+
+`40-platform` has the output `pack_inputs_revision`, the revisions that its last apply wrote
+into the Secrets. At each start, after it read its settings, the core compares the revision
+of each installed pack with that output (`Orchestrator.ApplyNewInputs`, which a form that
+saves a value can call too). When one differs, for example after a person renewed the
+licence of Connect and started the core again, the core opens the work item of the kind
+`pack-inputs`, "Apply the new inputs of <title>", for `40-platform` and `50-app` and the packs
+whose inputs changed:
+
+- It plans and waits for approvals like any other work item; the policy gives its tier.
+- Its plan of `40-platform` may change only the Secret `<name>-inputs` of its packs, and its
+  plan of `50-app` only the modules of its packs. A plan that changes another address, such
+  as drift of the gateway, fails.
+- After the apply of `40-platform` and before the apply of `50-app`, the core runs the
+  incident runbook of each of its packs (`incident.runbook` with `incident.component`, such
+  as `restart-component` on `server`), because an application reads its inputs when it
+  starts. A runbook without a standing approval waits for a decision, and the work item goes
+  on before the restart.
+- The apply of `50-app` changes nothing when the packs are installed. After a first install
+  that failed for want of a valid value, such as the first administrator of Connect, which
+  fails closed on 402, it installs what is missing with the new value.
+- The verification checks the packs of the work item. When `50-app` was never applied, it
+  has no application to check.
+- A failed work item of new inputs runs again for the same packs (Run again).
+
+It opens no work item when the layer has no such output yet (a layer that was never
+applied, or one from before the output, which gets it at its next apply), when the
+revisions are equal, or when an open work item changes `40-platform`: that apply writes the
+new values too, but no restart follows it.
+
+### D.5 Not built
 
 - A form in the wizard or the dashboard that writes the setting. "Add an application"
   (#315) shows the needs of a pack and refuses a pack whose settings are missing.
-- A new value after the install reaches the Secret only at the next apply of
-  `40-platform`, and nothing plans that layer by itself. The application reads the value
-  when it starts again.
 - Encryption on the local target: `secrets.env` is a plain file of the data directory
   with mode 0600, as the other secrets of the core there (`broker.key`,
   `database.password`). The core has no better store on the local target. The message of
   D.3 and "Add an application" say so where a person puts the value.
 
-### D.5 The Posit Connect pack
+### D.6 The Posit Connect pack
 
 `packs/connect/PACK.md` has the details: the pinned chart and images, the licence, content
 that runs as Kubernetes Jobs in the namespace of the application (the Jobs mount the

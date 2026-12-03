@@ -1,0 +1,152 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/statik/site-reliability-clanker/internal/audit"
+	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/store"
+)
+
+// KindPackInputs is the kind of the work item that applies new inputs of packs, such as a
+// renewed licence (docs/PACKS.md D.4): 40-platform writes them into the Secret
+// <name>-inputs, the incident runbook of each pack restarts the component that reads them
+// when it starts, and the application layer applies what is left of the packs, such as a
+// first install that failed without a valid licence. Then the verification checks them.
+const KindPackInputs = "pack-inputs"
+
+// inputsOutput is the output of 40-platform with the revision of the inputs of each pack
+// that its last apply wrote.
+const inputsOutput = "pack_inputs_revision"
+
+// ApplyNewInputs opens the work item that applies the inputs of the installed packs of the
+// environment whose revision in the settings of the core (InputRevisions) is not the one
+// that the last apply of 40-platform wrote. It plans like any other work item and needs the
+// approvals of its tier. found is false when no input changed, when the layer has no output
+// of the revisions yet (it was never applied, or before the output), or when an open work
+// item changes 40-platform: its apply writes the new inputs too. The core calls it at each
+// start, after it read its settings.
+func (o *Orchestrator) ApplyNewInputs(env string) (wi WorkItem, found bool, err error) {
+	changed, err := o.changedInputs(env)
+	if err != nil || len(changed) == 0 {
+		return WorkItem{}, false, err
+	}
+	titles := []string{}
+	for _, p := range changed {
+		titles = append(titles, p.Title)
+	}
+	names := []string{}
+	for _, p := range changed {
+		names = append(names, p.Name)
+	}
+	wi, err = o.StartWork(NewWorkItem{
+		Title: "Apply the new inputs of " + strings.Join(titles, " and "), Kind: KindPackInputs,
+		Env: env, Layers: []string{pack.TargetsLayer, AppLayer}, Packs: names,
+		Actor: "orchestrator",
+		Trigger: fmt.Sprintf("The settings of the inputs of %s changed since the last apply "+
+			"of %s", strings.Join(titles, " and "), pack.TargetsLayer)})
+	if errors.Is(err, ErrConflict) {
+		return WorkItem{}, false, nil
+	}
+	return wi, err == nil, err
+}
+
+// changedInputs returns the installed packs of the environment whose inputs have another
+// revision than the one that the last apply of 40-platform wrote.
+func (o *Orchestrator) changedInputs(env string) ([]pack.Pack, error) {
+	outputs, err := store.LayerOutputs(o.DB, env, pack.TargetsLayer)
+	if err != nil {
+		return nil, err
+	}
+	applied, ok := outputs[inputsOutput].(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	installed, err := o.InstalledPacks(env)
+	if err != nil {
+		return nil, err
+	}
+	changed := []pack.Pack{}
+	for _, row := range installed {
+		entry, inCatalog := o.Catalog[row.Name]
+		revision := o.InputRevisions[row.Name]
+		if !inCatalog || revision == 0 {
+			continue
+		}
+		if was, _ := applied[row.Name].(float64); uint32(was) != revision {
+			changed = append(changed, entry.Pack)
+		}
+	}
+	return changed, nil
+}
+
+// afterLayer runs what follows the apply of one layer of a work item: after 40-platform
+// of new inputs, the restart of the components that read them, before the next layer; then
+// the hook LayerApplied.
+func (o *Orchestrator) afterLayer(ctx context.Context, wi WorkItem, layer string) error {
+	if wi.Kind == KindPackInputs && layer == pack.TargetsLayer {
+		o.restartForInputs(ctx, wi)
+	}
+	if o.Hooks.LayerApplied == nil {
+		return nil
+	}
+	return o.Hooks.LayerApplied(ctx, wi, layer)
+}
+
+// restartForInputs runs the incident runbook of each pack of a work item of new inputs after
+// its apply of 40-platform and before its apply of the application layer, such as
+// restart-component of Posit Connect, which reads its licence only when it starts. A run
+// under a standing approval runs now, so the application layer and the verification meet
+// the restarted application. A run without one waits for a decision, and the work item goes
+// on before it.
+func (o *Orchestrator) restartForInputs(ctx context.Context, wi WorkItem) {
+	for _, name := range wi.Packs {
+		p := o.Catalog[name].Pack
+		if p.Incident.Runbook == "" {
+			continue
+		}
+		req := RunbookRequest{Env: wi.Env, Name: p.Incident.Runbook,
+			Params: map[string]string{"component": p.Incident.Component}, Actor: "orchestrator",
+			Trigger: fmt.Sprintf("%s applied new inputs of %s, which it reads when it starts",
+				wi.ID, p.Title),
+			Title: fmt.Sprintf("Restart %s of %s to read its new inputs", p.Incident.Component,
+				p.Title)}
+		if err := o.startRestart(ctx, req); err != nil {
+			o.emit(audit.Event{Type: "inputs.restart_failed", Actor: "orchestrator",
+				Env: wi.Env, WorkItem: wi.ID, Summary: fmt.Sprintf("The restart of %s after "+
+					"its new inputs failed: %v", p.Title, err),
+				Data: map[string]any{"pack": name, "runbook": p.Incident.Runbook}})
+		}
+	}
+}
+
+// startRestart runs a restart under its standing approval and waits for its end, or leaves
+// it to wait for a decision when no standing approval covers it. The apply of the work item
+// of the inputs holds the lock of the environment, so the run applies here and not through
+// Apply, which takes that lock.
+func (o *Orchestrator) startRestart(ctx context.Context, req RunbookRequest) error {
+	run, err := o.RequestRunbook(req)
+	if err != nil || run.State != StateApproved {
+		return err
+	}
+	run, err = o.applyRunbook(ctx, run)
+	if err == nil && run.State != StateDone {
+		err = fmt.Errorf("the run %s ended %s", run.ID, run.State)
+	}
+	return err
+}
+
+// inputsScope returns the addresses that a plan of 40-platform of a work item of new inputs
+// may change: the Secret <name>-inputs of each of its packs, and nothing else.
+func inputsScope(packs []string) []string {
+	prefixes := []string{}
+	for _, name := range slices.Sorted(slices.Values(packs)) {
+		prefixes = append(prefixes,
+			`module.platform.module.pack["`+name+`"].kubernetes_secret_v1.inputs`)
+	}
+	return prefixes
+}

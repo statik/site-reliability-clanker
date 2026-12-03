@@ -252,8 +252,8 @@ func (o *Orchestrator) RunAgain(id string, actor User) (WorkItem, error) {
 		return o.runbookAgain(old, actor)
 	}
 	wi, err := o.Create(NewWorkItem{Title: old.Title, Kind: old.Kind, Env: old.Env,
-		Layers: old.Layers, Trigger: fmt.Sprintf("Run again of %s by %s", old.ID, actor.Display),
-		Actor: actor.Name, RetryOf: old.ID})
+		Layers: old.Layers, Packs: old.Packs, Actor: actor.Name, RetryOf: old.ID,
+		Trigger: fmt.Sprintf("Run again of %s by %s", old.ID, actor.Display)})
 	if err != nil {
 		return WorkItem{}, err
 	}
