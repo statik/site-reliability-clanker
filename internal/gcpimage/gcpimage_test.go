@@ -283,19 +283,21 @@ func checkFailure(t *testing.T, project *gcptest.Project, err error, want, calls
 	}
 }
 
-// An operation that does not end stops the import when its context ends, and the uploaded
-// object is still deleted.
+// An operation that does not end stops the import when its context ends, during a pause or
+// during a wait at Google, and the uploaded object is still deleted.
 func TestImportStopsWaitingForAnOperationThatDoesNotEnd(t *testing.T) {
-	importer, project := newImporter(t, &gcptest.Project{Pending: 1 << 30})
-	importer.pause = 5 * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	_, err := importer.Import(ctx, writeAsset(t, 10<<10), testTarget())
-	if err == nil || !strings.Contains(err.Error(), "did not end") {
-		t.Fatalf("error = %v, want the end of the wait", err)
-	}
-	if _, found := project.Object(testBucket, testObject); found {
-		t.Error("the uploaded object stays after the wait ended")
+	for _, pause := range []time.Duration{0, 5 * time.Millisecond, time.Hour} {
+		importer, project := newImporter(t, &gcptest.Project{Pending: 1 << 30})
+		importer.pause = pause
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_, err := importer.Import(ctx, writeAsset(t, 10<<10), testTarget())
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "did not end: context deadline") {
+			t.Errorf("pause %s: error = %v, want the end of the wait", pause, err)
+		}
+		if _, found := project.Object(testBucket, testObject); found {
+			t.Errorf("pause %s: the uploaded object stays after the wait ended", pause)
+		}
 	}
 }
 

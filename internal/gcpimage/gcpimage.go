@@ -230,11 +230,11 @@ func (i *Importer) wait(ctx context.Context, project string, op *compute.Operati
 	ctx, cancel := context.WithTimeout(ctx, importTimeout)
 	defer cancel()
 	for op.Status != "DONE" {
-		if err := sleep(ctx, i.pause); err != nil {
+		next, err := i.waitOnce(ctx, project, op.Name)
+		if ctx.Err() != nil {
 			return fmt.Errorf("the operation %s did not end: %w. Compute Engine gives an "+
-				"import up to %s", op.Name, err, importTimeout)
+				"import up to %s", op.Name, ctx.Err(), importTimeout)
 		}
-		next, err := i.compute.GlobalOperations.Wait(project, op.Name).Context(ctx).Do()
 		if err != nil {
 			return fmt.Errorf("wait for the operation %s: %w", op.Name, explain(err))
 		}
@@ -248,6 +248,16 @@ func (i *Importer) wait(ctx context.Context, project string, op *compute.Operati
 		reasons = append(reasons, failure.Code+": "+failure.Message)
 	}
 	return fmt.Errorf("the operation %s failed: %s", op.Name, strings.Join(reasons, "; "))
+}
+
+// waitOnce pauses, then waits for the operation on the side of Google, which answers when the
+// operation is done or after up to 2 minutes.
+func (i *Importer) waitOnce(ctx context.Context, project, name string) (*compute.Operation,
+	error) {
+	if err := sleep(ctx, i.pause); err != nil {
+		return nil, err
+	}
+	return i.compute.GlobalOperations.Wait(project, name).Context(ctx).Do()
 }
 
 // sleep waits for d, or until ctx ends.
