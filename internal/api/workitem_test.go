@@ -48,7 +48,9 @@ func withPlatform(t *testing.T) (http.Handler, *orchestrator.Orchestrator) {
 	orch := &orchestrator.Orchestrator{DB: db, Audit: log, Forge: f, Broker: b, Clock: clock,
 		App:  packtest.Example(t),
 		Envs: map[string]orchestrator.EnvConfig{"local": {Name: "local", Cloud: "local"}}}
-	handler, err := (&Server{Forge: f, Orch: orch, Audit: log, Broker: b}).Handler()
+	server := &Server{Forge: f, Orch: orch, Audit: log, Broker: b}
+	t.Cleanup(server.WaitForBackground)
+	handler, err := server.Handler()
 	if err != nil {
 		t.Fatal(err)
 	}

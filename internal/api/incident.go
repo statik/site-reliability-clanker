@@ -74,7 +74,7 @@ func (s *Server) postIncidentRunbook(r *http.Request) (any, error) {
 		return nil, err
 	}
 	req := orchestrator.IncidentRunbookRequest(incident, user, body.Runbook, body.Params)
-	go s.background("runbook "+body.Runbook+" for "+incident.ID,
+	s.background("runbook "+body.Runbook+" for "+incident.ID,
 		func(ctx context.Context) error {
 			_, err := s.Orch.RunRunbook(ctx, req)
 			return err
@@ -115,7 +115,7 @@ func (s *Server) postIncidentChange(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	go s.background("propose a change for "+incident.ID, func(ctx context.Context) error {
+	s.background("propose a change for "+incident.ID, func(ctx context.Context) error {
 		// ProposeChange records its failure on the incident as agent.failed.
 		_ = s.Agent.ProposeChange(ctx, incident, request)
 		return nil
