@@ -19,14 +19,17 @@ import (
 // fakeTofu stands in for tofu in the tests of bootstrap and destroy. It keeps state: init
 // records the backend in the directory for the working data, as tofu does, and refuses a
 // different backend there unless it migrates. An s3 state is a file in $FAKE_DIR/s3, a
-// local state is the file of the path. apply writes $FAKE_DIR/applied.json to the state,
-// destroy empties it, `state pull` prints it (or an empty state), and a state with the word
-// unreadable cannot be read. Each call adds a line "<stack>|<backend of the stack>|<args>"
-// to $FAKE_DIR/calls.
+// local state is the file of the path. plan writes the kind of the plan, apply or destroy,
+// to its plan file, and show prints $FAKE_DIR/<kind>-plan.json. apply of a destroy plan
+// empties the state, any other apply writes $FAKE_DIR/applied.json to it. `state
+// pull` prints the state (or an empty state), and a state with the word unreadable cannot be
+// read. Each call adds a line "<stack>|<backend of the stack>|<args>" to $FAKE_DIR/calls,
+// where PLAN stands for the path of a plan file.
 const fakeTofu = `#!/bin/sh
 own=own-backend
 if [ -f backend_override.tf ]; then own=local-backend; fi
-echo "$(basename "$PWD")|$own|$*" >>"$FAKE_DIR/calls"
+args="$(echo "$*" | sed -e 's#-out=[^ ]*#-out=PLAN#' -e 's#[^ ]*[.]tfplan#PLAN#g')"
+echo "$(basename "$PWD")|$own|$args" >>"$FAKE_DIR/calls"
 echo "${AWS_PROFILE-unset}|${AWS_ACCESS_KEY_ID-unset}" >"$FAKE_DIR/session"
 data="${TF_DATA_DIR:-.terraform}"
 recorded="$data/fake-backend"
@@ -60,13 +63,32 @@ init)
   fi
   echo "$target" >"$recorded"
   ;;
+plan)
+  out=""
+  kind=apply
+  for arg in "$@"; do
+    case "$arg" in
+    -out=*) out="${arg#-out=}" ;;
+    -destroy) kind=destroy ;;
+    esac
+  done
+  echo "$kind" >"$out"
+  ;;
+show)
+  for arg in "$@"; do last="$arg"; done
+  cat "$FAKE_DIR/$(cat "$last")-plan.json"
+  ;;
 apply)
+  for arg in "$@"; do last="$arg"; done
+  kind=apply
+  case "$last" in *.tfplan) kind="$(cat "$last")" ;; esac
   file="$(state_file "$current")"
   mkdir -p "$(dirname "$file")"
-  cp "$FAKE_DIR/applied.json" "$file"
-  ;;
-destroy)
-  echo '{"version":4,"resources":[]}' >"$(state_file "$current")"
+  if [ "$kind" = destroy ]; then
+    echo '{"version":4,"resources":[]}' >"$file"
+  else
+    cp "$FAKE_DIR/applied.json" "$file"
+  fi
   ;;
 state)
   file="$(state_file "$current")"
@@ -89,6 +111,19 @@ const appliedState = `{"version":4,"resources":[
   {"module":"module.state_bucket","mode":"managed","type":"aws_s3_bucket","name":"this",
    "instances":[{}]},
   {"mode":"managed","type":"aws_iam_role","name":"planner","instances":[{}]}]}`
+
+// applyPlan and destroyPlan are what `tofu show -json` prints for a plan in the fake: an
+// apply that changes nothing, and a destroy of a bucket of the environment.
+const (
+	applyPlan   = `{"format_version":"1.2","resource_changes":[]}`
+	destroyPlan = `{"format_version":"1.2","resource_changes":[{"address":` +
+		`"module.state_bucket.aws_s3_bucket.this","mode":"managed","type":"aws_s3_bucket",` +
+		`"change":{"actions":["delete"],"before":{"id":"clanker-test-env-state-000000000000",` +
+		`"tags_all":{"clanker_env":"test-env"}}}}]}`
+)
+
+// destroyCall starts the arguments of the plan of a destroy.
+const destroyCall = "plan -no-color -input=false -out=PLAN -destroy"
 
 // stateWithoutBucket is a local state of 00-bootstrap from an apply that stopped before the
 // state bucket existed.
@@ -142,7 +177,8 @@ func newOperatorFake(t *testing.T) *operatorFake {
 	t.Setenv("TF_DATA_DIR", "")
 	os.Unsetenv("TF_DATA_DIR")
 	for name, text := range map[string]string{"applied.json": appliedState,
-		"outputs.json": printedOutputs} {
+		"outputs.json": printedOutputs, "apply-plan.json": applyPlan,
+		"destroy-plan.json": destroyPlan} {
 		f.write(filepath.Join(f.dir, name), text)
 	}
 	for _, layer := range []string{"aws/00-bootstrap", "aws/10-network", "aws/20-cluster",

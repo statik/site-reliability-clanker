@@ -292,6 +292,20 @@ it. The installer therefore keeps itself to what this environment created:
   `clanker_env = <env>`. Only the plan of the removal may replace or delete the database: a
   new database would be empty. The plan file holds the values in clear; it is readable only
   by its owner and removed after the apply.
+- **Plan guard of the layers (#210).** The apply of `00-bootstrap` (step 7 of
+  `clanker install`) and the destroy of each layer from `50-app` down to `00-bootstrap`
+  (`clanker uninstall`) also run with the person's session, so they go through the same
+  steps: a saved plan, `tofu show -json`, a summary, and the apply of that plan file only.
+  The guard refuses an import, and an update, a replacement or a deletion of a resource that
+  does not carry `clanker_env = <env>`. A resource type without a tag passes only when the
+  resource it belongs to is in the same plan and carries the tag: a policy attachment by
+  its role, a bucket setting by its bucket, a mount target by its file system, a route
+  table association by its route table, a volume attachment by its volume, an access
+  policy association by its cluster. The agents write the states of layers 10 to 50, so no
+  such resource is taken on trust. Kubernetes and Helm resources pass: they are in the
+  cluster of the environment. A type that the guard does not know stops the run;
+  `TestEveryTypeOfTheLayersIsKnownToTheGuard` keeps the lists complete for
+  `platform/stacks/aws` and the modules that it uses.
 
 OpenTofu: step 1 chooses the program and names it and its version in the log. The home stack
 and the layers then run only that program. A release of S.R.C. runs the release of OpenTofu

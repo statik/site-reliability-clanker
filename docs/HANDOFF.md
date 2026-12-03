@@ -248,7 +248,11 @@ Limits:
   `/healthz`, and the check fails when it names another release than the run (#261).
   `clanker uninstall --cloud aws` runs seven steps and reports success only when nothing with
   the tag of the environment is left (#173, #203). A run after a failure goes on from the
-  failed step. Inputs and state are in `~/.clanker/aws/<env>/`.
+  failed step. Inputs and state are in `~/.clanker/aws/<env>/`. The apply of `00-bootstrap`
+  and the destroy of each layer go through a saved plan and the guard of the layers, as
+  the home stack does: a plan that imports, or that changes or deletes a resource without
+  `clanker_env=<env>` and not part of one with it, is refused before anything is applied
+  (#210). Tested with stand-ins of OpenTofu, not yet on AWS.
 - **Release images (#259).** The owner builds each release on the release Mac with `make`
   (`docs/MACOS-RELEASE.md`, "A release with images"): `make release-images` pushes the
   runner image and the application images (linux/arm64) to `ghcr.io`, `make dmg ...
