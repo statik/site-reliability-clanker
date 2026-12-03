@@ -1295,7 +1295,7 @@ on the same data, and check the plans of its update pull request.
    is added after the first start, and the runbooks in `jobs/<name>/` (C.8); until then the
    runbooks repository has the runbooks of the first pack, and a mitigation of an incident
    of another pack is refused before it runs.
-3. The dashboard, the wizard and the API documents. Built (this step).
+3. The dashboard, the wizard and the API documents. Built (#331).
 4. Host names on AWS (C.3, #330). It needs the approval of the owner for the DNS record.
 
 Not in this design:
