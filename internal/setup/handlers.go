@@ -111,6 +111,7 @@ func (s *Server) getState(r *http.Request) (any, error) {
 		"portal":            portal,
 		"final_snapshot":    finalSnapshotPrice(),
 		"used_place":        used,
+		"gcp":               s.gcpView(),
 	}, nil
 }
 
@@ -140,8 +141,11 @@ func (s *Server) getChecks(r *http.Request) (any, error) {
 	}
 	// A release build checks the programs of a build from a checkout only when the person
 	// chooses that build, in the step Names and tags.
-	if target == TargetAWS {
+	switch target {
+	case TargetAWS:
 		checks = InstallChecks(s.cfg.Release == nil, s.installer.opentofu())
+	case TargetGCP:
+		checks = append(checks, s.gcpClientCheck())
 	}
 	return map[string]any{"checks": checks, "ready": len(Missing(checks)) == 0}, nil
 }
@@ -177,6 +181,9 @@ func (s *Server) postTarget(r *http.Request) (any, error) {
 		return nil, invalid("the environment %s on %s is already set up. Remove it before "+
 			"you set up another", s.state.Env, s.state.Target)
 	}
+	if err := s.keepInstalledAWS(choice.target); err != nil {
+		return nil, err
+	}
 	s.chooseTarget(choice)
 	s.review = nil
 	return s.state, s.save()
@@ -185,9 +192,9 @@ func (s *Server) postTarget(r *http.Request) (any, error) {
 // checkTarget checks a choice of the target. The local target is always the environment
 // local.
 func (s *Server) checkTarget(body targetRequest) (targetChoice, error) {
-	if body.Target != TargetLocal && body.Target != TargetAWS {
-		return targetChoice{}, invalid("target %q does not exist: use %s or %s", body.Target,
-			TargetLocal, TargetAWS)
+	if !slices.Contains([]string{TargetLocal, TargetAWS, TargetGCP}, body.Target) {
+		return targetChoice{}, invalid("target %q does not exist: use %s, %s or %s",
+			body.Target, TargetLocal, TargetAWS, TargetGCP)
 	}
 	if body.Target == TargetLocal {
 		body.Env = "local"
@@ -398,6 +405,9 @@ func (s *Server) postReview(r *http.Request) (any, error) {
 	if state.Target == TargetAWS {
 		return s.reviewAWS(r.Context(), state)
 	}
+	if state.Target == TargetGCP {
+		return nil, errNoGCPInstall
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if state.Target != TargetLocal {
@@ -424,6 +434,9 @@ func (s *Server) postDeploy(r *http.Request) (any, error) {
 	if state.Target == TargetAWS {
 		err := s.deployAWS(state, reviewed, body.Downgrade)
 		return map[string]bool{"started": err == nil}, err
+	}
+	if state.Target == TargetGCP {
+		return nil, errNoGCPInstall
 	}
 	// A control plane that was set up before is only started again: nothing new is
 	// created, so there is nothing to review.

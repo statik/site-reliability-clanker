@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/awssso"
+	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 	"github.com/statik/site-reliability-clanker/internal/ollama"
 	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/tofu"
@@ -84,6 +85,9 @@ type Config struct {
 	ReleaseAPI string
 	// Tofu chooses the OpenTofu that the installer on AWS runs.
 	Tofu tofu.Finder
+	// Google is the Google Cloud sign-in of this machine. Nil means the one of the home
+	// directory of this user.
+	Google *gcpauth.Google
 }
 
 // State is what the wizard remembers between starts. It holds no secret.
@@ -159,6 +163,8 @@ type State struct {
 	// it printed at the end.
 	Installed bool           `json:"installed"`
 	Result    *InstallResult `json:"result,omitempty"`
+	// GCPProject is the Google Cloud project that the person chose for the environment.
+	GCPProject string `json:"gcp_project,omitempty"`
 }
 
 // Server is the wizard. One person uses it, on the loopback address.
@@ -198,6 +204,10 @@ type Server struct {
 	release *release.Checker
 	// awsDashboard keeps the last check of the control plane on AWS.
 	awsDashboard dashboardCheck
+	// google is the Google Cloud sign-in of this machine, and gcp the sign-in with Google
+	// of this start.
+	google *gcpauth.Google
+	gcp    *gcpSignIn
 }
 
 // New loads the saved state and makes the token of this start.
@@ -213,9 +223,16 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("the region %q is not valid: use a name such as us-east-1",
 			cfg.Region)
 	}
+	google := cfg.Google
+	if google == nil {
+		var err error
+		if google, err = gcpauth.Default(); err != nil {
+			return nil, err
+		}
+	}
 	sdk := NewSDK(cfg.Clients)
 	s := &Server{cfg: cfg, token: hex.EncodeToString(raw), baseCtx: ctx, sdk: sdk,
-		installer: &Installer{Layers: cfg.Layers, Version: cfg.Version,
+		google: google, installer: &Installer{Layers: cfg.Layers, Version: cfg.Version,
 			Release: cfg.Release, Root: cfg.AWSRoot, Dial: cfg.Dial, SDK: sdk, Tofu: cfg.Tofu},
 		release: &release.Checker{Client: release.Client{API: cfg.ReleaseAPI,
 			Version: cfg.Version}}}
@@ -319,6 +336,9 @@ func (s *Server) Handler(listenHost string) (http.Handler, error) {
 	api("POST /api/aws/details", s.postDetails)
 	api("POST /api/aws/remove", s.postRemove)
 	api("POST /api/aws/password", s.postPassword)
+	api("POST /api/gcp/signin", s.postGCPSignIn)
+	api("GET /api/gcp/projects", s.getGCPProjects)
+	api("POST /api/gcp/project", s.postGCPProject)
 	api("POST /api/review", s.postReview)
 	api("POST /api/deploy", s.postDeploy)
 	_, port, err := net.SplitHostPort(listenHost)
