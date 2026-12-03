@@ -74,7 +74,7 @@ func (c gcpCommand) login(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.out, "Signed in to Google Cloud as %s. The tokens are in %s.\n",
+	fmt.Fprintf(c.out, "Signed in to Google Cloud as %s. The refresh token is in %s.\n",
 		account.Email, c.google.Secrets.Name())
 	return nil
 }
@@ -85,7 +85,7 @@ func (c gcpCommand) whoami(ctx context.Context) error {
 		return err
 	}
 	fmt.Fprintf(c.out, "Signed in to Google Cloud as %s.\nThe access token is valid until "+
-		"%s; S.R.C. renews it.\nThe tokens are in %s.\n", identity.Email,
+		"%s; S.R.C. renews it.\nThe refresh token is in %s.\n", identity.Email,
 		identity.Expires.Local().Format(time.DateTime), identity.Where)
 	return nil
 }

@@ -41,7 +41,7 @@ const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, packs: 
   checks: null, found: null, surveying: false, place: "", reach: {}, access: null, newAccess: "",
   details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", databaseClass: "",
   backupDays: 7, multiAZ: false, multiAZChosen: false, confirm: "", finalSnapshot: true, downgrade: false,
-  gcpProjects: null, gcpProject: "" };
+  gcpProjects: null, gcpProject: "", gcpProjectsError: "" };
 
 async function call(method, path, body) {
   const response = await fetch(path, {
@@ -929,6 +929,7 @@ function drawGcpSignIn() {
 // ---------------------------------------------------------------- 4b. Google Cloud project
 
 async function loadGcpProjects() {
+  form.gcpProjectsError = "";
   try {
     form.gcpProjects = (await call("GET", "/api/gcp/projects")).projects;
   } catch (error) {
@@ -939,7 +940,8 @@ async function loadGcpProjects() {
       draw();
       return;
     }
-    fail(error);
+    form.gcpProjectsError = error.message;
+    draw();
     return;
   }
   const saved = view.state.gcp_project;
@@ -969,6 +971,14 @@ function drawProject() {
     loadGcpProjects();
     return [el("h1", {}, "Choose the project"), el("p", {}, el("span", { class: "spinner" }),
       "Listing the projects that you can see…")];
+  }
+  if (form.gcpProjectsError) {
+    return [
+      el("h1", {}, "Choose the project"),
+      el("div", { class: "notice notice-error", role: "alert" }, "Google Cloud did not list your projects: " +
+        form.gcpProjectsError),
+      buttons(button("Back", "secondary", () => go("gcp-signin")), button("Try again", "primary", openProjects)),
+    ];
   }
   const chosen = view.state.gcp_project;
   return [

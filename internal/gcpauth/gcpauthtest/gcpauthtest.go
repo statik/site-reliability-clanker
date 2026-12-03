@@ -54,12 +54,14 @@ type Server struct {
 	lifetime time.Duration
 	// withheld is a scope that the person does not grant.
 	withheld string
-	next     int
-	codes    map[string]grant
-	refresh  map[string]bool
-	access   map[string]time.Time
-	calls    []string
-	agents   []string
+	// rotate makes each refresh give a new refresh token too.
+	rotate  bool
+	next    int
+	codes   map[string]grant
+	refresh map[string]bool
+	access  map[string]time.Time
+	calls   []string
+	agents  []string
 }
 
 // grant is an authorization code with what it was given for.
@@ -132,6 +134,13 @@ func (s *Server) Withhold(scope string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.withheld = scope
+}
+
+// RotateRefresh makes each refresh give a new refresh token too, as an OAuth server may.
+func (s *Server) RotateRefresh() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rotate = true
 }
 
 // RevokeAll ends every refresh token, as when the person removes the access of S.R.C. from
@@ -315,6 +324,11 @@ func (s *Server) renew(w http.ResponseWriter, refresh string) {
 	}
 	answer := s.issue()
 	answer["scope"] = strings.Join(gcpauth.Scopes, " ")
+	if s.rotate {
+		next := s.secret("refresh")
+		s.refresh[next] = true
+		answer["refresh_token"] = next
+	}
 	writeJSON(w, http.StatusOK, answer)
 }
 

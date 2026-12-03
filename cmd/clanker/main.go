@@ -99,9 +99,9 @@ Usage:
   clanker token --server URL        print the token of this machine, for a script
   clanker gcp login [--no-browser]  sign in to Google Cloud in the browser, with no gcloud.
                                     It needs the OAuth client of S.R.C. in
-                                    ~/.clanker/gcp/oauth-client.json. The tokens go into the
-                                    macOS keychain, or into ~/.clanker/gcp/token.json on
-                                    another system
+                                    ~/.clanker/gcp/oauth-client.json. The refresh token goes
+                                    into the macOS keychain, or into
+                                    ~/.clanker/gcp/token.json on another system
   clanker gcp whoami                print the person of the Google Cloud sign-in and when
                                     its access token ends, never a token
   clanker gcp logout                revoke the Google Cloud sign-in at Google and remove it

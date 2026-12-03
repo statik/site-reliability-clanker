@@ -16,7 +16,7 @@ const (
 )
 
 // securityPath is the keychain tool of macOS. The program is built without cgo, so it keeps
-// the tokens through this tool, as a generic password that only this user can read. The
+// the refresh token through this tool, as a generic password that only this user can read. The
 // tests of this package set a path that does not exist.
 var securityPath = "/usr/bin/security"
 
@@ -26,8 +26,8 @@ const notFound = 44
 // commandLimit is the longest command line that the keychain tool reads.
 const commandLimit = 4096
 
-// Keychain keeps the tokens as a generic password in the keychain of the user on macOS. The
-// tokens go to the keychain tool on its standard input, never on its command line, which
+// Keychain keeps the refresh token as a generic password in the keychain of the user on
+// macOS. It goes to the keychain tool on its standard input, never on its command line, which
 // other programs of the machine can see.
 type Keychain struct {
 	Service string
@@ -40,7 +40,7 @@ type Keychain struct {
 	Run func(stdin []byte, args ...string) ([]byte, error)
 }
 
-// Load reads the tokens from the keychain.
+// Load reads the item from the keychain.
 func (k Keychain) Load() ([]byte, error) {
 	output, err := k.run(nil, k.with("find-generic-password", "-s", k.Service, "-a",
 		k.Account, "-w")...)
@@ -58,7 +58,7 @@ func (k Keychain) Load() ([]byte, error) {
 	return secret, nil
 }
 
-// Save writes the tokens into the keychain, then reads them back: the keychain tool can end
+// Save writes the item into the keychain, then reads it back: the keychain tool can end
 // with no error when it could not write.
 func (k Keychain) Save(secret []byte) error {
 	encoded := base64.StdEncoding.EncodeToString(secret)
@@ -66,7 +66,7 @@ func (k Keychain) Save(secret []byte) error {
 		encoded)
 	command := strings.Join(words, " ") + "\n"
 	if len(command) > commandLimit {
-		return fmt.Errorf("the Google Cloud tokens are too long for the keychain (%d bytes)",
+		return fmt.Errorf("the Google Cloud sign-in is too long for the keychain (%d bytes)",
 			len(command))
 	}
 	if _, err := k.run([]byte(command), "-i"); err != nil {
@@ -80,7 +80,7 @@ func (k Keychain) Save(secret []byte) error {
 	return nil
 }
 
-// Delete removes the tokens from the keychain.
+// Delete removes the item from the keychain.
 func (k Keychain) Delete() error {
 	_, err := k.run(nil, k.with("delete-generic-password", "-s", k.Service, "-a",
 		k.Account)...)
@@ -90,7 +90,7 @@ func (k Keychain) Delete() error {
 	return nil
 }
 
-// Name says where the tokens are.
+// Name says where the item is.
 func (k Keychain) Name() string { return "the macOS keychain (item " + k.Service + ")" }
 
 // with adds the keychain file, when there is one, to the arguments of a command.

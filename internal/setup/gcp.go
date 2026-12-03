@@ -41,7 +41,7 @@ type GCPView struct {
 	// URL is the page of Google where the person signs in, while the sign-in waits.
 	URL   string `json:"url,omitempty"`
 	Email string `json:"email,omitempty"`
-	// Where says where the tokens are.
+	// Where says where the refresh token is.
 	Where string `json:"where"`
 	Error string `json:"error,omitempty"`
 }
@@ -160,6 +160,18 @@ func (s *Server) postGCPProject(r *http.Request) (any, error) {
 	}
 	s.state.GCPProject = project
 	return s.state, s.save()
+}
+
+// keepInstalledAWS refuses Google Cloud while the wizard holds an installation on AWS: the
+// wizard keeps one environment, and the AWS one must stay reachable from Done. The caller
+// holds the lock.
+func (s *Server) keepInstalledAWS(target string) error {
+	if target != TargetGCP || s.state.Target != TargetAWS || !s.state.Installed {
+		return nil
+	}
+	return invalid("S.R.C. is installed in the AWS environment %s, and the wizard keeps one "+
+		"environment. For Google Cloud, use `clanker gcp login`, or start the wizard with "+
+		"another data directory: clanker setup --data DIR", s.state.Env)
 }
 
 // gcpClientCheck checks that the OAuth client of S.R.C. is on this machine: the sign-in

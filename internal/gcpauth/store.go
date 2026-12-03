@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-
-	"golang.org/x/oauth2"
 )
 
 // accountFile names the person of the sign-in. It holds no token.
@@ -21,45 +19,33 @@ type Account struct {
 	SignedIn time.Time `json:"signed_in"`
 }
 
-// Secrets keeps the tokens of the sign-in.
+// Secrets keeps the refresh token of the sign-in. The access tokens stay in the memory of
+// each program, which gets a new one when it starts.
 type Secrets interface {
 	// Load returns what Save kept, or an error that ErrNotSignedIn matches.
 	Load() ([]byte, error)
 	Save(secret []byte) error
-	// Delete removes the tokens. It is no error when there are none.
+	// Delete removes the refresh token. It is no error when there is none.
 	Delete() error
-	// Name says where the tokens are, for a message.
+	// Name says where the refresh token is, for a message.
 	Name() string
 }
 
-// tokens are the tokens of the sign-in. No text form shows their values.
-type tokens struct {
-	Refresh string    `json:"refresh_token"`
-	Access  string    `json:"access_token"`
-	Type    string    `json:"token_type"`
-	Expiry  time.Time `json:"expiry"`
+// stored is what Secrets keeps. No text form shows its value.
+type stored struct {
+	Refresh string `json:"refresh_token"`
 }
 
-// String names the tokens without their values.
-func (t tokens) String() string { return "the tokens of a Google Cloud sign-in" }
+// String names the stored sign-in without its value.
+func (s stored) String() string { return "the refresh token of a Google Cloud sign-in" }
 
-// GoString names the tokens without their values.
-func (t tokens) GoString() string { return t.String() }
-
-func (t tokens) token() *oauth2.Token {
-	return &oauth2.Token{AccessToken: t.Access, TokenType: t.Type, RefreshToken: t.Refresh,
-		Expiry: t.Expiry}
-}
-
-func tokensOf(token *oauth2.Token) tokens {
-	return tokens{Refresh: token.RefreshToken, Access: token.AccessToken,
-		Type: token.TokenType, Expiry: token.Expiry}
-}
+// GoString names the stored sign-in without its value.
+func (s stored) GoString() string { return s.String() }
 
 func (g *Google) accountPath() string { return filepath.Join(g.Dir, accountFile) }
 
 // Account returns the person of the sign-in, or an error that ErrNotSignedIn matches. It
-// does not read the tokens.
+// does not read the refresh token.
 func (g *Google) Account() (Account, error) {
 	data, err := os.ReadFile(g.accountPath())
 	switch {
@@ -76,9 +62,9 @@ func (g *Google) Account() (Account, error) {
 	return account, nil
 }
 
-// keep saves the tokens, then the account, which makes the sign-in visible.
-func (g *Google) keep(account Account, current tokens) error {
-	if err := g.saveTokens(current); err != nil {
+// keep saves the refresh token, then the account, which makes the sign-in visible.
+func (g *Google) keep(account Account, refresh string) error {
+	if err := g.saveRefresh(refresh); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(account, "", "  ")
@@ -88,32 +74,33 @@ func (g *Google) keep(account Account, current tokens) error {
 	return writePrivate(g.accountPath(), data)
 }
 
-func (g *Google) saveTokens(current tokens) error {
-	data, err := json.Marshal(current)
+func (g *Google) saveRefresh(refresh string) error {
+	data, err := json.Marshal(stored{Refresh: refresh})
 	if err != nil {
-		return fmt.Errorf("encode the Google Cloud tokens: %w", err)
+		return fmt.Errorf("encode the Google Cloud sign-in: %w", err)
 	}
 	return g.Secrets.Save(data)
 }
 
-// loadTokens returns the tokens of the sign-in, or an error that ErrNotSignedIn matches.
-func (g *Google) loadTokens() (tokens, error) {
+// loadRefresh returns the refresh token of the sign-in, or an error that ErrNotSignedIn
+// matches.
+func (g *Google) loadRefresh() (string, error) {
 	if _, err := g.Account(); err != nil {
-		return tokens{}, err
+		return "", err
 	}
 	data, err := g.Secrets.Load()
 	if err != nil {
-		return tokens{}, err
+		return "", err
 	}
-	var current tokens
+	var current stored
 	if err := json.Unmarshal(data, &current); err != nil || current.Refresh == "" {
-		return tokens{}, fmt.Errorf("%w: the tokens in %s cannot be read", ErrNotSignedIn,
+		return "", fmt.Errorf("%w: the sign-in in %s cannot be read", ErrNotSignedIn,
 			g.Secrets.Name())
 	}
-	return current, nil
+	return current.Refresh, nil
 }
 
-// forget removes the account, then the tokens.
+// forget removes the account, then the refresh token.
 func (g *Google) forget() error {
 	if err := os.Remove(g.accountPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove the Google Cloud account: %w", err)
@@ -121,7 +108,7 @@ func (g *Google) forget() error {
 	return g.Secrets.Delete()
 }
 
-// FileSecrets keeps the tokens in a file that only this user can read.
+// FileSecrets keeps the refresh token in a file that only this user can read.
 type FileSecrets struct{ Path string }
 
 // Load reads the file.
@@ -131,7 +118,7 @@ func (f FileSecrets) Load() ([]byte, error) {
 		return nil, ErrNotSignedIn
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read the Google Cloud tokens: %w", err)
+		return nil, fmt.Errorf("read the Google Cloud sign-in: %w", err)
 	}
 	return data, nil
 }
@@ -142,7 +129,7 @@ func (f FileSecrets) Save(secret []byte) error { return writePrivate(f.Path, sec
 // Delete removes the file.
 func (f FileSecrets) Delete() error {
 	if err := os.Remove(f.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove the Google Cloud tokens: %w", err)
+		return fmt.Errorf("remove the Google Cloud sign-in: %w", err)
 	}
 	return nil
 }

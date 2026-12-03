@@ -4,8 +4,9 @@
 // OpenTofu the variable GOOGLE_OAUTH_ACCESS_TOKEN.
 //
 // The sign-in has two parts in the directory ~/.clanker/gcp: account.json, which names the
-// person and holds no token, and the tokens, in the macOS keychain or, on another system, in
-// the file token.json with mode 0600. The keychain is only read when account.json exists.
+// person and holds no token, and the refresh token, in the macOS keychain or, on another
+// system, in the file token.json with mode 0600. The keychain is only read when account.json
+// exists. The access tokens stay in the memory of each program.
 package gcpauth
 
 import (
@@ -31,7 +32,7 @@ const ScopeCloudPlatform = "https://www.googleapis.com/auth/cloud-platform"
 var Scopes = []string{"openid", "email", ScopeCloudPlatform}
 
 // TestEndpointEnv is a setting of the checks only: it sends the sign-in and the calls of the
-// Google APIs to a stand-in on the loopback interface, and keeps the tokens in token.json
+// Google APIs to a stand-in on the loopback interface, and keeps the refresh token in token.json
 // under HOME, never in the keychain.
 const TestEndpointEnv = "CLANKER_TEST_GOOGLE_ENDPOINT"
 
@@ -83,7 +84,7 @@ type Google struct {
 	// Dir holds the OAuth client and account.json: ~/.clanker/gcp.
 	Dir       string
 	Endpoints Endpoints
-	// Secrets keeps the tokens.
+	// Secrets keeps the refresh token.
 	Secrets Secrets
 	// HTTP sends the requests to Google. It sets no token: the sign-in adds it.
 	HTTP *http.Client

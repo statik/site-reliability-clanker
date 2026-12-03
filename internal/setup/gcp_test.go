@@ -84,7 +84,7 @@ func signInWithGoogle(t *testing.T, server *Server, handler http.Handler) {
 	})
 }
 
-func TestTheWizardSignsInWithGoogleAndChoosesAProject(t *testing.T) {
+func TestTheWizardSignsInWithGoogle(t *testing.T) {
 	server, handler, _, opened := gcpServer(t)
 	code, checks := get(t, server, handler, "/api/checks?target=gcp")
 	if code != http.StatusOK || checks["ready"] != true {
@@ -98,6 +98,11 @@ func TestTheWizardSignsInWithGoogleAndChoosesAProject(t *testing.T) {
 	if view["email"] != gcpauthtest.Email || view["url"] != nil {
 		t.Fatalf("view %v", view)
 	}
+}
+
+func TestTheWizardKeepsTheProjectAndNoPrivateValue(t *testing.T) {
+	server, handler, _, _ := gcpServer(t)
+	signInWithGoogle(t, server, handler)
 	code, listed := get(t, server, handler, "/api/gcp/projects")
 	if code != http.StatusOK || len(listed["projects"].([]any)) != 3 {
 		t.Fatalf("projects: status %d, %v", code, listed)
@@ -115,6 +120,10 @@ func TestTheWizardSignsInWithGoogleAndChoosesAProject(t *testing.T) {
 			t.Fatalf("setup.json holds %q:\n%s", private, saved)
 		}
 	}
+}
+
+func TestTheWizardDoesNotCreateInGoogleCloud(t *testing.T) {
+	server, handler, _, _ := gcpServer(t)
 	for _, path := range []string{"/api/review", "/api/deploy"} {
 		code, refused := post(t, server, handler, path, "")
 		if code != http.StatusBadRequest || !strings.Contains(refused["error"].(string),
@@ -193,5 +202,23 @@ func TestGoogleCloudNeedsTheClientOfSRC(t *testing.T) {
 	if code != http.StatusBadRequest || !strings.Contains(answer["error"].(string),
 		gcpauth.ClientFile) {
 		t.Fatalf("sign-in: status %d, %v", code, answer)
+	}
+}
+
+func TestGoogleCloudLeavesAnInstallationOnAWSAlone(t *testing.T) {
+	server, handler, _, _ := gcpServer(t)
+	server.mu.Lock()
+	server.state.Target, server.state.Env, server.state.Installed = TargetAWS, "prod", true
+	server.mu.Unlock()
+	code, answer := post(t, server, handler, "/api/target", `{"target":"gcp","env":"other"}`)
+	if code != http.StatusBadRequest || !strings.Contains(answer["error"].(string), "--data") {
+		t.Fatalf("target: status %d, %v", code, answer)
+	}
+	if server.state.Target != TargetAWS || server.state.Env != "prod" {
+		t.Fatalf("state %s %s", server.state.Target, server.state.Env)
+	}
+	if code, answer := post(t, server, handler, "/api/target",
+		`{"target":"aws","env":"prod"}`); code != http.StatusOK {
+		t.Fatalf("aws again: status %d, %v", code, answer)
 	}
 }

@@ -1156,17 +1156,18 @@ command line: in the wizard (Google Cloud on the step Where to run) or with
   owner. Its JSON is at `~/.clanker/gcp/oauth-client.json` with mode 0600, never in the
   repository: the client ID names the project. `LoadClient` is the one place where a
   release build will give an embedded client later.
-- On macOS the tokens are a generic password in the login keychain (item
+- On macOS the refresh token is a generic password in the login keychain (item
   `dev.clanker.src.google-cloud`). The build has no cgo, so the program writes the item
   with `/usr/bin/security` on its standard input, never on its command line. On another
-  system they are in `~/.clanker/gcp/token.json` with mode 0600. The file
+  system it is in `~/.clanker/gcp/token.json` with mode 0600. The file
   `~/.clanker/gcp/account.json` names the person and holds no token. Without it, nothing
-  reads the keychain.
+  reads the keychain. The access tokens stay in memory: each program gets a new one when it
+  starts. Any program of the same user can read the item with `security`.
 - The keychain tool can end with status 0 when it did not write. It also writes into the
   login keychain when it cannot open the keychain file that it gets. So the program reads
   each item back after it writes it, and the keychain check uses a file that it created.
-- `gcpauth.Stored` gives the Go SDKs an `oauth2.TokenSource`. It renews the access token
-  and keeps the new one. `gcpauth.Environment` gives one OpenTofu process
+- `gcpauth.Stored` gives the Go SDKs an `oauth2.TokenSource`. It renews the access token,
+  and keeps a new refresh token when Google gives one. `gcpauth.Environment` gives one OpenTofu process
   `GOOGLE_OAUTH_ACCESS_TOKEN` and removes the other Google sign-ins from its environment.
   The token lasts about an hour, and OpenTofu cannot renew it.
 - `clanker gcp whoami` shows the email and the end of the access token, never a token.
@@ -1176,14 +1177,16 @@ command line: in the wizard (Google Cloud on the step Where to run) or with
 - In the wizard, Google Cloud has the steps Sign in and Project, with the routes
   `/api/gcp/signin`, `/api/gcp/projects` (projects.search of Cloud Resource Manager v3)
   and `/api/gcp/project`. The saved state keeps the project, not the email. The wizard
-  does not create the control plane in Google Cloud yet: Review and Create refuse.
+  does not create the control plane in Google Cloud yet: Review and Create refuse. While
+  the wizard holds an installation on AWS, it refuses Google Cloud: use `clanker gcp login`,
+  or `clanker setup --data DIR` with another data directory.
 - The checks:
   - The Go tests run against `internal/gcpauth/gcpauthtest`, a stand-in for the OAuth
     endpoints and projects.search. It checks the PKCE verifier against the challenge.
   - `web/scripts/setup-gcp-signin-check.mjs` walks the wizard in a browser against
     `scripts/verify/fakegoogle`.
   - `CLANKER_TEST_GOOGLE_ENDPOINT` (loopback only) sends the sign-in to a stand-in and
-    keeps the tokens in a file under HOME, never in the keychain.
+    keeps the refresh token in a file under HOME, never in the keychain.
   - With `CLANKER_KEYCHAIN_CHECK=1`, a test runs the keychain tool against a keychain
     file of its own.
 - Not tested against Google:

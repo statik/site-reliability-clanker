@@ -27,10 +27,11 @@ func Stored(ctx context.Context, home string) (oauth2.TokenSource, error) {
 	return g.TokenSource(ctx)
 }
 
-// TokenSource returns the token source of the sign-in. A refresh that Google refuses gives
-// an error that ErrSignInEnded matches.
+// TokenSource returns the token source of the sign-in. Its first token comes from the
+// refresh token, and it renews the access token when it ends. A refresh that Google refuses
+// gives an error that ErrSignInEnded matches.
 func (g *Google) TokenSource(ctx context.Context) (oauth2.TokenSource, error) {
-	current, err := g.loadTokens()
+	refresh, err := g.loadRefresh()
 	if err != nil {
 		return nil, err
 	}
@@ -39,18 +40,17 @@ func (g *Google) TokenSource(ctx context.Context) (oauth2.TokenSource, error) {
 		return nil, err
 	}
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, g.HTTP)
-	renewing := g.config(client, "").TokenSource(ctx, current.token())
-	return &savingSource{g: g, source: renewing, last: current.Access}, nil
+	renewing := g.config(client, "").TokenSource(ctx, &oauth2.Token{RefreshToken: refresh})
+	return &savingSource{g: g, source: renewing, refresh: refresh}, nil
 }
 
-// savingSource keeps each new access token of the sign-in, so that the next program starts
-// with it.
+// savingSource keeps a new refresh token when Google gives one.
 type savingSource struct {
 	g      *Google
 	source oauth2.TokenSource
 
-	mu   sync.Mutex
-	last string
+	mu      sync.Mutex
+	refresh string
 }
 
 // Token returns a valid access token.
@@ -65,11 +65,11 @@ func (s *savingSource) Token() (*oauth2.Token, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if token.AccessToken != s.last {
-		if err := s.g.saveTokens(tokensOf(token)); err != nil {
+	if token.RefreshToken != "" && token.RefreshToken != s.refresh {
+		if err := s.g.saveRefresh(token.RefreshToken); err != nil {
 			return nil, err
 		}
-		s.last = token.AccessToken
+		s.refresh = token.RefreshToken
 	}
 	return token, nil
 }
@@ -77,14 +77,14 @@ func (s *savingSource) Token() (*oauth2.Token, error) {
 // Identity is what `clanker gcp whoami` shows: never a token.
 type Identity struct {
 	Email string
-	// Expires is when the current access token ends. The sign-in renews it.
+	// Expires is when the access token ends. The sign-in renews it.
 	Expires time.Time
-	// Where says where the tokens are.
+	// Where says where the refresh token is.
 	Where string
 }
 
-// WhoAmI returns the person of the sign-in and the end of a valid access token. It renews
-// the access token when it ended, which also checks that Google still accepts the sign-in.
+// WhoAmI returns the person of the sign-in and the end of a new access token. Getting the
+// token checks that Google still accepts the sign-in.
 func (g *Google) WhoAmI(ctx context.Context) (Identity, error) {
 	account, err := g.Account()
 	if err != nil {
@@ -105,7 +105,7 @@ func (g *Google) WhoAmI(ctx context.Context) (Identity, error) {
 // The sign-in is removed also when Google does not answer; the error then says how to
 // revoke it by hand.
 func (g *Google) Logout(ctx context.Context) error {
-	current, err := g.loadTokens()
+	refresh, err := g.loadRefresh()
 	if errors.Is(err, ErrNotSignedIn) {
 		if err := g.forget(); err != nil {
 			return err
@@ -115,7 +115,7 @@ func (g *Google) Logout(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	revoked := g.revoke(ctx, current.Refresh)
+	revoked := g.revoke(ctx, refresh)
 	if err := g.forget(); err != nil {
 		return err
 	}

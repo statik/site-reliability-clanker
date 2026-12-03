@@ -181,6 +181,9 @@ func (s *Server) postTarget(r *http.Request) (any, error) {
 		return nil, invalid("the environment %s on %s is already set up. Remove it before "+
 			"you set up another", s.state.Env, s.state.Target)
 	}
+	if err := s.keepInstalledAWS(choice.target); err != nil {
+		return nil, err
+	}
 	s.chooseTarget(choice)
 	s.review = nil
 	return s.state, s.save()

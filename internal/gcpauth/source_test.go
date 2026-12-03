@@ -1,6 +1,7 @@
 package gcpauth_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 	"github.com/statik/site-reliability-clanker/internal/gcpauth/gcpauthtest"
@@ -25,35 +28,63 @@ func count(fake *gcpauthtest.Server, call string) int {
 	return n
 }
 
-func TestTheTokenSourceRenewsAnEndedTokenAndKeepsTheNewOne(t *testing.T) {
-	fake := gcpauthtest.New(t)
-	fake.SetLifetime(time.Second)
-	g := newGoogle(t, fake)
-	signIn(t, g)
-	fake.SetLifetime(time.Hour)
+// token returns a token of a new token source of the sign-in.
+func token(t *testing.T, g *gcpauth.Google) *oauth2.Token {
+	t.Helper()
 	source, err := g.TokenSource(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := source.Token()
+	got, err := source.Token()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count(fake, "token refresh_token") != 1 || time.Until(token.Expiry) < 30*time.Minute {
-		t.Fatalf("calls %v, expiry %s", fake.Calls(), token.Expiry)
-	}
-	// A new program starts with the token that the last one kept and does not renew it.
-	again, err := g.TokenSource(context.Background())
+	return got
+}
+
+func TestTheTokenSourceRenewsOnlyAnEndedAccessToken(t *testing.T) {
+	fake := gcpauthtest.New(t)
+	g := newGoogle(t, fake)
+	signIn(t, g)
+	source, err := g.TokenSource(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	kept, err := again.Token()
+	first, err := source.Token()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kept.AccessToken != token.AccessToken || count(fake, "token refresh_token") != 1 {
-		t.Fatalf("the renewed token was not kept: calls %v", fake.Calls())
+	again, err := source.Token()
+	if err != nil {
+		t.Fatal(err)
 	}
+	if again.AccessToken != first.AccessToken || count(fake, "token refresh_token") != 1 ||
+		time.Until(first.Expiry) < 30*time.Minute {
+		t.Fatalf("calls %v, expiry %s", fake.Calls(), first.Expiry)
+	}
+}
+
+func TestTheStoreKeepsOnlyTheRefreshToken(t *testing.T) {
+	fake := gcpauthtest.New(t)
+	fake.RotateRefresh()
+	g := newGoogle(t, fake)
+	signIn(t, g)
+	before, err := os.ReadFile(filepath.Join(g.Dir, "token.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := token(t, g)
+	after, err := os.ReadFile(filepath.Join(g.Dir, "token.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(after), used.AccessToken) || bytes.Equal(before, after) {
+		t.Fatalf("token.json holds an access token or not the new refresh token: %s", after)
+	}
+	if !strings.Contains(string(after), used.RefreshToken) {
+		t.Fatalf("token.json does not hold the new refresh token: %s", after)
+	}
+	token(t, g)
 }
 
 func TestARevokedRefreshTokenAsksForANewSignIn(t *testing.T) {
@@ -83,10 +114,13 @@ func TestAnAccessTokenThatGoogleRefusesAsksForANewSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := source.Token(); err != nil {
+		t.Fatal(err)
+	}
 	fake.RevokeAll()
 	if _, err := g.Projects(context.Background(), source); !errors.Is(err,
-		gcpauth.ErrSignInEnded) {
-		t.Fatalf("error %v, want ErrSignInEnded", err)
+		gcpauth.ErrSignInEnded) || count(fake, "projects.search") != 1 {
+		t.Fatalf("error %v, calls %v", err, fake.Calls())
 	}
 }
 
@@ -134,20 +168,26 @@ func TestWhoAmIShowsTheEmailAndTheEndOfTheAccessToken(t *testing.T) {
 	}
 }
 
+// writeFiles writes files into dir with mode 0600.
+func writeFiles(t *testing.T, dir string, files map[string][]byte) {
+	t.Helper()
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestLogoutRevokesTheSignInAndRemovesIt(t *testing.T) {
 	fake := gcpauthtest.New(t)
-	fake.SetLifetime(time.Second)
 	g := newGoogle(t, fake)
 	signIn(t, g)
 	data, err := os.ReadFile(filepath.Join(g.Dir, "token.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Logout(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if count(fake, "revoke") != 1 {
-		t.Fatalf("calls %v", fake.Calls())
+	if err := g.Logout(context.Background()); err != nil || count(fake, "revoke") != 1 {
+		t.Fatalf("logout: %v, calls %v", err, fake.Calls())
 	}
 	for _, name := range []string{"account.json", "token.json"} {
 		if _, err := os.Stat(filepath.Join(g.Dir, name)); !errors.Is(err, os.ErrNotExist) {
@@ -155,12 +195,7 @@ func TestLogoutRevokesTheSignInAndRemovesIt(t *testing.T) {
 		}
 	}
 	// The revoked refresh token does not work any more.
-	if err := os.WriteFile(filepath.Join(g.Dir, "token.json"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(g.Dir, "account.json"), []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFiles(t, g.Dir, map[string][]byte{"token.json": data, "account.json": []byte(`{}`)})
 	source, err := g.TokenSource(context.Background())
 	if err != nil {
 		t.Fatal(err)

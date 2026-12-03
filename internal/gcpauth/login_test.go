@@ -100,27 +100,19 @@ func TestThePageOfTheSignInAsksForPKCEWithS256AndTheScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer login.Stop()
-	page, err := url.Parse(login.URL)
-	if err != nil {
-		t.Fatal(err)
+	query := mustQuery(t, login.URL)
+	want := map[string]string{"code_challenge_method": "S256", "access_type": "offline",
+		"scope": strings.Join(gcpauth.Scopes, " "), "login_hint": "", "hd": ""}
+	for name, value := range want {
+		if got := query.Get(name); got != value {
+			t.Errorf("%s is %q, want %q", name, got, value)
+		}
 	}
-	query := page.Query()
-	if query.Get("code_challenge_method") != "S256" || query.Get("code_challenge") == "" {
-		t.Fatalf("no S256 challenge: %s", login.URL)
-	}
-	if query.Get("state") == "" || query.Get("access_type") != "offline" {
-		t.Fatalf("no state or no offline access: %s", login.URL)
-	}
-	if got := query.Get("scope"); got != strings.Join(gcpauth.Scopes, " ") {
-		t.Fatalf("scope %q", got)
+	if query.Get("code_challenge") == "" || query.Get("state") == "" {
+		t.Fatalf("no challenge or no state: %s", login.URL)
 	}
 	if !strings.HasPrefix(redirectOf(t, login), "http://127.0.0.1:") {
 		t.Fatalf("redirect %q is not a loopback address", redirectOf(t, login))
-	}
-	for _, private := range []string{"login_hint", "hd"} {
-		if query.Has(private) {
-			t.Fatalf("the page names the person with %s: %s", private, login.URL)
-		}
 	}
 }
 
@@ -261,13 +253,22 @@ func TestASignInNeedsTheClientOfSRC(t *testing.T) {
 		!strings.Contains(err.Error(), path) {
 		t.Fatalf("error %v, want one that names %s", err, path)
 	}
-	if err := os.WriteFile(path, []byte(`{"web":{"client_id":"x"}}`), 0o600); err != nil {
+}
+
+func TestTheClientMustBeADesktopAppClient(t *testing.T) {
+	g := newGoogle(t, gcpauthtest.New(t))
+	if err := os.WriteFile(g.ClientPath(), []byte(`{"web":{"client_id":"x"}}`),
+		0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.LoadClient(); err == nil || !strings.Contains(err.Error(), "Desktop app") {
 		t.Fatalf("a web client gave %v", err)
 	}
-	if err := os.Chmod(path, 0o644); err != nil {
+}
+
+func TestOnlyThisUserMayReadTheClient(t *testing.T) {
+	g := newGoogle(t, gcpauthtest.New(t))
+	if err := os.Chmod(g.ClientPath(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.LoadClient(); err == nil || !strings.Contains(err.Error(), "chmod 600") {

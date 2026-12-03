@@ -194,7 +194,7 @@ func (g *Google) finish(ctx context.Context, config *oauth2.Config, client Clien
 		return Account{}, err
 	}
 	account := Account{Email: email, SignedIn: time.Now().UTC()}
-	if err := g.keep(account, tokensOf(token)); err != nil {
+	if err := g.keep(account, token.RefreshToken); err != nil {
 		return Account{}, err
 	}
 	return account, nil
