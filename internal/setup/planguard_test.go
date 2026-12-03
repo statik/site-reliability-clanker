@@ -1,8 +1,6 @@
 package setup
 
 import (
-	"io/fs"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -128,20 +126,9 @@ func TestEveryTypeOfTheHomeStackIsKnownToTheGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	declared := regexp.MustCompile(`(?m)^resource "([a-z0-9_]+)"`)
-	found := map[string]bool{}
-	err = fs.WalkDir(files, ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || !strings.HasSuffix(name, ".tf") {
-			return err
-		}
-		text, err := fs.ReadFile(files, name)
-		for _, match := range declared.FindAllStringSubmatch(string(text), -1) {
-			found[match[1]] = true
-		}
-		return err
-	})
-	if err != nil || len(found) < 20 {
-		t.Fatalf("found %d types, %v", len(found), err)
+	found := declaredTypes(t, files, []string{"."})
+	if len(found) < 20 {
+		t.Fatalf("found %d types", len(found))
 	}
 	for kind := range found {
 		lists := 0

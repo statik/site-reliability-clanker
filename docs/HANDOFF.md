@@ -261,7 +261,11 @@ Limits:
   `/healthz`, and the check fails when it names another release than the run (#261).
   `clanker uninstall --cloud aws` runs seven steps and reports success only when nothing with
   the tag of the environment is left (#173, #203). A run after a failure goes on from the
-  failed step. Inputs and state are in `~/.clanker/aws/<env>/`.
+  failed step. Inputs and state are in `~/.clanker/aws/<env>/`. The apply of `00-bootstrap`
+  and the destroy of each layer go through a saved plan and the guard of the layers, as
+  the home stack does: a plan that imports, or that changes or deletes a resource without
+  `clanker_env=<env>` and not part of one with it, is refused before anything is applied
+  (#210). Tested with stand-ins of OpenTofu, not yet on AWS.
 - **Tag policy of the organization (#221).** The step Names and tags and step 2 of the
   installer read the effective tag policy of the account (`organizations
   DescribeEffectivePolicy` with `TAG_POLICY`, through the SDK; a member account may call
