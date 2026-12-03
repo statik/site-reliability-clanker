@@ -1188,6 +1188,15 @@ run "phase_two_starts_the_core_and_the_runners" {
   }
 
   assert {
+    condition = (
+      length(aws_launch_template.core[0].block_device_mappings) == 1 &&
+      aws_launch_template.core[0].block_device_mappings[0].device_name == "/dev/sda1" &&
+      aws_launch_template.core[0].block_device_mappings[0].ebs[0].volume_type == "gp3"
+    )
+    error_message = "The root volume of the core, /dev/sda1, must be gp3 whatever the image names."
+  }
+
+  assert {
     condition = jsondecode(base64decode(aws_launch_template.core[0].user_data)) == {
       env            = "test"
       region         = var.region

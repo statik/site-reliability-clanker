@@ -23,8 +23,8 @@ the contract. The next table lists them.
 |---|---|
 | `00-bootstrap` | S3 state bucket and S3 evidence bucket (versioned, encrypted, no public access, TLS only; with `ttl_hours` above 0 a destroy removes them with their objects). One permission boundary policy and three scope policies (`clanker-<env>-scope`, `clanker-<env>-scope-tags`, `clanker-<env>-scope-hosts`) that each agent role has. IAM roles `observer`, `planner`, `debugger`, `runbook` and `applier-<layer>` for layers 10 to 50 |
 | `10-network` | VPC, one public and one private subnet in each of `zone_count` zones, internet gateway, one NAT gateway, route tables. With `existing_network_id`: nothing. The layer reads each subnet and stops the plan if a subnet is not in the VPC |
-| `20-cluster` | EKS control plane, one managed node group (Amazon Linux 2023, arm64 on `t4g.medium` by default) with a launch template that requires IMDSv2 with a hop limit of 1, names the cluster security group and tags each instance and volume, the EKS Pod Identity agent add-on, the EFS CSI driver add-on with its pod identity role, IAM roles for the cluster and the nodes, EKS access entries for the agent roles and the operator, a rule that lets the address ranges of the VPC reach the private endpoint of the API server on port 443 (the runners of the control plane run in the VPC) |
-| `30-data` | RDS for PostgreSQL (`db.t4g.micro`, one zone, gp3, encrypted, private, admin password in Secrets Manager), a security group for the hosts of host packs whose members PostgreSQL admits, EFS file system with one mount target in each private subnet, `StorageClass` `efs-rwx`, S3 backup bucket (removed with its objects when `00-bootstrap` has a TTL) |
+| `20-cluster` | EKS control plane, one managed node group (Amazon Linux 2023, arm64 on `t4g.medium` by default) with a launch template that gives each node a root disk of 20 GiB gp3, requires IMDSv2 with a hop limit of 1, names the cluster security group and tags each instance and volume, the EKS Pod Identity agent add-on, the EFS CSI driver add-on with its pod identity role, IAM roles for the cluster and the nodes, EKS access entries for the agent roles and the operator, a rule that lets the address ranges of the VPC reach the private endpoint of the API server on port 443 (the runners of the control plane run in the VPC) |
+| `30-data` | RDS for PostgreSQL (`db.t4g.micro`, one zone, gp3, encrypted, private, admin password in Secrets Manager), a security group for the hosts of host packs whose members PostgreSQL admits, EFS file system with one mount target in each private subnet, `StorageClass` `efs-rwx`, a step that deletes the `StorageClass` `gp2` that EKS makes (see "The volumes"), S3 backup bucket (removed with its objects when `00-bootstrap` has a TTL) |
 | `40-platform` | Calls `modules/shared/platform`. That module installs Envoy Gateway and the Gateway of the platform. The annotations from this root make the service controller of EKS create an internal Network Load Balancer for the Envoy `Service` (`clanker-envoy`), in the private subnets of `10-network`. `modules/aws/service-address` waits in the first apply until that `Service` has the DNS name of the load balancer, and reads it. A Job in the cluster makes the database and the role of the application in RDS. A `Role` gives the group `clanker-runbook` its rights in the application namespace, and a `RoleBinding` gives the group `clanker-debugger` the `ClusterRole` `view` there. With `dns_zone_id`: the alias record `*.<app_domain>` in that zone for the load balancer |
 | `50-app` | Calls `modules/shared/app`, which installs the chart of an application pack. For a host pack it calls `modules/aws/host-app`: the Run Command document `clanker-<env>-deploy-<pack>`, `terraform_data.host_step["install"]`, which runs that document on the host with `clanker host run`, and `terraform_data.licence`, which runs its step `licence` after the install when the core gives a new revision of the inputs of the pack (`docs/PACKS.md` E.5, E.12) |
 
@@ -60,6 +60,30 @@ pods run in the other zone, and cross-zone load balancing still reaches them.
 
 The AWS Load Balancer Controller is not installed. Its `aws-load-balancer-scheme` annotation
 has no effect on this controller.
+
+### The volumes
+
+Every EBS volume that S.R.C. makes is gp3, and the code names the type: a type that comes
+from the default of an image, of AWS or of a provider can be gp2 (#398).
+
+- The root disk of each node: the launch template of the node group, `/dev/xvda`, 20 GiB.
+- The root and data volumes of a host (`modules/aws/host`), and the storage of RDS.
+- The root volume of the core: the image that the installer registers and the launch
+  template of the home stack (`internal/setup/stack/aws`).
+
+`internal/setup/volumetype_test.go` fails CI when a layer, a module, the home stack or the
+Go code makes a volume, a launch template mapping or an image mapping without gp3, or a
+launch template or a node group that leaves the type to a default.
+
+EKS makes the `StorageClass` `gp2` in each new cluster, with the in-tree provisioner
+`kubernetes.io/aws-ebs`. Since Kubernetes 1.27 that provisioner sends each request to the
+EBS CSI driver, which the cluster does not have, so the class can provision nothing. Every
+pack keeps its data on `efs-rwx`. `30-data` deletes `gp2` once for each cluster
+(`terraform_data.remove_gp2`, which runs `clanker eks remove-gp2` with the keys of the job),
+so that no claim can ask for a gp2 volume when a cluster gets an EBS driver. The step keeps
+a class `gp2` that a volume or a claim names, or that has another provisioner, and says
+why. No gp3 class replaces it: a block volume needs the EBS CSI driver and its role, and no
+pack uses one.
 
 ### The tags of the organization
 

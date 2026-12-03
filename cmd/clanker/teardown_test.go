@@ -110,6 +110,51 @@ func TestClaimReleaseRefusesWhatItCannotDo(t *testing.T) {
 	}
 }
 
+// The step of 30-data deletes the class gp2 of EKS with the AWS keys of the job.
+func TestRemoveGP2DeletesTheClassOfEKSWithTheAWSKeysOfTheJob(t *testing.T) {
+	isolateAWS(t)
+	s := kubetest.Start(t)
+	s.Add(kubetest.StorageClass("gp2", "kubernetes.io/aws-ebs"))
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIAFIXTUREJOBKEY001")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "fixture-job-secret")
+	var out bytes.Buffer
+	err := runEKS(context.Background(), []string{"remove-gp2", "--cluster", "clanker-test",
+		"--region", "us-east-1", "--server", s.URL, "--ca-data", s.CAData()}, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(s.Requests(), "DELETE /apis/storage.k8s.io/v1/storageclasses/gp2") {
+		t.Errorf("requests = %q, want the DELETE of gp2", s.Requests())
+	}
+	if !strings.Contains(out.String(), "Deleted the StorageClass gp2") {
+		t.Errorf("output = %q", out.String())
+	}
+	checkEKSTokens(t, s)
+}
+
+func TestRemoveGP2NeedsTheCluster(t *testing.T) {
+	isolateAWS(t)
+	cases := map[string]struct {
+		args []string
+		want string
+	}{
+		"no cluster": {[]string{"remove-gp2", "--region", "us-east-1"},
+			"usage: clanker eks remove-gp2"},
+		"an argument too many": {[]string{"remove-gp2", "--cluster", "c", "extra"},
+			"usage: clanker eks remove-gp2"},
+		"no API server": {[]string{"remove-gp2", "--cluster", "c", "--region", "us-east-1"},
+			"needs its region, its API server and its certificate authority"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := runEKS(context.Background(), c.args, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("error = %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
 func TestTheClusterStepsRunOnlyAroundThePlatformLayer(t *testing.T) {
 	s := kubetest.Start(t)
 	s.Token = "admin-token"
