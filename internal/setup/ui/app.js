@@ -1105,7 +1105,13 @@ function drawWhere() {
 
 // ---------------------------------------------------------------- 6. names and tags
 
+// loadingDetails says that the page reads the details: a draw meanwhile does not read them again, so that a late
+// answer does not replace the choices that the person made after the first one.
+let loadingDetails = false;
+
 async function loadDetails() {
+  if (loadingDetails) return;
+  loadingDetails = true;
   try {
     const details = await call("GET", "/api/aws/details");
     const state = view.state;
@@ -1124,7 +1130,13 @@ async function loadDetails() {
     form.multiAZChosen = multiAZ !== undefined && multiAZ !== null;
     form.multiAZ = form.multiAZChosen ? multiAZ : purposeOf(details, form.databaseClass) === "production";
     form.details = details;
-  } catch (error) { form.details = { failed: true }; fail(error); return; }
+  } catch (error) {
+    form.details = { failed: true };
+    fail(error);
+    return;
+  } finally {
+    loadingDetails = false;
+  }
   draw();
 }
 

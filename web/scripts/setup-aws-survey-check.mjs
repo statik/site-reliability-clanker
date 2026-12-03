@@ -296,10 +296,12 @@ page.on("console", (message) => {
   problems.push(`console error: ${message.text()}`);
 });
 page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
-// The regions that the page asks the survey for.
+// The regions that the page asks the survey for, and the number of reads of the step Names and tags.
 const surveyed = [];
+let detailsReads = 0;
 page.on("request", (request) => {
   if (request.url().endsWith("/api/aws/discover")) surveyed.push(JSON.parse(request.postData() ?? "{}").region);
+  if (request.method() === "GET" && request.url().endsWith("/api/aws/details")) detailsReads += 1;
   const host = new URL(request.url()).hostname;
   if (host !== "127.0.0.1" && host !== "localhost") problems.push(`request to another host: ${request.url()}`);
 });
@@ -446,6 +448,9 @@ await shoot("model");
 await press("Check the models and continue");
 
 await heading("Choose the names and the tags.", 60000);
+// The step reads its details once: a second read that answers late would replace the choices of the person.
+await page.waitForTimeout(500);
+if (detailsReads !== 1) problems.push(`the step Names and tags read its details ${detailsReads} times, want 1`);
 const chosen = (await api("/api/state")).state;
 if (chosen.key_choice !== "bedrock" || chosen.bedrock_models.reviewer !== "global.anthropic.claude-sonnet-5-5" ||
   chosen.bedrock_models.explainer !== "us.anthropic.claude-haiku-5-5") {
