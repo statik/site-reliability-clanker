@@ -24,19 +24,22 @@ var contentResources = []string{"storage.objects", "container.secrets"}
 func Sensitive(permission string) bool {
 	dot := strings.LastIndex(permission, ".")
 	resource, verb := permission[:dot], permission[dot+1:]
-	service, _, _ := strings.Cut(resource, ".")
 	switch {
 	case verb == "setIamPolicy":
 		return true
-	case verb == "getIamPolicy":
-		return false
-	case service != "secretmanager" && service != "cloudkms" &&
-		!slices.Contains(sensitiveResources, resource):
+	case verb == "getIamPolicy" || !sensitiveResource(resource):
 		return false
 	case verb == "get" || verb == "list":
 		return slices.Contains(contentResources, resource)
 	}
 	return !strings.HasPrefix(verb, "list") && !strings.HasPrefix(verb, "show")
+}
+
+// sensitiveResource tells whether a resource, such as storage.objects, is sensitive.
+func sensitiveResource(resource string) bool {
+	service, _, _ := strings.Cut(resource, ".")
+	return service == "secretmanager" || service == "cloudkms" ||
+		slices.Contains(sensitiveResources, resource)
 }
 
 // Verdict is the answer of the check for one need: whether a binding of the identity grants
@@ -256,19 +259,27 @@ func (c checker) entryResults(needs []Need, problems []string) ([]EntryResult, [
 			result.Refused = append(result.Refused, verdict)
 		}
 	}
-	var results []EntryResult
+	results := make([]EntryResult, 0, len(byEntry))
 	for _, index := range slices.Sorted(maps.Keys(byEntry)) {
-		result := *byEntry[index]
-		results = append(results, result)
-		entry := c.table.Entries[index]
-		switch {
-		case entry.Gap == "" && len(result.Refused) > 0:
-			problems = append(problems, fmt.Sprintf("entry %d (%s): %d refused", index+1,
-				entry.Title(), len(result.Refused)))
-		case entry.Gap != "" && len(result.Refused) == 0:
-			problems = append(problems, fmt.Sprintf("entry %d (%s): the bindings grant it "+
-				"now, so remove its gap %q", index+1, entry.Title(), entry.Gap))
+		results = append(results, *byEntry[index])
+		if problem := c.judge(*byEntry[index]); problem != "" {
+			problems = append(problems, problem)
 		}
 	}
 	return results, problems
+}
+
+// judge returns the problem of an entry: refused with no gap, or a gap that the bindings
+// grant now.
+func (c checker) judge(result EntryResult) string {
+	entry := c.table.Entries[result.Entry]
+	switch {
+	case entry.Gap == "" && len(result.Refused) > 0:
+		return fmt.Sprintf("entry %d (%s): %d refused", result.Entry+1, entry.Title(),
+			len(result.Refused))
+	case entry.Gap != "" && len(result.Refused) == 0:
+		return fmt.Sprintf("entry %d (%s): the bindings grant it now, so remove its gap %q",
+			result.Entry+1, entry.Title(), entry.Gap)
+	}
+	return ""
 }

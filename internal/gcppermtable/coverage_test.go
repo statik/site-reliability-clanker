@@ -46,20 +46,29 @@ func layerTypes(t *testing.T, dir string, found, seen map[string]bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := string(data)
-		for _, match := range declaration.FindAllStringSubmatch(text, -1) {
-			found[typeKey(match[1], match[2])] = true
-		}
-		for _, match := range providerBlock.FindAllStringSubmatch(text, -1) {
-			found[match[1]+" provider"] = true
-		}
-		if gcsBackend.MatchString(text) {
-			found["gcs backend"] = true
-		}
-		for _, match := range localModule.FindAllStringSubmatch(text, -1) {
-			layerTypes(t, filepath.Clean(filepath.Join(dir, match[1])), found, seen)
+		for _, module := range scanTypes(string(data), found) {
+			layerTypes(t, filepath.Clean(filepath.Join(dir, module)), found, seen)
 		}
 	}
+}
+
+// scanTypes adds the types of a file of configuration to found and returns the sources of
+// the local modules that it calls.
+func scanTypes(text string, found map[string]bool) []string {
+	for _, match := range declaration.FindAllStringSubmatch(text, -1) {
+		found[typeKey(match[1], match[2])] = true
+	}
+	for _, match := range providerBlock.FindAllStringSubmatch(text, -1) {
+		found[match[1]+" provider"] = true
+	}
+	if gcsBackend.MatchString(text) {
+		found["gcs backend"] = true
+	}
+	var modules []string
+	for _, match := range localModule.FindAllStringSubmatch(text, -1) {
+		modules = append(modules, match[1])
+	}
+	return modules
 }
 
 // typeKey names a type as the table does: google_compute_network for a resource, and
@@ -136,14 +145,7 @@ func TestEachResourceTypeHasTheCallsOfItsPhases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	covered := map[string]bool{}
-	for _, entry := range table.Entries {
-		for _, identity := range entry.Identities() {
-			for _, phase := range entry.Phases {
-				covered[entry.Layer+" "+entry.Resource+" "+identity+" "+phase] = true
-			}
-		}
-	}
+	covered := coveredCalls(table)
 	for _, layer := range gcppermtable.AgentLayers {
 		for kind := range typesOf(t, layer) {
 			if !isManaged(kind) {
@@ -157,6 +159,19 @@ func TestEachResourceTypeHasTheCallsOfItsPhases(t *testing.T) {
 			}
 		}
 	}
+}
+
+// coveredCalls returns "<layer> <resource> <identity> <phase>" for each call of the table.
+func coveredCalls(table gcppermtable.Table) map[string]bool {
+	covered := map[string]bool{}
+	for _, entry := range table.Entries {
+		for _, identity := range entry.Identities() {
+			for _, phase := range entry.Phases {
+				covered[entry.Layer+" "+entry.Resource+" "+identity+" "+phase] = true
+			}
+		}
+	}
+	return covered
 }
 
 // isManaged tells a resource type that OpenTofu creates, reads, updates and deletes.

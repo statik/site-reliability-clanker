@@ -32,15 +32,7 @@ func runGCPCheck(args []string, stdout io.Writer) error {
 	if *plan == "" {
 		return errors.New("gcp-check needs -plan")
 	}
-	table, err := gcppermtable.LoadTable(*tablePath)
-	if err != nil {
-		return err
-	}
-	roles, err := gcppermtable.LoadRoles(*rolesPath)
-	if err != nil {
-		return err
-	}
-	rendered, err := readGCPRendered(*plan, *runName)
+	table, roles, rendered, err := loadGCPInputs(*tablePath, *rolesPath, *plan, *runName)
 	if err != nil {
 		return err
 	}
@@ -60,6 +52,21 @@ func runGCPCheck(args []string, stdout io.Writer) error {
 	fmt.Fprintln(stdout, "\nEach entry is granted or a known gap, and each sensitive "+
 		"over-grant is listed.")
 	return nil
+}
+
+// loadGCPInputs reads the table, the snapshot of the roles and the planned bindings.
+func loadGCPInputs(tablePath, rolesPath, plan, run string) (gcppermtable.Table,
+	gcppermtable.RoleSnapshot, gcppermtable.Rendered, error) {
+	table, err := gcppermtable.LoadTable(tablePath)
+	if err != nil {
+		return gcppermtable.Table{}, gcppermtable.RoleSnapshot{}, gcppermtable.Rendered{}, err
+	}
+	roles, err := gcppermtable.LoadRoles(rolesPath)
+	if err != nil {
+		return gcppermtable.Table{}, gcppermtable.RoleSnapshot{}, gcppermtable.Rendered{}, err
+	}
+	rendered, err := readGCPRendered(plan, run)
+	return table, roles, rendered, err
 }
 
 func readGCPRendered(path, run string) (gcppermtable.Rendered, error) {

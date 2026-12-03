@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -120,14 +121,12 @@ func TestReadRenderedTiesEachBindingToItsAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rendered.Accounts["node"] != "clanker-node" || rendered.Accounts["planner"] !=
-		"clanker-planner" {
+	if want := map[string]string{"node": "clanker-node", "planner": "clanker-planner",
+		"applier-20-cluster": "clanker-applier-20-cluster",
+		"applier-30-data":    "clanker-applier-30-data"}; !maps.Equal(rendered.Accounts, want) {
 		t.Errorf("accounts: %v", rendered.Accounts)
 	}
-	got := map[string]gcppermtable.Binding{}
-	for _, binding := range rendered.Bindings {
-		got[binding.Identity+" "+binding.Role] = binding
-	}
+	got := bindingsByKey(rendered)
 	project, bucket := gcppermtable.LevelProject, gcppermtable.LevelBucket
 	want := map[string]struct{ level, target string }{
 		"planner roles/compute.viewer":       {project, "test-project"},
@@ -145,6 +144,15 @@ func TestReadRenderedTiesEachBindingToItsAccount(t *testing.T) {
 	if len(rendered.Bindings) != len(want) {
 		t.Errorf("got %d bindings, want %d", len(rendered.Bindings), len(want))
 	}
+}
+
+// bindingsByKey returns the bindings by "<identity> <role>".
+func bindingsByKey(rendered gcppermtable.Rendered) map[string]gcppermtable.Binding {
+	got := map[string]gcppermtable.Binding{}
+	for _, binding := range rendered.Bindings {
+		got[binding.Identity+" "+binding.Role] = binding
+	}
+	return got
 }
 
 func TestReadRenderedKeepsTheConditionAndSkipsAnOutsidePrincipal(t *testing.T) {

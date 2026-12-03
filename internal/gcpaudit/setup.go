@@ -125,13 +125,8 @@ func Setup(ctx context.Context, s Services, plan Plan, yes bool) error {
 	if !yes {
 		return ErrNotConfirmed
 	}
-	for _, account := range plan.Accounts {
-		if existing[account.Email] {
-			continue
-		}
-		if err := s.createAccount(ctx, plan.Project, account); err != nil {
-			return err
-		}
+	if err := s.createMissing(ctx, plan, existing); err != nil {
+		return err
 	}
 	if err := s.changeProjectPolicy(ctx, plan.Project, func(policy *crm.Policy) {
 		for _, binding := range plan.Bindings {
@@ -143,6 +138,19 @@ func Setup(ctx context.Context, s Services, plan Plan, yes bool) error {
 		return err
 	}
 	return s.grantOnAccounts(ctx, plan)
+}
+
+// createMissing makes each account of the plan that does not exist yet.
+func (s Services) createMissing(ctx context.Context, plan Plan, existing map[string]bool) error {
+	for _, account := range plan.Accounts {
+		if existing[account.Email] {
+			continue
+		}
+		if err := s.createAccount(ctx, plan.Project, account); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ownAccounts reads each account of the plan and returns the ones that exist with the

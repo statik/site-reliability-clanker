@@ -148,26 +148,34 @@ func (s Services) troubleshootOne(ctx context.Context, request TroubleshootReque
 	answer, err := retry(ctx, s.Pause, func() (*ptResponse, error) {
 		return s.Troubleshooter.Iam.Troubleshoot(call).Context(ctx).Do()
 	})
+	if err != nil {
+		return troubleshootFailure(outcome, request.Project, resource, err)
+	}
+	outcome.State = answer.OverallAccessState
+	outcome.Reasons = explain(answer)
+	return outcome, nil
+}
+
+// troubleshootFailure turns a refused call into an access that was not checked, when Google
+// cannot resolve a resource that is not the project, or into an error that says what to do.
+func troubleshootFailure(outcome Outcome, project, resource string, err error) (Outcome,
+	error) {
 	status := statusOf(err)
 	switch {
-	case err == nil:
-		outcome.State = answer.OverallAccessState
-		outcome.Reasons = explain(answer)
-		return outcome, nil
-	case access.Resource != "" && (status == http.StatusBadRequest ||
+	case outcome.Resource != "" && (status == http.StatusBadRequest ||
 		status == http.StatusNotFound):
-		outcome.Note = "not checked: Google cannot resolve " + access.Resource +
+		outcome.Note = "not checked: Google cannot resolve " + outcome.Resource +
 			", which may not exist yet: " + err.Error()
 		return outcome, nil
 	case apiDisabled(err):
-		return Outcome{}, explainAPI(err, "policytroubleshooter.googleapis.com",
-			request.Project)
+		return Outcome{}, explainAPI(err, "policytroubleshooter.googleapis.com", project)
 	case status == http.StatusForbidden:
 		return Outcome{}, fmt.Errorf("the caller may not troubleshoot %s: it needs to read "+
 			"the allow and deny policies, for example with roles/iam.securityReviewer and "+
 			"roles/iam.denyReviewer: %w", resource, err)
 	}
-	return Outcome{}, fmt.Errorf("troubleshoot %s on %s: %w", access.Permission, resource, err)
+	return Outcome{}, fmt.Errorf("troubleshoot %s on %s: %w", outcome.Permission, resource,
+		err)
 }
 
 // The messages of Policy Troubleshooter that the audit reads.

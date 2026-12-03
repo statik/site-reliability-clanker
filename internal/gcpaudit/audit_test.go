@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -60,13 +61,15 @@ func TestCheckNamesSortsTheNamesThatIAMDoesNotKnowOrTreatsSpecially(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(report.Unknown, []string{"made.up.name"}) ||
-		!slices.Equal(report.OrganizationOnly, []string{"iam.denypolicies.create"}) ||
-		!slices.Equal(report.APIDisabled, []string{"compute.networks.create"}) ||
-		!slices.Equal(report.Deprecated, []string{"old.things.get"}) ||
-		len(report.NotForCustomRoles) != 1 || report.Aliases["alias.things.get"] !=
-		"primary.things.get" || report.Problems() != 2 {
-		t.Errorf("report: %+v", report)
+	want := gcpaudit.NameReport{Checked: 7, Unknown: []string{"made.up.name"},
+		OrganizationOnly:  []string{"iam.denypolicies.create"},
+		APIDisabled:       []string{"compute.networks.create"},
+		NotForCustomRoles: []string{"run.jobs.create (NOT_SUPPORTED)"},
+		Deprecated:        []string{"old.things.get"},
+		Aliases:           map[string]string{"alias.things.get": "primary.things.get"},
+		Organization:      "organizations/1234"}
+	if !reflect.DeepEqual(report, want) || report.Problems() != 2 {
+		t.Errorf("got %+v\nwant %+v", report, want)
 	}
 	if pages := len(p.Calls("iam.permissions.queryTestablePermissions")); pages != 4 {
 		t.Errorf("got %d pages, want 3 of the project and 1 of the organization", pages)

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	crm "google.golang.org/api/cloudresourcemanager/v3"
 	iam "google.golang.org/api/iam/v1"
 
 	"github.com/statik/site-reliability-clanker/internal/gcpaudit"
@@ -82,7 +83,23 @@ func TestSetupMakesTheAccountsAndBindingsAndTeardownRemovesThem(t *testing.T) {
 	if err := gcpaudit.Setup(t.Context(), s, made, true); err != nil {
 		t.Fatalf("a second setup reuses the accounts: %v", err)
 	}
-	audit := p.Audit
+	checkAccounts(t, p.Audit)
+	checkProjectPolicy(t, p.Audit)
+	node := "clanker-node@" + project + ".iam.gserviceaccount.com"
+	if policy := p.Audit.AccountPolicies[node]; policy == nil || len(policy.Bindings) == 0 {
+		t.Errorf("the applier must act as the node account: %v", p.Audit.AccountPolicies)
+	}
+	if err := gcpaudit.Teardown(t.Context(), s, made, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Audit.Accounts) != 0 || len(p.Audit.Policy.Bindings) != 0 {
+		t.Errorf("left after the teardown: %v %v", p.Audit.Accounts, p.Audit.Policy.Bindings)
+	}
+}
+
+// checkAccounts checks that the setup made the three accounts with the marker.
+func checkAccounts(t *testing.T, audit *gcptest.Audit) {
+	t.Helper()
 	if len(audit.Accounts) != 3 {
 		t.Fatalf("accounts: %v", audit.Accounts)
 	}
@@ -91,30 +108,34 @@ func TestSetupMakesTheAccountsAndBindingsAndTeardownRemovesThem(t *testing.T) {
 			t.Errorf("%s has no marker", account.Email)
 		}
 	}
-	planner := "serviceAccount:clanker-planner@" + project + ".iam.gserviceaccount.com"
-	for _, binding := range audit.Policy.Bindings {
-		if binding.Role == "roles/container.admin" && (binding.Condition == nil ||
-			binding.Condition.Expression != window) {
-			t.Errorf("the condition is lost: %+v", binding)
-		}
-		if binding.Role == "roles/compute.viewer" && !slices.Equal(binding.Members,
-			[]string{planner}) {
-			t.Errorf("members: %v", binding.Members)
-		}
-	}
+}
+
+// checkProjectPolicy checks that the policy of the project has the two bindings of the plan
+// once each, with their condition, at version 3.
+func checkProjectPolicy(t *testing.T, audit *gcptest.Audit) {
+	t.Helper()
 	if audit.Policy.Version != 3 || len(audit.Policy.Bindings) != 2 {
-		t.Errorf("policy: %+v", audit.Policy)
+		t.Fatalf("policy: %+v", audit.Policy)
 	}
-	node := "clanker-node@" + project + ".iam.gserviceaccount.com"
-	if policy := audit.AccountPolicies[node]; policy == nil || len(policy.Bindings) == 0 {
-		t.Errorf("the applier must act as the node account: %v", audit.AccountPolicies)
+	for _, binding := range audit.Policy.Bindings {
+		if problem := bindingProblem(binding); problem != "" {
+			t.Errorf("%s: %+v", problem, binding)
+		}
 	}
-	if err := gcpaudit.Teardown(t.Context(), s, made, true); err != nil {
-		t.Fatal(err)
+}
+
+// bindingProblem says what is wrong with a binding of the project after the setup.
+func bindingProblem(binding *crm.Binding) string {
+	planner := "serviceAccount:clanker-planner@" + project + ".iam.gserviceaccount.com"
+	switch {
+	case binding.Role == "roles/container.admin" && (binding.Condition == nil ||
+		binding.Condition.Expression != window):
+		return "the condition is lost"
+	case binding.Role == "roles/compute.viewer" && !slices.Equal(binding.Members,
+		[]string{planner}):
+		return "the members are wrong"
 	}
-	if len(audit.Accounts) != 0 || len(audit.Policy.Bindings) != 0 {
-		t.Errorf("left after the teardown: %v %v", audit.Accounts, audit.Policy.Bindings)
-	}
+	return ""
 }
 
 func TestSetupKeepsTheOtherBindingsOfTheProject(t *testing.T) {

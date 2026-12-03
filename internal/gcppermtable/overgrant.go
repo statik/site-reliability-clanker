@@ -40,7 +40,7 @@ func (c checker) findings(needs []Need) []RoleFinding {
 // finding judges one role of an identity, granted by one or more bindings.
 func (c checker) finding(key roleKey, bindings []Binding,
 	needed map[string][]string) RoleFinding {
-	finding := RoleFinding{Identity: key.identity, Role: key.role}
+	finding := RoleFinding{Identity: key.identity, Role: key.role, Listed: c.listed(key)}
 	for _, binding := range bindings {
 		finding.Levels = append(finding.Levels, binding.Level)
 	}
@@ -48,27 +48,32 @@ func (c checker) finding(key roleKey, bindings []Binding,
 	permissions, _ := c.permissionsOf(key.role)
 	for _, permission := range slices.Sorted(slices.Values(permissions)) {
 		resources, isNeeded := needed[permission]
-		switch {
-		case !isNeeded:
+		if !isNeeded {
 			finding.Surplus = append(finding.Surplus, permission)
 			if custom || Sensitive(permission) {
 				finding.Gated = append(finding.Gated, permission)
 			}
-		case Sensitive(permission):
-			finding.Needed++
-			if reason := c.wider(bindings, resources); reason != "" {
-				finding.Gated = append(finding.Gated, permission+" ("+reason+")")
-			}
-		default:
-			finding.Needed++
+			continue
 		}
-	}
-	for i, over := range c.table.Overgrants {
-		if over.Identity == key.identity && over.Role == key.role {
-			finding.Listed = &c.table.Overgrants[i]
+		finding.Needed++
+		if !Sensitive(permission) {
+			continue
+		}
+		if reason := c.wider(bindings, resources); reason != "" {
+			finding.Gated = append(finding.Gated, permission+" ("+reason+")")
 		}
 	}
 	return finding
+}
+
+// listed returns the overgrant of the table for a role of an identity, or nil.
+func (c checker) listed(key roleKey) *Overgrant {
+	for i, over := range c.table.Overgrants {
+		if over.Identity == key.identity && over.Role == key.role {
+			return &c.table.Overgrants[i]
+		}
+	}
+	return nil
 }
 
 // wider says how a binding grants a permission on more resources than the entries need it

@@ -267,11 +267,7 @@ func (c gcpCommand) auditChange(ctx context.Context, name, confirm string,
 	if *render == "" {
 		return fmt.Errorf("%s needs --render FILE\n%s", name, gcpAuditUsage)
 	}
-	rendered, err := readRender(*render)
-	if err != nil {
-		return err
-	}
-	plan, err := gcpaudit.PlanFrom(rendered, f.project)
+	plan, err := loadPlan(*render, f.project)
 	if err != nil {
 		return err
 	}
@@ -295,11 +291,16 @@ func (c gcpCommand) auditChange(ctx context.Context, name, confirm string,
 	return err
 }
 
-func readRender(path string) (gcppermtable.Rendered, error) {
+// loadPlan reads the planned bindings of the render and makes the plan of the setup.
+func loadPlan(path, project string) (gcpaudit.Plan, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return gcppermtable.Rendered{}, fmt.Errorf("open the planned bindings: %w", err)
+		return gcpaudit.Plan{}, fmt.Errorf("open the planned bindings: %w", err)
 	}
 	defer file.Close()
-	return gcppermtable.ReadRendered(file, "bindings")
+	rendered, err := gcppermtable.ReadRendered(file, "bindings")
+	if err != nil {
+		return gcpaudit.Plan{}, err
+	}
+	return gcpaudit.PlanFrom(rendered, project)
 }

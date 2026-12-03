@@ -71,8 +71,7 @@ func TestParseRefusesABrokenTable(t *testing.T) {
 	}
 }
 
-func TestNeedsResolveThePlaceholdersForEachIdentity(t *testing.T) {
-	table, err := gcppermtable.Parse([]byte("entries:"+validEntry+`
+const secretEntry = `
   - layer: 30-data
     roles: [applier]
     resource: google_secret_manager_secret
@@ -80,12 +79,19 @@ func TestNeedsResolveThePlaceholdersForEachIdentity(t *testing.T) {
     permissions: [secretmanager.secrets.get]
     on: "//secretmanager.googleapis.com/projects/{project}/secrets/{env}-password"
     source: [test]
-`), "test")
+`
+
+func needsTable(t *testing.T) gcppermtable.Table {
+	t.Helper()
+	table, err := gcppermtable.Parse([]byte("entries:"+validEntry+secretEntry), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	vars := gcppermtable.Vars{Project: "p", Env: "e"}
-	needs, err := table.Needs(vars)
+	return table
+}
+
+func TestNeedsResolveThePlaceholdersForEachIdentity(t *testing.T) {
+	needs, err := needsTable(t).Needs(gcppermtable.Vars{Project: "p", Env: "e"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +103,11 @@ func TestNeedsResolveThePlaceholdersForEachIdentity(t *testing.T) {
 		last.Resource != "//secretmanager.googleapis.com/projects/p/secrets/e-password" {
 		t.Errorf("got %+v", last)
 	}
-	only, err := table.Needs(vars, "planner")
+}
+
+func TestNeedsKeepTheGivenIdentitiesAndNeedEveryValue(t *testing.T) {
+	table := needsTable(t)
+	only, err := table.Needs(gcppermtable.Vars{Project: "p", Env: "e"}, "planner")
 	if err != nil || len(only) != 1 || only[0].Identity != "planner" {
 		t.Errorf("Needs for the planner: %v, %v", only, err)
 	}

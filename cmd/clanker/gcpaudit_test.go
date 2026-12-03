@@ -92,14 +92,20 @@ const renderPlan = `{"type":"test_plan","@testrun":"bindings","test_plan":{
 "expressions":{"member":{"references":["google_service_account.agent",
 "each.value.identity"]}}}]}}}}`
 
-func TestGCPAuditSetupNeedsItsConfirmation(t *testing.T) {
-	command, out, project := auditCommand(t, &gcptest.Audit{})
+// writeRender writes the planned bindings of renderPlan to a file and returns its path.
+func writeRender(t *testing.T) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "render.json")
 	if err := os.WriteFile(path, []byte("{\"type\":\"version\"}\n"+
 		strings.ReplaceAll(renderPlan, "\n", "")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"audit", "setup", "--project", "beta-project", "--render", path}
+	return path
+}
+
+func TestGCPAuditSetupNeedsItsConfirmation(t *testing.T) {
+	command, out, project := auditCommand(t, &gcptest.Audit{})
+	args := []string{"audit", "setup", "--project", "beta-project", "--render", writeRender(t)}
 	err := runGCP(context.Background(), args, command)
 	if err == nil || !strings.Contains(err.Error(), "--yes-create") {
 		t.Fatalf("got %v", err)
@@ -111,7 +117,14 @@ func TestGCPAuditSetupNeedsItsConfirmation(t *testing.T) {
 	if !strings.Contains(out.String(), "clanker-planner@beta-project.iam.gserviceaccount.com") {
 		t.Errorf("the plan must name the account:\n%s", out.String())
 	}
-	if err := runGCP(context.Background(), append(args, "--yes-create"), command); err != nil {
+}
+
+func TestGCPAuditSetupAndTeardownChangeTheProjectWhenConfirmed(t *testing.T) {
+	command, _, project := auditCommand(t, &gcptest.Audit{})
+	path := writeRender(t)
+	setup := []string{"audit", "setup", "--project", "beta-project", "--render", path,
+		"--yes-create"}
+	if err := runGCP(context.Background(), setup, command); err != nil {
 		t.Fatal(err)
 	}
 	if len(project.Calls("iam.projects.serviceAccounts.create")) != 1 {

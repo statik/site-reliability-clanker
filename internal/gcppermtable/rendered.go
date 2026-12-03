@@ -225,20 +225,25 @@ func (r *Rendered) addBinding(index planIndex, resource plannedResource) error {
 	binding := Binding{Address: resource.Address, Identity: identity, Level: kind.level,
 		Condition: conditionOf(resource.Values["condition"])}
 	binding.Role, _ = resource.Values["role"].(string)
-	switch kind.level {
-	case LevelServiceAccount:
-		targets := index.references(resource, kind.target)
-		if binding.Target, err = index.accountOf(resource, targets); err != nil {
-			return err
-		}
-	default:
-		binding.Target, _ = resource.Values[kind.target].(string)
+	if binding.Target, err = index.targetOf(resource, kind.level, kind.target); err != nil {
+		return err
 	}
 	if binding.Role == "" || binding.Target == "" {
 		return fmt.Errorf("%s has no role or no %s in the plan", resource.Address, kind.target)
 	}
 	r.Bindings = append(r.Bindings, binding)
 	return nil
+}
+
+// targetOf returns the resource whose policy holds a binding: the identity of the service
+// account for a service account, else the value of the attribute that names it.
+func (p planIndex) targetOf(resource plannedResource, level, attribute string) (string,
+	error) {
+	if level == LevelServiceAccount {
+		return p.accountOf(resource, p.references(resource, attribute))
+	}
+	target, _ := resource.Values[attribute].(string)
+	return target, nil
 }
 
 // references returns what the expression of an attribute of a resource refers to.
@@ -339,31 +344,39 @@ func stringList(value any) []string {
 // accounts that it names. A rule with an exception or a condition is an error: the check does
 // not evaluate them.
 func (r *Rendered) addDenyPolicy(index planIndex, resource plannedResource) error {
-	rules, _ := resource.Values["rules"].([]any)
 	references := index.references(resource, "rules")
 	if expression, ok := index.config[resource.Address].Expressions["rules"]; ok {
 		references = append(references, nestedReferences(expression)...)
 	}
 	identities := deniedIdentities(index, references)
-	for _, rule := range rules {
-		fields, _ := rule.(map[string]any)
-		denyRules, _ := fields["deny_rule"].([]any)
-		for _, deny := range denyRules {
-			denyFields, _ := deny.(map[string]any)
-			if len(stringList(denyFields["exception_principals"])) > 0 ||
-				len(stringList(denyFields["exception_permissions"])) > 0 ||
-				len(asList(denyFields["denial_condition"])) > 0 {
-				return fmt.Errorf("%s has a deny rule with an exception or a condition, which "+
-					"the check does not evaluate", resource.Address)
-			}
-			for _, permission := range stringList(denyFields["denied_permissions"]) {
-				for _, identity := range identities {
-					r.Denied[identity] = append(r.Denied[identity], V1Permission(permission))
-				}
+	for _, deny := range denyRules(resource.Values["rules"]) {
+		if len(stringList(deny["exception_principals"])) > 0 ||
+			len(stringList(deny["exception_permissions"])) > 0 ||
+			len(asList(deny["denial_condition"])) > 0 {
+			return fmt.Errorf("%s has a deny rule with an exception or a condition, which "+
+				"the check does not evaluate", resource.Address)
+		}
+		for _, permission := range stringList(deny["denied_permissions"]) {
+			for _, identity := range identities {
+				r.Denied[identity] = append(r.Denied[identity], V1Permission(permission))
 			}
 		}
 	}
 	return nil
+}
+
+// denyRules returns the deny_rule blocks of the rules of a deny policy.
+func denyRules(rules any) []map[string]any {
+	var found []map[string]any
+	for _, rule := range asList(rules) {
+		fields, _ := rule.(map[string]any)
+		for _, deny := range asList(fields["deny_rule"]) {
+			if denyFields, ok := deny.(map[string]any); ok {
+				found = append(found, denyFields)
+			}
+		}
+	}
+	return found
 }
 
 // nestedReferences collects the references of the expressions inside a block.
