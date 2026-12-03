@@ -115,6 +115,7 @@ func TestALayerVariableSettingThatIsNotValidStopsTheStart(t *testing.T) {
 		{`{"existing_network_id": "vpc-0a1b2c3d"} {}`, "has more text after its JSON object"},
 		{`{"region": "eu-west-1"}`, "the core sets the variable region itself"},
 		{`{"collector_token": "token-value-1"}`, "the core sets the variable collector_token"},
+		{`{"pack_inputs": "{}"}`, "the core sets the variable pack_inputs itself"},
 		{`{"1abc": "x"}`, `"1abc" is not the name of an OpenTofu variable`},
 		{`{"zone_count": 2}`, "the value of zone_count: it is not a string, a list of " +
 			"strings or a map of strings"},

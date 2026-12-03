@@ -17,8 +17,8 @@ now:
    existing VPC. The run goes through the product: the wizard (`clanker setup`) or
    `clanker install --cloud aws`. Everything is removed at the end.
 2. **Application packs (issue #148).** The core deploys any pack, not only the example
-   application Paperboat. Keycloak, Coder and JupyterHub are packs now. Open OnDemand waits
-   for the runtime on hosts.
+   application Paperboat. Keycloak, Coder, JupyterHub and Posit Connect are packs now. Open
+   OnDemand waits for the runtime on hosts.
 
 ### State on 2026-11-30
 
@@ -812,6 +812,7 @@ These are from 2026-11-25 to 2026-12-02. The earlier decisions are in section 12
 | 2026-12-02 | An upgraded core brings the platform code of its release in a pull request of its forge, which goes through the pipeline | #258 |
 | 2026-12-02 | The macOS app updates itself with Sparkle, as zag does. The wizard and the dashboard say when a newer release is out | #260 |
 | 2026-12-02 | An environment runs several packs side by side (`docs/PACKS.md` part C) | #315 |
+| 2026-12-02 | Posit Connect is a pack with Posit's published chart, chart repository and images, under their published names. A person gives its licence (a key or a file) at install; it is an encrypted secret of the environment, never in the repository, a plan, a log or an audit event, and the scrubber hides it | #316 |
 
 ### What the core sends outside the network of the customer
 

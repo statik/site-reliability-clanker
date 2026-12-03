@@ -1,10 +1,11 @@
 # Application packs — design
 
-This document has three parts. Part A says how an application pack works today and what
+This document has four parts. Part A says how an application pack works today and what
 the core requires from it. Part B is a proposal: a standard way to gather health and
 observability data, so that a pack can describe a legacy application that does not run on
 Kubernetes, also on servers in a data centre. Section B.13 has what is decided and what is
-open. Part C is the design of several packs in one environment.
+open. Part C is the design of several packs in one environment. Part D is built: the values
+that a person gives when a pack is installed, such as the licence of Posit Connect.
 
 `docs/PLAN.md` section 5.7 has the rules of a pack. `apps/paperboat/PACK.md` has the fields
 of the manifest and the commands.
@@ -686,6 +687,7 @@ and section 4). `apps/paperboat/PACK.md` has the bounds of each field.
 | `extras` | A second chart, installed after the main chart |
 | `settings` | Typed variables of the layer, each with bounds, a default and the Helm value that it sets |
 | `secrets` | Key names of a secret with a random value for each key |
+| `inputs` | Values that a person gives at install, such as a licence: a key, a title, the kind `text` or `file`, and a group of alternatives (Part D) |
 | `route` | The service, the port, path prefixes, a timeout and a host name on the gateway of the platform |
 | `timeout_seconds` | The Helm timeout of an apply, 60 to 1200 seconds, default 300 |
 | `workloads_namespace` | A second namespace for the pods that the application starts |
@@ -1281,3 +1283,74 @@ Not in this design:
 - A new version of a pack for an environment that runs it (`docs/PLAN.md` section 5.7).
 - Identities and network policies for each pack (C.4).
 - Two packs on one host, for the runtime on hosts of part B.
+
+## Part D — Inputs that a person gives at install
+
+**Decided 2026-12-02 by the owner (#316):** a pack can need a value that only a person has,
+such as a licence. The person gives it when the pack is installed. It is an encrypted
+secret of the environment, and never in the repository, a plan, a log or an audit event.
+The scrubber hides it.
+
+### D.1 The manifest
+
+`deploy.inputs` lists 1 to 4 inputs (`apps/paperboat/PACK.md`). Each has a key, a title for
+a form, the kind `text` (one line, pasted) or `file` (a text file), and optionally a group.
+Each input needs a value, but one input of a group is enough. The licence of Posit Connect
+is a key or a file:
+
+```json
+"inputs": [
+  {"key": "license-key", "title": "Licence key", "kind": "text", "group": "license"},
+  {"key": "license-file", "title": "Licence file", "kind": "file", "group": "license"}
+]
+```
+
+`clanker pack validate` prints each need and its settings. CI validates every pack with no
+secret, so the loader checks only the form of the field, not the values.
+
+### D.2 Where a value is, and where it is not
+
+| Step | Where the value is | Where it is not |
+|---|---|---|
+| Store | The setting `CLANKER_PACK_<NAME>_<KEY>`: `secrets.env` of the data directory on the local target (mode 0600), a SecureString parameter with the KMS key of the core on AWS. A file is in base64 | The repository, the forge |
+| Core | Its environment. At the start it checks each need and gives the value, its base64 form and each line of a file to the scrubber | An error message. The log of a job specification prints the names of its variables only |
+| Job | The variable `TF_VAR_pack_inputs`, which `40-platform` declares as ephemeral | The plan file, `tofu show`, the state. These hold `pack_inputs_revision`, an HMAC of the values with the signing key of the broker, which changes when a value changes |
+| Cluster | The Secret `<name>-inputs` in the namespace of the application, written with the write-only argument `data_wo` of `kubernetes_secret_v1` | The Helm releases: the chart reads the Secret by name |
+
+Why `40-platform` and a write-only argument:
+
+- `40-platform` has the Kubernetes provider and makes `<name>-db` already. The application
+  layer has only Helm.
+- The write-only argument `set_wo` of the Helm provider merges its values only when its
+  revision grows. Any other upgrade of that release renders the chart without them, and
+  the Secret would go.
+- A sensitive variable that is not ephemeral is in the plan file.
+
+### D.3 Without a value
+
+The core does not start: `clanker up --pack packs/connect` with no licence stops before it
+starts a container, with this message:
+
+```text
+clanker: the pack connect (Posit Connect) does not install without its inputs. Set
+CLANKER_PACK_CONNECT_LICENSE_KEY (Licence key) or CLANKER_PACK_CONNECT_LICENSE_FILE
+(Licence file, the file in base64). On the local target put each setting in secrets.env of
+the data directory; on AWS make it a SecureString parameter below the parameter path of
+the control plane
+```
+
+In the layer, a revision without inputs stops the plan.
+
+### D.4 Not built
+
+- A form in the wizard or the dashboard that writes the setting. "Add an application"
+  (#315) shows the needs of a pack and refuses a pack whose settings are missing.
+- A new value after the install reaches the Secret only at the next apply of
+  `40-platform`, and the application reads it when it starts again.
+
+### D.5 The Posit Connect pack
+
+`packs/connect/PACK.md` has the details: the pinned chart and images, the licence, content
+that runs as Kubernetes Jobs in the namespace of the application (the Jobs mount the
+claim of the data directory, which is in that namespace), the checks, the upgrade without
+a rollback, the backup, and what needs a real licence.
