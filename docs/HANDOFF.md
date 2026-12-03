@@ -787,7 +787,7 @@ These are from 2026-11-25 to 2026-12-02. The earlier decisions are in section 12
 | 2026-11-25 | The core runs in an auto scaling group of one behind an internal ALB with TLS. The certificate has DNS validation in a public zone of the same account. No persisted value holds the IP address of an instance | #133 |
 | 2026-11-25 | EKS goes into the existing VPC with the Tailscale subnet router, with Graviton nodes and an internal NLB. Ask the owner before adding subnet role tags to that VPC | #133 |
 | 2026-11-25 | The identity provider is a standalone Keycloak that S.R.C. does not manage, on Fargate behind the same ALB | #133 |
-| 2026-11-25 | One pack for each environment for now | - |
+| 2026-11-25 | One pack for each environment for now. Replaced on 2026-12-02 | - |
 | 2026-11-25 | The #148 design is approved. Coder runs its published image without a licence key; its chart is not vendored, and the release record names the remote chart, pinned, which the layer fetches at apply | #148 |
 | 2026-11-25 | JupyterHub uses `SharedPasswordAuthenticator` with a generated password | #148 |
 | 2026-11-25 | The Keycloak route includes `/admin` | #148 |
@@ -798,6 +798,7 @@ These are from 2026-11-25 to 2026-12-02. The earlier decisions are in section 12
 | 2026-11-30 | The owner sets the deadlines and does the approvals | - |
 | 2026-12-02 | An upgraded core brings the platform code of its release in a pull request of its forge, which goes through the pipeline | #258 |
 | 2026-12-02 | The macOS app updates itself with Sparkle, as zag does. The wizard and the dashboard say when a newer release is out | #260 |
+| 2026-12-02 | An environment runs several packs side by side (`docs/PACKS.md` part C) | #315 |
 
 ### What the core sends outside the network of the customer
 
