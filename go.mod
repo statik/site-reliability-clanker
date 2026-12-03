@@ -10,6 +10,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/autoscaling v1.82.3
 	github.com/aws/aws-sdk-go-v2/service/bedrock v1.75.3
 	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.64.0
+	github.com/aws/aws-sdk-go-v2/service/cloudtrail v1.65.15
 	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.77.1
 	github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs v1.92.5
 	github.com/aws/aws-sdk-go-v2/service/ebs v1.43.9

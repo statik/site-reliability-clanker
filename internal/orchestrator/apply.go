@@ -594,6 +594,7 @@ func (o *Orchestrator) applyPlan(ctx context.Context, wi WorkItem, plan Plan,
 	applyErr := o.runApply(ctx, wi, plan, grant, &job, logFile)
 	denials := o.denials(ctx, job, logFile, applyErr)
 	o.endJob(job, logFile, applyErr)
+	o.awaitTrail(wi, layer, grant.ID, job)
 	outcome := "used"
 	if applyErr != nil {
 		outcome = "revoked"

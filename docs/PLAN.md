@@ -530,7 +530,10 @@ of the platform code at the commit of the plan, and asks the IAM simulator
 (`iam:SimulatePrincipalPolicy`) whether the applier role of the layer may make each call.
 A call that the simulator refuses is a warning on the approval page and in the approval
 request: "This apply would be refused: <action> on <resource> by <what refuses it>". The
-warning does not block the approval, because the simulator can be wrong both ways.
+warning does not block the approval, because the simulator can be wrong both ways. After
+each apply the core reads the calls of the STS session of the grant from CloudTrail, also
+the calls that a service made with the rights of the session, and opens a finding for each
+action that the table does not list yet, so that the table stays complete.
 
 ### 6.3 Risk tiers
 

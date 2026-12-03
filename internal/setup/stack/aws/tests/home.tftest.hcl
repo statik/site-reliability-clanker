@@ -617,8 +617,8 @@ run "bedrock_models_become_settings_and_a_statement_of_the_core" {
   }
 
   assert {
-    condition     = length(data.aws_iam_policy_document.core.statement) == 9
-    error_message = "With Bedrock the role of the core has its eight statements and the one for the models."
+    condition     = length(data.aws_iam_policy_document.core.statement) == 10
+    error_message = "With Bedrock the role of the core has its nine statements and the one for the models."
   }
 
   assert {
@@ -833,8 +833,12 @@ run "the_core_role_has_only_its_statements" {
           "arn:aws:iam::123456789012:role/clanker/clanker-test-applier-50-app",
         ])
       }
+      ReadTheCallsOfTheApplies = {
+        actions   = toset(["cloudtrail:LookupEvents"])
+        resources = toset(["*"])
+      }
     }
-    error_message = "The role of the core must have exactly its eight statements."
+    error_message = "The role of the core must have exactly its nine statements."
   }
 
   assert {
