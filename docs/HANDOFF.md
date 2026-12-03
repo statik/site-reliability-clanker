@@ -338,6 +338,20 @@ Limits:
   WKWebView in the default configuration clicked Copy on Done at `http://127.0.0.1` with
   real mouse events, and the pasteboard held each password. The app itself did not run
   this check (#265).
+- **The network of an environment that exists (#227).** When the state of the home stack
+  (`home.tfstate`) holds resources, `/api/state` has `used_place`: the region, the network,
+  the subnets and the access ranges of home.tfvars. So a wizard that starts again, or a
+  sign-in that cleared the choices, still knows them. The step Network surveys that region,
+  chooses that network, marks it "used by this environment" and says that the run keeps it.
+  Another network or a new one would replace the core, the database and the load balancer:
+  the step disables its button and says to remove the environment first, and
+  `POST /api/aws/place` refuses it. The choice of that network keeps the subnets of
+  home.tfvars. After Remove the state holds no resource, and any network can be chosen. On
+  the review, a state without the check of the account (`preflight`) while the plan is not
+  blocked makes the page run the review once more, so the button follows the result without
+  Back and Continue; while the check is missing, the page says that Create waits for it and
+  offers Check the account. A task of the wizard that runs disables Create with a line that
+  says so.
 - **Page of the control plane (#270).** For an environment that is installed on AWS, the
   wizard and the app open on Done, the page of the control plane, with no AWS sign-in.
   `/api/state` then describes the control plane on AWS: `dashboard_url` is the address

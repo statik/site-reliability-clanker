@@ -5,6 +5,59 @@ import (
 	"slices"
 )
 
+// UsedPlace is the network of an environment whose home stack exists, from its home.tfvars:
+// the region, the network, the subnets and the access ranges of the load balancer.
+type UsedPlace struct {
+	Region      string   `json:"region"`
+	Network     string   `json:"network"`
+	Subnets     []string `json:"subnets"`
+	AccessCIDRs []string `json:"access_cidrs"`
+}
+
+// usedPlace returns the network of the environment of the state when the state of its home
+// stack holds resources, or nil. The wizard knows it after a new start and after a sign-in
+// that cleared the choices: the network of an existing environment does not change.
+func (s *Server) usedPlace(state State) (*UsedPlace, error) {
+	if state.Target != TargetAWS || state.Env == "" {
+		return nil, nil
+	}
+	home, err := s.installer.home(state.Env)
+	if err != nil {
+		return nil, err
+	}
+	held, err := readHomeState(home.state())
+	if err != nil || !held.exists {
+		return nil, err
+	}
+	vars, _, err := ReadHomeVars(home.vars())
+	if err != nil || vars.Network == "" {
+		return nil, err
+	}
+	return &UsedPlace{Region: vars.Region, Network: vars.Network, Subnets: vars.Subnets,
+		AccessCIDRs: vars.AccessCIDRs}, nil
+}
+
+// keepUsedPlace refuses another network than the one where the home stack of the
+// environment exists, and a new network: the run would replace the core, the database and
+// the load balancer. For that network it keeps the subnets of home.tfvars. The caller holds
+// the lock.
+func (s *Server) keepUsedPlace(placed State, region string) (State, error) {
+	used, err := s.usedPlace(s.state)
+	if err != nil || used == nil {
+		return placed, err
+	}
+	if placed.PlaceMode != PlaceExisting || placed.Network != used.Network ||
+		region != used.Region {
+		return State{}, invalid("the home stack of the environment %s is in the network %s "+
+			"of %s. Another network would replace the core, the database and the load "+
+			"balancer, so the wizard keeps %s. To move the environment, remove it first with "+
+			"Remove… on the last page, then create it again", s.state.Env, used.Network,
+			used.Region, used.Network)
+	}
+	placed.Subnets = used.Subnets
+	return placed, nil
+}
+
 // clearPlacement forgets where the control plane goes. The caller holds the lock.
 func (s *Server) clearPlacement() {
 	s.state.PlaceMode, s.state.Network, s.state.Subnets = "", "", nil
@@ -136,7 +189,8 @@ func (s *Server) placement(mode, network string) (State, error) {
 
 // postPlace records where the control plane goes: a network of the last survey, or a new
 // network with the address range that the survey found free, and the address ranges
-// outside the network that the load balancer admits. It creates nothing.
+// outside the network that the load balancer admits. An environment whose home stack
+// exists keeps its network. It creates nothing.
 func (s *Server) postPlace(r *http.Request) (any, error) {
 	var body struct {
 		Mode, Network string
@@ -156,6 +210,9 @@ func (s *Server) postPlace(r *http.Request) (any, error) {
 	}
 	placed, err := s.placement(body.Mode, body.Network)
 	if err != nil {
+		return nil, err
+	}
+	if placed, err = s.keepUsedPlace(placed, s.found.Region); err != nil {
 		return nil, err
 	}
 	if s.state.Region != s.found.Region {
