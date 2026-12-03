@@ -285,6 +285,21 @@ func (m *Monitor) Verify(ctx context.Context, wi orchestrator.WorkItem) (orchest
 	return total, nil
 }
 
+// hostWithoutRoute is the check after an apply of a host pack whose route is not built yet
+// (docs/PACKS.md E.16): its URL output is empty, so no check reaches it through the gateway.
+// The step install checked the first check of the pack on the loopback address of its host
+// and the installed version before the apply ended, so the version output stands for them.
+func hostWithoutRoute(p pack.Pack, version string) orchestrator.VerifyResult {
+	if version == "" {
+		return orchestrator.VerifyResult{Reason: fmt.Sprintf("the layer %s has no output %s: "+
+			"the step install of %s on its host did not end", p.Layer, p.VersionVariable,
+			p.Title)}
+	}
+	return orchestrator.VerifyResult{OK: true, Checks: []string{fmt.Sprintf("%s has no route "+
+		"yet; the step install on its host checked %s on the loopback address and the "+
+		"version %s", p.Title, p.Checks[0].Path, version)}}
+}
+
 // verifiedPacks returns the packs that the check after the apply of a work item checks: the
 // packs of the work item, or every pack of the environment when it has none or removed one.
 func (m *Monitor) verifiedPacks(wi orchestrator.WorkItem) ([]pack.Pack, error) {
@@ -322,6 +337,9 @@ func (m *Monitor) verifyPack(ctx context.Context, wi orchestrator.WorkItem) (
 	if len(outputs) == 0 {
 		return orchestrator.VerifyResult{OK: true,
 			Checks: []string{"the application layer is not applied; no application check"}}, nil
+	}
+	if base == "" && m.App.IsHost() {
+		return hostWithoutRoute(m.App, want), nil
 	}
 	if base == "" {
 		return orchestrator.VerifyResult{Reason: fmt.Sprintf("the layer %s has no output %s "+
