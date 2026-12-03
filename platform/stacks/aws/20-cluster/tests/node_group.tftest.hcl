@@ -85,8 +85,13 @@ run "launch_template_carries_the_default_tags" {
   }
 
   assert {
-    condition     = aws_launch_template.node.block_device_mappings[0].ebs[0].volume_size == 20
-    error_message = "The node disk size must be in the launch template."
+    condition = (
+      length(aws_launch_template.node.block_device_mappings) == 1
+      && aws_launch_template.node.block_device_mappings[0].device_name == "/dev/xvda"
+      && aws_launch_template.node.block_device_mappings[0].ebs[0].volume_size == 20
+      && aws_launch_template.node.block_device_mappings[0].ebs[0].volume_type == "gp3"
+    )
+    error_message = "The root disk of a node must be 20 GiB of gp3, set in the launch template."
   }
 
   assert {

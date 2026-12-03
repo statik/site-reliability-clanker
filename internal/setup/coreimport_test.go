@@ -473,14 +473,15 @@ func TestTheDiskImageOfAReleaseBecomesASnapshotAndAnImage(t *testing.T) {
 	checkSame(t, "the tags of the image", maps.Equal(imageTagsOf(form), testImageTags), true)
 }
 
-// checkRegistration checks that an image is registered as ops registers one.
+// checkRegistration checks that an image is registered as ops registers one, with a root
+// volume of gp3 where ops gives gp2.
 func checkRegistration(t *testing.T, form ec2Form, snapshot string) {
 	t.Helper()
 	want := map[string]string{"Architecture": "arm64", "RootDeviceName": "/dev/sda1",
 		"VirtualizationType": "hvm", "EnaSupport": "true",
 		"BlockDeviceMapping.1.DeviceName":              "/dev/sda1",
 		"BlockDeviceMapping.1.Ebs.SnapshotId":          snapshot,
-		"BlockDeviceMapping.1.Ebs.VolumeType":          "gp2",
+		"BlockDeviceMapping.1.Ebs.VolumeType":          "gp3",
 		"BlockDeviceMapping.1.Ebs.DeleteOnTermination": "true",
 		"TagSpecification.1.ResourceType":              "image"}
 	for key, value := range want {

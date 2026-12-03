@@ -90,3 +90,23 @@ func Stuck(object map[string]any) map[string]any {
 	object["metadata"].(map[string]any)["finalizers"] = []any{"example.com/hold"}
 	return object
 }
+
+// StorageClass returns the path and the object of a StorageClass with a provisioner.
+func StorageClass(name, provisioner string) (string, map[string]any) {
+	return "/apis/storage.k8s.io/v1/storageclasses/" + name, map[string]any{
+		"metadata": metadata("", name, nil), "provisioner": provisioner}
+}
+
+// WithClass returns a function that gives a volume or a claim the storageClassName class:
+// WithClass("gp2")(Volume(...)).
+func WithClass(class string) func(string, map[string]any) (string, map[string]any) {
+	return func(path string, object map[string]any) (string, map[string]any) {
+		spec, found := object["spec"].(map[string]any)
+		if !found {
+			spec = map[string]any{}
+			object["spec"] = spec
+		}
+		spec["storageClassName"] = class
+		return path, object
+	}
+}

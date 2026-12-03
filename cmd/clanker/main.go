@@ -133,6 +133,9 @@ Usage:
                                     print the token of an EKS cluster as an ExecCredential,
                                     signed with the AWS credentials of the environment: the
                                     exec plugin of the layers on AWS and of kubeconfigs
+  clanker eks remove-gp2 --cluster NAME --region NAME --server URL --ca-data BASE64
+                                    delete the StorageClass gp2 that EKS makes, unless a
+                                    volume or a claim names it: a step of 30-data on AWS
   clanker host run --region NAME --env NAME --pack NAME --step NAME --timeout SECONDS
                                     run a step of the deploy document of a host pack on its
                                     host with Run Command, print its output and fail when it

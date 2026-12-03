@@ -29,6 +29,17 @@ resource "aws_launch_template" "core" {
     arn = aws_iam_instance_profile.core.arn
   }
 
+  # The root volume of the image, /dev/sda1, as gp3. An image that ops made names gp2, so
+  # the template sets the type for every image. The size comes from the snapshot.
+  block_device_mappings {
+    device_name = "/dev/sda1"
+
+    ebs {
+      volume_type           = "gp3"
+      delete_on_termination = true
+    }
+  }
+
   metadata_options {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
