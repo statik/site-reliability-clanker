@@ -91,13 +91,17 @@ locals {
 
   # CLANKER_AWS_LAYER_VARIABLES: the inputs of layers 10 to 50 that belong to this account.
   # The core gives each one to the jobs of the layers as TF_VAR_<name>. The operator is the
-  # role of the person who applies this stack, without the session.
+  # role of the person who applies this stack, without the session. dns_zone_id and
+  # app_domain are for the record *.<app_domain> of 40-platform, the host names of the packs:
+  # app_domain is the name of the dashboard.
   layer_variables = jsonencode({
     existing_network_id         = var.vpc_id
     existing_private_subnet_ids = var.private_subnet_ids
     image_registry              = local.image_registry
     required_tags               = var.required_tags
     operator_principal_arn      = data.aws_iam_session_context.operator.issuer_arn
+    dns_zone_id                 = var.zone_id
+    app_domain                  = lower(local.core_host)
   })
 
   idp_settings = {

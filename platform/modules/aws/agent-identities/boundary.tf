@@ -38,6 +38,39 @@ data "aws_iam_policy_document" "boundary" {
     resources = ["*"]
   }
 
+  # Route 53 only for the record of the applications of the packs (dns.tf).
+  dynamic "statement" {
+    for_each = local.apps_record_rights
+
+    content {
+      sid       = "TheRecordOfTheApplicationsOnly"
+      effect    = "Allow"
+      actions   = ["route53:ChangeResourceRecordSets"]
+      resources = [local.dns_zone_arn]
+
+      dynamic "condition" {
+        for_each = local.apps_record_conditions
+
+        content {
+          test     = condition.value.test
+          variable = condition.value.variable
+          values   = condition.value.values
+        }
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.apps_record_rights
+
+    content {
+      sid       = "ReadTheZoneOfTheApplications"
+      effect    = "Allow"
+      actions   = ["route53:GetChange", "route53:GetHostedZone", "route53:ListResourceRecordSets"]
+      resources = [local.dns_zone_arn, local.dns_changes]
+    }
+  }
+
   # Hosts that a layer makes are reached with Run Command and documents of the core
   # (docs/PACKS.md E.10). No role with this boundary opens a shell on a host. The instance
   # role of a host has the boundary too and needs no session of its own.

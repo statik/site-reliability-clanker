@@ -631,7 +631,8 @@ func (r *installRun) readOutputs(ctx context.Context) error {
 }
 
 // bootstrap applies 00-bootstrap on each run, and records the SHA-256 of the code that it
-// applied, which the review of the next run compares.
+// applied, which the review of the next run compares. It gets the zone and the domain of the
+// record of the applications, so that applier-40-platform may change that record.
 func (r *installRun) bootstrap(ctx context.Context) error {
 	code, err := r.bootstrapCode()
 	if err != nil {
@@ -641,7 +642,8 @@ func (r *installRun) bootstrap(ctx context.Context) error {
 	err = r.Layers.Bootstrap(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile,
 		Keys: r.aws.Keys, Region: r.aws.Region, BrokerPrincipal: outputs.CoreRole,
 		ParameterPath: outputs.ParameterPath, KMSKey: outputs.ParameterKey,
-		DataDir: r.home.layers(), Tofu: r.stack.opentofu, Log: r.out})
+		DataDir: r.home.layers(), Variables: recordVariables(r.vars, outputs),
+		Tofu: r.stack.opentofu, Log: r.out})
 	if err != nil {
 		return err
 	}

@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -462,10 +464,32 @@ func layerVariables(vars HomeVars, outputs HomeOutputs, operator string) (map[st
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{"existing_network_id": vars.Network,
+	variables := map[string]string{"existing_network_id": vars.Network,
 		"existing_private_subnet_ids": string(subnets), "image_registry": outputs.ImageRegistry,
-		"required_tags": string(tags), "operator_principal_arn": operator}, nil
+		"required_tags": string(tags), "operator_principal_arn": operator}
+	maps.Copy(variables, recordVariables(vars, outputs))
+	return variables, nil
 }
+
+// recordVariables are the inputs of the record of the applications of the packs: the zone of
+// the installation and the domain of the host names of the packs, which is the host name of
+// the dashboard, src-<env>.<zone>. 00-bootstrap lets applier-40-platform change only the
+// record *.<app_domain>, and 40-platform makes it. Without the zone or a URL of the core with
+// a DNS name there are none, as for a record of an installation that has not applied the
+// home stack.
+func recordVariables(vars HomeVars, outputs HomeOutputs) map[string]string {
+	domain := ""
+	if parsed, err := url.Parse(outputs.CoreURL); err == nil {
+		domain = strings.ToLower(parsed.Hostname())
+	}
+	if vars.ZoneID == "" || !dnsDomain.MatchString(domain) {
+		return map[string]string{}
+	}
+	return map[string]string{"dns_zone_id": vars.ZoneID, "app_domain": domain}
+}
+
+// dnsDomain is a DNS domain in lowercase, as the layers check app_domain. An address is not.
+var dnsDomain = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}$`)
 
 // weeklyPrice is the price of one week of what runs all the time with the inputs.
 func weeklyPrice(vars HomeVars) float64 {

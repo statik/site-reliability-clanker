@@ -302,6 +302,12 @@ func checkPhases(t *testing.T, s *installStage) {
 		boot.DataDir != filepath.Join(s.dir(), "layers") {
 		t.Errorf("bootstrap = %+v", boot)
 	}
+	// 00-bootstrap gets only the zone and the domain of the record of the packs, the host
+	// name of the dashboard (TestTheRecordOfThePacksNeedsTheZoneAndTheDashboard). The
+	// dashboard of the stand-in account answers at an address, which is no domain: no record.
+	if len(boot.Variables) != 0 {
+		t.Errorf("the variables of the bootstrap = %v, want none", boot.Variables)
+	}
 	record, err := readRecord(filepath.Join(s.dir(), "install.json"))
 	if err != nil || !record.Installed || record.Applied.CoreImage == "" ||
 		len(record.Images) != 1 || record.Images[0].Nanos != DefaultNanos {

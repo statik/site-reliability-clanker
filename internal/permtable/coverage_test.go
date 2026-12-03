@@ -18,8 +18,10 @@ var (
 )
 
 // noPermission are the AWS data sources that call no AWS API that needs a permission: the
-// provider computes them, or sts:GetCallerIdentity answers them.
+// provider computes them, or sts:GetCallerIdentity answers them. data.aws_lb_hosted_zone_id
+// comes from a table of the provider (elbv2/hosted_zone_id_data_source.go).
 var noPermission = []string{"data.aws_iam_policy_document", "data.aws_partition",
+	"data.aws_lb_hosted_zone_id",
 	"data.aws_default_tags", "data.aws_caller_identity"}
 
 // awsTypes collects the AWS resource and data source types of the configuration in dir and
