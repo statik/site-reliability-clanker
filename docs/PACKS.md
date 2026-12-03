@@ -1137,7 +1137,9 @@ Shared, and not isolated:
 - The identities of the core are those of the environment, not of a pack. The applier of
   `50-app` has the role `admin` in the namespace of every pack, so the chart of one pack
   could write objects into the namespace of another. The runbook identity has its rights
-  in each pack namespace, so a script of one pack could name another namespace. The
+  in each pack namespace, including exec into the data pod `<name>-data-0` of each pack
+  that has one (`platform/CONTRACT.md` section 4), so a script of one pack could name
+  another namespace. The
   approval of the addition (tier T3) is the approval of the chart and the runbooks of the
   pack, as the first deployment is for the first pack today.
 - No network policy separates the namespaces: a pod of one pack can open a connection to a
@@ -1376,7 +1378,9 @@ In the layer, a revision without inputs stops the plan.
 `packs/connect/PACK.md` has the details: the pinned chart and images, the licence, content
 that runs as Kubernetes Jobs in the namespace of the application (the Jobs mount the
 claim of the data directory, which is in that namespace), the checks, the upgrade without
-a rollback, the backup, and what needs a real licence.
+a rollback, the start script that stops Connect on SIGTERM so that a licence key is
+deactivated, the backup and restore of the database and the data directory together with a
+restore drill, and what needs a real licence.
 
 ## Part E — The host runtime on AWS, with Posit Connect on a VM
 

@@ -321,6 +321,39 @@ def check_upgrade(pack: Pack, version: str) -> None:
     expect_running(detail, version)
 
 
+def refused_rollback_problems(
+    work_item: str,
+    events: list[dict[str, Any]],
+    items: list[dict[str, Any]],
+    pulls: list[dict[str, Any]],
+) -> list[str]:
+    """Return what contradicts a refused rollback of a work item whose verification failed.
+
+    The core does not roll back a version whose record changes the schema. The work item
+    then has a rollback.refused event, and no rollback work item and no pull request on the
+    branch rollback/<work item> exist.
+
+    Args:
+        work_item: The work item of the bad version.
+        events: The audit events of the work item.
+        items: Every work item, from GET /work-items.
+        pulls: Every pull request, from GET /forge/pulls.
+
+    Returns:
+        One text for each problem, or an empty list.
+    """
+    problems = []
+    if not any(event.get("type") == "rollback.refused" for event in events):
+        problems.append("it has no rollback.refused event")
+    rollbacks = [item["id"] for item in items if item.get("rollback_of") == work_item]
+    if rollbacks:
+        problems.append(f"the rollback work items {', '.join(rollbacks)} exist")
+    branch = f"rollback/{work_item}"
+    if any(pull.get("branch") == branch for pull in pulls):
+        problems.append(f"a pull request on {branch} exists")
+    return problems
+
+
 def check_bad(pack: Pack, version: str, expect: str) -> str:
     """Deploy a version whose verification fails and check the end state.
 
@@ -335,6 +368,12 @@ def check_bad(pack: Pack, version: str, expect: str) -> str:
     if not failed:
         raise CheckError(f"{work_item} ended {expect} without a failed verification")
     print(f"  {failed[0]}", flush=True)
+    if expect == "Failed":
+        items, pulls = call("GET", "/work-items"), call("GET", "/forge/pulls")
+        problems = refused_rollback_problems(work_item, detail["events"], items, pulls)
+        if problems:
+            raise CheckError(f"{work_item} ended Failed, but {'; '.join(problems)}")
+        print(f"  {work_item}: the rollback was refused; nothing rolled it back", flush=True)
     if expect == "RolledBack":
         rollbacks = [w["id"] for w in call("GET", "/work-items") if w["rollback_of"] == work_item]
         if not rollbacks:

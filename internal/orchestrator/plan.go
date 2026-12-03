@@ -782,8 +782,26 @@ func (o *Orchestrator) explain(ctx context.Context, wi *WorkItem) {
 			explanation = written
 		}
 	}
+	if refusal := o.refusedRollback(*wi); refusal != "" {
+		explanation.Rollback = refusal
+	}
 	wi.Explanation = explanation
 	wi.Summary = explanation.Sentence
+}
+
+// refusedRollback returns the rollback text of the approval page when the core will not roll
+// back the change after a failed verification, or "" when it will. Neither the template nor
+// the model reads the release records, so the text comes from the check that the
+// verification uses.
+func (o *Orchestrator) refusedRollback(wi WorkItem) string {
+	if wi.PRID == 0 || wi.RollbackOf != "" {
+		return ""
+	}
+	refusal := o.rollbackRefusal(wi)
+	if refusal == "" {
+		return ""
+	}
+	return "No automatic rollback if the verification fails: " + refusal
 }
 
 // TemplateExplanation builds the approval text from plan facts alone, without a model.
@@ -809,9 +827,24 @@ func TemplateExplanation(wi WorkItem, plans []Plan) Explanation {
 		Duration:     "Not estimated",
 		PreChecks:    []string{"The plan is saved and its hash is bound to the approval"},
 		Backup:       "No backup step is part of this change",
-		Rollback:     "Revert the pull request and apply the previous commit",
+		Rollback:     templateRollback(wi),
 		Verification: "Health and version checks after the apply",
 		IfDeferred:   "The change stays in the queue. Nothing runs without approval.",
 		Source:       "template",
 	}
+}
+
+// templateRollback says what follows a failed verification, by the rule of verify: the core
+// reverts the pull request of a change, and it rolls back neither a rollback nor a work item
+// without a pull request.
+func templateRollback(wi WorkItem) string {
+	switch {
+	case wi.RollbackOf != "":
+		return "No automatic rollback if the verification fails: the control plane does not " +
+			"roll back a rollback. Fix forward"
+	case wi.PRID == 0:
+		return "No automatic rollback if the verification fails: the work item has no pull " +
+			"request to revert. Fix forward"
+	}
+	return "Revert the pull request and apply the previous commit"
 }

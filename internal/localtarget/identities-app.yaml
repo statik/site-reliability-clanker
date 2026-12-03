@@ -17,6 +17,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "pods/log"]
     verbs: ["get", "list"]
+  # The data pod of a pack, which mounts its claim and runs no program of its own
+  # (platform/CONTRACT.md section 4). No other pod of the namespace.
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    resourceNames: ["{{namespace}}-data-0"]
+    verbs: ["create", "get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 
 @testable import SRC
 
@@ -117,22 +118,39 @@ struct DecodingTests {
 
 @Suite("State and tier mapping")
 struct StateMappingTests {
-  @Test(arguments: WorkState.known.map(\.name))
+  /// The states of a work item in docs/API.md, in the order of the lifecycle.
+  static let documented = [
+    "Detected", "Drafting", "Planned", "AwaitingApproval", "ChangesRequested", "Approved",
+    "Scheduled", "Applying", "Verifying", "Done", "Failed", "RolledBack", "Rejected",
+    "NeedsHuman", "Superseded",
+  ]
+
+  @Test(arguments: documented)
   func everyDocumentedStateIsKnown(name: String) {
     let state = WorkState(name: name)
     #expect(state != .unknown(name))
     #expect(!state.label.isEmpty)
-    #expect(!state.symbol.isEmpty)
+    #expect(UIImage(systemName: state.symbol) != nil, "no symbol \(state.symbol) for \(name)")
+  }
+
+  @Test func theAppKnowsEachDocumentedStateInLifecycleOrder() {
+    #expect(WorkState.known.map(\.name) == Self.documented)
   }
 
   @Test func finalAndRunningStates() {
     #expect(WorkState.done.isFinal)
     #expect(WorkState.rolledBack.isFinal)
+    #expect(WorkState.superseded.isFinal)
     #expect(!WorkState.awaitingApproval.isFinal)
+    #expect(!WorkState.needsHuman.isFinal)
     #expect(WorkState.applying.isRunning)
     #expect(!WorkState.scheduled.isRunning)
+    #expect(!WorkState.needsHuman.isRunning)
     #expect(WorkState.failed.tone == .bad)
     #expect(WorkState.awaitingApproval.tone == .attention)
+    #expect(WorkState.needsHuman.tone == .attention)
+    #expect(WorkState.superseded.tone == .neutral)
+    #expect(WorkState(name: "NeedsHuman").label == "Needs a human")
   }
 
   @Test func tiers() {

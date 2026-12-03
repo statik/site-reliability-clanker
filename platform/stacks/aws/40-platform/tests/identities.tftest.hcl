@@ -58,7 +58,7 @@ run "the_runbook_group_has_the_rights_of_the_local_runbook_identity" {
   assert {
     condition = (
       kubernetes_role_v1.runbook["paperboat"].metadata[0].namespace == "paperboat"
-      && length(kubernetes_role_v1.runbook["paperboat"].rule) == 2
+      && length(kubernetes_role_v1.runbook["paperboat"].rule) == 3
       && kubernetes_role_v1.runbook["paperboat"].rule[0].api_groups == toset(["apps"])
       && kubernetes_role_v1.runbook["paperboat"].rule[0].resources == toset(["deployments"])
       && kubernetes_role_v1.runbook["paperboat"].rule[0].verbs == toset([
@@ -69,6 +69,16 @@ run "the_runbook_group_has_the_rights_of_the_local_runbook_identity" {
       && kubernetes_role_v1.runbook["paperboat"].rule[1].verbs == toset(["get", "list"])
     )
     error_message = "The runbook role must have the rules of the local target, in the application namespace."
+  }
+
+  assert {
+    condition = (
+      kubernetes_role_v1.runbook["paperboat"].rule[2].api_groups == toset([""])
+      && kubernetes_role_v1.runbook["paperboat"].rule[2].resources == toset(["pods/exec"])
+      && kubernetes_role_v1.runbook["paperboat"].rule[2].resource_names == toset(["paperboat-data-0"])
+      && kubernetes_role_v1.runbook["paperboat"].rule[2].verbs == toset(["create", "get"])
+    )
+    error_message = "The runbook role may exec only into the data pod <name>-data-0 of the pack."
   }
 
   assert {

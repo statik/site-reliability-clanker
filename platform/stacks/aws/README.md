@@ -111,10 +111,11 @@ On Kubernetes the session of `runbook` only signs the tokens of the cluster. `20
 gives it an access entry with the Kubernetes group `clanker-runbook` and no access policy, and
 `40-platform` binds that group to the rights of the runbook identity of the local target in
 the application namespace: `get`, `list`, `watch` and `patch` on deployments (`kubectl rollout
-status` watches the deployment), `get` and `list` on pods and their logs. Its IAM policy is for the hosts: Run Command with the fixed documents of a
-host (`clanker-<env>-kit-*-read`, `-unit`, `-backup`, `-drill`), a snapshot of a data volume,
-and the volume of a restore drill, which carries the tag `clanker_purpose` = `drill` and is
-the only volume that it can detach or delete.
+status` watches the deployment), `get` and `list` on pods and their logs, and `exec` into the
+data pod `<namespace>-data-0` only. Its IAM policy is for the hosts: Run Command with the
+fixed documents of a host (`clanker-<env>-kit-*-read`, `-unit`, `-backup`, `-drill`), a
+snapshot of a data volume, and the volume of a restore drill, which carries the tag
+`clanker_purpose` = `drill` and is the only volume that it can detach or delete.
 
 `debugger` has the same kind of access entry, with the group `clanker-debugger`.
 `40-platform` binds that group to the `ClusterRole` `view` in the application namespace, as

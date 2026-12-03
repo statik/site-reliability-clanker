@@ -32,6 +32,15 @@ resource "kubernetes_role_v1" "runbook" {
     resources  = ["pods", "pods/log"]
     verbs      = ["get", "list"]
   }
+
+  # The data pod of the pack, which mounts its claim and runs no program of its own
+  # (platform/CONTRACT.md section 4). No other pod of the namespace.
+  rule {
+    api_groups     = [""]
+    resources      = ["pods/exec"]
+    resource_names = ["${each.value.namespace}-data-0"]
+    verbs          = ["create", "get"]
+  }
 }
 
 resource "kubernetes_role_binding_v1" "runbook" {

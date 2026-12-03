@@ -8,7 +8,7 @@ enum Tone: Sendable, Equatable, CaseIterable {
 /// The states of the work-item lifecycle. A state this app does not know stays readable.
 enum WorkState: Sendable, Equatable, Hashable {
   case detected, drafting, planned, awaitingApproval, changesRequested, approved, scheduled
-  case applying, verifying, done, failed, rolledBack, rejected
+  case applying, verifying, done, failed, rolledBack, rejected, needsHuman, superseded
   case unknown(String)
 
   static let known: [(name: String, state: WorkState)] = [
@@ -16,7 +16,8 @@ enum WorkState: Sendable, Equatable, Hashable {
     ("AwaitingApproval", .awaitingApproval), ("ChangesRequested", .changesRequested),
     ("Approved", .approved), ("Scheduled", .scheduled), ("Applying", .applying),
     ("Verifying", .verifying), ("Done", .done), ("Failed", .failed),
-    ("RolledBack", .rolledBack), ("Rejected", .rejected),
+    ("RolledBack", .rolledBack), ("Rejected", .rejected), ("NeedsHuman", .needsHuman),
+    ("Superseded", .superseded),
   ]
 
   init(name: String) {
@@ -38,6 +39,8 @@ enum WorkState: Sendable, Equatable, Hashable {
     case .failed: "Failed"
     case .rolledBack: "Rolled back"
     case .rejected: "Rejected"
+    case .needsHuman: "Needs a human"
+    case .superseded: "Superseded"
     case .unknown(let name): name.isEmpty ? "Unknown" : name
     }
   }
@@ -57,26 +60,29 @@ enum WorkState: Sendable, Equatable, Hashable {
     case .failed: "xmark.octagon.fill"
     case .rolledBack: "arrow.counterclockwise.circle.fill"
     case .rejected: "nosign"
+    case .needsHuman: "person.fill.questionmark"
+    case .superseded: "arrow.forward.circle"
     case .unknown: "questionmark.circle"
     }
   }
 
   var tone: Tone {
     switch self {
-    case .awaitingApproval, .changesRequested, .rolledBack: .attention
+    case .awaitingApproval, .changesRequested, .rolledBack, .needsHuman: .attention
     case .approved, .scheduled, .applying, .verifying: .active
     case .done: .good
     case .failed: .bad
-    case .detected, .drafting, .planned, .rejected, .unknown: .neutral
+    case .detected, .drafting, .planned, .rejected, .superseded, .unknown: .neutral
     }
   }
 
-  /// A work item in one of these states does not change again.
+  /// A work item in one of these states does not change again by itself. Verify again can
+  /// still move a failed one on, and later work can supersede it.
   var isFinal: Bool {
     switch self {
-    case .done, .failed, .rolledBack, .rejected: true
+    case .done, .failed, .rolledBack, .rejected, .superseded: true
     case .detected, .drafting, .planned, .awaitingApproval, .changesRequested, .approved,
-      .scheduled, .applying, .verifying, .unknown:
+      .scheduled, .applying, .verifying, .needsHuman, .unknown:
       false
     }
   }
@@ -86,7 +92,7 @@ enum WorkState: Sendable, Equatable, Hashable {
     switch self {
     case .approved, .applying, .verifying: true
     case .detected, .drafting, .planned, .awaitingApproval, .changesRequested, .scheduled,
-      .done, .failed, .rolledBack, .rejected, .unknown:
+      .done, .failed, .rolledBack, .rejected, .needsHuman, .superseded, .unknown:
       false
     }
   }

@@ -1,0 +1,19 @@
+{
+  "title": "Back up the data",
+  "description": "Stop the Connect server, back up its database and its data directory (the content bundles and the key of the encrypted settings) together on the backup volume of the database, check both, start the server again and apply the retention policy. The dashboard, the API and the content stop for the backup. It changes no data of Connect. On a cloud it stops before it changes anything: the platform has no backup volume there.",
+  "tier": "T1",
+  "outputs": {
+    "backup_file": {
+      "type": "string",
+      "description": "The path of the archive of the data directory on the backup volume."
+    },
+    "database_file": {
+      "type": "string",
+      "description": "The path of the dump of the database of the same time on the backup volume."
+    },
+    "entries": {
+      "type": "integer",
+      "description": "The number of entries in the archive. A run fails below 2."
+    }
+  }
+}

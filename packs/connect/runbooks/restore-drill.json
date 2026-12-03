@@ -1,0 +1,19 @@
+{
+  "title": "Drill a restore",
+  "description": "Prove that the newest backup of the runbook data-backup restores: restore its database dump into a scratch database and its archive of the data directory into a scratch directory, compare them with the backup and check that the key of the encrypted settings is the key of the server, then remove both. It changes no data of Connect and does not stop the server. On a cloud it stops before it changes anything.",
+  "tier": "T1",
+  "outputs": {
+    "backup_file": {
+      "type": "string",
+      "description": "The path of the archive that the drill restored."
+    },
+    "tables": {
+      "type": "integer",
+      "description": "The number of tables in the scratch database."
+    },
+    "entries": {
+      "type": "integer",
+      "description": "The number of files and directories restored from the archive."
+    }
+  }
+}
