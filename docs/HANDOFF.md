@@ -1116,8 +1116,9 @@ Secret Manager` with the names, never the values. Each failed read is the error 
 core cannot read its settings` and the reason on `/healthz`, and the core stands by as before
 (so the check of the boot, which has no service account, still reaches `the control plane
 stands by`). When the settings are read and valid (`startSettings`), the core stops with one
-error that names what Google Cloud lacks: the model client (Claude on Vertex AI, slice 5), the
-runner launcher (Cloud Run jobs, slice 6) and the state backend (Cloud Storage, slice 6). The
+error that names what Google Cloud lacks: the runner launcher (Cloud Run jobs, slice 6) and
+the state backend (Cloud Storage, slice 6). The model client exists (see below), and the core
+reads the token of its service account with `gcemetadata`, as the check of the settings does. The
 checks of the database and of the signing key are in `up`, which this core does not reach
 yet.
 

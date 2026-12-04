@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/statik/site-reliability-clanker/internal/agent"
+	"github.com/statik/site-reliability-clanker/internal/gcemetadata"
 )
 
 func TestVertexSettings(t *testing.T) {
@@ -64,13 +65,13 @@ func TestTheTokenSourceReadsTheMetadataServer(t *testing.T) {
 		_, _ = w.Write([]byte(`{"access_token":"ya29.fake","expires_in":3599}`))
 	}))
 	defer server.Close()
-	standby := gcpStandby{metadataURL: server.URL + "/", client: server.Client()}
-	token, err := gceToken(standby)(context.Background())
+	reader := gcemetadata.Reader{URL: server.URL + "/", Client: server.Client(), Attempts: 1}
+	token, err := gceToken(reader)(context.Background())
 	if err != nil || token != "ya29.fake" {
 		t.Errorf("token %q, %v", token, err)
 	}
-	standby.metadataURL = server.URL + "/other/"
-	if _, err := gceToken(standby)(context.Background()); err == nil {
+	reader.URL = server.URL + "/other/"
+	if _, err := gceToken(reader)(context.Background()); err == nil {
 		t.Error("a missing token path gave no error")
 	}
 }

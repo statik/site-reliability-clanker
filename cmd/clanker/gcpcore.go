@@ -39,8 +39,8 @@ const gcpEnvAttribute = "clanker-env"
 // parts that are specific to a cloud are not built for Google Cloud yet. Slice numbers are
 // those of issue #388.
 var errGCPPartsMissing = errors.New("the core on Google Cloud cannot start yet, and its " +
-	"settings were read: it has no model client (Claude on Vertex AI, slice 5), no runner " +
-	"launcher (Cloud Run jobs, slice 6) and no state backend (Cloud Storage, slice 6)")
+	"settings were read: it has no runner launcher (Cloud Run jobs, slice 6) and no state " +
+	"backend (Cloud Storage, slice 6)")
 
 // gceNames are the names that the check of DNS resolves: the metadata server, which the DNS
 // of Compute Engine answers itself, and a name of the Google APIs, which it forwards.

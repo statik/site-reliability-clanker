@@ -90,9 +90,9 @@ Usage:
                                     Manager as its settings, with the token of the
                                     instance. <env> is --env or the instance attribute
                                     clanker-env. When a read fails it stands by with the
-                                    reason; when it works it stops, because the model
-                                    client, the runner launcher and the state backend of
-                                    Google Cloud are not built yet
+                                    reason; when it works it stops, because the runner
+                                    launcher and the state backend of Google Cloud are not
+                                    built yet
   clanker destroy --env local       destroy every layer of an environment
   clanker destroy --cloud aws --env NAME --profile NAME --region NAME --broker-principal ARN
                                     check the state of each layer of an AWS environment,

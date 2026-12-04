@@ -92,7 +92,7 @@ func TestTheCoreOnGoogleCloudReadsItsSettingsFromSecretManager(t *testing.T) {
 
 // The error names each part that is missing, and no part is pretended.
 func TestTheCoreOnGoogleCloudNamesTheMissingPartsOfItsStart(t *testing.T) {
-	for _, part := range []string{"model client", "runner launcher", "state backend"} {
+	for _, part := range []string{"runner launcher", "state backend"} {
 		if !strings.Contains(errGCPPartsMissing.Error(), part) {
 			t.Errorf("the error does not name the %s: %v", part, errGCPPartsMissing)
 		}
