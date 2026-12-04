@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 
@@ -340,8 +341,27 @@ func (r *installRun) currentImageExists(ctx context.Context) (bool, error) {
 	if err != nil || len(held) != 1 || held[0].ID != image.ID {
 		return false, err
 	}
+	if r.releaseKernel() {
+		if replace, err := r.replaceNotGP3(ctx, image); err != nil || replace {
+			return false, err
+		}
+	}
 	r.log("The image %s of %s with Nanos %s exists: %s.", image.Name, r.release, r.in.Nanos,
 		image.ID)
+	return true, nil
+}
+
+// replaceNotGP3 reports whether a recorded image that the installer registered from the disk
+// image of a release must be replaced because its root volume is not gp3: an image of an
+// older installer, which registered gp2. An image that ops made is not checked: ops gives
+// gp2, and the launch template of the core names gp3 for the root volume.
+func (r *installRun) replaceNotGP3(ctx context.Context, image recordedImage) (bool, error) {
+	volume, err := r.aws.rootVolumeType(ctx, image.ID)
+	if err != nil || volume == ec2types.VolumeTypeGp3 {
+		return false, err
+	}
+	r.log("The image %s of %s has a %s root volume, not gp3. It is replaced.", image.ID,
+		r.release, volume)
 	return true, nil
 }
 

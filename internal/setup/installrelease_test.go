@@ -202,6 +202,37 @@ func (s *releaseStage) checkSecondRunKeepsEverything(t *testing.T) {
 	}
 }
 
+// An image that an older installer registered with gp2 is not reused: the run registers a
+// new image from a new snapshot, with a gp3 root volume, and removes the old image.
+func TestAReleaseReplacesARecordedImageWithAGP2RootVolume(t *testing.T) {
+	s := newReleaseStage(t)
+	if err := s.install(); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	old := s.saved(t).Images[0]
+	images := filepath.Join(s.state, "images")
+	text, err := os.ReadFile(images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, images, strings.TrimSpace(string(text))+" gp2\n", 0o600)
+
+	if err := s.install(); err != nil {
+		t.Fatalf("the second run: %v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	checkSame(t, "registered images", s.volumes.count("RegisterImage"), 2)
+	record := s.saved(t)
+	if len(record.Images) != 1 || record.Images[0].ID == old.ID {
+		t.Fatalf("recorded images = %+v, want one new image and not %s", record.Images, old.ID)
+	}
+	s.volumes.mu.Lock()
+	form := s.volumes.images[record.Images[0].ID]
+	s.volumes.mu.Unlock()
+	checkSame(t, "volume type of the new image",
+		first(form, "BlockDeviceMapping.1.Ebs.VolumeType"), "gp3")
+	checkText(t, "the log", strings.Join(s.lines, "\n"), old.ID+" of v0.5.0 has a gp2 root volume")
+}
+
 func TestAReleaseRefusesADiskImageWithAnotherChecksum(t *testing.T) {
 	s := newReleaseStage(t)
 	changed := testDisk()

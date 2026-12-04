@@ -1,6 +1,7 @@
 package awstest
 
 import (
+	"cmp"
 	"encoding/xml"
 	"maps"
 	"slices"
@@ -15,6 +16,8 @@ type Image struct {
 	ID         string
 	Name       string
 	SnapshotID string
+	// VolumeType is the type of the root volume in the mapping of the image. Empty means gp3.
+	VolumeType string
 	Tags       map[string]string
 	Owner      string
 }
@@ -49,6 +52,7 @@ func (a *Account) describeImages(req *request) (any, error) {
 		Name     string   `xml:"name"`
 		State    string   `xml:"imageState"`
 		Snapshot string   `xml:"blockDeviceMapping>item>ebs>snapshotId"`
+		Volume   string   `xml:"blockDeviceMapping>item>ebs>volumeType"`
 		Tags     []ec2Tag `xml:"tagSet>item"`
 	}
 	found := []image{}
@@ -56,8 +60,9 @@ func (a *Account) describeImages(req *request) (any, error) {
 		if !inRegion(one.Region, req.Region) || !imageMatches(one, given, ids, owners) {
 			continue
 		}
+		volume := cmp.Or(one.VolumeType, "gp3")
 		found = append(found, image{ID: one.ID, Name: one.Name, State: "available",
-			Snapshot: one.SnapshotID, Tags: ec2Tags(one.Tags)})
+			Snapshot: one.SnapshotID, Volume: volume, Tags: ec2Tags(one.Tags)})
 	}
 	items, next, err := page(found, req.Params.Get("NextToken"), a.pageSize())
 	return struct {

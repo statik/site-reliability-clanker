@@ -39,7 +39,8 @@ func (a *Account) held(state, env string) {
 
 // stored sets what the stand-ins keep in files of the state directory: the task
 // definitions that the destroy of the tofu stand-in deregistered (taskdefs, "ARN STATUS"),
-// the images and snapshots that ops made (images, "image snapshot name tagged|untagged";
+// the images and snapshots that ops made (images, "image snapshot name tagged|untagged
+// [volume type]";
 // snapshots, "snapshot name tagged|untagged"), where tagged means that the resource has
 // the tag of the environment, and the state files that the tofu stand-in keeps in the
 // state bucket (s3/, with "/" as "_").
@@ -52,9 +53,13 @@ func (a *Account) stored(state, env string) {
 	}
 	a.Images, a.Snapshots = nil, nil
 	for _, line := range fields(filepath.Join(state, "images")) {
-		if len(line) == 4 {
-			a.Images = append(a.Images, Image{Region: fixtureRegion, ID: line[0],
-				SnapshotID: line[1], Name: line[2], Tags: madeTags(line[2], line[3], env)})
+		if len(line) >= 4 {
+			one := Image{Region: fixtureRegion, ID: line[0], SnapshotID: line[1],
+				Name: line[2], Tags: madeTags(line[2], line[3], env)}
+			if len(line) == 5 {
+				one.VolumeType = line[4]
+			}
+			a.Images = append(a.Images, one)
 		}
 	}
 	for _, line := range fields(filepath.Join(state, "snapshots")) {

@@ -305,6 +305,17 @@ Limits:
   provision nothing, and every pack uses `efs-rwx`; a gp3 class would need the driver and a
   role that no pack uses. Not seen live yet: the first live run of the step, and whether
   EKS makes the class again after its deletion (no AWS source says).
+  The mapping of the core image can still say gp2. The code has two causes, and no AWS
+  call was made to find out which one produced the image that was seen live. (1) An image
+  that `ops` makes, which is the path of a build from a checkout or of `--nanos`, gets gp2
+  from `ops`, and the installer does not change it; the running disk is gp3 only because
+  the launch template names gp3. (2) A run reused the recorded image of the same release,
+  kernel and core binary and did not register again, so an image that an installer before
+  #403 registered with gp2 stayed. The second cause is fixed: a run of a release that
+  registers its own image (`releaseKernel`) now replaces a recorded image whose root volume
+  is not gp3 (`replaceNotGP3`). The first cause is open: the `ops` image needs a second
+  registration from its snapshot, and the AWS stand-in of the install tests would need
+  `RegisterImage` for it. `RegisterImage` itself keeps the `VolumeType` of the mapping.
 - **Bootstrap and destroy.** `clanker bootstrap --cloud aws` and `clanker destroy --cloud aws`
   move the state of `00-bootstrap` into its bucket and out again (#164).
 - **Installer.** `clanker install --cloud aws --env NAME --profile NAME` runs ten steps:

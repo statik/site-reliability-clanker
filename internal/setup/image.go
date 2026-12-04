@@ -364,6 +364,26 @@ func (a AWS) ownImages(ctx context.Context, filters ...ec2types.Filter) ([]Image
 	return images, nil
 }
 
+// rootVolumeType returns the volume type of the first block device of an image, as the
+// mapping of the image names it. A launch from the image gets that type unless the launch
+// template names another one.
+func (a AWS) rootVolumeType(ctx context.Context, id string) (ec2types.VolumeType, error) {
+	client, err := sdkClient(ctx, a, "", newEC2)
+	if err != nil {
+		return "", err
+	}
+	out, err := client.DescribeImages(ctx, &ec2.DescribeImagesInput{
+		Owners: []string{"self"}, ImageIds: []string{id}})
+	if err != nil {
+		return "", a.sdkFailure(fmt.Errorf("look at the image %s: %w", id, err))
+	}
+	if len(out.Images) != 1 || len(out.Images[0].BlockDeviceMappings) == 0 ||
+		out.Images[0].BlockDeviceMappings[0].Ebs == nil {
+		return "", fmt.Errorf("the image %s has no root volume in its mapping", id)
+	}
+	return out.Images[0].BlockDeviceMappings[0].Ebs.VolumeType, nil
+}
+
 // findImage returns the image that ops made with the tag Name and its snapshot.
 func (a AWS) findImage(ctx context.Context, name string) (Image, error) {
 	images, err := a.imagesNamed(ctx, name)

@@ -46,6 +46,26 @@ var uncheckedVolumeTypes = []string{"aws_ami_copy", "aws_ami_from_instance",
 var ebsLiterals = []string{"CreateVolumeInput", "EbsBlockDevice",
 	"LaunchTemplateEbsBlockDeviceRequest"}
 
+// imageCallLiterals are the types of the AWS SDK for Go whose literal makes an image from
+// somewhere else than a snapshot that RegisterImageInput names. The root volume of such an
+// image takes the type of its source, which can be gp2, and no check knows them yet.
+var imageCallLiterals = []string{"CopyImageInput", "CreateImageInput", "ImportImageInput",
+	"ImportSnapshotInput"}
+
+// namesField tells whether a literal sets the field.
+func namesField(literal *ast.CompositeLit, field string) bool {
+	for _, element := range literal.Elts {
+		pair, isPair := element.(*ast.KeyValueExpr)
+		if !isPair {
+			continue
+		}
+		if key, isKey := pair.Key.(*ast.Ident); isKey && key.Name == field {
+			return true
+		}
+	}
+	return false
+}
+
 // blocksOf returns the bodies of the blocks of a type, with the content of each dynamic
 // block of that type.
 func blocksOf(body *hclsyntax.Body, kind string) []*hclsyntax.Body {
@@ -224,6 +244,24 @@ func namesGP3(literal *ast.CompositeLit) bool {
 	return false
 }
 
+// literalProblems returns why a composite literal makes an EBS volume or an image whose root
+// volume is not gp3.
+func literalProblems(files *token.FileSet, node *ast.CompositeLit) []string {
+	name, position := literalName(node), files.Position(node.Pos())
+	switch {
+	case slices.Contains(ebsLiterals, name) && !namesGP3(node):
+		return []string{fmt.Sprintf("%s: %s{...} does not set VolumeType to VolumeTypeGp3",
+			position, name)}
+	case name == "RegisterImageInput" && !namesField(node, "BlockDeviceMappings"):
+		return []string{fmt.Sprintf("%s: RegisterImageInput{...} has no BlockDeviceMappings, "+
+			"so the root volume takes the default of AWS, which can be gp2", position)}
+	case slices.Contains(imageCallLiterals, name):
+		return []string{fmt.Sprintf("%s: %s{...} makes an image or a snapshot, and no check of "+
+			"volumetype_test.go knows its volume type: add one that requires gp3", position, name)}
+	}
+	return nil
+}
+
 // goVolumeProblems returns each literal of a Go file that makes an EBS volume without
 // gp3, and each other volume type that the file names.
 func goVolumeProblems(name string, text []byte) ([]string, error) {
@@ -236,10 +274,7 @@ func goVolumeProblems(name string, text []byte) ([]string, error) {
 	ast.Inspect(parsed, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.CompositeLit:
-			if slices.Contains(ebsLiterals, literalName(node)) && !namesGP3(node) {
-				problems = append(problems, fmt.Sprintf("%s: %s{...} does not set VolumeType "+
-					"to VolumeTypeGp3", files.Position(node.Pos()), literalName(node)))
-			}
+			problems = append(problems, literalProblems(files, node)...)
 		case *ast.SelectorExpr:
 			if strings.HasPrefix(node.Sel.Name, "VolumeType") && node.Sel.Name != "VolumeType" &&
 				node.Sel.Name != "VolumeTypeGp3" {
@@ -321,7 +356,9 @@ func TestTheVolumeChecksRefuseWhatIsNotGP3(t *testing.T) {
 	}
 	for _, code := range []string{"x := ec2types.EbsBlockDevice{SnapshotId: id}",
 		"x := ec2types.EbsBlockDevice{VolumeType: ec2types.VolumeTypeGp2}",
-		"x := ec2types.VolumeTypeIo2"} {
+		"x := ec2types.VolumeTypeIo2",
+		"x := ec2.RegisterImageInput{Name: n}",
+		"x := ec2.CopyImageInput{SourceImageId: id}"} {
 		problems, err := goVolumeProblems("a.go", []byte("package a\nfunc f() {\n"+code+
 			"\n_ = x\n}\n"))
 		if err != nil || len(problems) == 0 {
