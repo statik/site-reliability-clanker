@@ -15,8 +15,9 @@ import (
 )
 
 // A pull request of the runbooks repository is a work item without layers (docs/GIT.md,
-// runbooks/README.md): kind runbooks-change for a push of a branch propose/<name>. It has
-// no OpenTofu plan. Its plan is the check of the files at the head of its branch and the
+// runbooks/README.md): kind runbooks-change for a push of a branch propose/<name>, kind
+// runbooks-update for the pull request of a release (runbooksrelease.go). It has no
+// OpenTofu plan. Its plan is the check of the files at the head of its branch and the
 // tier of the rules at main of the runbooks repository, never the rules of the branch. Its
 // apply is the merge at the approved commit, and its verification loads the policy at the
 // new head of main. The core reads the rules, the settings, the routes and the runbooks at
@@ -28,7 +29,7 @@ const KindRunbooksChange = "runbooks-change"
 
 // RunbooksWork reports whether a work item is a pull request of the runbooks repository.
 func RunbooksWork(wi WorkItem) bool {
-	return wi.Kind == KindRunbooksChange
+	return wi.Kind == KindRunbooksChange || wi.Kind == KindRunbooksUpdate
 }
 
 const (
@@ -53,21 +54,9 @@ const (
 // release fails. again is true when an earlier check was approved.
 func (o *Orchestrator) planRunbooks(ctx context.Context, wi WorkItem, again bool) (WorkItem,
 	error) {
-	pr, err := o.Forge.SyncPull(wi.PRID)
-	if err != nil {
-		return wi, o.refuseRunbooks(&wi, "forge", o.pullConflictReason(wi.PRID, err))
-	}
-	wi.Commit, wi.BaseCommit = pr.HeadCommit, pr.BaseCommit
-	if err := o.CheckRunbooksFiles(wi.Commit); err != nil {
-		return wi, o.refuseRunbooks(&wi, "policy", fmt.Sprintf("the files at commit %s do "+
-			"not pass the checks: %v", shortCommit(wi.Commit), err))
-	}
-	paths, err := o.Forge.ChangedPaths(RunbooksRepo, wi.BaseCommit, wi.Commit)
-	if err == nil && len(paths) == 0 {
-		err = fmt.Errorf("pull request #%d changes no file of the runbooks repository", pr.ID)
-	}
-	if err != nil {
-		return wi, o.fail(&wi, "forge", err)
+	paths, err := o.checkedRunbooks(&wi)
+	if err != nil || paths == nil {
+		return wi, err
 	}
 	decision := o.runbooksTier(ctx, wi, paths)
 	wi.Tier, wi.TierRule = decision.Tier, decision.Rule
@@ -84,7 +73,35 @@ func (o *Orchestrator) planRunbooks(ctx context.Context, wi WorkItem, again bool
 	if err != nil {
 		return wi, o.setState(&wi, StateFailed, "orchestrator", err.Error())
 	}
-	return o.askApproval(wi, nil, need, again)
+	if wi, err = o.askApproval(wi, nil, need, again); err != nil {
+		return wi, err
+	}
+	_, err = o.supersedeOlderUpdates(wi)
+	return wi, err
+}
+
+// checkedRunbooks brings the branch of a runbooks work item up to date with main, checks its
+// files and returns the paths that it changes. When the branch conflicts with main, a file
+// does not pass the checks, or the change is empty, the work item stops with the reason and
+// checkedRunbooks returns no paths.
+func (o *Orchestrator) checkedRunbooks(wi *WorkItem) ([]string, error) {
+	pr, err := o.Forge.SyncPull(wi.PRID)
+	if err != nil {
+		return nil, o.refuseRunbooks(wi, "forge", o.pullConflictReason(wi.PRID, err))
+	}
+	wi.Commit, wi.BaseCommit = pr.HeadCommit, pr.BaseCommit
+	if err := o.CheckRunbooksFiles(wi.Commit); err != nil {
+		return nil, o.refuseRunbooks(wi, "policy", fmt.Sprintf("the files at commit %s do "+
+			"not pass the checks: %v", shortCommit(wi.Commit), err))
+	}
+	paths, err := o.Forge.ChangedPaths(RunbooksRepo, wi.BaseCommit, wi.Commit)
+	if err == nil && len(paths) == 0 {
+		err = fmt.Errorf("pull request #%d changes no file of the runbooks repository", pr.ID)
+	}
+	if err != nil {
+		return nil, o.fail(wi, "forge", err)
+	}
+	return paths, nil
 }
 
 // refuseRunbooks stops a runbooks work item whose pull request cannot be checked or merged.

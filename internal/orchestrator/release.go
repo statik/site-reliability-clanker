@@ -169,26 +169,36 @@ func (o *Orchestrator) emitProposal(env string, p forge.Proposal, pr forge.PullR
 }
 
 // FinishReleases puts each open pull request of a release that has no work item through
-// the pipeline of environment env. A start that stopped after it opened the pull request
-// leaves it so.
+// the pipeline of environment env, in the platform repository and in the runbooks
+// repository. A start that stopped after it opened the pull request leaves it so.
 func (o *Orchestrator) FinishReleases(env string) ([]PlatformUpdate, error) {
-	pulls, err := o.Forge.Pulls(PlatformRepo)
-	if err != nil {
-		return nil, err
-	}
+	routes := map[string]func(string, forge.PullRequest) (PlatformUpdate, error){
+		PlatformRepo: o.routeRelease, RunbooksRepo: o.routeRunbooksRelease}
 	updates := []PlatformUpdate{}
-	for _, pr := range pulls {
-		if pr.State != "open" || pr.WorkItem != "" || pr.Author != forge.ReleaseAuthor ||
-			!strings.HasPrefix(pr.Branch, forge.ReleaseBranchPrefix) {
-			continue
-		}
-		update, err := o.routeRelease(env, pr)
+	for _, repo := range []string{PlatformRepo, RunbooksRepo} {
+		pulls, err := o.Forge.Pulls(repo)
 		if err != nil {
 			return updates, err
 		}
-		updates = append(updates, update)
+		for _, pr := range pulls {
+			if !unroutedRelease(pr) {
+				continue
+			}
+			update, err := routes[repo](env, pr)
+			if err != nil {
+				return updates, err
+			}
+			updates = append(updates, update)
+		}
 	}
 	return updates, nil
+}
+
+// unroutedRelease reports whether a pull request is an open pull request of a release that
+// has no work item.
+func unroutedRelease(pr forge.PullRequest) bool {
+	return pr.State == "open" && pr.WorkItem == "" && pr.Author == forge.ReleaseAuthor &&
+		strings.HasPrefix(pr.Branch, forge.ReleaseBranchPrefix)
 }
 
 // routeRelease puts the pull request of a release through the pipeline of the environment:

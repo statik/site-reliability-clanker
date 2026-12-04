@@ -49,6 +49,28 @@ func (f *Forge) SeedRelease(repo string, sources map[string]fs.FS, message strin
 	return err
 }
 
+// StartUpstream gives the branch upstream to a repository that has none, at the head of
+// main, and reports whether it did. The core calls it for a repository in which only the
+// core wrote to main until then: main holds the release tree of the releases before, as the
+// core built it, so the next release merges into it as a change of the release only.
+func (f *Forge) StartUpstream(repo string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, err := f.storageLocked(repo)
+	if err != nil {
+		return false, err
+	}
+	_, err = s.Reference(branchRef(UpstreamBranch))
+	if err == nil || !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return false, err
+	}
+	main, err := s.Reference(branchRef(mainBranch))
+	if err != nil {
+		return false, fmt.Errorf("find main of %s: %w", repo, err)
+	}
+	return true, moveBranch(s, UpstreamBranch, main.Hash(), plumbing.ZeroHash)
+}
+
 // upstreamHead returns the head of the branch upstream. A repository that was seeded before
 // the branch existed gets it at the first commit of main, which holds the release tree of
 // its first release.

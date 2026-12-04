@@ -4,7 +4,7 @@ This directory is the content of the `runbooks` repository in the forge.
 
 | Path | Content |
 |---|---|
-| `jobs/<pack>/` | The runbooks of one application pack, one for each pair of files: `<name>.json` is the definition and `<name>.sh` is the script. This directory is empty here: the runbooks come from the packs (`apps/paperboat/runbooks/` for the example application). The control plane puts the runbooks of each pack of the first start in `jobs/<pack>/` when it seeds the repository, and those of a pack that it adds later when the addition merges (`docs/PACKS.md` C.8) |
+| `jobs/<pack>/` | The runbooks of one application pack, one for each pair of files: `<name>.json` is the definition and `<name>.sh` is the script. This directory is empty here: the runbooks come from the packs (`apps/paperboat/runbooks/` for the example application). The control plane puts the runbooks of each pack of the first start in `jobs/<pack>/` when it seeds the repository, and those of a pack that it adds later when the addition merges (`docs/PACKS.md` C.8). A new release brings the runbooks of each installed pack at its version in a pull request ("The update of this repository" below) |
 | `policy/` | The rules that give a plan its risk tier (Rego) |
 | `policy/approvals.json` | The number of approvers that a tier T3 change needs, and the tiers that a person may approve through the MCP server |
 | `policy/maintenance-windows.json` | The weekly windows in which a tier T3 change can apply. The file is optional and this directory does not have it |
@@ -54,17 +54,20 @@ the list to its default. A change that lowers `t3_approvers` is tier T3 too, wit
 Each other change of the file is tier T2, with the rule `approval-settings`, also a change
 that raises `t3_approvers`.
 
-The control plane copies this directory into the forge only at the first start. The
-setting `CLANKER_T3_APPROVERS` of that start (1 or 2) replaces this file: the forge gets
+The control plane copies this directory into the forge at the first start, and a new
+release brings its changes in a pull request ("The update of this repository" below). The
+setting `CLANKER_T3_APPROVERS` of a start (1 or 2) replaces this file: the forge gets
 `{"t3_approvers": N}` with the number of the setting, and the default list of
 `mcp_approve_tiers`. The wizard and `clanker install --cloud aws --t3-approvers N` give the
 setting, with 1 as their default. On AWS it is a parameter in Parameter Store. Without the
 setting, as with `make demo`, the forge gets the file of this directory, which says 2. A
 setting that is not 1 or 2 stops each start.
 
-After the first start the file in the forge rules. A new value of the setting changes
-nothing, and the control plane logs a warning when the setting and the file differ. To
-change the file, a person proposes a change with git (`docs/GIT.md`, "Change a policy").
+After the first start the file in the forge rules, and the control plane logs a warning
+when the setting and the file differ. A new value of the setting reaches the forge only
+through the update of this repository: the release tree has the file of the setting, so the
+pull request of the next start proposes it, and a person approves it. To change the file
+otherwise, a person proposes a change with git (`docs/GIT.md`, "Change a policy").
 
 ## A change of this repository
 
@@ -111,6 +114,35 @@ removes a runbook drops its standing approval. Then the control plane loads the 
 new head of `main`, which it reads each time that it needs the policy, and records the event
 `policy.reloaded`. A failure of that load ends the work item Failed, and the control plane
 does not revert the merge: fix forward with another change.
+
+## The update of this repository
+
+A release of the control plane brings this directory and the runbooks of each installed pack
+into the forge, as it brings the platform code (`docs/PLAN.md` section 12, row Forge):
+
+- The release tree is this directory, with the approvals file of the setting of the start
+  when it has one, and `jobs/<pack>/` with the runbooks of each installed pack at the
+  version of the release.
+- The branch `upstream` holds the release tree of the release that the control plane
+  imported last. When the tree of a start differs, the control plane commits it on
+  `upstream` and opens the pull request "Update the runbooks and the policies to release X"
+  from `platform-update/<release>-<commit>`, the three-way merge of the release with `main`.
+  The changes of people on `main` stay. A file that both sides changed in ways that do not
+  combine keeps the version of `main`; the title, the description and a finding name it.
+- The work item has the kind `runbooks-update` and takes the path of a change of this
+  repository: the check, the tier of the rules at `main`, the approval of a person, the
+  merge and the load of the policy. It never merges without an approval. The update of a
+  newer release that waits for approval supersedes an older one that did not merge.
+- When an addition or a removal of a pack merges, the control plane also records the
+  release tree with the packs of `main` on `upstream`, so the next release merges the
+  changed runbooks of a pack with no conflict. The addition and the removal still commit
+  the runbooks of the pack, under the approval of their own pull request.
+- A repository from before the updates has no `upstream`. The start gives it one at the
+  head of `main`, after it moved the runbooks of the first pack to `jobs/<pack>/`, because
+  until then only the control plane wrote to `main`. Its first update brings the runbooks
+  of each pack that has none, the runbooks of new pack versions and the policies of the
+  release. Its rules at `main` have no section for a change of this repository, so that
+  update is tier T3.
 
 ## The maintenance windows
 
@@ -162,8 +194,8 @@ no tier T3 change that waits is applied.
 Tiers T0, T1 and T2 do not wait for a maintenance window. The first deployment of an
 environment does not wait for one: nothing runs there yet.
 
-The rule that the control plane copies this directory only at the first start applies to
-this file too.
+A change of this file in the forge is a pull request of this repository, as for the other
+files ("A change of this repository" below).
 
 ## A runbook
 

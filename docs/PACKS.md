@@ -1228,14 +1228,24 @@ platform/stacks/<cloud>/50-app/terraform.tfvars the lines of the core and of eac
 - The runbooks repository has the runbooks of each pack in `jobs/<name>/`. A runbook is
   named by its pack and its name in the API (`/runbooks/{pack}/{name}`), the kind of the
   work item of a run (`runbook:<pack>/<name>`), the standing approvals and the audit log,
-  and a run gets the namespaces of its pack. The repository still takes no pull request:
-  the pull request of an addition shows the runbooks of the pack below
-  `apps/<name>/runbooks/`, and when it merges the core commits those files, at the commit
-  that the T3 approval covered, to `jobs/<name>/`. When the merge of a removal leaves no
-  environment of the core with the pack, the core takes its runbooks away and drops their
-  standing approvals. An added pack has no standing approval: its mitigations wait until a
-  person signs one on the Runbooks page. The runbooks of a pack stay as the addition brought
-  them; a new version of a pack does not change them.
+  and a run gets the namespaces of its pack. The pull request of an addition shows the
+  runbooks of the pack below `apps/<name>/runbooks/`, and when it merges the core commits
+  those files, at the commit that the T3 approval covered, to `jobs/<name>/`. When the
+  merge of a removal leaves no environment of the core with the pack, the core takes its
+  runbooks away and drops their standing approvals. An added pack has no standing
+  approval: its mitigations wait until a person signs one on the Runbooks page.
+- **The update of the runbooks (#378).** A release brings the runbooks of each installed
+  pack, at the version of the release, as it brings the platform code: the release tree of
+  the runbooks repository is `runbooks/` of the source files, with the approvals file of
+  the setting of the start, and `jobs/<name>/` of each installed pack. It has its own
+  branch `upstream` and its own pull request "Update the runbooks and the policies to
+  release X" from `platform-update/<release>-<commit>`, merged with `main` by the three-way
+  merge. Its work item has the kind `runbooks-update`; a person approves it
+  (`runbooks/README.md`, "A change of this repository"). An addition or a removal also
+  records the release tree of the runbooks on `upstream` of that repository, so the next
+  release merges the changed runbooks of a pack with no conflict. A repository from
+  before #378 gets `upstream` at the head of `main` at the start, after the move of C.9:
+  only the core wrote to that `main` until then.
 - Each pack has its own releases repository, `releases.repository`.
 - **The update of the platform code (#258)** builds the release tree from the source files
   and the files of every installed pack, in the order of installation, not from the pack of
@@ -1262,7 +1272,9 @@ The first start of the new core in an environment that runs one pack:
    and its standing approvals and the work items of its runs get the name of the pack. A
    later start changes nothing. A run that waits for a decision during the start keeps the
    commit of its request, in the old layout: it fails when it starts, with the reason, and
-   runs again from the head. Its health samples get its name.
+   runs again from the head. Its health samples get its name. A pack other than the first
+   that the environment had before gets its runbooks from the pull request of the update
+   of the runbooks (C.8, #378), with the other runbooks and policies of the release.
 3. The release tree has the new layout, so the start opens the pull request "Update the
    platform code to release X" of #258. It changes:
    - `40-platform`: `packs = ["<name>"]` replaces `app_name`, and `moved.tf` moves each

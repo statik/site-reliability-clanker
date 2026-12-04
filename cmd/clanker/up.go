@@ -225,31 +225,46 @@ func titles(packs []applayer.Installed) []string {
 	return out
 }
 
-// seedRunbooks makes the runbooks repository: the policies and the notification routes of
-// the source files, and the runbooks of each pack in jobs/<pack>/. A pack can put files only
-// there, so it cannot bring a policy or a notification route.
-func seedRunbooks(f *forge.Forge, source fs.FS, packs []pack.Pack,
-	approvals approvalSeed) error {
+// runbooksRelease returns the release tree of the runbooks repository: the policies and the
+// notification routes of the source files, with the settings file of the approvals when the
+// start sets one, and the runbooks of each pack in jobs/<pack>/. A pack can put files only
+// there, so it cannot bring a policy or a notification route. The first start seeds the
+// repository with this tree, and each start compares it with the tree of the release that
+// the core imported last.
+func runbooksRelease(source fs.FS, packs []pack.Pack, approvals approvalSeed) (
+	map[string]fs.FS, error) {
 	tree, err := fs.Sub(source, "runbooks")
 	if err != nil {
-		return fmt.Errorf("open runbooks of the source files: %w", err)
+		return nil, fmt.Errorf("open runbooks of the source files: %w", err)
 	}
 	if approvals.file != nil {
 		if tree, err = withFile(tree, policy.ApprovalsPath, approvals.file); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	runbooks := map[string]fs.FS{".": tree}
 	for _, app := range packs {
 		jobs, err := app.RunbookFiles()
 		if err != nil {
-			return fmt.Errorf("open the runbooks of the application pack %s: %w", app.Name, err)
+			return nil, fmt.Errorf("open the runbooks of the application pack %s: %w",
+				app.Name, err)
 		}
 		if jobs != nil {
 			runbooks[path.Join(orchestrator.RunbookJobsDir, app.Name)] = jobs
 		}
 	}
-	return f.Seed(orchestrator.RunbooksRepo, runbooks,
+	return runbooks, nil
+}
+
+// seedRunbooks makes the runbooks repository from its release tree, with the branch
+// upstream at its first commit. It does nothing when the repository exists.
+func seedRunbooks(f *forge.Forge, source fs.FS, packs []pack.Pack,
+	approvals approvalSeed) error {
+	runbooks, err := runbooksRelease(source, packs, approvals)
+	if err != nil {
+		return err
+	}
+	return f.SeedRelease(orchestrator.RunbooksRepo, runbooks,
 		"Seed runbooks, policies and notification routes")
 }
 
@@ -399,6 +414,9 @@ type components struct {
 	// generated makes the value of a generated input of a pack from the signing key of the
 	// broker (internal/packinputs).
 	generated func(name, input string) (string, error)
+	// approvals is the number of approvers of tier T3 that this start sets, which the
+	// release tree of the runbooks repository has.
+	approvals approvalSeed
 }
 
 // target holds the parts that only one kind of target has. On a cloud manualChange is nil:
@@ -604,11 +622,10 @@ func buildWatchers(ctx context.Context, c *components, o options, on target,
 	if err := seedForge(c.forge, o.source, c.packs, approvals); err != nil {
 		return err
 	}
-	// A runbooks repository from before several packs has the runbooks of its one pack in
-	// jobs/: they move to jobs/<first pack>/ (docs/PACKS.md C.9).
-	if err := c.orch.MigrateRunbooks(first.Name); err != nil {
+	if err := prepareRunbooks(c.orch, first.Name); err != nil {
 		return err
 	}
+	c.approvals = approvals
 	channelAdapters, err := adapters(c, o)
 	if err != nil {
 		return err
@@ -640,6 +657,18 @@ func buildWatchers(ctx context.Context, c *components, o options, on target,
 	return nil
 }
 
+// prepareRunbooks brings a runbooks repository from before this core to the layout and the
+// branches that its updates need. Its runbooks move from jobs/ to jobs/<first pack>/ when it
+// is from before several packs (docs/PACKS.md C.9). Then it gets the branch upstream at the
+// head of main when it has none, before a person can push: until now only the core wrote to
+// its main.
+func prepareRunbooks(orch *orchestrator.Orchestrator, first string) error {
+	if err := orch.MigrateRunbooks(first); err != nil {
+		return err
+	}
+	return orch.StartRunbooksUpstream()
+}
+
 // orchestratorHooks connects the agent, the monitor and the image build to the pipeline.
 func orchestratorHooks(c *components, o options) orchestrator.Hooks {
 	return orchestrator.Hooks{Explain: c.agent.Explain, Review: c.agent.Review,
@@ -667,9 +696,9 @@ func orchestratorHooks(c *components, o options) orchestrator.Hooks {
 }
 
 // packsChanged follows a change of the packs of the environment: each pack gets its
-// releases repository, and the branch upstream of the platform repository gets the release
-// tree with the packs, so that the next release merges into their files without a conflict
-// (docs/PACKS.md C.8).
+// releases repository, and the branch upstream of the platform repository and of the
+// runbooks repository gets the release tree with the packs, so that the next release merges
+// into their files without a conflict (docs/PACKS.md C.8).
 func packsChanged(c *components, o options, env string) error {
 	packs, err := c.orch.Packs(env)
 	if err != nil {
@@ -689,7 +718,14 @@ func packsChanged(c *components, o options, env string) error {
 	if err != nil {
 		return err
 	}
-	return c.forge.RecordRelease(orchestrator.PlatformRepo, tree, version)
+	if err := c.forge.RecordRelease(orchestrator.PlatformRepo, tree, version); err != nil {
+		return err
+	}
+	runbooks, err := runbooksRelease(o.source, manifests(packs), c.approvals)
+	if err != nil {
+		return err
+	}
+	return c.forge.RecordRelease(orchestrator.RunbooksRepo, runbooks, version)
 }
 
 // denialsHook explains the access denials of AWS in the output of a failed job with the

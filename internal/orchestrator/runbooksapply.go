@@ -26,22 +26,33 @@ func (o *Orchestrator) applyRunbooks(ctx context.Context, wi WorkItem) (WorkItem
 	if err != nil || approvers == nil {
 		return wi, err
 	}
-	removed, err := o.removedRunbooks(wi)
-	if err != nil {
-		return wi, o.fail(&wi, "orchestrator", err)
-	}
-	wi.MaintenanceWindow = ""
-	if err := o.setState(&wi, StateApplying, "orchestrator", "merge started"); err != nil {
-		return WorkItem{}, err
-	}
-	if err := o.mergePull(wi, fmt.Sprintf("Pull request #%d of %s merged after approval",
-		wi.PRID, RunbooksRepo)); err != nil {
-		return wi, o.setState(&wi, StateFailed, "forge", err.Error())
-	}
-	if err := o.dropStandingApprovals(wi, removed); err != nil {
-		return wi, o.setState(&wi, StateFailed, "orchestrator", err.Error())
+	merged, err := o.mergeRunbooks(&wi)
+	if err != nil || !merged {
+		return wi, err
 	}
 	return o.verifyRunbooks(ctx, wi, approvers)
+}
+
+// mergeRunbooks merges the pull request of a runbooks work item at its approved commit and
+// drops the standing approvals of the runbooks that the change removes. It reports false
+// when the work item failed, with the reason in its state.
+func (o *Orchestrator) mergeRunbooks(wi *WorkItem) (bool, error) {
+	removed, err := o.removedRunbooks(*wi)
+	if err != nil {
+		return false, o.fail(wi, "orchestrator", err)
+	}
+	wi.MaintenanceWindow = ""
+	if err := o.setState(wi, StateApplying, "orchestrator", "merge started"); err != nil {
+		return false, err
+	}
+	if err := o.mergePull(*wi, fmt.Sprintf("Pull request #%d of %s merged after approval",
+		wi.PRID, RunbooksRepo)); err != nil {
+		return false, o.setState(wi, StateFailed, "forge", err.Error())
+	}
+	if err := o.dropStandingApprovals(*wi, removed); err != nil {
+		return false, o.setState(wi, StateFailed, "orchestrator", err.Error())
+	}
+	return true, nil
 }
 
 // approversNow counts the approvers of a runbooks work item again before the merge, since

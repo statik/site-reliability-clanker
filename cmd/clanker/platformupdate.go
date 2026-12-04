@@ -14,13 +14,14 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 )
 
-// platformUpdates brings the platform code of this release into the forge of environment
-// env. It first finishes each pull request of a release that an earlier start opened and
-// left without a work item. Then it opens the pull request of this release when its
-// platform code differs from the release that the core imported last. It returns what it
-// did, also when it fails part of the way.
+// platformUpdates brings the platform code, and the runbooks and the policies, of this
+// release into the forge of environment env. It first finishes each pull request of a
+// release that an earlier start opened and left without a work item. Then it opens the pull
+// request of this release in each repository whose files differ from the release that the
+// core imported last. It returns what it did, also when it fails part of the way.
 func platformUpdates(orch *orchestrator.Orchestrator, source fs.FS,
-	packs []applayer.Installed, env string) ([]orchestrator.PlatformUpdate, error) {
+	packs []applayer.Installed, env string, approvals approvalSeed) (
+	[]orchestrator.PlatformUpdate, error) {
 	updates, err := orch.FinishReleases(env)
 	if err != nil {
 		return updates, err
@@ -33,14 +34,28 @@ func platformUpdates(orch *orchestrator.Orchestrator, source fs.FS,
 	if found {
 		updates = append(updates, update)
 	}
-	return updates, err
+	if err != nil {
+		return updates, err
+	}
+	runbooks, err := runbooksRelease(source, manifests(packs), approvals)
+	if err != nil {
+		return updates, err
+	}
+	update, found, err = orch.ProposeRunbooksRelease(env, version, runbooks)
+	if found {
+		updates = append(updates, update)
+	}
+	if err != nil {
+		return updates, fmt.Errorf("the runbooks and the policies: %w", err)
+	}
+	return updates, nil
 }
 
 // updatePlatformCode runs platformUpdates at the start of the core and plans each new work
 // item in the background. A failure does not stop the core: the log, the audit log and a
 // finding for a person say what failed.
 func updatePlatformCode(ctx context.Context, c *components, o options) {
-	updates, err := platformUpdates(c.orch, o.source, c.packs, o.env)
+	updates, err := platformUpdates(c.orch, o.source, c.packs, o.env, c.approvals)
 	for _, update := range updates {
 		followUpdate(ctx, c, o.env, update)
 	}
