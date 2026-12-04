@@ -518,12 +518,17 @@ export interface VersionInfo {
   newer_release?: NewerRelease;
 }
 
+/** Where a token works: "api", the API and git; "mcp", only the MCP server. */
+export type TokenScope = "api" | "mcp";
+
 /** A token with which a program works as a person. A list never holds its secret. */
 export interface Token {
   id: number;
   name: string;
   /** "personal": made in the dashboard; "device": made by clanker login. */
   kind: "personal" | "device";
+  /** Chosen when the token is made; it never changes. */
+  scope: TokenScope;
   email: string;
   created_at: string;
   expires: string;

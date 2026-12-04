@@ -12,17 +12,24 @@ This page goes from the token to the first call. `docs/API.md` has the exact rul
 - A user with a role. A viewer reads. An approver or an admin also starts work.
 - A path to the dashboard. The MCP server has the address of the dashboard, so the client
   needs the same network access as a browser.
-- A token. The client sends it as a bearer token.
+- A token for an AI client. The client sends it as a bearer token.
 
 ## 1. Get a token
 
 1. Open the dashboard, then **Settings**.
-2. In **Tokens for git and scripts**, give the token the name of the client and the machine,
-   such as `claude-code on laptop`, and a short life, such as 7 days.
-3. Click **Make a token**. Copy the token now: the page shows it only once.
+2. In **Tokens for git, scripts and AI clients**, give the token the name of the client and
+   the machine, such as `claude-code on laptop`, and a short life, such as 7 days.
+3. Keep **For** at **An AI client: only the MCP server**. This is the default. The token then
+   has the scope `mcp`.
+4. Click **Make a token**. Copy the token now: the page shows it only once.
+
+A token of scope `mcp` works only on the MCP server. The API and git refuse it with 403. So
+a client that can run commands cannot use the token to call the API itself and skip the
+rules of the MCP server. You cannot change the scope of a token. Make a new token instead.
 
 Make one token for each client. Then you can revoke the token of one client and keep the
-others. A token of `clanker login` also works, for 12 hours.
+others. A token for git and scripts (scope `api`) and a token of `clanker login` also work on
+the MCP server, but they also work on the API and git. Do not give them to an AI client.
 
 Keep the token in an environment variable. The examples on this page read `CLANKER_TOKEN`:
 
@@ -176,12 +183,18 @@ tool starts records its own events, such as `runbook.requested`. To see the call
 `GET /api/v1/events?type_prefix=mcp.`, or ask your client to call `list_events` with the
 `type_prefix` `mcp.`.
 
+When the API or git refuses a token of scope `mcp`, the event is `token.refused`, with the
+token, the route and the scope. Such an event shows that a client tried to work around the
+MCP server.
+
 ## Keep the token safe
 
-The token is your credential. The dashboard API and git also take it, so a client that can
-run commands and read the token can call the API without the MCP server, also to approve.
-Make a token for each client with a short life, and revoke it in Settings when you stop
-using the client. An admin sees and revokes the tokens of every person.
+The token is your credential. Use a token of scope `mcp`: the API and git refuse it, so a
+client that can run commands and read the token cannot call the API without the MCP server,
+for example to approve. A token of scope `api` works on the API and git too. Make a token for
+each client with a short life, and revoke it in Settings when you stop using the client. The
+list of tokens in Settings shows where each token works. An admin sees and revokes the
+tokens of every person.
 
 ## When the client does not connect
 
@@ -192,6 +205,7 @@ using the client. An admin sees and revokes the tokens of every person.
 | 401, `has no role in this control plane` | Your email has no user | An admin adds your email |
 | 403 | A browser page of another site sent the request | Use the client, not a browser |
 | A call reads `Refused (403 Forbidden)` | Your role does not allow the action | An approver or an admin starts it |
+| A script or git gets 403, `has the scope mcp` | The token works only on the MCP server | For the API and git, make a token for git and scripts |
 | No connection | No path to the dashboard | Open the dashboard in a browser on the same machine first |
 
 A client of the revision 2026-07-28, such as Claude Code 2.1.336, sends each request alone.

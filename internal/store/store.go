@@ -142,6 +142,10 @@ CREATE TABLE IF NOT EXISTS tokens (
 ALTER TABLE tokens ADD COLUMN IF NOT EXISTS number BIGINT GENERATED ALWAYS AS IDENTITY;
 ALTER TABLE tokens ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT '';
 ALTER TABLE tokens ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'device';
+-- Where a token works: api, the API and git, or mcp, only the MCP server. A token from
+-- before 2026-12-04 gets api, as it worked before. The check comes with the column only.
+ALTER TABLE tokens ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'api'
+  CHECK (scope IN ('api', 'mcp'));
 
 CREATE TABLE IF NOT EXISTS git_branch_owners (
   repo TEXT NOT NULL, branch TEXT NOT NULL, owner TEXT NOT NULL, created_at TEXT NOT NULL,

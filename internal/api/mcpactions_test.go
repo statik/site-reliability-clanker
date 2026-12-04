@@ -10,12 +10,13 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/signin"
 )
 
-// asPerson connects a client of the site with a new token of the person.
+// asPerson connects a client of the site with a new token of scope mcp of the person.
 func (s *mcpSite) asPerson(t *testing.T, person string) *mcp.ClientSession {
 	t.Helper()
-	_, secret := s.tokens.give(person+"@example.com", "assistant")
+	_, secret := s.tokens.giveScope(person+"@example.com", "assistant", signin.ScopeMCP)
 	return s.connectAs(t, secret, mcpVersions[0])
 }
 

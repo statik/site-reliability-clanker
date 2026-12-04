@@ -12,7 +12,7 @@ This page goes from the clone to the approval. `docs/API.md` has the exact rules
 - A user with the role approver or admin. A viewer can clone, but cannot push.
 - A path to the dashboard. git uses the same address as the dashboard, so it needs the same
   network access. If you can open the dashboard in a browser, git can reach the forge.
-- A token. git sends it as the password.
+- A token for git and scripts. git sends it as the password.
 
 ## 1. Get a token
 
@@ -21,9 +21,11 @@ Use one of these two ways.
 **A token from the dashboard.** This way works with plain git and nothing else.
 
 1. Open the dashboard, then **Settings**.
-2. In **Tokens for git and scripts**, give the token a name, such as the name of your
-   laptop, and a life of 1 to 90 days.
-3. Click **Make a token**. Copy the token now: the page shows it only once.
+2. In **Tokens for git, scripts and AI clients**, give the token a name, such as the name of
+   your laptop, and a life of 1 to 90 days.
+3. Set **For** to **git and scripts: the API and git**. The token then has the scope `api`.
+   The default, a token for an AI client, works only on the MCP server, and git refuses it.
+4. Click **Make a token**. Copy the token now: the page shows it only once.
 
 **The `clanker` program.** Its tokens work for 12 hours.
 
@@ -144,6 +146,7 @@ The control plane refuses these pushes and says why. git shows the reason as
 | To a branch `propose/<name>` that another person made | Only its owner pushes to it, force-pushes or removes it. Use a branch of your own |
 | Of a tag, of two branches at a time, or to another repository | Push one branch `propose/<name>` of `platform-live` |
 | With no token, or with a token that ended or was revoked | git says "Authentication failed". Make a new token |
+| With a token for an AI client (scope `mcp`) | git shows `remote: the token "…" has the scope mcp: it works only on the MCP server at /mcp`. Make a token for git and scripts |
 | As a viewer | Only an approver or an admin pushes |
 
 Each push and each refusal is in the audit log with your name: the events `git.pushed` and

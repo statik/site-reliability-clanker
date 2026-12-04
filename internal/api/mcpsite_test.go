@@ -30,7 +30,8 @@ type fakeTokens struct {
 	bySecret map[string]signin.Token
 }
 
-func (f *fakeTokens) MakeToken(*http.Request, string, int) (signin.Token, string, error) {
+func (f *fakeTokens) MakeToken(*http.Request, string, string, int) (signin.Token, string,
+	error) {
 	return signin.Token{}, "", signin.ErrNeedsBrowser
 }
 
@@ -67,14 +68,33 @@ func (f *fakeTokens) TokenOf(_ context.Context, secret string) (signin.Token, er
 	return t, nil
 }
 
-// give makes a token of the person with this email and returns its secret.
+// RequestToken reads the secret of a request as the sign-in does: a bearer token, or the
+// password of basic authentication.
+func (f *fakeTokens) RequestToken(r *http.Request) (signin.Token, error) {
+	secret, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !found {
+		_, password, ok := r.BasicAuth()
+		if !ok {
+			return signin.Token{}, signin.ErrNoSession
+		}
+		secret = password
+	}
+	return f.TokenOf(r.Context(), secret)
+}
+
+// give makes a token of scope api of the person with this email and returns its secret.
 func (f *fakeTokens) give(email, name string) (signin.Token, string) {
+	return f.giveScope(email, name, signin.ScopeAPI)
+}
+
+// giveScope makes a token of a scope of the person with this email and returns its secret.
+func (f *fakeTokens) giveScope(email, name, scope string) (signin.Token, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.next++
-	secret := "secret-" + name + "-" + email
-	t := signin.Token{Number: f.next, Name: name, Kind: signin.KindPersonal, Email: email,
-		Created: "2026-11-21T00:00:00.000Z", Expires: "2099-01-01T00:00:00.000Z"}
+	secret := "secret-" + name + "-" + scope + "-" + email
+	t := signin.Token{Number: f.next, Name: name, Kind: signin.KindPersonal, Scope: scope,
+		Email: email, Created: "2026-11-21T00:00:00.000Z", Expires: "2099-01-01T00:00:00.000Z"}
 	f.bySecret[secret] = t
 	return t, secret
 }

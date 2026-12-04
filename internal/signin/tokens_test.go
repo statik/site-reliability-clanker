@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -29,10 +30,10 @@ func (s *site) browserRequest(t *testing.T) *http.Request {
 	return request
 }
 
-// mustMake makes a personal access token in the browser of the site.
-func (s *site) mustMake(t *testing.T, name string, days int) (Token, string) {
+// mustMake makes a personal access token of a scope in the browser of the site.
+func (s *site) mustMake(t *testing.T, name, scope string, days int) (Token, string) {
 	t.Helper()
-	token, secret, err := s.service.MakeToken(s.browserRequest(t), name, days)
+	token, secret, err := s.service.MakeToken(s.browserRequest(t), name, scope, days)
 	if err != nil || secret == "" {
 		t.Fatalf("make the token %q: %+v, %v", name, token, err)
 	}
@@ -64,15 +65,16 @@ func (s *site) expectList(t *testing.T, email string, want ...Token) {
 // expectRefused fails the test unless the request makes no token and gets ErrNeedsBrowser.
 func (s *site) expectRefused(t *testing.T, request *http.Request, what string) {
 	t.Helper()
-	if _, _, err := s.service.MakeToken(request, "more", 90); !errors.Is(err, ErrNeedsBrowser) {
+	if _, _, err := s.service.MakeToken(request, "more", ScopeAPI, 90); !errors.Is(err,
+		ErrNeedsBrowser) {
 		t.Errorf("%s made a token: %v", what, err)
 	}
 }
 
 func TestAPersonMakesATokenThatGitCanUseAndTheDatabaseKeepsOnlyItsHash(t *testing.T) {
 	s, p := signedIn(t)
-	token, secret := s.mustMake(t, "  laptop  ", 30)
-	want := Token{Number: token.Number, Name: "laptop", Kind: KindPersonal,
+	token, secret := s.mustMake(t, "  laptop  ", ScopeAPI, 30)
+	want := Token{Number: token.Number, Name: "laptop", Kind: KindPersonal, Scope: ScopeAPI,
 		Email: "alice@example.com", Created: token.Created,
 		Expires: store.FormatTime(store.ParseTime(token.Created).Add(30 * 24 * time.Hour))}
 	if token != want {
@@ -89,7 +91,7 @@ func TestAPersonMakesATokenThatGitCanUseAndTheDatabaseKeepsOnlyItsHash(t *testin
 
 func TestOnlyABrowserSessionMakesAToken(t *testing.T) {
 	s, _ := signedIn(t)
-	token, secret := s.mustMake(t, "laptop", 1)
+	token, secret := s.mustMake(t, "laptop", ScopeAPI, 1)
 	// A program with a token must not make its own successor.
 	request, err := http.NewRequest(http.MethodPost, s.url+"/api/v1/tokens", nil)
 	if err != nil {
@@ -105,25 +107,30 @@ func TestOnlyABrowserSessionMakesAToken(t *testing.T) {
 	s.expectList(t, "", token)
 }
 
-func TestATokenNeedsAGoodNameAndALifeOfOneToNinetyDays(t *testing.T) {
+func TestATokenNeedsAGoodNameAScopeAndALifeOfOneToNinetyDays(t *testing.T) {
 	s, _ := signedIn(t)
 	for _, tc := range []struct {
-		name string
-		days int
-	}{{"", 30}, {"   ", 30}, {strings.Repeat("x", maxTokenName+1), 30}, {"tab\there", 30},
-		{"laptop", 0}, {"laptop", -1}, {"laptop", MaxTokenDays + 1}} {
-		_, _, err := s.service.MakeToken(s.browserRequest(t), tc.name, tc.days)
+		name, scope string
+		days        int
+	}{{"", ScopeAPI, 30}, {"   ", ScopeAPI, 30}, {strings.Repeat("x", maxTokenName+1),
+		ScopeAPI, 30}, {"tab\there", ScopeAPI, 30}, {"laptop", ScopeAPI, 0},
+		{"laptop", ScopeAPI, -1}, {"laptop", ScopeAPI, MaxTokenDays + 1},
+		{"laptop", "", 30}, {"laptop", "MCP", 30}, {"laptop", "mcp ", 30},
+		{"laptop", "admin", 30}} {
+		_, _, err := s.service.MakeToken(s.browserRequest(t), tc.name, tc.scope, tc.days)
 		if !errors.Is(err, ErrTokenNotValid) {
-			t.Errorf("name %q, %d days: error = %v, want ErrTokenNotValid", tc.name, tc.days, err)
+			t.Errorf("name %q, scope %q, %d days: error = %v, want ErrTokenNotValid", tc.name,
+				tc.scope, tc.days, err)
 		}
 	}
-	s.mustMake(t, strings.Repeat("é", maxTokenName), 1)
-	s.mustMake(t, "longest", MaxTokenDays)
+	s.expectList(t, "")
+	s.mustMake(t, strings.Repeat("é", maxTokenName), ScopeAPI, 1)
+	s.mustMake(t, "longest", ScopeMCP, MaxTokenDays)
 }
 
 func TestARevokedTokenGivesNoAccessAndOnlyItsPersonOrAnAdminRevokesIt(t *testing.T) {
 	s, p := signedIn(t)
-	token, secret := s.mustMake(t, "laptop", 7)
+	token, secret := s.mustMake(t, "laptop", ScopeAPI, 7)
 	ctx := context.Background()
 	if _, err := s.service.RevokeToken(ctx, token.Number, "bob@example.com"); !errors.Is(err,
 		ErrNoToken) {
@@ -139,7 +146,7 @@ func TestARevokedTokenGivesNoAccessAndOnlyItsPersonOrAnAdminRevokesIt(t *testing
 		t.Fatalf("a second revocation: %v", err)
 	}
 	// An admin revokes the token of any person: the email is empty.
-	other, _ := s.mustMake(t, "desktop", 7)
+	other, _ := s.mustMake(t, "desktop", ScopeAPI, 7)
 	if _, err := s.service.RevokeToken(ctx, other.Number, ""); err != nil {
 		t.Fatalf("the revocation of any token: %v", err)
 	}
@@ -155,10 +162,10 @@ func TestTheListHasTheTokensOfTheDeviceFlowAndNoTokenThatEnded(t *testing.T) {
 	if status, _ := p.token(device); status != http.StatusOK {
 		t.Fatalf("the token answered %d", status)
 	}
-	short, _ := s.mustMake(t, "short", 1)
+	short, _ := s.mustMake(t, "short", ScopeAPI, 1)
 	listed, err := s.service.Tokens(context.Background(), "alice@example.com")
 	if err != nil || len(listed) != 2 || listed[1].Kind != KindDevice ||
-		listed[1].Name != deviceTokenName {
+		listed[1].Name != deviceTokenName || listed[1].Scope != ScopeAPI {
 		t.Fatalf("the list: %+v, %v", listed, err)
 	}
 	s.expectList(t, "alice@example.com", short, listed[1])
@@ -178,7 +185,7 @@ func (s *site) expectNoToken(t *testing.T, secret, what string) {
 
 func TestTokenOfNamesTheTokenOfASecretUntilItEndsOrIsRevoked(t *testing.T) {
 	s, _ := signedIn(t)
-	token, secret := s.mustMake(t, "assistant", 1)
+	token, secret := s.mustMake(t, "assistant", ScopeMCP, 1)
 	if got, err := s.service.TokenOf(context.Background(), secret); err != nil || got != token {
 		t.Fatalf("TokenOf: %+v, %v; want %+v", got, err, token)
 	}
@@ -195,4 +202,48 @@ func TestTokenOfNamesTheTokenOfASecretUntilItEndsOrIsRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.expectNoToken(t, secret, "a revoked token")
+}
+
+// expectRequestToken fails the test unless RequestToken finds want for the request, or
+// ErrNoSession when want is the zero token.
+func (s *site) expectRequestToken(t *testing.T, request *http.Request, want Token,
+	what string) {
+	t.Helper()
+	got, err := s.service.RequestToken(request)
+	if want == (Token{}) {
+		if !errors.Is(err, ErrNoSession) {
+			t.Errorf("%s: %+v, %v; want ErrNoSession", what, got, err)
+		}
+		return
+	}
+	if err != nil || got != want {
+		t.Errorf("%s: %+v, %v; want %+v", what, got, err, want)
+	}
+}
+
+func TestRequestTokenNamesTheTokenOfARequestWithItsScopeAndNeverASession(t *testing.T) {
+	s, _ := signedIn(t)
+	token, secret := s.mustMake(t, "assistant", ScopeMCP, 1)
+	request := func(authorization string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		if authorization != "" {
+			r.Header.Set("Authorization", authorization)
+		}
+		return r
+	}
+	s.expectRequestToken(t, request("Bearer "+secret), token, "a bearer token")
+	basic := request("")
+	basic.SetBasicAuth("git", secret)
+	s.expectRequestToken(t, basic, token, "a token as the password of git")
+	s.expectRequestToken(t, request(""), Token{}, "no token")
+	s.expectRequestToken(t, request("Bearer "+secret+"x"), Token{}, "another secret")
+	// A browser session is no token, also with a token beside it: Email reads the cookie.
+	browser := s.browserRequest(t)
+	s.expectRequestToken(t, browser, Token{}, "a browser session")
+	browser.Header.Set("Authorization", "Bearer "+secret)
+	s.expectRequestToken(t, browser, Token{}, "a browser session with a token")
+	if _, err := s.service.RevokeToken(context.Background(), token.Number, ""); err != nil {
+		t.Fatal(err)
+	}
+	s.expectRequestToken(t, request("Bearer "+secret), Token{}, "a revoked token")
 }
