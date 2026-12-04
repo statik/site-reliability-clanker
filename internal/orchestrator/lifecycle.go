@@ -97,6 +97,7 @@ func (o *Orchestrator) AddPackWith(ctx context.Context, env, name, actor string,
 	title := "Add " + candidate.Pack.Title
 	wi, err := o.StartWork(NewWorkItem{Title: title, Kind: KindPackAdd, Env: env,
 		Layers: []string{pack.TargetsLayer, AppLayer}, Packs: []string{name}, Actor: user.Name,
+		RequestedVia: RequestedViaOf(ctx),
 		Trigger: fmt.Sprintf("%s added %s %s, release %s, from the catalog", user.Display,
 			candidate.Pack.Title, candidate.Pack.Version, candidate.Pack.Releases.First)})
 	if err != nil {
@@ -144,7 +145,7 @@ func (o *Orchestrator) RemovePack(ctx context.Context, env, name, actor string) 
 	}
 	wi, err := o.StartWork(NewWorkItem{Title: "Remove " + removed.Title + " and its database",
 		Kind: KindPackRemove, Env: env, Layers: []string{AppLayer, pack.TargetsLayer},
-		Packs: []string{name}, Actor: user.Name,
+		Packs: []string{name}, Actor: user.Name, RequestedVia: RequestedViaOf(ctx),
 		Trigger: fmt.Sprintf("%s removed %s", user.Display, removed.Title)})
 	if err != nil {
 		return WorkItem{}, err

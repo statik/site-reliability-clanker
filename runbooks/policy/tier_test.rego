@@ -181,3 +181,65 @@ test_unchanged_outputs_are_t0 if {
 test_output_only_plan_is_inside_the_create_only_envelope if {
 	tier.create_only with input as {"kind": "blank-slate", "layer": "20-cluster", "plan": output_only("create")}
 }
+
+# A change of policy/approvals.json. A file without mcp_approve_tiers lets a person approve
+# T1, T2 and T3 through MCP.
+settings_change(before, after) := {
+	"kind": "approval-settings",
+	"approvals": {"before": before, "after": after},
+}
+
+# The settings file with t3_approvers and the list of the tiers through MCP.
+mcp(t3, tiers) := {"t3_approvers": t3, "mcp_approve_tiers": tiers}
+
+# The settings file with t3_approvers 2 and no list: the default list.
+unnamed := {"t3_approvers": 2}
+
+widen_text(t) := sprintf("the approval settings let a person approve tier %s through MCP", [t])
+
+test_a_change_that_lets_mcp_approve_t2_or_t3_is_t3 if {
+	cases := [
+		[mcp(2, []), mcp(2, ["T2"]), "T2"],
+		[mcp(2, []), mcp(2, ["T1", "T3"]), "T3"],
+		[mcp(2, ["T1"]), unnamed, "T2 and T3"],
+		[mcp(2, []), unnamed, "T2 and T3"],
+		[mcp(1, ["T2"]), mcp(1, ["T3", "T2"]), "T3"],
+	]
+	every c in cases {
+		d := tier.decision with input as settings_change(c[0], c[1])
+		d.tier == "T3"
+		d.rule == "mcp-approvals-widen"
+		d.reasons == [widen_text(c[2])]
+	}
+}
+
+test_the_default_of_a_file_or_a_repository_without_the_list_is_t1_to_t3 if {
+	d := tier.decision with input as settings_change({}, unnamed)
+	d.tier == "T2"
+	d.rule == "approval-settings"
+
+	n := tier.decision with input as settings_change(mcp(2, []), {})
+	n.tier == "T3"
+	n.reasons == [widen_text("T2 and T3")]
+}
+
+test_a_change_that_does_not_widen_mcp_to_t2_or_t3_is_t2 if {
+	cases := [
+		[mcp(2, []), mcp(2, ["T1"])],
+		[mcp(2, []), mcp(2, ["T0", "T1"])],
+		[unnamed, mcp(2, [])],
+		[unnamed, mcp(2, ["T1", "T2"])],
+		[unnamed, mcp(2, ["T3", "T2", "T1"])],
+		[mcp(2, ["T2"]), mcp(1, ["T2"])],
+	]
+	every c in cases {
+		d := tier.decision with input as settings_change(c[0], c[1])
+		d.tier == "T2"
+		d.rule == "approval-settings"
+	}
+}
+
+test_approval_settings_that_do_not_change_are_t0 if {
+	d := tier.decision with input as settings_change(mcp(2, ["T1"]), mcp(2, ["T1"]))
+	d.tier == "T0"
+}

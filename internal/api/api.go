@@ -250,6 +250,7 @@ func (s *Server) routeTable() map[string]handler {
 		"POST /api/v1/environments/{env}/packs/{name}/credentials": s.postPackCredentials,
 		"POST /api/v1/environments/{env}/packs/{name}/inputs":      s.postPackInputs,
 		"GET /api/v1/settings/model":                               s.getModelSettings,
+		"GET /api/v1/settings/approvals":                           s.getApprovalSettings,
 		"GET /api/v1/version":                                      s.getVersion,
 		"POST /api/v1/settings/model/local/start":                  s.postLocalModelStart,
 		"POST /api/v1/settings/model/local/stop":                   s.postLocalModelStop,

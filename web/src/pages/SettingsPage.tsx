@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Button, InlineNotification, Tag, Tile } from "@carbon/react";
 import { PlayFilledAlt, StopFilledAlt } from "@carbon/icons-react";
 import { apiPost, errorMessage } from "@/api/client";
-import type { LocalInference, ModelSettings, User, VersionInfo } from "@/api/types";
+import type { ApprovalSettings, LocalInference, ModelSettings, User, VersionInfo }
+  from "@/api/types";
 import { ErrorNote, Loaded, PageHeader, Section } from "@/components/common";
 import { ReleaseNoticeView } from "@/components/ReleaseNotice";
 import { SimpleTable } from "@/components/SimpleTable";
@@ -188,6 +189,46 @@ export function ModelSection({ data, user, reload }: {
   );
 }
 
+/** Names a list of tiers in words, such as "T1, T2 and T3". */
+export function tierList(tiers: string[]): string {
+  if (tiers.length < 2) {
+    return tiers.join("");
+  }
+  return `${tiers.slice(0, -1).join(", ")} and ${tiers.at(-1) ?? ""}`;
+}
+
+/** The section "Approvals": who approves a change, and what an AI client may approve. */
+export function ApprovalSection({ data }: { data: ApprovalSettings }) {
+  const tiers = data.mcp_approve_tiers;
+  return (
+    <Section title="Approvals">
+      <Tile className="app-stack-tight">
+        <p>
+          <span className="app-label">Tier T3</span>{" "}
+          {data.t3_approvers === 1
+            ? "One approver. One person approves alone, also a change that this person " +
+              "asked for or proposed."
+            : `${data.t3_approvers} different approvers. The person who asked for a run or ` +
+              "proposed a change does not count."}
+        </p>
+        <p>
+          <span className="app-label">Through MCP</span>{" "}
+          {tiers.length === 0
+            ? "No approval. An AI client rejects or requests changes; a person approves here."
+            : `A person may approve tier ${tierList(tiers)} through an AI client. The ` +
+              "approval counts as the person of the token, with the rules above. It is " +
+              "refused for a work item that the same person asked for through MCP."}
+        </p>
+        <p className="app-secondary">
+          The control plane reads these settings from{" "}
+          <span className="app-mono">{data.file}</span> in the repository{" "}
+          <span className="app-mono">{data.repository}</span>.
+        </p>
+      </Tile>
+    </Section>
+  );
+}
+
 /** The section "Version": the release that the control plane runs, and a newer one. */
 export function VersionSection({ info, user }: { info: VersionInfo; user: User | null }) {
   return (
@@ -209,14 +250,19 @@ export function SettingsPage() {
     ignoreAsOf: true,
   });
   const version = useApi<VersionInfo>("/version", { ignoreAsOf: true });
+  const approvals = useApi<ApprovalSettings>("/settings/approvals", { ignoreAsOf: true });
   return (
     <>
       <PageHeader title="Settings">
         What this control plane uses to write and to explain, the model server on this
-        machine, your tokens for git, scripts and AI clients, and the version of S.R.C.
+        machine, who approves a change, your tokens for git, scripts and AI clients, and the
+        version of S.R.C.
       </PageHeader>
       <Loaded state={settings} what="the settings">
         {(data) => <ModelSection data={data} user={user} reload={settings.reload} />}
+      </Loaded>
+      <Loaded state={approvals} what="the approval settings">
+        {(data) => <ApprovalSection data={data} />}
       </Loaded>
       {signIn && <TokensSection user={user} />}
       <Loaded state={version} what="the version">

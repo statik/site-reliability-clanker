@@ -767,7 +767,7 @@ func (s *Server) postRunbook(r *http.Request) (any, error) {
 	}
 	wi, err := s.Orch.RequestRunbook(orchestrator.RunbookRequest{Env: body.Env,
 		Pack: r.PathValue("pack"), Name: r.PathValue("name"), Params: body.Params,
-		Actor:   user.Name,
+		Actor: user.Name, Via: orchestrator.RequestedViaOf(r.Context()),
 		Trigger: "Started by " + user.Display})
 	if err != nil {
 		return nil, err

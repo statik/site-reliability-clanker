@@ -678,6 +678,13 @@ person who asked may approve the run, and its page says so. A change has no such
 author is the Author role or the person behind a pull request, and the approvers of its
 tier decide.
 
+The same file names the tiers that a person may approve through the MCP server of the
+control plane (`docs/MCP.md`): `mcp_approve_tiers`, by default T1, T2 and T3, and `[]` for
+none (#432, chosen by the owner on 2026-12-04). An approval through MCP is the approval of the
+person of the token, under every rule above. It is refused for a work item that the same
+person asked for through MCP, at every tier. A change of the file that lets a person approve
+tier T2 or T3 through MCP is of tier T3 by the tier rules.
+
 The maintenance windows for tier T3 come from the file `policy/maintenance-windows.json`
 of the `runbooks` repository. Each window is weekly: days, a start time, a length in
 minutes and an IANA time zone. A repository without the file has no windows, and an

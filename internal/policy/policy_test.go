@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/open-policy-agent/opa/v1/rego"
 )
 
 // realRules reads the rules of the repository, test files too, as the forge gives them.
@@ -162,5 +164,36 @@ func TestEvaluateFailsClearlyOnBadInput(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: error = %v, want one that contains %q", name, err, c.want)
 		}
+	}
+}
+
+// settingsTier is the tier that the real rules give a change of the approval settings.
+func settingsTier(t *testing.T, before, after map[string]any) string {
+	t.Helper()
+	options := append(ruleModules(realRules(t)), rego.Query("data.clanker.tier.decision.tier"),
+		rego.Input(map[string]any{"kind": "approval-settings",
+			"approvals": map[string]any{"before": before, "after": after}}))
+	results, err := rego.New(options...).Eval(context.Background())
+	if err != nil || len(results) == 0 {
+		t.Fatalf("no tier for a change of the approval settings: %v", err)
+	}
+	tier, _ := results[0].Expressions[0].Value.(string)
+	return tier
+}
+
+// The tier rules and ParseApprovals give a file without mcp_approve_tiers the same list: a
+// change from that list to no key, and back, does not widen it.
+func TestTheTierRulesHaveTheDefaultOfMCPApprovals(t *testing.T) {
+	named := map[string]any{"t3_approvers": 2, "mcp_approve_tiers": defaultMCPTiers}
+	unnamed := map[string]any{"t3_approvers": 2}
+	if got := settingsTier(t, named, unnamed); got != "T2" {
+		t.Errorf("from %v to no key: tier %s, want T2", defaultMCPTiers, got)
+	}
+	if got := settingsTier(t, unnamed, named); got != "T2" {
+		t.Errorf("from no key to %v: tier %s, want T2", defaultMCPTiers, got)
+	}
+	none := map[string]any{"t3_approvers": 2, "mcp_approve_tiers": []string{}}
+	if got := settingsTier(t, none, unnamed); got != "T3" {
+		t.Errorf("from no tier to no key: tier %s, want T3", got)
 	}
 }

@@ -81,7 +81,7 @@ func (o *Orchestrator) RequestRunbook(req RunbookRequest) (WorkItem, error) {
 	}
 	wi, err := o.Create(NewWorkItem{Title: req.Title, Kind: runbookKindPrefix + req.Ref(),
 		Env: req.Env, Trigger: req.Trigger, Actor: req.Actor, RetryOf: req.RetryOf,
-		Packs: []string{req.Pack}})
+		Packs: []string{req.Pack}, RequestedVia: req.Via})
 	if err != nil {
 		return WorkItem{}, err
 	}

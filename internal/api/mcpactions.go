@@ -4,8 +4,9 @@ import "github.com/modelcontextprotocol/go-sdk/mcp"
 
 // The action tools start what a person may start in the dashboard. Each calls the route of
 // the dashboard, so the route checks the role, the state and the inputs. None approves:
-// what an action opens waits for the approvals of its tier, which a person gives in the
-// dashboard.
+// what an action opens waits for the approvals of its tier. Each work item that an action
+// opens records that the person asked for it through MCP, so that person approves it in the
+// dashboard, never through MCP.
 
 type mcpRunbookArgs struct {
 	Pack   string            `json:"pack" jsonschema:"the pack of the runbook, from list_runbooks"`
@@ -72,19 +73,21 @@ func (m *mcpServer) addActionTools(server *mcp.Server) {
 		description: "Start a run of a runbook of a pack on an environment. Needs the role " +
 			"approver or admin. The inputs must be exactly those of the definition " +
 			"(list_runbooks). A tier T1 runbook with a standing approval runs at once; " +
-			"without one, the run waits for a person to approve it in the dashboard. The " +
-			"answer is the work item of the run."}, runbookCall, nil)
+			"without one, the run waits for an approval. You asked for it through MCP, so " +
+			"you approve it in the dashboard. The answer is the work item of the run."},
+		runbookCall, nil)
 	addTool(m, server, mcpTool{name: "add_pack", title: "Add a pack",
 		route: "POST /api/v1/environments/{env}/packs",
 		description: "Propose to add a pack of the catalog (list_packs) to an environment. " +
 			"Needs the role approver or admin. It opens a work item of tier T3 with a pull " +
-			"request, which plans and changes nothing until people approve it in the " +
-			"dashboard."}, addPackCall, nil)
+			"request, which plans and changes nothing until people approve it. You asked " +
+			"for it through MCP, so you approve it in the dashboard."}, addPackCall, nil)
 	addTool(m, server, mcpTool{name: "remove_pack", title: "Remove a pack", destructive: true,
 		route: "DELETE /api/v1/environments/{env}/packs/{name}",
 		description: "Propose to remove an installed pack and its database from an " +
 			"environment. Needs the role approver or admin. It opens a work item of tier T3, " +
-			"which changes nothing until people approve it in the dashboard."}, packCall, nil)
+			"which changes nothing until people approve it. You asked for it through MCP, " +
+			"so you approve it in the dashboard."}, packCall, nil)
 	addTool(m, server, mcpTool{name: "give_pack_inputs", title: "Give inputs to a host pack",
 		route: "POST /api/v1/environments/{env}/packs/{name}/inputs", secret: []string{"values"},
 		description: "Give the inputs of an installed host pack, such as its licence, by the " +
@@ -102,8 +105,9 @@ func (m *mcpServer) addRequestTools(server *mcp.Server) {
 		route: "POST /api/v1/work-items/{id}/propose-change",
 		description: "Ask the Author to propose a change for an incident that waits for a " +
 			"person (NeedsHuman). Needs the role approver or admin. The change becomes a work " +
-			"item with a pull request, which is planned and waits for approval in the " +
-			"dashboard. The incident keeps waiting."}, changeCall, nil)
+			"item with a pull request, which is planned and waits for approval. You asked " +
+			"for it through MCP, so you approve it in the dashboard. The incident keeps " +
+			"waiting."}, changeCall, nil)
 	addTool(m, server, mcpTool{name: "ask", title: "Ask a question",
 		route: "POST /api/v1/chat",
 		description: "Ask the Explainer of the control plane a question, about one work " +

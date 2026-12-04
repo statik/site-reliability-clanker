@@ -115,7 +115,12 @@ func (s *Server) postIncidentChange(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	via := orchestrator.RequestedViaOf(r.Context())
 	s.background("propose a change for "+incident.ID, func(ctx context.Context) error {
+		// The change records that the person asked for it through the MCP server.
+		if via != nil {
+			ctx = orchestrator.WithRequestedVia(ctx, *via)
+		}
 		// ProposeChange records its failure on the incident as agent.failed.
 		_ = s.Agent.ProposeChange(ctx, incident, request)
 		return nil

@@ -136,6 +136,36 @@ func TestTheAuthorProposesAChangeForAnIncidentAsANewWorkItem(t *testing.T) {
 	}
 }
 
+// A change that a person asked for through the MCP server records it, so that the person
+// does not approve it through MCP.
+func TestAChangeAskedForThroughMCPRecordsIt(t *testing.T) {
+	a := incidentAgent(t, orchestrator.StateNeedsHuman)
+	a.LLM = &authorModel{}
+	a.Orch.Runners = failingRunners{}
+	incident, request, err := a.Orch.RequestIncidentChange("WI-0001", orchestrator.User{
+		Name: "carol", Display: "Carol Reyes", Role: "admin"}, "grow the database volume")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := orchestrator.WithRequestedVia(context.Background(), orchestrator.RequestedVia{
+		Platform: orchestrator.MCPPlatform, Client: "test-client", Person: "carol"})
+	_ = a.ProposeChange(ctx, incident, request)
+	proposed := incidentEvents(t, a, "incident.change_proposed")
+	if len(proposed) != 1 {
+		t.Fatalf("incident.change_proposed = %+v, want one", proposed)
+	}
+	change := proposed[0].Data["change"].(string)
+	created, err := a.Audit.Query(audit.Filter{WorkItem: change,
+		Types: []string{"workitem.created"}})
+	if err != nil || len(created) != 1 {
+		t.Fatalf("workitem.created of %s = %+v, %v", change, created, err)
+	}
+	via, _ := created[0].Data["requested_via"].(map[string]any)
+	if via["platform"] != "mcp" || via["person"] != "carol" || via["client"] != "test-client" {
+		t.Errorf("requested_via of %s = %v", change, created[0].Data["requested_via"])
+	}
+}
+
 func TestAnIncidentRecordsWhyTheAuthorProposedNoChange(t *testing.T) {
 	a := incidentAgent(t, orchestrator.StateNeedsHuman)
 	incident, request, err := a.Orch.RequestIncidentChange("WI-0001", orchestrator.User{
