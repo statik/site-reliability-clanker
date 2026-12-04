@@ -55,9 +55,11 @@ var readTools = []string{"get_job_log", "get_overview", "get_plan", "get_work_it
 	"list_events", "list_findings", "list_installed_packs", "list_packs", "list_runbooks",
 	"list_work_items", "verify_audit_chain"}
 
-// actionTools are the tools that start work, and whether each can remove something.
+// actionTools are the tools that start work or decide, and whether each can remove
+// something.
 var actionTools = map[string]bool{"run_runbook": false, "add_pack": false,
-	"remove_pack": true, "give_pack_inputs": false, "propose_change": false, "ask": false}
+	"remove_pack": true, "give_pack_inputs": false, "propose_change": false, "ask": false,
+	"decide_work_item": true}
 
 // listedTools returns the names of the tools that the server lists, sorted, and fails the
 // test for a tool with no description or schema.
