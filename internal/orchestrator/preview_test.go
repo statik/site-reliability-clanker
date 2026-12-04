@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"context"
 	"io/fs"
 	"os"
 	"strings"
@@ -119,14 +120,14 @@ func TestALayerWithoutConfigurationGetsAPreviewWithTheErrorAndThePlanGoesOn(t *t
 func TestANewPlanReplacesThePreviewsOfTheLastPlan(t *testing.T) {
 	o, _ := cloudOrchestrator(t, sandbox, &sessionIssuer{}, "00-bootstrap")
 	wi, _ := planPreviews(t, o, []string{"10-network", "20-cluster"})
-	if err := o.previewLayers(wi, []string{"30-data"}); err != nil {
+	if err := o.previewLayers(context.Background(), wi, []string{"30-data"}); err != nil {
 		t.Fatal(err)
 	}
 	previews, err := o.Previews(wi.ID)
 	if err != nil || previewedLayers(previews) != "30-data" {
 		t.Errorf("previews of %s, %v; want only 30-data", previewedLayers(previews), err)
 	}
-	if err := o.previewLayers(wi, nil); err != nil {
+	if err := o.previewLayers(context.Background(), wi, nil); err != nil {
 		t.Fatal(err)
 	}
 	if previews, err := o.Previews(wi.ID); err != nil || len(previews) != 0 {

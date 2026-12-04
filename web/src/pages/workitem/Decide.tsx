@@ -98,8 +98,8 @@ export function Decide({ detail, onDecided }: { detail: WorkItemDetail; onDecide
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const gate = decisionGate(detail, user?.role, user?.name);
-  const refused = permissionRefusals((detail.plans ?? []).filter((plan) => !plan.superseded))
-    .length;
+  const refused = permissionRefusals((detail.plans ?? []).filter((plan) => !plan.superseded),
+    detail.layer_previews ?? []).length;
 
   const start = (action: DecisionAction) => {
     setDone(null);

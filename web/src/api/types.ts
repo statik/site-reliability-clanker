@@ -259,6 +259,9 @@ export interface LayerPreview {
   prices_checked: string;
   /** Set when the core could not read the configuration. */
   error?: string;
+  /** What the IAM simulator says about the calls of the apply of the layer, as if the core
+   *  creates each resource. Set only on AWS. */
+  rehearsal?: Rehearsal;
 }
 
 export interface WorkItemDetail {

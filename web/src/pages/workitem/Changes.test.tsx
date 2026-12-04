@@ -118,13 +118,25 @@ const clusterPreview: LayerPreview = {
   prices_checked: "2026-11-18",
 };
 
+it("shows the refusals of the rehearsal of a layer planned at apply time", () => {
+  const preview: LayerPreview = { ...clusterPreview, rehearsal: { role: "applier-20-cluster",
+    calls: 9, refusals: [{ action: "eks:CreateCluster", resource: "*", by: "a policy",
+      text: "This apply would be refused: eks:CreateCluster on * by a policy" }],
+    unchecked: ["aws_eks_pod_identity"] } };
+  const text = textOf([], ["20-cluster"], [preview]);
+  expect(text).toContain("The IAM simulator refuses calls of this apply.");
+  expect(text).toContain("Layer 20-cluster (planned at apply time): This apply would be " +
+    "refused: eks:CreateCluster");
+  expect(text).toContain("Layer 20-cluster (planned at apply time): The permission table has " +
+    "no entry for aws_eks_pod_identity");
+});
+
 it("shows the resources and the price of a layer planned at apply time", () => {
   const text = textOf([], ["20-cluster"], [clusterPreview]);
   expect(text).toContain(
     "Layer 20-cluster: planned at apply time. Priced resources: about 28.09 USD a week");
   expect(text).toContain("Its plan must only create resources.");
-  expect(text).toContain("Its permissions are rehearsed only when it is planned, after the " +
-    "approval.");
+  expect(text).toContain("Its permissions are rehearsed here for the creates of the list below");
   expect(text).toContain("module.cluster.aws_eks_node_group.default");
   expect(text).toContain("aws_eks_access_entry");
   expect(text).toContain("About 11.29 USD for 2 × t4g.medium");

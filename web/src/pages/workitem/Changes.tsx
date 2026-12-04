@@ -18,6 +18,7 @@ import type {
   Plan,
   PlanAction,
   PreviewResource,
+  Rehearsal,
   ResourceChange,
 } from "@/api/types";
 import { IconTag } from "@/components/status";
@@ -210,23 +211,40 @@ function RefusalsCallout({ plans }: { plans: Plan[] }) {
   );
 }
 
-/** The calls of the applies of the plans that the IAM simulator refuses, by layer. */
-export function permissionRefusals(plans: Plan[]): { layer: string; text: string }[] {
-  return plans.flatMap((plan) =>
-    (plan.rehearsal?.refusals ?? []).map((refusal) => ({ layer: plan.layer, text: refusal.text })));
+/** A rehearsal with the name of its layer. A layer that is planned at apply time has the
+ *  rehearsal of its preview, as if each of its resources is created. */
+interface LayerRehearsal {
+  layer: string;
+  rehearsal: Rehearsal | undefined;
 }
 
-/** What the rehearsal of the permissions of a plan could not check. */
-function rehearsalGaps(plans: Plan[]): { layer: string; text: string }[] {
-  return plans.flatMap((plan) => {
-    const rehearsal = plan.rehearsal;
+function rehearsalsOf(plans: Plan[], previews: LayerPreview[]): LayerRehearsal[] {
+  return [
+    ...plans.map((plan) => ({ layer: plan.layer, rehearsal: plan.rehearsal })),
+    ...previews.map((preview) => ({ layer: `${preview.layer} (planned at apply time)`,
+      rehearsal: preview.rehearsal })),
+  ];
+}
+
+/** The calls of the applies of the plans and of the previews that the IAM simulator refuses,
+ *  by layer. */
+export function permissionRefusals(plans: Plan[], previews: LayerPreview[] = []):
+  { layer: string; text: string }[] {
+  return rehearsalsOf(plans, previews).flatMap(({ layer, rehearsal }) =>
+    (rehearsal?.refusals ?? []).map((refusal) => ({ layer, text: refusal.text })));
+}
+
+/** What the rehearsal of the permissions could not check. */
+function rehearsalGaps(plans: Plan[], previews: LayerPreview[]):
+  { layer: string; text: string }[] {
+  return rehearsalsOf(plans, previews).flatMap(({ layer, rehearsal }) => {
     if (rehearsal === undefined) {
       return [];
     }
-    const gaps = (rehearsal.unchecked ?? []).map((type) => ({ layer: plan.layer,
+    const gaps = (rehearsal.unchecked ?? []).map((type) => ({ layer,
       text: `The permission table has no entry for ${type}, so its calls were not rehearsed.` }));
     if (rehearsal.error !== undefined && rehearsal.error !== "") {
-      gaps.push({ layer: plan.layer, text: `Not rehearsed in full: ${rehearsal.error}` });
+      gaps.push({ layer, text: `Not rehearsed in full: ${rehearsal.error}` });
     }
     return gaps;
   });
@@ -234,9 +252,9 @@ function rehearsalGaps(plans: Plan[]): { layer: string; text: string }[] {
 
 /** The rehearsal of the permissions: the calls of the apply that IAM would refuse. An
  *  approver can still approve; the simulator can be wrong. */
-function RehearsalCallout({ plans }: { plans: Plan[] }) {
-  const refusals = permissionRefusals(plans);
-  const gaps = rehearsalGaps(plans);
+function RehearsalCallout({ plans, previews }: { plans: Plan[]; previews: LayerPreview[] }) {
+  const refusals = permissionRefusals(plans, previews);
+  const gaps = rehearsalGaps(plans, previews);
   return (
     <>
       {refusals.length > 0 && (
@@ -366,7 +384,8 @@ export function Changes({ plans, deferred, previews }: {
   return (
     <div className="app-stack-tight">
       <RefusalsCallout plans={current} />
-      <RehearsalCallout plans={current} />
+      <RehearsalCallout plans={current}
+        previews={previews.filter((preview) => deferred.includes(preview.layer))} />
       <WarningsCallout plans={current} />
       <DestructiveCallout plans={current} />
       <Accordion align="start">
@@ -383,7 +402,8 @@ export function Changes({ plans, deferred, previews }: {
                 This layer depends on outputs of an earlier layer, so it is planned at apply
                 time. Its plan must only create resources. If it would change, replace or
                 destroy anything, policy refuses it and the apply stops. Its permissions are
-                rehearsed only when it is planned, after the approval.
+                rehearsed here for the creates of the list below, and again when it is
+                planned, after the approval.
               </p>
               <PreviewBody preview={preview} />
             </AccordionItem>

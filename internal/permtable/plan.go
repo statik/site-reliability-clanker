@@ -5,11 +5,13 @@ import (
 	"strings"
 )
 
-// Change is one resource change of a plan: its OpenTofu type, and its action as package
-// planfacts names it: create, update, destroy or replace.
+// Change is one resource change of a plan: its OpenTofu type, its action as package
+// planfacts names it (create, update, destroy or replace), and its address, such as
+// module.app_connect-vm.terraform_data.host_step["install"].
 type Change struct {
-	Type   string
-	Action string
+	Type    string
+	Action  string
+	Address string
 }
 
 // applyPhases are the phases of the table that the apply of a saved plan runs for each
@@ -26,8 +28,9 @@ var applyPhases = map[string][]string{
 // the phases of its action. It also returns each AWS resource type of the changes that no
 // such entry covers, which the table cannot check.
 //
-// The entries of the commands of the core (`clanker host run` and the others) have no
-// resource type in a plan, so they are not returned.
+// The commands of the core have no resource type in a plan. The host steps of 50-app run
+// `clanker host run`: their addresses select its entries, once for each pack (hostRunEntries).
+// The other commands (`clanker host snapshot` and the others) are not returned.
 func (t Table) ApplyEntries(layer string, changes []Change) (Table, []string) {
 	selected := Table{}
 	for _, entry := range t.Entries {
@@ -36,6 +39,7 @@ func (t Table) ApplyEntries(layer string, changes []Change) (Table, []string) {
 			selected.Entries = append(selected.Entries, entry)
 		}
 	}
+	selected.Entries = append(selected.Entries, t.hostRunEntries(layer, changes)...)
 	return selected, t.unchecked(layer, changes)
 }
 

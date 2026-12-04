@@ -195,8 +195,12 @@ type Vars struct {
 // applications, and the installation has no record: the entry is left out.
 var errNoRecord = errors.New("the installation has no record of the applications")
 
-// expand replaces the placeholders {partition}, {account}, {region}, {env}, {zone_id} and
-// {app_domain}. Any other placeholder is an error.
+// examplePack is the pack that {pack} stands for when a tool checks the whole table: the
+// example host pack. A rehearsal gives each entry the pack of its host step (hostRunEntries).
+const examplePack = "connect-vm"
+
+// expand replaces the placeholders {partition}, {account}, {region}, {env}, {zone_id},
+// {app_domain} and {pack}. Any other placeholder is an error.
 func (v Vars) expand(text string) (string, error) {
 	if (v.ZoneID == "" && strings.Contains(text, "{zone_id}")) ||
 		(v.AppDomain == "" && strings.Contains(text, "{app_domain}")) {
@@ -204,7 +208,7 @@ func (v Vars) expand(text string) (string, error) {
 	}
 	expanded := strings.NewReplacer("{partition}", v.Partition, "{account}", v.Account,
 		"{region}", v.Region, "{env}", v.Env, "{zone_id}", v.ZoneID,
-		"{app_domain}", v.AppDomain).Replace(text)
+		"{app_domain}", v.AppDomain, packPlaceholder, examplePack).Replace(text)
 	if left := placeholders.FindString(expanded); left != "" {
 		return "", fmt.Errorf("unknown placeholder %s in %q", left, text)
 	}
