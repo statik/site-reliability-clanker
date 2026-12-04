@@ -79,6 +79,17 @@ it("says what the rehearsal could not check", () => {
   expect(text).not.toContain("The IAM simulator refuses");
 });
 
+it("says which calls the table only guesses", () => {
+  const cluster = plan({});
+  cluster.layer = "20-cluster";
+  cluster.rehearsal = { role: "applier-20-cluster", calls: 2,
+    guessed: ["eks:CreateNodegroup", "eks:TagResource"] };
+  const text = textOf([cluster]);
+  expect(text).toContain("The permissions of this apply were not rehearsed in full.");
+  expect(text).toContain("Layer 20-cluster: The table only guesses the ARN on which AWS tests " +
+    "eks:CreateNodegroup, eks:TagResource");
+});
+
 it("shows nothing of a rehearsal for a plan without one", () => {
   const text = textOf([plan({})]);
   expect(text).not.toContain("IAM simulator");

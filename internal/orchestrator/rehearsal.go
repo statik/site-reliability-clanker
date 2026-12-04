@@ -78,7 +78,8 @@ func (o *Orchestrator) emitRehearsal(wi WorkItem, layer string, rehearsal permta
 		Layer: layer, WorkItem: wi.ID, Summary: rehearsalSummary(layer, rehearsal),
 		Data: map[string]any{"role": rehearsal.Role, "calls": rehearsal.Calls,
 			"refusals": refusalTexts(rehearsal), "unchecked": rehearsal.Unchecked,
-			"error": rehearsal.Error, "preview": preview}})
+			"guessed": rehearsal.Guessed,
+			"error":   rehearsal.Error, "preview": preview}})
 }
 
 // permissionTable reads the permission table of the platform code at a commit.
@@ -136,6 +137,9 @@ func writeRehearsal(log io.Writer, rehearsal permtable.Rehearsal) {
 			"%s, so these resources were not rehearsed\n",
 			strings.Join(rehearsal.Unchecked, ", "))
 	}
+	if len(rehearsal.Guessed) > 0 {
+		fmt.Fprintf(log, "permissions: %s\n", guessedText(rehearsal.Guessed))
+	}
 	if rehearsal.Error != "" {
 		fmt.Fprintf(log, "permissions: not rehearsed in full: %s\n", rehearsal.Error)
 	}
@@ -185,9 +189,19 @@ func warningsOf(name string, rehearsal *permtable.Rehearsal) []string {
 	for _, refusal := range rehearsal.Refusals {
 		warnings = append(warnings, fmt.Sprintf("%s: %s", name, refusal.Text))
 	}
+	if len(rehearsal.Guessed) > 0 {
+		warnings = append(warnings, fmt.Sprintf("%s: %s", name, guessedText(rehearsal.Guessed)))
+	}
 	if rehearsal.Error != "" {
 		warnings = append(warnings, fmt.Sprintf("%s: the permissions of the apply were not "+
 			"rehearsed in full: %s", name, rehearsal.Error))
 	}
 	return warnings
+}
+
+// guessedText says that the permissions of some calls were not rehearsed in full.
+func guessedText(actions []string) string {
+	return "The permissions of this apply were not rehearsed in full: the table only guesses " +
+		"the ARN on which AWS tests " + strings.Join(actions, ", ") + ", so the simulator " +
+		"can pass a call that the policies refuse"
 }

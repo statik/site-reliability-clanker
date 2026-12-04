@@ -40,6 +40,7 @@ type Entry struct {
 	Absent   []string            `yaml:"absent"`
 	Expect   string              `yaml:"expect"`
 	Gap      string              `yaml:"gap"`
+	Form     string              `yaml:"form"`
 	Source   []string            `yaml:"source"`
 	Note     string              `yaml:"note"`
 }
@@ -87,6 +88,13 @@ var (
 	actionName   = regexp.MustCompile(`^[a-z0-9-]+:[A-Za-z0-9*]+$`)
 	placeholders = regexp.MustCompile(`\{[a-z_]+\}`)
 )
+
+// FormGuessed marks an entry whose arn is only the form that the Service Authorization
+// Reference gives, or a form that a document suggests, and no live call showed it. EKS
+// authorizes some calls on path ARNs that the reference does not give (#300), and the
+// scope policy refuses every EKS call on an ARN that it does not list. The rehearsal says
+// that such a call was not rehearsed in full.
+const FormGuessed = "guessed"
 
 // ExpectResourcePolicy marks an entry that a resource policy grants, for example the key
 // policy of an AWS managed KMS key. Such a call needs no Allow in the identity policies,
@@ -151,6 +159,8 @@ func (e Entry) validate() error {
 	c.require(len(e.Phases) > 0, "phases are required")
 	c.require(slices.Contains([]string{"", ExpectResourcePolicy}, e.Expect),
 		"expect must be empty or %q", ExpectResourcePolicy)
+	c.require(slices.Contains([]string{"", FormGuessed}, e.Form),
+		"form must be empty or %q", FormGuessed)
 	e.validateLists(&c)
 	return errors.Join(c.problems...)
 }

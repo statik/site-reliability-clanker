@@ -54,6 +54,13 @@
 # gap            A refusal that is known and not fixed yet, with its issue. The check passes
 #                while the policies refuse the entry, and fails when they allow it: then remove
 #                the gap.
+# form           Empty, or guessed: the arn is only the form that the SAR gives, or a form that a
+#                document suggests, and no live call showed it. EKS tests some calls on path ARNs
+#                that the SAR does not give, and the scope policy refuses an EKS call on any ARN
+#                that it does not list. Each entry with an action of eks:* that the scope policy
+#                refuses on other ARNs needs the source "seen live #N" or form: guessed (a test
+#                checks it). The rehearsal lists the actions of a guessed form as not rehearsed
+#                in full.
 # source         Where the entry comes from: "pike" (pike v1.0.17, the seed), "provider FILE"
 #                (terraform-provider-aws v6.73.0, internal/service/FILE), "SAR SERVICE
 #                OPERATION" (the operations and actions tables of the Service Authorization
@@ -878,6 +885,7 @@ entries:
     actions: [eks:TagResource]
     arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
     context: *tag_on_create
+    form: guessed
     source: [pike, provider eks/cluster.go, SAR eks TagResource]
   - layer: 20-cluster
     roles: [applier]
@@ -889,6 +897,7 @@ entries:
       aws:ResourceTag/clanker_env: ["{env}"]
       aws:RequestTag/clanker_env: ["{env}"]
       aws:TagKeys: *tags
+    form: guessed
     source: [SAR eks CreateCluster]
     note: bootstrap_cluster_creator_admin_permissions makes an access entry for the applier.
   - layer: 20-cluster
@@ -939,6 +948,7 @@ entries:
       eks:DeleteCluster]
     arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
     context: *env
+    form: guessed
     source: [pike, provider eks/cluster.go, SAR eks UpdateClusterVersion]
   - layer: 20-cluster
     roles: [applier]
@@ -947,6 +957,7 @@ entries:
     actions: [eks:TagResource]
     arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
     context: *retag
+    form: guessed
     source: [pike]
   - layer: 20-cluster
     roles: [applier]
@@ -956,6 +967,7 @@ entries:
     arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
     context: *untag
     absent: [aws:RequestTag/clanker_env]
+    form: guessed
     source: [pike]
 
   # The launch template of the nodes.
@@ -1024,6 +1036,7 @@ entries:
       aws:ResourceTag/clanker_env: ["{env}"]
       aws:RequestTag/clanker_env: ["{env}"]
       aws:TagKeys: *tags
+    form: guessed
     source: [pike, provider eks/node_group.go, SAR eks CreateNodegroup]
   - layer: 20-cluster
     roles: [applier]
@@ -1032,6 +1045,7 @@ entries:
     actions: [eks:TagResource]
     arn: "arn:{partition}:eks:{region}:{account}:nodegroup/clanker-{env}/default/*"
     context: *tag_on_create
+    form: guessed
     source: [SAR eks CreateNodegroup]
   - layer: 20-cluster
     roles: [applier]
@@ -1220,6 +1234,7 @@ entries:
       eks:DeleteNodegroup]
     arn: "arn:{partition}:eks:{region}:{account}:nodegroup/clanker-{env}/default/*"
     context: *env
+    form: guessed
     source: [pike, provider eks/node_group.go]
   - layer: 20-cluster
     roles: [applier]
@@ -1228,6 +1243,7 @@ entries:
     actions: [eks:TagResource]
     arn: "arn:{partition}:eks:{region}:{account}:nodegroup/clanker-{env}/default/*"
     context: *retag
+    form: guessed
     source: [pike]
 
   # The add-ons: the Pod Identity agent, and the EFS CSI driver with its pod identity.
@@ -1241,6 +1257,7 @@ entries:
       aws:ResourceTag/clanker_env: ["{env}"]
       aws:RequestTag/clanker_env: ["{env}"]
       aws:TagKeys: *tags
+    form: guessed
     source: [pike, provider eks/addon.go, SAR eks CreateAddon]
   - layer: 20-cluster
     roles: [applier]
@@ -1249,6 +1266,7 @@ entries:
     actions: [eks:CreateAddon, eks:TagResource]
     arn: "arn:{partition}:eks:{region}:{account}:podidentityassociation/clanker-{env}/*"
     context: *tag_on_create
+    form: guessed
     source: [SAR eks CreateAddon]
   - layer: 20-cluster
     roles: [applier]
@@ -1257,6 +1275,7 @@ entries:
     actions: [eks:TagResource]
     arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/aws-efs-csi-driver/*"
     context: *tag_on_create
+    form: guessed
     source: [SAR eks CreateAddon]
   - layer: 20-cluster
     roles: [applier]
@@ -1293,6 +1312,7 @@ entries:
     actions: [eks:UpdateAddon, eks:DescribeUpdate, eks:DeleteAddon]
     arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/aws-efs-csi-driver/*"
     context: *env
+    form: guessed
     source: [pike, provider eks/addon.go]
   - layer: 20-cluster
     roles: [applier]
@@ -1301,6 +1321,7 @@ entries:
     actions: [eks:TagResource]
     arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/eks-pod-identity-agent/*"
     context: *tag_on_create
+    form: guessed
     source: [SAR eks CreateAddon]
   - layer: 20-cluster
     roles: [planner, applier]
@@ -1317,6 +1338,7 @@ entries:
     actions: [eks:UpdateAddon, eks:DescribeUpdate, eks:DeleteAddon]
     arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/eks-pod-identity-agent/*"
     context: *env
+    form: guessed
     source: [pike, provider eks/addon.go]
   - layer: 20-cluster
     roles: [applier]
@@ -1325,6 +1347,7 @@ entries:
     actions: [eks:UpdateAddon, eks:DeleteAddon]
     arn: "arn:{partition}:eks:{region}:{account}:podidentityassociation/clanker-{env}/*"
     context: *env
+    form: guessed
     source: [SAR eks UpdateAddon, SAR eks DeleteAddon]
   # The path ARNs that EKS has used for add-on calls (aws/containers-roadmap#1172).
   - layer: 20-cluster
@@ -1337,6 +1360,7 @@ entries:
       arn: "*"
       without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
     context: *create
+    form: guessed
     source: ["seen live #300", "doc https://github.com/aws/containers-roadmap/issues/1172"]
     note: >-
       The live apply of #300 failed at CreateAddon of eks-pod-identity-agent (403, no
@@ -1354,6 +1378,7 @@ entries:
     arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/addons/eks-pod-identity-agent"
     simulate:
       arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/eks-pod-identity-agent/*"
+    form: guessed
     source: ["doc https://github.com/aws/containers-roadmap/issues/1172"]
     note: Not seen live. If EKS still checks the create on a path ARN, it may check the
       delete on this one too.
@@ -1365,6 +1390,7 @@ entries:
     arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/addons/aws-efs-csi-driver"
     simulate:
       arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/aws-efs-csi-driver/*"
+    form: guessed
     source: ["doc https://github.com/aws/containers-roadmap/issues/1172"]
     note: As for eks-pod-identity-agent.
 
@@ -1379,6 +1405,7 @@ entries:
       aws:ResourceTag/clanker_env: ["{env}"]
       aws:RequestTag/clanker_env: ["{env}"]
       aws:TagKeys: *tags
+    form: guessed
     source: [pike, provider eks/access_entry.go, SAR eks CreateAccessEntry]
     note: SAR also lists iam:PassRole for CreateAccessEntry, with iam:PassedToService
       ec2.amazonaws.com; that is for the access entries of node roles, not of type STANDARD.
@@ -1389,6 +1416,7 @@ entries:
     actions: [eks:TagResource]
     arn: "arn:{partition}:eks:{region}:{account}:access-entry/clanker-{env}/role/{account}/clanker-{env}-planner/*"
     context: *tag_on_create
+    form: guessed
     source: [SAR eks CreateAccessEntry]
   - layer: 20-cluster
     roles: [planner, applier]
@@ -1405,6 +1433,7 @@ entries:
     actions: [eks:UpdateAccessEntry, eks:DeleteAccessEntry]
     arn: "arn:{partition}:eks:{region}:{account}:access-entry/clanker-{env}/role/{account}/clanker-{env}-planner/*"
     context: *env
+    form: guessed
     source: [pike, provider eks/access_entry.go]
   - layer: 20-cluster
     roles: [applier]
@@ -1413,6 +1442,7 @@ entries:
     actions: [eks:AssociateAccessPolicy, eks:DisassociateAccessPolicy]
     arn: "arn:{partition}:eks:{region}:{account}:access-entry/clanker-{env}/role/{account}/clanker-{env}-planner/*"
     context: *env
+    form: guessed
     source: [pike, provider eks/access_policy_association.go]
   - layer: 20-cluster
     roles: [planner, applier]
