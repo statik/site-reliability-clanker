@@ -19,15 +19,16 @@ const STEPS = [
   { id: "gcp-signin", title: "Sign in", only: "gcp" },
   { id: "project", title: "Project", only: "gcp" },
   { id: "survey", title: "Survey", only: "gcp" },
+  { id: "gcp-place", title: "Network", only: "gcp" },
   { id: "where", title: "Network", only: "aws" },
   // On AWS the model comes after the network: Amazon Bedrock answers in the region of it.
   { id: "key", title: "Language model", only: "aws" },
   { id: "details", title: "Names and tags", only: "aws" },
-  // The wizard does not create the control plane in Google Cloud yet.
-  { id: "review", title: "Review", except: "gcp" },
-  { id: "create", title: "Create", except: "gcp" },
+  { id: "review", title: "Review" },
+  { id: "create", title: "Create" },
   { id: "handover", title: "Hand over", only: "local" },
   { id: "done", title: "Done", only: "aws" },
+  { id: "gcp-done", title: "Done", only: "gcp" },
 ];
 
 let view = null;
@@ -43,7 +44,7 @@ const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, packs: 
   details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", databaseClass: "",
   backupDays: 7, multiAZ: false, multiAZChosen: false, confirm: "", finalSnapshot: true, downgrade: false,
   gcpProjects: null, gcpProject: "", gcpProjectsError: "", gcpRegion: "", gcpCheckModel: false, gcpReport: null,
-  gcpSurveying: false };
+  gcpSurveying: false, gcpPlace: null, gcpConfirm: "", gcpFinalBackup: true };
 
 async function call(method, path, body) {
   const response = await fetch(path, {
@@ -1132,12 +1133,157 @@ function drawSurvey() {
     form.gcpSurveying ? el("p", {}, el("span", { class: "spinner" }), "Reading the project…") : null,
     notice(),
     form.gcpReport ? reportBlock(form.gcpReport) : null,
-    form.gcpReport ? el("p", { class: "help" }, "The wizard does not create the control plane in Google Cloud " +
-      "yet.") : null,
     buttons(
       button("Back", "secondary", () => go("project")),
-      button(form.gcpReport ? "Survey again" : "Survey the project", "primary", runGcpSurvey, form.gcpSurveying)),
+      button(form.gcpReport ? "Survey again" : "Survey the project", form.gcpReport ? "secondary" : "primary",
+        runGcpSurvey, form.gcpSurveying),
+      form.gcpReport ? button("Continue", "primary", () => go("gcp-place"), form.gcpSurveying) : null),
   ];
+}
+
+// ---------------------------------------------------------------- 4d. Google Cloud network
+
+// gcpPlaceForm fills the form of the step Network of Google Cloud from the saved choice.
+function gcpPlaceForm() {
+  const saved = view.state.gcp_place ?? {};
+  form.gcpPlace = { network: saved.network ?? "", subnet: saved.subnet ?? "", dns_domain: saved.dns_domain ?? "",
+    proxy_subnet_range: saved.proxy_subnet_range ?? "", access: saved.access ?? "network",
+    without_deny_guard: saved.without_deny_guard ?? false, database_tier: saved.database_tier ?? "db-g1-small" };
+}
+
+function gcpField(label, key, help) {
+  return el("label", { class: "field" }, label,
+    el("input", { type: "text", value: form.gcpPlace[key], autocomplete: "off", spellcheck: "false",
+      oninput: (event) => { form.gcpPlace[key] = event.target.value; } }),
+    help ? el("span", { class: "help" }, help) : null);
+}
+
+function gcpAccessChoice(value, title, text) {
+  return el("label", { class: "choice" },
+    el("input", { type: "radio", name: "gcp-access", value, checked: form.gcpPlace.access === value,
+      onchange: () => { form.gcpPlace.access = value; } }),
+    el("span", {}, el("strong", {}, title), el("span", { class: "help" }, text)));
+}
+
+// denyGuardAllowed says whether the survey found that the person can create the IAM deny policy of the guard.
+function denyGuardAllowed() {
+  const guard = form.gcpReport?.deny_guard;
+  return guard?.on_project === "yes" || guard?.on_organization === "yes";
+}
+
+function drawGcpPlace() {
+  if (form.gcpPlace === null) gcpPlaceForm();
+  const region = view.state.gcp_region ?? "";
+  return [
+    el("h1", {}, "Choose the network"),
+    el("p", { class: "lead" }, `The control plane uses a network and a subnet of yours in ${region}, with Private ` +
+      "Google Access. The installer adds a proxy-only subnet when the network has none in the region, Cloud NAT " +
+      "when no NAT covers the subnet, and two firewall rules for the core. Nothing gets an external address."),
+    gcpField("Network", "network", "projects/PROJECT/global/networks/NAME"),
+    gcpField("Subnet", "subnet", `projects/PROJECT/regions/${region}/subnetworks/NAME`),
+    gcpField("Range of the proxy-only subnet", "proxy_subnet_range", "Only when the network has no proxy-only " +
+      "subnet in the region: a free range of 64 addresses or more, such as 10.129.0.0/23."),
+    gcpField("Delegated domain of the names", "dns_domain", "Such as gcp.example.com. The installer makes a " +
+      "Cloud DNS zone for it and shows the 4 NS records to add in its parent zone."),
+    el("fieldset", { class: "choices" }, el("legend", {}, "How people reach the dashboard"),
+      gcpAccessChoice("network", "Through the network", "This machine and the browsers of the people have a " +
+        "path into the network, such as a VPN."),
+      gcpAccessChoice("tunnel", "Through the tunnel of the desktop app", "No path into the network: the app opens " +
+        "an IAP tunnel to the core and shows the dashboard in its own window.")),
+    denyGuardAllowed() ? null : el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.gcpPlace.without_deny_guard,
+        onchange: (event) => { form.gcpPlace.without_deny_guard = event.target.checked; } }),
+      " Run without the IAM deny policy of the guard. The survey found that you cannot create it: it needs " +
+        "roles/iam.denyAdmin on the organization. Without it only their allow bindings limit the agent " +
+        "identities. The installer records this choice."),
+    notice(),
+    buttons(
+      button("Back", "secondary", () => go("survey")),
+      button("Continue", "primary", saveGcpPlace)),
+  ];
+}
+
+async function saveGcpPlace() {
+  try {
+    await call("POST", "/api/gcp/place", form.gcpPlace);
+    await refresh();
+    go("review");
+  } catch (error) { fail(error); }
+}
+
+function drawGcpReview() {
+  const reviewed = (view.review ?? []).length > 0;
+  if (!reviewed && !message) startReview();
+  return [
+    el("h1", {}, reviewed ? "This is what the wizard will create in Google Cloud." : "Working out what will be created"),
+    el("p", { class: "lead" }, `Phase 1 of the control plane ${view.state.env} in the project ` +
+      `${view.state.gcp_project}. The installer checks the network against the project before it plans, and ` +
+      "applies only a plan that changes nothing of other owners. It costs about 30 USD each week."),
+    reviewed ? reviewTable(view.review) : null,
+    notice(),
+    buttons(
+      button("Back", "secondary", () => go("gcp-place")),
+      button("Create", "primary", startDeploy, !reviewed || jobRunning())),
+  ];
+}
+
+function drawGcpCreate() {
+  const failed = view.job?.status === "failed";
+  return [
+    el("h1", {}, failed ? "The installation stopped." : "Creating S.R.C. in your Google Cloud project"),
+    el("p", { class: "lead" }, failed
+      ? "Fix the cause that the log names, then press Create again. It goes on from the step that failed."
+      : "This takes a while: the database and the certificate take the longest. When the log shows the 4 NS " +
+        "records, add them in the parent zone of the domain; the installer waits for them."),
+    jobSteps(view.job),
+    plansBlock(view.job),
+    jobBlock(),
+    notice(),
+    failed ? buttons(button("Back to the review", "secondary", reviewAgain),
+      button("Create again", "primary", startDeploy, jobRunning())) : null,
+  ];
+}
+
+function drawGcpDone() {
+  const result = view.state.gcp_result;
+  if (!result) {
+    return [el("h1", {}, "S.R.C. is not installed in your Google Cloud project."),
+      buttons(button("Back to the review", "secondary", () => go("review")))];
+  }
+  return [
+    el("h1", {}, "Phase 1 of your control plane runs."),
+    el("p", { class: "lead" }, "Keycloak runs behind the internal load balancer with its certificate. The core, its " +
+      "runners and 00-bootstrap are not built for Google Cloud yet."),
+    el("dl", { class: "facts" },
+      el("div", {}, el("dt", {}, "Keycloak"), el("dd", {}, result.keycloak_url)),
+      el("div", {}, el("dt", {}, "Dashboard, with the core"), el("dd", {}, result.dashboard_url)),
+      el("div", {}, el("dt", {}, `NS records of ${result.dns_domain}`),
+        el("dd", {}, (result.name_servers ?? []).join(", "))),
+      el("div", {}, el("dt", {}, "Price of one week, about"), el("dd", {}, `${money(result.weekly_usd)} USD`))),
+    notice(),
+    el("h2", {}, "Remove"),
+    el("p", { class: "help" }, "Remove deletes everything that Create made and checks that nothing is left. Cloud " +
+      `SQL keeps a final backup of the database for 30 days unless you choose none. Type ${view.state.env} to ` +
+      "confirm. Then delete the NS records in the parent zone."),
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.gcpFinalBackup,
+        onchange: (event) => { form.gcpFinalBackup = event.target.checked; } }),
+      " Keep a final backup of the database"),
+    el("label", { class: "field" }, "Name of the environment",
+      el("input", { type: "text", value: form.gcpConfirm, autocomplete: "off", spellcheck: "false",
+        oninput: (event) => { form.gcpConfirm = event.target.value; } })),
+    buttons(button(`Remove ${view.state.env}`, "danger", startGcpRemove, jobRunning())),
+  ];
+}
+
+async function startGcpRemove() {
+  try {
+    await call("POST", "/api/gcp/remove", { env: form.gcpConfirm, final_backup: form.gcpFinalBackup });
+    form.gcpConfirm = "";
+    await refresh();
+    go("remove");
+    watchJob();
+  } catch (error) { fail(error); }
 }
 
 // ---------------------------------------------------------------- 5. network
@@ -1655,6 +1801,7 @@ const money = (value) => value.toFixed(2);
 
 function drawReview() {
   if (targetOf() === "aws") return drawAwsReview();
+  if (targetOf() === "gcp") return drawGcpReview();
   const reviewed = (view.review ?? []).length > 0;
   if (!reviewed && !message) startReview();
   return [
@@ -1851,7 +1998,10 @@ async function startDeploy() {
     await call("POST", "/api/deploy", targetOf() === "aws" ? { downgrade: form.downgrade } : undefined);
     await refresh();
     go("create");
-    watchJob(async () => (targetOf() === "aws" ? showControlPlane() : go("handover")));
+    watchJob(async () => {
+      if (targetOf() === "aws") return showControlPlane();
+      return go(targetOf() === "gcp" ? "gcp-done" : "handover");
+    });
   } catch (error) { fail(error); }
 }
 
@@ -1907,6 +2057,7 @@ function jobSteps(job) {
 
 function drawCreate() {
   const failed = view.job?.status === "failed";
+  if (targetOf() === "gcp") return drawGcpCreate();
   if (targetOf() === "aws") {
     const label = runLabel();
     const running = view.upgrade ? "Applying the changes in your AWS account" : "Creating S.R.C. in your AWS account";
@@ -2148,8 +2299,9 @@ async function startRemove() {
 function drawRemove() {
   if (view.job?.name !== "remove") return drawRemoveConfirm();
   const status = view.job.status;
-  const title = { running: "Removing S.R.C. from your AWS account", failed: "The removal stopped.",
-    done: "S.R.C. is removed from your AWS account." }[status] ?? "Removal";
+  const where = targetOf() === "gcp" ? "your Google Cloud project" : "your AWS account";
+  const title = { running: `Removing S.R.C. from ${where}`, failed: "The removal stopped.",
+    done: `S.R.C. is removed from ${where}.` }[status] ?? "Removal";
   return [
     el("h1", {}, title),
     el("p", { class: "lead" }, status === "failed"
@@ -2162,7 +2314,8 @@ function drawRemove() {
     notice(),
     status === "failed" ? buttons(button("Remove again", "danger", async () => {
       form.confirm = view.state.env;
-      await startRemove();
+      form.gcpConfirm = view.state.env;
+      await (targetOf() === "gcp" ? startGcpRemove() : startRemove());
     }, jobRunning())) : null,
     status === "done" ? buttons(button("Back to the start", "secondary", () => go("target"))) : null,
   ];
@@ -2231,7 +2384,8 @@ async function resume() {
 }
 
 const DRAW = { target: drawTarget, checks: drawChecks, key: drawKey, signin: drawSignIn, "gcp-signin": drawGcpSignIn,
-  project: drawProject, survey: drawSurvey, where: drawWhere,
+  project: drawProject, survey: drawSurvey, "gcp-place": drawGcpPlace, "gcp-done": drawGcpDone,
+  where: drawWhere,
   details: drawDetails, review: drawReview, create: drawCreate, handover: drawHandover, done: drawDone,
   remove: drawRemove };
 
@@ -2310,6 +2464,7 @@ async function start() {
     }
   }
   if (view.state.target === "aws" && view.state.installed) step = "done";
+  if (view.state.target === "gcp" && view.state.gcp_result) step = "gcp-done";
   // A Create that failed shows its log; one that ended goes to Done.
   if (view.job?.name === "install" && view.job.status === "failed") step = "create";
   if (view.job?.name === "remove") step = "remove";

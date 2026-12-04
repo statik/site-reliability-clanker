@@ -19,10 +19,6 @@ const (
 	gcpFailed   = "failed"
 )
 
-// errNoGCPInstall refuses the review and the Create of an environment in Google Cloud.
-var errNoGCPInstall = userError{"the wizard cannot create the control plane in Google Cloud " +
-	"yet: it signs in and chooses the project only"}
-
 // gcpProjectPattern is the form of the ID of a Google Cloud project, with the domain of an
 // older project in front.
 var gcpProjectPattern = regexp.MustCompile(`^([a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
