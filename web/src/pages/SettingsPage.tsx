@@ -213,7 +213,7 @@ export function SettingsPage() {
     <>
       <PageHeader title="Settings">
         What this control plane uses to write and to explain, the model server on this
-        machine, your tokens for git and scripts, and the version of S.R.C.
+        machine, your tokens for git, scripts and AI clients, and the version of S.R.C.
       </PageHeader>
       <Loaded state={settings} what="the settings">
         {(data) => <ModelSection data={data} user={user} reload={settings.reload} />}

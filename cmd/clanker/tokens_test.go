@@ -138,11 +138,11 @@ type madeToken struct {
 	Secret string       `json:"secret"`
 }
 
-// makeToken makes a personal access token in the browser of a person.
-func (s tokenSite) makeToken(t *testing.T, browser *http.Client, name string) madeToken {
+// makeToken makes a personal access token of a scope in the browser of a person.
+func (s tokenSite) makeToken(t *testing.T, browser *http.Client, name, scope string) madeToken {
 	t.Helper()
-	answer := s.expect(t, browser, `POST /api/v1/tokens {"name":"`+name+`","days":30}`, "",
-		http.StatusOK, `"kind":"personal"`)
+	answer := s.expect(t, browser, `POST /api/v1/tokens {"name":"`+name+`","scope":"`+scope+
+		`","days":30}`, "", http.StatusOK, `"kind":"personal","scope":"`+scope+`"`)
 	var made madeToken
 	if err := json.Unmarshal([]byte(answer), &made); err != nil || made.Secret == "" {
 		t.Fatalf("the answer to a new token: %s, %v", answer, err)
@@ -168,16 +168,18 @@ func checkTokenEvents(t *testing.T, log *audit.Log, secret string) {
 func TestATokenFromTheDashboardWorksForGitUntilItsPersonRevokesIt(t *testing.T) {
 	s := newTokenSite(t)
 	alice := s.browser(t, "alice@example.com")
-	made := s.makeToken(t, alice, "laptop")
+	made := s.makeToken(t, alice, "laptop", signin.ScopeAPI)
 	program := &http.Client{}
 	refs := "GET /git/" + orchestrator.PlatformRepo + ".git/info/refs?service=git-upload-pack"
 	s.expect(t, program, refs, made.Secret, http.StatusOK, "")
 	s.expect(t, program, "GET /api/v1/me", made.Secret, http.StatusOK, "alice@example.com")
 	// A program with the token cannot make a token with a longer life.
-	s.expect(t, program, `POST /api/v1/tokens {"name":"more","days":90}`, made.Secret,
-		http.StatusForbidden, "browser")
-	s.expect(t, alice, `POST /api/v1/tokens {"name":"","days":30}`, "", http.StatusBadRequest,
-		"name")
+	s.expect(t, program, `POST /api/v1/tokens {"name":"more","scope":"api","days":90}`,
+		made.Secret, http.StatusForbidden, "browser")
+	s.expect(t, alice, `POST /api/v1/tokens {"name":"","scope":"api","days":30}`, "",
+		http.StatusBadRequest, "name")
+	s.expect(t, alice, `POST /api/v1/tokens {"name":"laptop","days":30}`, "",
+		http.StatusBadRequest, `its scope is \"\"`)
 
 	// bob sees only his own tokens and cannot revoke the token of alice.
 	bob := s.browser(t, "bob@example.com")
@@ -195,7 +197,7 @@ func TestATokenFromTheDashboardWorksForGitUntilItsPersonRevokesIt(t *testing.T) 
 
 func TestAnAdminRevokesTheTokenOfAnotherPerson(t *testing.T) {
 	s := newTokenSite(t)
-	made := s.makeToken(t, s.browser(t, "bob@example.com"), "ci")
+	made := s.makeToken(t, s.browser(t, "bob@example.com"), "ci", signin.ScopeAPI)
 	alice := s.browser(t, "alice@example.com")
 	s.expect(t, alice, fmt.Sprintf("DELETE /api/v1/tokens/%d", made.Token.Number), "",
 		http.StatusOK, "bob@example.com")

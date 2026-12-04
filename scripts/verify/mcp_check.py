@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Check the MCP server of a core of the local target that has the sign-in on (docs/MCP.md).
 
-The check is an MCP client of the revision 2026-07-28, with the tokens of carol (admin) and
-dave (viewer). It checks the path of the issue #427:
+The check is an MCP client of the revision 2026-07-28, with the tokens of scope mcp of carol
+(admin) and dave (viewer). It checks the path of the issues #427 and #433:
   - a request with no token is refused;
+  - the API and the repositories refuse a token of scope mcp, with its scope;
   - the client lists the tools and what waits;
   - with no work item of tier T3 that waits, carol proposes to add the pack nginx;
   - the client reads the plan of the work item of tier T3;
@@ -22,6 +23,7 @@ The core runs with CLANKER_OIDC_ISSUER set to the fake identity provider, carol 
 and alice an approver. The last line is "RESULT: every check of the MCP server passed".
 """
 
+import base64
 import http.cookiejar
 import json
 import sys
@@ -47,7 +49,7 @@ class Person:
             # The core of a check may serve no dashboard: the last page answers 404.
             if error.code != 404:
                 raise
-        made = self.api("POST", "/tokens", {"name": "mcp_check", "days": 1})
+        made = self.api("POST", "/tokens", {"name": "mcp_check", "scope": "mcp", "days": 1})
         self.token, self.secret = made["token"], made["secret"]
         self.calls = 0
 
@@ -156,6 +158,36 @@ def wait_state(person, work_item, states, seconds):
     return state
 
 
+def status_of(url, authorization):
+    """Sends a GET request with the header Authorization and returns the status and the body."""
+    request = urllib.request.Request(url, headers={"Authorization": authorization})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            return answer.status, answer.read().decode()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode()
+
+
+def check_scope(check, dave):
+    """Checks that the API and the repositories refuse the token of scope mcp, and record the
+    refusal."""
+    password = base64.b64encode(f"x:{dave.secret}".encode()).decode()
+    for path, authorization in (
+        ("/api/v1/me", "Bearer " + dave.secret),
+        ("/git/platform-live.git/info/refs?service=git-upload-pack", "Basic " + password),
+    ):
+        status, text = status_of(dave.base + path, authorization)
+        check.expect(
+            status == 403 and "has the scope mcp" in text,
+            f"the token of scope mcp is refused on {path} ({status})",
+        )
+    refused = dave.api("GET", "/events?types=token.refused&limit=10")
+    check.expect(
+        any(e["data"].get("token") == dave.token["id"] for e in refused),
+        "the audit log records the refusals of the token",
+    )
+
+
 def check_reading(check, dave):
     """Checks the tools that read, and returns the work items that wait."""
     status, _ = dave.mcp("tools/list", {}, secret="")
@@ -258,6 +290,7 @@ def main():
     base, idp = sys.argv[1].rstrip("/"), sys.argv[2].rstrip("/")
     check = Check()
     carol, alice, dave = (Person(base, idp, name) for name in ("carol", "alice", "dave"))
+    check_scope(check, dave)
     env, waiting = check_reading(check, dave)
     t3 = waiting_t3(check, carol, env, waiting)
     check_plan(check, dave, t3["id"])

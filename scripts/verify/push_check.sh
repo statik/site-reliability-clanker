@@ -87,11 +87,12 @@ wait_state() {
   echo "${state}"
 }
 
-# make_token makes a token of carol in the browser session and writes it to the file $1.
-# It prints the ID of the token.
+# make_token makes a token of scope api of carol in the browser session and writes it to the
+# file $1. It prints the ID of the token.
 make_token() {
-  local answer
-  answer="$(api carol POST /tokens "{\"name\":\"push check ${stamp}\",\"days\":1}")"
+  local body answer
+  body="{\"name\":\"push check ${stamp}\",\"scope\":\"api\",\"days\":1}"
+  answer="$(api carol POST /tokens "${body}")"
   echo "${answer}" | json 'd["secret"]' >"$1"
   echo "${answer}" | json 'd["token"]["id"]'
 }

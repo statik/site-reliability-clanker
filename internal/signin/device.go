@@ -146,8 +146,8 @@ func (s *Service) issue(r *http.Request, email string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.insertToken(r.Context(), token, email, deviceTokenName, KindDevice,
-		tokenLife); err != nil {
+	if _, err := s.insertToken(r.Context(), token, Token{Name: deviceTokenName,
+		Kind: KindDevice, Scope: ScopeAPI, Email: email}, tokenLife); err != nil {
 		return "", err
 	}
 	return token, nil

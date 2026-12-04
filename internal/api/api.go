@@ -383,10 +383,14 @@ func refuse(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-// gate lets a request through only when a known user is signed in. A browser that opens a
-// page goes to the sign-in. Every other request gets an error and no content.
+// gate lets a request through only when a known user is signed in, with a token whose
+// scope covers the path when it carries a token. A browser that opens a page goes to the
+// sign-in. Every other request gets an error and no content.
 func (s *Server) gate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.outOfScope(w, r) {
+			return
+		}
 		if open(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
