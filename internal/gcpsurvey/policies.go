@@ -107,8 +107,7 @@ var constraints = []constraint{
 		"accounts of the project only")},
 	{"iam.disableServiceAccountKeyCreation", always(No, "the plan makes no service account "+
 		"key")},
-	{"run.allowedIngress", always(No, "the runners are Cloud Run jobs, which take no "+
-		"requests")},
+	{"run.allowedIngress", runIngress},
 	{"run.allowedVPCEgress", runEgress},
 }
 
@@ -212,6 +211,23 @@ func cmek(r rules, _ plan) (string, string) {
 			"Google-managed keys", strings.Join(needs, ", "))
 	}
 	return No, "no service of the plan needs a customer-managed key"
+}
+
+// keycloakIngress is the ingress of the Cloud Run service of Keycloak in the home stack: the
+// internal load balancer only. The runners are Cloud Run jobs, which take no requests.
+const keycloakIngress = "internal-and-cloud-load-balancing"
+
+// runIngress checks that Keycloak, a Cloud Run service, may take the requests of the
+// internal load balancer.
+func runIngress(r rules, _ plan) (string, string) {
+	switch {
+	case r.denyAll || contains(r.denied, keycloakIngress):
+		return Yes, "Keycloak is a Cloud Run service with the ingress " + keycloakIngress
+	case r.allowAll || len(r.allowed) == 0 || contains(r.allowed, keycloakIngress):
+		return No, "Keycloak may take the requests of the internal load balancer"
+	}
+	return Yes, "Keycloak is a Cloud Run service with the ingress " + keycloakIngress +
+		", which the policy does not allow"
 }
 
 // runEgress checks that the runner jobs may send the traffic for private ranges through

@@ -1,0 +1,766 @@
+# The home stack on Google Cloud with mock providers: no project is used. The labels that
+# the provider adds by default_labels are checked in labels.tftest.hcl with the real
+# provider, because a mock provider does not compute them.
+
+mock_provider "google" {
+  mock_data "google_compute_subnetwork" {
+    defaults = {
+      network                  = "https://www.googleapis.com/compute/v1/projects/test-project/global/networks/net"
+      private_ip_google_access = true
+      self_link                = "https://www.googleapis.com/compute/v1/projects/test-project/regions/us-central1/subnetworks/apps"
+    }
+  }
+
+  mock_resource "google_sql_database_instance" {
+    defaults = {
+      psc_service_attachment_link = "projects/tenant-1/regions/us-central1/serviceAttachments/a-1"
+    }
+  }
+
+  mock_resource "google_certificate_manager_dns_authorization" {
+    defaults = {
+      dns_resource_record = [{
+        name = "_acme-challenge_abc.src-test.gcp.example.com."
+        type = "CNAME"
+        data = "abc.1.authorize.certificatemanager.goog."
+      }]
+    }
+  }
+
+  mock_resource "google_certificate_manager_certificate" {
+    defaults = { id = "projects/test-project/locations/us-central1/certificates/clanker-test-core" }
+  }
+
+  mock_resource "google_dns_managed_zone" {
+    defaults = {
+      name_servers = ["ns-cloud-a1.googledomains.com.", "ns-cloud-a2.googledomains.com.",
+      "ns-cloud-a3.googledomains.com.", "ns-cloud-a4.googledomains.com."]
+    }
+  }
+
+  mock_resource "google_secret_manager_secret_version" {
+    defaults = { version = "1" }
+  }
+}
+
+mock_provider "random" {}
+
+mock_provider "tls" {}
+
+# The Ed25519 key of test 1 in RFC 8032, so that the signing key has a known value.
+override_resource {
+  target = tls_private_key.signing
+  values = {
+    private_key_pem_pkcs8 = <<-EOT
+      -----BEGIN PRIVATE KEY-----
+      MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g
+      -----END PRIVATE KEY-----
+    EOT
+    public_key_pem        = <<-EOT
+      -----BEGIN PUBLIC KEY-----
+      MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=
+      -----END PUBLIC KEY-----
+    EOT
+  }
+}
+
+override_resource {
+  target = google_service_account.core
+  values = {
+    email  = "clanker-test-core@test-project.iam.gserviceaccount.com"
+    member = "serviceAccount:clanker-test-core@test-project.iam.gserviceaccount.com"
+  }
+}
+
+override_resource {
+  target = google_service_account.keycloak
+  values = {
+    email  = "clanker-test-core-idp@test-project.iam.gserviceaccount.com"
+    member = "serviceAccount:clanker-test-core-idp@test-project.iam.gserviceaccount.com"
+  }
+}
+
+override_resource {
+  target = google_compute_address.load_balancer
+  values = { address = "10.20.0.5", id = "projects/test-project/regions/us-central1/addresses/clanker-test-core-lb" }
+}
+
+override_resource {
+  target = google_compute_address.database
+  values = { address = "10.20.0.6", id = "projects/test-project/regions/us-central1/addresses/clanker-test-core-db" }
+}
+
+override_resource {
+  target = random_password.database
+  values = { result = "databasepassword" }
+}
+
+variables {
+  env_name           = "test"
+  project_id         = "test-project"
+  region             = "us-central1"
+  network            = "projects/test-project/global/networks/net"
+  subnet             = "projects/test-project/regions/us-central1/subnetworks/apps"
+  proxy_subnet_range = "10.129.0.0/23"
+  dns_domain         = "gcp.example.com"
+  keycloak_realm     = file("../keycloak-realm.json")
+}
+
+run "nothing_has_an_external_address" {
+  command = apply
+
+  assert {
+    condition = (
+      !google_sql_database_instance.core.settings[0].ip_configuration[0].ipv4_enabled &&
+      length(google_sql_database_instance.core.settings[0].ip_configuration[0].authorized_networks) == 0 &&
+      google_sql_database_instance.core.settings[0].ip_configuration[0].private_network == null
+    )
+    error_message = "The database must have no public address and no address by private services access."
+  }
+
+  assert {
+    condition = alltrue([
+      google_compute_address.load_balancer.address_type == "INTERNAL",
+      google_compute_address.database.address_type == "INTERNAL",
+    ])
+    error_message = "Each address of the home must be internal."
+  }
+
+  assert {
+    condition = (
+      google_compute_forwarding_rule.https.load_balancing_scheme == "INTERNAL_MANAGED" &&
+      google_compute_forwarding_rule.https.ip_address == google_compute_address.load_balancer.id &&
+      google_compute_forwarding_rule.https.port_range == "443"
+    )
+    error_message = "The load balancer must be a regional internal Application Load Balancer on the internal address and port 443."
+  }
+
+  assert {
+    condition     = google_cloud_run_v2_service.keycloak.ingress == "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+    error_message = "Only the load balancer may reach Keycloak."
+  }
+}
+
+run "the_database_is_reached_through_private_service_connect" {
+  command = apply
+
+  assert {
+    condition = (
+      google_sql_database_instance.core.settings[0].ip_configuration[0].psc_config[0].psc_enabled &&
+      tolist(google_sql_database_instance.core.settings[0].ip_configuration[0].psc_config[0].allowed_consumer_projects) == tolist(["test-project"])
+    )
+    error_message = "The database must accept the Private Service Connect endpoint of this project only."
+  }
+
+  assert {
+    condition = (
+      google_compute_forwarding_rule.database.target == "projects/tenant-1/regions/us-central1/serviceAttachments/a-1" &&
+      google_compute_forwarding_rule.database.load_balancing_scheme == "" &&
+      google_compute_forwarding_rule.database.ip_address == google_compute_address.database.id &&
+      google_compute_address.database.subnetwork == "https://www.googleapis.com/compute/v1/projects/test-project/regions/us-central1/subnetworks/apps"
+    )
+    error_message = "The endpoint must be an address of the subnet and a forwarding rule to the service attachment of the database."
+  }
+
+  assert {
+    condition     = google_sql_database_instance.core.settings[0].ip_configuration[0].ssl_mode == "ENCRYPTED_ONLY"
+    error_message = "The database must refuse a connection without TLS."
+  }
+
+  assert {
+    condition = nonsensitive(google_secret_manager_secret_version.core["CLANKER_DATABASE_URL"].secret_data) == join("", [
+      "postgres://clanker:databasepassword@10.20.0.6:5432/clanker?sslmode=require&",
+      "options=-c%20statement_timeout%3D5min",
+    ])
+    error_message = "CLANKER_DATABASE_URL must name the endpoint, require TLS and set the statement timeout."
+  }
+}
+
+run "the_database_keeps_its_backups_and_refuses_a_delete" {
+  command = plan
+
+  assert {
+    condition = (
+      google_sql_database_instance.core.database_version == "POSTGRES_18" &&
+      google_sql_database_instance.core.settings[0].edition == "ENTERPRISE" &&
+      google_sql_database_instance.core.settings[0].tier == "db-g1-small" &&
+      google_sql_database_instance.core.settings[0].availability_type == "ZONAL"
+    )
+    error_message = "The database of a test environment is PostgreSQL 18 of the edition ENTERPRISE on db-g1-small in one zone."
+  }
+
+  assert {
+    condition = (
+      google_sql_database_instance.core.deletion_protection &&
+      google_sql_database_instance.core.settings[0].deletion_protection_enabled
+    )
+    error_message = "OpenTofu and Cloud SQL must both refuse to delete the database."
+  }
+
+  assert {
+    condition = (
+      google_sql_database_instance.core.settings[0].backup_configuration[0].enabled &&
+      google_sql_database_instance.core.settings[0].backup_configuration[0].point_in_time_recovery_enabled &&
+      google_sql_database_instance.core.settings[0].backup_configuration[0].transaction_log_retention_days == 7 &&
+      google_sql_database_instance.core.settings[0].backup_configuration[0].backup_retention_settings[0].retained_backups == 7
+    )
+    error_message = "The database must keep 7 daily backups and 7 days of the log for point-in-time recovery."
+  }
+
+  assert {
+    condition = (
+      google_sql_database_instance.core.settings[0].final_backup_config[0].enabled &&
+      google_sql_database_instance.core.settings[0].final_backup_config[0].retention_days == 30
+    )
+    error_message = "Cloud SQL must take a final backup when it deletes the database and keep it for 30 days."
+  }
+
+  assert {
+    condition = (
+      google_sql_database.core.deletion_policy == "ABANDON" &&
+      google_sql_user.core.deletion_policy == "ABANDON"
+    )
+    error_message = "The destroy must leave the database and the user to the deletion of the instance, which owns their tables."
+  }
+
+  assert {
+    condition = {
+      for flag in google_sql_database_instance.core.settings[0].database_flags : flag.name => flag.value
+      } == {
+      tcp_keepalives_idle                 = "30"
+      tcp_keepalives_interval             = "10"
+      tcp_keepalives_count                = "3"
+      idle_in_transaction_session_timeout = "60000"
+      log_lock_waits                      = "on"
+    }
+    error_message = "The database must end the sessions of a core that stopped within a minute (#293)."
+  }
+
+  assert {
+    condition     = google_sql_database_instance.core.settings[0].user_labels == tomap({ clanker_env = "test", clanker_layer = "home" })
+    error_message = "The provider gives Cloud SQL no default labels, so the instance must carry them as user_labels."
+  }
+}
+
+run "the_removal_turns_off_the_protection_and_can_skip_the_final_backup" {
+  command = plan
+
+  variables {
+    database_deletion_protection = false
+    database_final_backup        = false
+  }
+
+  assert {
+    condition = (
+      !google_sql_database_instance.core.deletion_protection &&
+      !google_sql_database_instance.core.settings[0].deletion_protection_enabled &&
+      !google_sql_database_instance.core.settings[0].final_backup_config[0].enabled
+    )
+    error_message = "The removal must be able to turn off both protections and the final backup."
+  }
+}
+
+run "a_production_database_is_db_custom_1_3840_with_longer_backups" {
+  command = plan
+
+  variables {
+    database_tier        = "db-custom-1-3840"
+    database_backup_days = 30
+  }
+
+  assert {
+    condition = (
+      google_sql_database_instance.core.settings[0].tier == "db-custom-1-3840" &&
+      google_sql_database_instance.core.settings[0].backup_configuration[0].backup_retention_settings[0].retained_backups == 30
+    )
+    error_message = "The inputs must set the machine type and the backups."
+  }
+}
+
+run "the_database_has_one_of_the_two_offered_tiers" {
+  command = plan
+
+  variables {
+    database_tier = "db-f1-micro"
+  }
+
+  expect_failures = [var.database_tier]
+}
+
+run "the_backups_last_a_week_or_more" {
+  command = plan
+
+  variables {
+    database_backup_days = 3
+  }
+
+  expect_failures = [var.database_backup_days]
+}
+
+run "the_firewall_admits_only_iap_and_the_load_balancer_to_the_core" {
+  command = apply
+
+  assert {
+    condition = (
+      google_compute_firewall.relay.direction == "INGRESS" &&
+      tolist(google_compute_firewall.relay.source_ranges) == tolist(["35.235.240.0/20"]) &&
+      tolist(google_compute_firewall.relay.target_service_accounts) == tolist(["clanker-test-core@test-project.iam.gserviceaccount.com"]) &&
+      length(google_compute_firewall.relay.allow) == 1 &&
+      one(google_compute_firewall.relay.allow).protocol == "tcp" &&
+      tolist(one(google_compute_firewall.relay.allow).ports) == tolist(["8443"]) &&
+      google_compute_firewall.relay.source_tags == null
+    )
+    error_message = "Only IAP TCP forwarding (35.235.240.0/20) may reach the relay port 8443, of the core's service account only."
+  }
+
+  assert {
+    condition = (
+      toset(google_compute_firewall.load_balancer.source_ranges) == toset(["35.191.0.0/16", "130.211.0.0/22", "10.129.0.0/23"]) &&
+      tolist(google_compute_firewall.load_balancer.target_service_accounts) == tolist(["clanker-test-core@test-project.iam.gserviceaccount.com"]) &&
+      tolist(one(google_compute_firewall.load_balancer.allow).ports) == tolist(["7070"])
+    )
+    error_message = "Only the health checks and the proxy-only subnet may reach the port of the core."
+  }
+
+  assert {
+    condition = alltrue([
+      for rule in [google_compute_firewall.relay, google_compute_firewall.load_balancer] :
+      !contains(rule.source_ranges, "0.0.0.0/0") && alltrue([
+        for allow in rule.allow : !contains(allow.ports, "22")
+      ])
+    ])
+    error_message = "No firewall rule of the home may admit every address or SSH."
+  }
+}
+
+run "the_stack_makes_the_proxy_only_subnet_and_the_nat" {
+  command = apply
+
+  assert {
+    condition = (
+      length(google_compute_subnetwork.proxy) == 1 &&
+      google_compute_subnetwork.proxy[0].purpose == "REGIONAL_MANAGED_PROXY" &&
+      google_compute_subnetwork.proxy[0].role == "ACTIVE" &&
+      google_compute_subnetwork.proxy[0].ip_cidr_range == "10.129.0.0/23" &&
+      google_compute_subnetwork.proxy[0].network == "projects/test-project/global/networks/net"
+    )
+    error_message = "Without proxy_subnet_exists the stack must make the active proxy-only subnet."
+  }
+
+  assert {
+    condition = (
+      length(google_compute_router_nat.this) == 1 &&
+      google_compute_router_nat.this[0].nat_ip_allocate_option == "AUTO_ONLY" &&
+      google_compute_router_nat.this[0].source_subnetwork_ip_ranges_to_nat == "LIST_OF_SUBNETWORKS" &&
+      [for subnet in google_compute_router_nat.this[0].subnetwork : subnet.name] == [
+        "https://www.googleapis.com/compute/v1/projects/test-project/regions/us-central1/subnetworks/apps",
+      ]
+    )
+    error_message = "Without nat_exists the stack must make Cloud NAT for the subnet only."
+  }
+}
+
+run "the_stack_uses_a_proxy_only_subnet_and_a_nat_that_exist" {
+  command = plan
+
+  variables {
+    proxy_subnet_exists = true
+    nat_exists          = true
+  }
+
+  assert {
+    condition = (
+      length(google_compute_subnetwork.proxy) == 0 &&
+      length(google_compute_router.this) == 0 &&
+      length(google_compute_router_nat.this) == 0 &&
+      contains(google_compute_firewall.load_balancer.source_ranges, "10.129.0.0/23")
+    )
+    error_message = "With proxy_subnet_exists and nat_exists the stack must make neither, and admit the existing proxy-only subnet."
+  }
+}
+
+run "the_proxy_only_subnet_has_64_addresses_or_more" {
+  command = plan
+
+  variables {
+    proxy_subnet_range = "10.129.0.0/27"
+  }
+
+  expect_failures = [var.proxy_subnet_range]
+}
+
+run "the_names_have_a_managed_certificate_in_the_region" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for key, host in { core = "src-test.gcp.example.com", idp = "src-test-idp.gcp.example.com" } :
+      google_certificate_manager_dns_authorization.this[key].domain == host &&
+      google_certificate_manager_dns_authorization.this[key].type == "PER_PROJECT_RECORD" &&
+      google_certificate_manager_dns_authorization.this[key].location == "us-central1"
+    ])
+    error_message = "Each name must have a regional PER_PROJECT_RECORD DNS authorization."
+  }
+
+  assert {
+    condition = (
+      google_certificate_manager_certificate.this.location == "us-central1" &&
+      google_certificate_manager_certificate.this.managed[0].domains == tolist(["src-test.gcp.example.com", "src-test-idp.gcp.example.com"]) &&
+      length(google_certificate_manager_certificate.this.managed[0].dns_authorizations) == 2
+    )
+    error_message = "The certificate must be a regional managed certificate of the two names."
+  }
+
+  assert {
+    condition = (
+      tolist(google_compute_region_target_https_proxy.this.certificate_manager_certificates) == tolist([
+        "projects/test-project/locations/us-central1/certificates/clanker-test-core",
+      ]) &&
+      google_compute_region_ssl_policy.this.min_tls_version == "TLS_1_2"
+    )
+    error_message = "The proxy must use the certificate and refuse TLS older than 1.2."
+  }
+
+  assert {
+    condition = alltrue([
+      for record in google_dns_record_set.authorization :
+      record.type == "CNAME" && record.managed_zone == google_dns_managed_zone.this.name
+    ])
+    error_message = "The CNAME of each authorization must be in the zone."
+  }
+
+  assert {
+    condition = (
+      google_dns_managed_zone.this.dns_name == "gcp.example.com." &&
+      google_dns_managed_zone.this.visibility == "public" &&
+      google_dns_record_set.host["core"].name == "src-test.gcp.example.com." &&
+      google_dns_record_set.host["idp"].name == "src-test-idp.gcp.example.com." &&
+      alltrue([for record in google_dns_record_set.host : record.type == "A" && tolist(record.rrdatas) == tolist(["10.20.0.5"])])
+    )
+    error_message = "The two names must point to the internal address of the load balancer in the public zone of dns_domain."
+  }
+
+  assert {
+    condition     = length(output.name_servers) == 4
+    error_message = "The stack must give the name servers of the zone, for the delegation."
+  }
+}
+
+run "the_load_balancer_sends_each_name_to_its_service" {
+  command = apply
+
+  assert {
+    condition = (
+      length(google_compute_region_url_map.this.host_rule) == 2 &&
+      google_compute_region_url_map.this.default_url_redirect[0].host_redirect == "src-test.gcp.example.com"
+    )
+    error_message = "A request for another name must go to the dashboard."
+  }
+
+  assert {
+    condition = anytrue([
+      for matcher in google_compute_region_url_map.this.path_matcher :
+      matcher.name == "idp" && anytrue([
+        for rule in matcher.route_rules :
+        rule.match_rules[0].full_path_match == "/" &&
+        rule.url_redirect[0].host_redirect == "src-test.gcp.example.com" &&
+        rule.url_redirect[0].redirect_response_code == "FOUND"
+      ])
+    ])
+    error_message = "The root of the Keycloak name must redirect to the dashboard (#228)."
+  }
+
+  assert {
+    condition = (
+      google_compute_region_backend_service.core.load_balancing_scheme == "INTERNAL_MANAGED" &&
+      length(google_compute_region_backend_service.core.backend) == 0 &&
+      google_compute_region_health_check.core.http_health_check[0].request_path == "/livez" &&
+      google_compute_region_health_check.core.http_health_check[0].port == 7070
+    )
+    error_message = "Phase 1 must give the core a backend service with no backend and a health check of /livez on 7070."
+  }
+
+  assert {
+    condition = (
+      google_compute_region_network_endpoint_group.keycloak.network_endpoint_type == "SERVERLESS" &&
+      google_compute_region_network_endpoint_group.keycloak.cloud_run[0].service == "clanker-test-core-idp"
+    )
+    error_message = "Keycloak must be a serverless network endpoint group of its Cloud Run service."
+  }
+}
+
+run "keycloak_runs_the_digest_of_aws_with_one_instance" {
+  command = apply
+
+  assert {
+    condition = (
+      google_cloud_run_v2_service.keycloak.template[0].containers[0].image ==
+      "us-central1-docker.pkg.dev/test-project/clanker-test-core-quay/keycloak/keycloak@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3"
+    )
+    error_message = "Keycloak must run its digest through the remote repository of quay.io."
+  }
+
+  assert {
+    condition = (
+      google_artifact_registry_repository.quay.mode == "REMOTE_REPOSITORY" &&
+      google_artifact_registry_repository.quay.remote_repository_config[0].docker_repository[0].custom_repository[0].uri == "https://quay.io"
+    )
+    error_message = "The remote repository must pull from quay.io."
+  }
+
+  assert {
+    condition = (
+      google_cloud_run_v2_service.keycloak.template[0].scaling[0].min_instance_count == 1 &&
+      google_cloud_run_v2_service.keycloak.template[0].scaling[0].max_instance_count == 1 &&
+      google_cloud_run_v2_service.keycloak.template[0].service_account == "clanker-test-core-idp@test-project.iam.gserviceaccount.com" &&
+      google_cloud_run_v2_service.keycloak.invoker_iam_disabled
+    )
+    error_message = "Keycloak must run as its own account, in one instance, with no invoker binding."
+  }
+
+  assert {
+    condition = (
+      {
+        for env in google_cloud_run_v2_service.keycloak.template[0].containers[0].env :
+        env.name => env.value if env.value != null
+        } == {
+        CLANKER_PUBLIC_URL   = "https://src-test.gcp.example.com"
+        CLANKER_ADMIN_EMAIL  = "admin@src-test-idp.gcp.example.com"
+        REALM_APPROVER_EMAIL = "approver@src-test-idp.gcp.example.com"
+        KC_DB                = "dev-file"
+        KC_HOSTNAME          = "https://src-test-idp.gcp.example.com"
+        KC_HTTP_ENABLED      = "true"
+        KC_PROXY_HEADERS     = "xforwarded"
+        REALM_JSON           = file("../keycloak-realm.json")
+      }
+    )
+    error_message = "Keycloak must get the plain variables of AWS with the names of this stack."
+  }
+
+  assert {
+    condition = {
+      for env in google_cloud_run_v2_service.keycloak.template[0].containers[0].env :
+      env.name => env.value_source[0].secret_key_ref[0].secret if length(env.value_source) > 0
+      } == {
+      CLANKER_OIDC_CLIENT_SECRET = "clanker-test-core-idp-CLANKER_OIDC_CLIENT_SECRET"
+      REALM_ADMIN_PASSWORD       = "clanker-test-core-idp-REALM_ADMIN_PASSWORD"
+      REALM_APPROVER_PASSWORD    = "clanker-test-core-idp-REALM_APPROVER_PASSWORD"
+    }
+    error_message = "Keycloak must read its three secrets from Secret Manager."
+  }
+
+  assert {
+    condition = (
+      google_cloud_run_v2_service.keycloak.template[0].containers[0].startup_probe[0].http_get[0].path ==
+      "/realms/clanker/.well-known/openid-configuration"
+    )
+    error_message = "The startup probe must ask for the discovery document of the realm."
+  }
+}
+
+run "a_missing_realm_variable_fails_the_plan" {
+  command = plan
+
+  variables {
+    keycloak_realm = replace(file("../keycloak-realm.json"), "$${CLANKER_ADMIN_EMAIL}", "$${UNKNOWN_VARIABLE}")
+  }
+
+  expect_failures = [google_cloud_run_v2_service.keycloak]
+}
+
+run "each_setting_is_a_secret_that_only_the_core_reads" {
+  command = apply
+
+  assert {
+    condition = toset(keys(google_secret_manager_secret.core)) == toset([
+      "CLANKER_DATABASE_URL", "CLANKER_SIGNING_KEY", "CLANKER_PUBLIC_URL", "CLANKER_OIDC_ISSUER",
+      "CLANKER_OIDC_CLIENT_ID", "CLANKER_OIDC_CLIENT_SECRET", "CLANKER_ADMIN_EMAIL",
+      "CLANKER_APPROVER_EMAILS", "CLANKER_RELAY_ADDR", "CLANKER_RELAY_TARGET",
+    ])
+    error_message = "Phase 1 must write these settings of the core, and no CLANKER_T3_APPROVERS without t3_approvers."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, secret in google_secret_manager_secret.core :
+      secret.secret_id == "clanker-test-${name}" &&
+      can(regex("^CLANKER_[A-Z0-9_]+$", name)) &&
+      tolist([for replica in secret.replication[0].user_managed[0].replicas : replica.location]) == tolist(["us-central1"])
+    ])
+    error_message = "Each setting must be the secret clanker-<env>-<NAME> (internal/gcpsecrets), kept in the region."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, binding in google_secret_manager_secret_iam_member.core :
+      binding.secret_id == google_secret_manager_secret.core[name].id &&
+      binding.role == "roles/secretmanager.secretAccessor" &&
+      binding.member == "serviceAccount:clanker-test-core@test-project.iam.gserviceaccount.com"
+    ])
+    error_message = "Each setting of the core must be readable by the core."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, binding in google_secret_manager_secret_iam_member.idp :
+      binding.secret_id == google_secret_manager_secret.idp[name].id &&
+      binding.member == "serviceAccount:clanker-test-core-idp@test-project.iam.gserviceaccount.com"
+    ])
+    error_message = "Each setting of Keycloak must be readable by Keycloak."
+  }
+
+  assert {
+    condition = alltrue([
+      for secret in google_secret_manager_secret.idp :
+      !can(regex("^clanker-test-[A-Z][A-Z0-9_]*$", secret.secret_id))
+    ])
+    error_message = "The core reads each secret clanker-<env>-<setting name>; a secret of Keycloak must not have such an ID."
+  }
+
+  assert {
+    condition = (
+      google_project_iam_member.core_lists_secrets.role == "roles/secretmanager.viewer" &&
+      google_project_iam_member.core_lists_secrets.member == "serviceAccount:clanker-test-core@test-project.iam.gserviceaccount.com"
+    )
+    error_message = "The core must be able to list the secrets of the project, which shows no value."
+  }
+}
+
+run "the_settings_name_the_load_balancer_the_issuer_and_the_relay" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for name, value in {
+        CLANKER_PUBLIC_URL      = "https://src-test.gcp.example.com"
+        CLANKER_OIDC_ISSUER     = "https://src-test-idp.gcp.example.com/realms/clanker"
+        CLANKER_OIDC_CLIENT_ID  = "clanker"
+        CLANKER_ADMIN_EMAIL     = "admin@src-test-idp.gcp.example.com"
+        CLANKER_APPROVER_EMAILS = "approver@src-test-idp.gcp.example.com"
+        CLANKER_RELAY_ADDR      = "0.0.0.0:8443"
+        CLANKER_RELAY_TARGET    = "10.20.0.5:443"
+      } : nonsensitive(google_secret_manager_secret_version.core[name].secret_data) == value
+    ])
+    error_message = "The settings must name the dashboard, the issuer, the users and the relay to the load balancer."
+  }
+
+  assert {
+    condition = (
+      nonsensitive(google_secret_manager_secret_version.core["CLANKER_SIGNING_KEY"].secret_data) ==
+      "nWGxne/9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2DXWpgBgrEKt9VL/tPJZAc6DuFy89qmIyWvAhpo9wdRGg=="
+    )
+    error_message = "The signing key must be the seed and the public key of the Ed25519 key in base64."
+  }
+
+  assert {
+    condition     = output.core_url == "https://src-test.gcp.example.com" && output.load_balancer_address == "10.20.0.5"
+    error_message = "The outputs must give the dashboard and the address of the load balancer."
+  }
+}
+
+run "the_number_of_t3_approvers_becomes_a_setting_of_the_core" {
+  command = apply
+
+  variables {
+    t3_approvers = 1
+  }
+
+  assert {
+    condition     = nonsensitive(google_secret_manager_secret_version.core["CLANKER_T3_APPROVERS"].secret_data) == "1"
+    error_message = "t3_approvers must become CLANKER_T3_APPROVERS."
+  }
+}
+
+run "a_third_t3_approver_fails_the_plan" {
+  command = plan
+
+  variables {
+    t3_approvers = 3
+  }
+
+  expect_failures = [var.t3_approvers]
+}
+
+run "the_service_accounts_fit_an_environment_of_13_characters" {
+  command = plan
+
+  variables {
+    env_name = "abcdefghijklm"
+  }
+
+  assert {
+    condition = (
+      google_service_account.core.account_id == "clanker-abcdefghijklm-core" &&
+      length(google_service_account.keycloak.account_id) <= 30
+    )
+    error_message = "The service accounts must fit the 30 characters of an ID."
+  }
+}
+
+run "an_environment_name_of_14_characters_fails_the_plan" {
+  command = plan
+
+  variables {
+    env_name = "abcdefghijklmn"
+  }
+
+  expect_failures = [var.env_name]
+}
+
+run "a_subnet_of_another_network_fails_the_plan" {
+  command = plan
+
+  override_data {
+    target = data.google_compute_subnetwork.this
+    values = {
+      network                  = "https://www.googleapis.com/compute/v1/projects/test-project/global/networks/other"
+      private_ip_google_access = true
+    }
+  }
+
+  expect_failures = [data.google_compute_subnetwork.this]
+}
+
+run "a_subnet_without_private_google_access_fails_the_plan" {
+  command = plan
+
+  override_data {
+    target = data.google_compute_subnetwork.this
+    values = {
+      network                  = "https://www.googleapis.com/compute/v1/projects/test-project/global/networks/net"
+      private_ip_google_access = false
+    }
+  }
+
+  expect_failures = [data.google_compute_subnetwork.this]
+}
+
+run "a_removal_leaves_the_apis_enabled" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for service in google_project_service.home : !service.disable_on_destroy])
+    error_message = "A removal must not disable an API that other people of the project use."
+  }
+}
+
+run "the_registry_removes_untagged_images" {
+  command = plan
+
+  assert {
+    condition = (
+      google_artifact_registry_repository.core.repository_id == "clanker-test-core" &&
+      google_artifact_registry_repository.core.format == "DOCKER" &&
+      anytrue([
+        for policy in google_artifact_registry_repository.core.cleanup_policies :
+        policy.action == "DELETE" && policy.condition[0].tag_state == "UNTAGGED"
+      ])
+    )
+    error_message = "The registry of the release images must remove images that lost their tag."
+  }
+
+  assert {
+    condition     = output.image_registry == "us-central1-docker.pkg.dev/test-project/clanker-test-core"
+    error_message = "image_registry must be the path of the repository."
+  }
+}

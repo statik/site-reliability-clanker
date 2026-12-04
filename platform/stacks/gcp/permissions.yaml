@@ -797,8 +797,9 @@ entries:
 
   # ---------------------------------------------------------------------------------------
   # home: what the person needs to survey the project, import the core image and install
-  # the home stack of the control plane (#388). The stack is not built yet, so its parts
-  # are planned; the survey and the import exist.
+  # the home stack of the control plane (#388). Phase 1 of the stack is built
+  # (internal/setup/stack/gcp); the core group, the runners, the state bucket and the
+  # tunnel are planned.
   # ---------------------------------------------------------------------------------------
   - layer: home
     roles: [person]
@@ -833,21 +834,29 @@ entries:
     resource: services
     phases: [create]
     permissions: [serviceusage.services.enable, serviceusage.services.get]
-    planned: true
-    source: ["design #388"]
+    source: [internal/setup/stack/gcp]
+    note: google_project_service of the home stack, which leaves each API enabled at removal.
   - layer: home
     roles: [person]
     resource: service accounts and grants
     phases: [create]
     permissions: [iam.serviceAccounts.create, iam.serviceAccounts.get,
-      iam.serviceAccounts.actAs, iam.serviceAccounts.getAccessToken,
-      iam.serviceAccounts.getIamPolicy, iam.serviceAccounts.setIamPolicy,
       resourcemanager.projects.getIamPolicy, resourcemanager.projects.setIamPolicy]
+    source: [internal/setup/stack/gcp]
+    note: >-
+      The accounts of the core and of Keycloak, and roles/secretmanager.viewer of the core
+      on the project.
+  - layer: home
+    roles: [person]
+    resource: applier tokens
+    phases: [create]
+    permissions: [iam.serviceAccounts.actAs, iam.serviceAccounts.getAccessToken,
+      iam.serviceAccounts.getIamPolicy, iam.serviceAccounts.setIamPolicy]
     planned: true
     source: [survey, "design #388"]
     note: >-
-      The core, the runner and the applier accounts; the core gets the right to mint a
-      token for each applier account (generateAccessToken).
+      The runner and the applier accounts; the core gets the right to mint a token for each
+      applier account (generateAccessToken).
   - layer: home
     roles: [person]
     resource: state bucket
@@ -863,36 +872,53 @@ entries:
     permissions: [compute.instanceTemplates.create, compute.instanceTemplates.get,
       compute.instanceTemplates.useReadOnly, compute.instanceGroupManagers.create,
       compute.instanceGroupManagers.get, compute.instances.create, compute.images.useReadOnly,
-      compute.subnetworks.use, compute.healthChecks.create, compute.healthChecks.useReadOnly,
-      compute.firewalls.create, compute.networks.updatePolicy, compute.zoneOperations.get,
-      compute.globalOperations.get]
+      compute.subnetworks.use, compute.healthChecks.useReadOnly, compute.zoneOperations.get,
+      compute.globalOperations.get, iam.serviceAccounts.actAs]
     planned: true
     source: [survey, "design #388", map compute.instanceGroupManagers.insert]
     note: >-
       A managed instance group of one, autohealing on /livez, with no external address. The
-      firewall admits the health checks and the IAP range to the relay port.
+      VMs run as the core service account; the target is that account.
   - layer: home
     roles: [person]
-    resource: core group
+    resource: firewall
     phases: [create]
-    permissions: [iam.serviceAccounts.actAs]
-    planned: true
-    source: ["design #388"]
-    note: The VMs run as the core service account; the target is that account.
+    permissions: [compute.firewalls.create, compute.firewalls.get,
+      compute.networks.updatePolicy, compute.globalOperations.get]
+    source: [internal/setup/stack/gcp, map compute.firewalls.insert]
+    note: >-
+      The relay port from the IAP range, and the port of the core from the health checks
+      and the proxy-only subnet, for the account of the core only.
+  - layer: home
+    roles: [person]
+    resource: egress
+    phases: [create]
+    permissions: [compute.routers.create, compute.routers.get, compute.routers.update,
+      compute.networks.updatePolicy, compute.regionOperations.get]
+    source: [internal/setup/stack/gcp, map compute.routers.insert]
+    note: Cloud Router and Cloud NAT for the subnet; the NAT is a part of the router.
   - layer: home
     roles: [person]
     resource: front door
     phases: [create]
-    permissions: [compute.addresses.createInternal, compute.addresses.get,
-      compute.regionHealthChecks.create, compute.regionHealthChecks.useReadOnly,
-      compute.regionBackendServices.create, compute.regionBackendServices.get,
-      compute.instanceGroups.use, compute.regionUrlMaps.create, compute.regionUrlMaps.use,
-      compute.regionTargetHttpsProxies.create, compute.regionTargetHttpsProxies.use,
-      compute.forwardingRules.create, compute.forwardingRules.get, compute.networks.use,
-      compute.subnetworks.use, compute.regionOperations.get]
-    planned: true
-    source: [survey, "design #388"]
-    note: A regional internal Application Load Balancer on the person's network.
+    permissions: [compute.subnetworks.create, compute.addresses.createInternal,
+      compute.addresses.get, compute.addresses.setLabels, compute.regionHealthChecks.create,
+      compute.regionHealthChecks.get, compute.regionHealthChecks.useReadOnly,
+      compute.regionNetworkEndpointGroups.create, compute.regionNetworkEndpointGroups.get,
+      compute.regionNetworkEndpointGroups.use, compute.regionBackendServices.create,
+      compute.regionBackendServices.get, compute.regionBackendServices.use,
+      compute.regionUrlMaps.create, compute.regionUrlMaps.get, compute.regionUrlMaps.use,
+      compute.regionSslPolicies.create, compute.regionSslPolicies.get,
+      compute.regionSslPolicies.use, compute.regionTargetHttpsProxies.create,
+      compute.regionTargetHttpsProxies.get, compute.regionTargetHttpsProxies.use,
+      compute.forwardingRules.create, compute.forwardingRules.get,
+      compute.forwardingRules.setLabels, compute.networks.use, compute.subnetworks.use,
+      compute.regionOperations.get]
+    source: [internal/setup/stack/gcp]
+    note: >-
+      The regional internal Application Load Balancer on the person's network, with its
+      proxy-only subnet. The provider sets the labels of an address and of a forwarding rule
+      after the insert.
   - layer: home
     roles: [person]
     resource: certificate
@@ -901,45 +927,62 @@ entries:
       certificatemanager.certs.use, certificatemanager.dnsauthorizations.create,
       certificatemanager.dnsauthorizations.get, certificatemanager.dnsauthorizations.use,
       certificatemanager.operations.get]
-    planned: true
-    source: [survey, "design #388"]
+    source: [internal/setup/stack/gcp]
     note: A regional Google-managed certificate with a regional DNS authorization.
   - layer: home
     roles: [person]
     resource: dns
     phases: [create]
     permissions: [dns.managedZones.create, dns.managedZones.get, dns.changes.create,
-      dns.changes.get, dns.resourceRecordSets.create, dns.resourceRecordSets.list]
-    planned: true
-    source: [survey, "design #388"]
+      dns.changes.get, dns.resourceRecordSets.create, dns.resourceRecordSets.get,
+      dns.resourceRecordSets.list]
+    source: [internal/setup/stack/gcp]
   - layer: home
     roles: [person]
     resource: database
     phases: [create]
     permissions: [cloudsql.instances.create, cloudsql.instances.get,
-      cloudsql.databases.create, cloudsql.users.create, compute.addresses.createInternal,
-      compute.forwardingRules.create, compute.forwardingRules.pscCreate,
-      compute.subnetworks.use, compute.networks.use, compute.regionOperations.get]
-    planned: true
-    source: [survey, "design #388"]
+      cloudsql.databases.create, cloudsql.databases.get, cloudsql.users.create,
+      cloudsql.users.list, compute.addresses.createInternal, compute.forwardingRules.create,
+      compute.forwardingRules.pscCreate, compute.subnetworks.use, compute.networks.use,
+      compute.regionOperations.get]
+    source: [internal/setup/stack/gcp]
     note: Cloud SQL for PostgreSQL 18 through a Private Service Connect endpoint.
   - layer: home
     roles: [person]
     resource: settings
     phases: [create]
-    permissions: [secretmanager.secrets.create, secretmanager.versions.add,
+    permissions: [secretmanager.secrets.create, secretmanager.secrets.get,
+      secretmanager.versions.add, secretmanager.versions.get, secretmanager.versions.access,
       secretmanager.secrets.getIamPolicy, secretmanager.secrets.setIamPolicy]
-    planned: true
-    source: [survey, "design #388"]
-    note: One secret per setting, and a binding on each that lets only the core read it.
+    source: [internal/setup/stack/gcp]
+    note: >-
+      One secret per setting, and a binding on each that lets only the core or Keycloak read
+      it. The provider reads each version back.
   - layer: home
     roles: [person]
     resource: registry
     phases: [create]
-    permissions: [artifactregistry.repositories.create, artifactregistry.repositories.get,
-      artifactregistry.repositories.getIamPolicy, artifactregistry.repositories.setIamPolicy]
+    permissions: [artifactregistry.repositories.create, artifactregistry.repositories.get]
+    source: [internal/setup/stack/gcp]
+    note: The repository of the release images and the remote repository of quay.io.
+  - layer: home
+    roles: [person]
+    resource: registry grants
+    phases: [create]
+    permissions: [artifactregistry.repositories.getIamPolicy,
+      artifactregistry.repositories.setIamPolicy]
     planned: true
     source: [survey, "design #388"]
+    note: The nodes and the runners read the release images.
+  - layer: home
+    roles: [person]
+    resource: keycloak
+    phases: [create]
+    permissions: [run.services.create, run.services.get, run.operations.get,
+      iam.serviceAccounts.actAs]
+    source: [internal/setup/stack/gcp]
+    note: The Cloud Run service of Keycloak runs as the account of Keycloak.
   - layer: home
     roles: [person]
     resource: runners

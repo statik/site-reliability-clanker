@@ -1336,6 +1336,52 @@ core, prints them, and deletes the instance, the image and the object at the end
   and the documentation of Google asks for whole GiB.
 - That vTPM and integrity monitoring work on the Arm machine types.
 
+## The home stack on Google Cloud
+
+Slice 3 of #388, phase 1: `internal/setup/stack/gcp`, with its own `README.md`. The design
+is the comment of 2026-12-04 on #388. It was built and tested offline; nothing was applied.
+
+- **Network.** The existing network and subnet of the person (#409). The stack adds only
+  the proxy-only subnet of the region (unless one is active), Cloud Router with Cloud NAT
+  for the subnet (unless a NAT covers it) and two firewall rules for the core's service
+  account: `35.235.240.0/20` to 8443 (the relay of the tunnel), and the health checks and
+  the proxy-only subnet to 7070. Nothing has an external address.
+- **Database.** Cloud SQL for PostgreSQL 18, edition `ENTERPRISE` (Cloud SQL makes
+  `ENTERPRISE_PLUS` for 16 and later when none is named), `db-g1-small`, no IPv4, reached
+  through a Private Service Connect endpoint in the subnet. No private services access:
+  that needs a peering and an allocated range in the person's network. TLS required,
+  deletion protection in Cloud SQL and in OpenTofu, 7 daily backups with point-in-time
+  recovery, and a final backup at the deletion, kept 30 days.
+- **Front door.** A regional internal Application Load Balancer with a regional
+  Google-managed certificate of Certificate Manager (two `PER_PROJECT_RECORD` DNS
+  authorizations) and a public Cloud DNS zone for a delegated subdomain, an input. Its
+  four NS records go into the parent zone. Google bills such a load balancer for at least
+  three proxies per forwarding rule, so there is no listener on port 80.
+- **Keycloak** on Cloud Run: the digest and the realm of AWS, `dev-file`, one instance,
+  ingress from the load balancer only through a serverless NEG, the invoker check off. Cloud
+  Run pulls only from Artifact Registry, Docker Hub and the GitHub registry, so the image
+  comes through a remote repository of quay.io. The digest is an OCI index with
+  linux/amd64 (read from quay.io on 2026-12-04).
+- **Settings.** The secrets `clanker-<env>-<NAME>` that #422 reads, each with the core as
+  its one accessor, and `roles/secretmanager.viewer` for the list. Keycloak's secrets are
+  `clanker-<env>-core-idp-<NAME>`.
+- **Labels.** `default_labels` give `clanker_env` and `clanker_layer = home`; Cloud SQL has
+  them as `user_labels`. `internal/setup/stack` reads the provider block, because a mock
+  provider does not compute default labels.
+- **Tests.** `tests/home.tftest.hcl`: 25 runs with mock providers. Each of 27 rules was
+  broken once (an external address of the database, the consumer project of PSC, TLS, the
+  protections, the final backup, the labels, the firewall sources, ports and target, the
+  NAT, the ingress, the digest and the scale of Keycloak, the accessor and the location of
+  the secrets, the root redirect, TLS 1.2, the address of the forwarding rule, the
+  authorization type, the zone visibility, the API removal, the role of the list, Private
+  Google Access), and a run failed each time.
+- **Survey.** `run.allowedIngress` now checks the ingress of Keycloak,
+  `internal-and-cloud-load-balancing`.
+- Not known before a live apply: the protocol and the balancing mode of the serverless
+  backend, the flags of Cloud SQL on `db-g1-small`, the acceptance of the endpoint, the start
+  of Keycloak within its probe, the organization policies on Private Service Connect, Cloud
+  NAT and remote repositories, and the prices.
+
 ## Application packs
 
 The design is issue #148, approved by the owner on 2026-11-25 with the changes in its first
@@ -1844,8 +1890,8 @@ The owner decided this on 2026-12-03 (#388, "Local tunnel option, owner decision
 person who has no private path into the network reaches the control plane through a
 tunnel that the desktop app opens. Public DNS, the certificate, the issuer and the redirect
 URIs do not change. Only the app's window can open the dashboard in this mode; a normal
-browser cannot. It was built and tested offline. The home stack (slice 3) does not create
-the firewall rule or the settings yet.
+browser cannot. It was built and tested offline. The home stack (slice 3) makes the
+firewall rule and the two settings of the relay; the core starts the relay in slice 4.
 
 The path is: the web view of the app → a CONNECT proxy on 127.0.0.1 → an IAP TCP tunnel
 to the relay port of the core VM → the relay → the internal load balancer on 443. IAP TCP
@@ -1904,13 +1950,14 @@ raw TCP. TLS goes end to end, with the real certificate.
     WebKit sent `CONNECT src-test.example.test:443` to `internal/tunnelproxy`, and TLS
     used that name. Another host was refused.
 
-What the home stack will need (slice 3):
+What the home stack makes (slice 3, `internal/setup/stack/gcp`):
 
-- A firewall rule: ingress from `35.235.240.0/20` (the range of IAP TCP forwarding) to TCP
-  8443, with the core's service account as the only target
-  (`target_service_accounts`). No other source and no other port.
-- The two settings in the environment of the core:
-  `CLANKER_RELAY_ADDR=0.0.0.0:8443` and `CLANKER_RELAY_TARGET=<load balancer address>:443`.
+- The firewall rule `clanker-<env>-core-iap-relay`: ingress from `35.235.240.0/20` (the
+  range of IAP TCP forwarding) to TCP 8443, with the core's service account as the only
+  target (`target_service_accounts`). No other source and no other port.
+- The secrets `clanker-<env>-CLANKER_RELAY_ADDR` (`0.0.0.0:8443`) and
+  `clanker-<env>-CLANKER_RELAY_TARGET` (`<load balancer address>:443`). The relay starts
+  before the core reads its settings, so the core of slice 4 must start it after the read.
 
 What a person needs:
 
