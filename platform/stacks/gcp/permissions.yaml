@@ -1014,19 +1014,43 @@ entries:
     roles: [person]
     resource: removal
     phases: [delete]
-    permissions: [compute.instanceGroupManagers.delete, compute.instanceTemplates.delete,
-      compute.healthChecks.delete, compute.firewalls.delete, compute.images.delete,
+    permissions: [cloudsql.instances.update, cloudsql.instances.delete, cloudsql.backupRuns.list,
       compute.forwardingRules.delete, compute.regionTargetHttpsProxies.delete,
       compute.regionUrlMaps.delete, compute.regionBackendServices.delete,
-      compute.regionHealthChecks.delete, compute.addresses.deleteInternal,
-      cloudsql.instances.delete, secretmanager.secrets.delete,
-      artifactregistry.repositories.delete, run.jobs.delete, certificatemanager.certs.delete,
-      certificatemanager.dnsauthorizations.delete, dns.managedZones.delete,
-      dns.resourceRecordSets.delete, iam.serviceAccounts.delete, storage.buckets.delete,
-      storage.objects.list, storage.objects.delete, cloudasset.assets.searchAllResources]
+      compute.regionNetworkEndpointGroups.delete, compute.regionHealthChecks.delete,
+      compute.regionSslPolicies.delete, compute.addresses.deleteInternal,
+      compute.subnetworks.delete, compute.routers.delete, compute.firewalls.delete,
+      secretmanager.secrets.delete, artifactregistry.repositories.delete, run.services.delete,
+      certificatemanager.certs.delete, certificatemanager.dnsauthorizations.delete,
+      dns.managedZones.delete, dns.resourceRecordSets.delete, iam.serviceAccounts.delete]
+    source: [internal/setup/gcpuninstall.go]
+    note: >-
+      `clanker uninstall --cloud gcp`: a plan for the database alone turns off its deletion
+      protection, the destroy removes the home, and the list of backups finds the final one.
+  - layer: home
+    roles: [person]
+    resource: removal proof
+    phases: [read]
+    permissions: [cloudasset.assets.searchAllResources, iam.serviceAccounts.list,
+      compute.firewalls.list, compute.subnetworks.list, compute.routers.list,
+      compute.regionHealthChecks.list, compute.regionBackendServices.list,
+      compute.regionUrlMaps.list, compute.regionTargetHttpsProxies.list,
+      compute.regionSslPolicies.list, compute.networkEndpointGroups.list,
+      secretmanager.secrets.list, cloudsql.instances.list,
+      resourcemanager.projects.getIamPolicy]
+    source: [internal/setup/gcpprove.go]
+    note: >-
+      The proof that nothing is left: Cloud Asset Inventory by the label clanker_env, and lists
+      of the types without labels.
+  - layer: home
+    roles: [person]
+    resource: removal of the core and the runners
+    phases: [delete]
+    permissions: [compute.instanceGroupManagers.delete, compute.instanceTemplates.delete,
+      compute.images.delete, run.jobs.delete, storage.buckets.delete, storage.objects.list,
+      storage.objects.delete]
     planned: true
     source: ["design #388"]
-    note: The uninstall, and the proof that nothing of the installation is left.
 
 overgrants:
   - identity: planner

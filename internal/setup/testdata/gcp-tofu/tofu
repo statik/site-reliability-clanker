@@ -6,7 +6,8 @@
 # sign-in and the realm of Keycloak in its environment, and writes its kind into the plan
 # file. `show -json` prints SRC_FIXTURE_STATE/plan.json when it exists, else a plan that
 # creates the database (apply) or deletes it (destroy). An apply of an apply plan writes
-# SRC_FIXTURE_STATE/applied, and of a destroy plan removes it. The outputs name the
+# SRC_FIXTURE_STATE/applied, and of a destroy plan removes it; each apply writes the local
+# state file of the path that init got, as OpenTofu does. The outputs name the
 # environment and the domain of home.tfvars.json, SRC_FIXTURE_IDP_URL and
 # SRC_FIXTURE_CORE_URL.
 set -euo pipefail
@@ -79,13 +80,25 @@ outputs() {
 EOF
 }
 
+init() {
+  local option
+  for option in "$@"; do
+    case "${option}" in
+    -backend-config=path=*) echo "${option#-backend-config=path=}" >"${state}/backend" ;;
+    esac
+  done
+}
+
+apply() {
+  if [ "$(cat "${!#}")" = destroy ]; then rm -f "${state}/applied"; else touch "${state}/applied"; fi
+  echo '{"version": 4}' >"$(cat "${state}/backend")"
+}
+
 case "$1" in
-init) ;;
+init) init "$@" ;;
 plan) plan "$@" ;;
 show) show "$@" ;;
-apply)
-  if [ "$(cat "${!#}")" = destroy ]; then rm -f "${state}/applied"; else touch "${state}/applied"; fi
-  ;;
+apply) apply "$@" ;;
 output) outputs ;;
 state)
   if [ -f "${state}/applied" ]; then echo google_sql_database_instance.core; fi

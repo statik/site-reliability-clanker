@@ -93,6 +93,19 @@ func runGCPInstall(ctx context.Context, o options) error {
 	return err
 }
 
+// runGCPUninstall runs `clanker uninstall --cloud gcp`.
+func runGCPUninstall(ctx context.Context, o options) error {
+	in, err := gcpInstallInput(o)
+	if err != nil {
+		return err
+	}
+	installer, err := gcpInstaller(ctx, o)
+	if err != nil {
+		return err
+	}
+	return installer.Uninstall(ctx, in, printReport())
+}
+
 // gcpInstallFlagSet adds the flags of an installation on Google Cloud.
 func gcpInstallFlagSet(flags *flag.FlagSet, f *gcpInstallFlags) {
 	flags.StringVar(&f.project, "project", "", "install --cloud gcp: ID of the project")

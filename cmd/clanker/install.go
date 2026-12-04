@@ -335,6 +335,9 @@ func runRestoreDrill(ctx context.Context, o options) error {
 }
 
 func runUninstall(ctx context.Context, o options) error {
+	if o.cloud == setup.TargetGCP {
+		return runGCPUninstall(ctx, o)
+	}
 	in, report, err := signedInInput(ctx, o)
 	if err != nil {
 		return err

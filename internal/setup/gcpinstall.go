@@ -66,9 +66,9 @@ type GCPInstaller struct {
 	Wait time.Duration
 	// Now is the time of a recorded choice. Nil means time.Now.
 	Now func() time.Time
-	// delegationTime and certificateTime are the waits for the delegation and the
-	// certificate. Zero means delegationTime and certificateTime of the package.
-	delegationTime, certificateTime time.Duration
+	// delegationTime, certificateTime and proofTime are the waits for the delegation, the
+	// certificate and the proof of the removal. Zero means the constants of the package.
+	delegationTime, certificateTime, proofTime time.Duration
 }
 
 // GCPInstallInput is what the person chooses. An empty field takes the value of
