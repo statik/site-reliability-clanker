@@ -57,20 +57,26 @@ func approveAs(t *testing.T, o *Orchestrator, id string, people ...string) WorkI
 	return wi
 }
 
+// expectRunbooksItem fails the test unless the work item of the runbooks repository is in the
+// state at the tier by the rule, without layers.
+func expectRunbooksItem(t *testing.T, wi WorkItem, state, tier, rule string) {
+	t.Helper()
+	if wi.State != state || wi.Tier != tier || wi.TierRule != rule || len(wi.Layers) != 0 ||
+		!RunbooksWork(wi) {
+		t.Fatalf("the work item is %+v, rule %s; want %s at %s by %s", view(wi), wi.TierRule,
+			state, tier, rule)
+	}
+}
+
 func TestAChangeOfTheRoutesIsT2AndMergesAfterOneApproval(t *testing.T) {
 	o := proposalOrchestrator(t)
 	routes := strings.Replace(runbooksFile(t, o, routesPath), "digest", "immediate", 1)
 	proposal := pushRunbooks(t, o, "propose/routes", map[string]string{routesPath: routes})
 	expectLine(t, proposal.Messages, "It checks the files now")
 	wi := runNext(t, o, proposal)
-	if wi.State != StateAwaitingApproval || wi.Tier != "T2" || wi.Kind != KindRunbooksChange ||
-		len(wi.Layers) != 0 || wi.TierRule != runbooksFloorRule {
-		t.Fatalf("the work item is %+v", view(wi))
-	}
+	expectRunbooksItem(t, wi, StateAwaitingApproval, "T2", runbooksFloorRule)
 	wi = approveAs(t, o, wi.ID, "alice")
-	if wi.State != StateDone {
-		t.Fatalf("after one approval the work item is %+v", view(wi))
-	}
+	expectRunbooksItem(t, wi, StateDone, "T2", runbooksFloorRule)
 	if got := runbooksFile(t, o, routesPath); got != routes {
 		t.Fatalf("main has the routes %q, want the change", got)
 	}
@@ -170,8 +176,8 @@ func TestFilesThatDoNotPassTheChecksAreRefusedBeforeTheMerge(t *testing.T) {
 		{"approval settings with an unknown key",
 			map[string]string{policy.ApprovalsPath: `{"t3_approvers": 1, "x": 1}`},
 			policy.ApprovalsPath},
-		{"rules that do not compile", map[string]string{tierPath: "package clanker.tier\n\nx := \n"},
-			"do not parse"},
+		{"rules that do not compile",
+			map[string]string{tierPath: "package clanker.tier\n\nx := \n"}, "do not parse"},
 		{"a runbook without its script", map[string]string{"jobs/paperboat/new-job.json": "{}"},
 			"has no script"},
 		{"routes that are not JSON", map[string]string{routesPath: "routes"}, routesPath},

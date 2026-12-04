@@ -151,6 +151,11 @@ func checkJobFile(tree fs.FS, dir, file string, files map[string]bool) error {
 	if extension == "sh" {
 		return nil
 	}
+	return checkDefinition(tree, where, name)
+}
+
+// checkDefinition parses the definition of the runbook name at where.
+func checkDefinition(tree fs.FS, where, name string) error {
 	raw, err := fs.ReadFile(tree, where)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", where, err)

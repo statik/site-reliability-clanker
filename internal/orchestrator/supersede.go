@@ -159,21 +159,27 @@ func (o *Orchestrator) SupersedeFailures() ([]string, error) {
 var unappliedStates = []string{StateDetected, StateDrafting, StatePlanned,
 	StateAwaitingApproval, StateChangesRequested, StateApproved, StateScheduled}
 
-// olderUpdate reports whether a work item is an update of the platform code of the
-// environment of newer whose pull request came before the pull request of newer. The pull
+// olderUpdate reports whether a work item is an update of the kind of newer, of the platform
+// code or of the runbooks, of the environment of newer whose pull request came before the
+// pull request of newer. The pull
 // requests of the releases open in the order of the releases on the branch upstream, and a
 // work item that runs again keeps the pull request of the old one, so the order of the pull
 // requests is the order of the releases.
 func olderUpdate(wi, newer WorkItem) bool {
-	return wi.Kind == KindPlatformUpdate && wi.Env == newer.Env && wi.PRID != 0 &&
+	return wi.Kind == newer.Kind && wi.Env == newer.Env && wi.PRID != 0 &&
 		wi.PRID < newer.PRID
 }
+
+// updateKinds are the kinds of the work items of the pull requests of a release: one for
+// the platform repository and one for the runbooks repository. An update supersedes only
+// older updates of its own kind.
+var updateKinds = []string{KindPlatformUpdate, KindRunbooksUpdate}
 
 // supersedes reports whether a work item supersedes the older updates of the platform code of
 // its environment: it is an update with a pull request that waits for approval, or that
 // ended Done because its plans change nothing.
 func supersedes(newer WorkItem) bool {
-	return newer.Kind == KindPlatformUpdate && newer.PRID != 0 &&
+	return slices.Contains(updateKinds, newer.Kind) && newer.PRID != 0 &&
 		(newer.State == StateAwaitingApproval || newer.State == StateDone)
 }
 
@@ -236,7 +242,11 @@ func (o *Orchestrator) supersedeUpdate(id string, newer WorkItem) (bool, error) 
 		Data: map[string]any{"superseded_by": newer.ID, "layers": newer.Layers,
 			"pr": older.PRID, "state": older.State}})
 	older.MaintenanceWindow = ""
-	reason := fmt.Sprintf("%s updates the platform code to a newer release, which has the "+
-		"changes of this one. Pull request #%d is closed", newer.ID, older.PRID)
+	what := "the platform code"
+	if newer.Kind == KindRunbooksUpdate {
+		what = "the runbooks and the policies"
+	}
+	reason := fmt.Sprintf("%s updates %s to a newer release, which has the changes of this "+
+		"one. Pull request #%d is closed", newer.ID, what, older.PRID)
 	return true, o.setState(&older, StateSuperseded, "orchestrator", reason)
 }

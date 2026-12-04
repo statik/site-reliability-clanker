@@ -38,20 +38,9 @@ var requiredRules = []string{"data.clanker.tier.decision", "data.clanker.tier.cr
 // runs no rule.
 func Check(modules map[string]string) error {
 	capabilities := ruleCapabilities()
-	parsed := map[string]*ast.Module{}
-	for name, source := range modules {
-		if !strings.HasSuffix(name, ".rego") {
-			continue
-		}
-		module, err := ast.ParseModuleWithOpts(name, source,
-			ast.ParserOptions{RegoVersion: ast.RegoV1, Capabilities: capabilities})
-		if err != nil {
-			return fmt.Errorf("the rules do not parse: %w", err)
-		}
-		parsed[name] = module
-	}
-	if len(parsed) == 0 {
-		return errors.New("the policy has no Rego file")
+	parsed, err := parseModules(modules, capabilities)
+	if err != nil {
+		return err
 	}
 	compiler := ast.NewCompiler().WithStrict(true).WithCapabilities(capabilities).
 		WithDefaultRegoVersion(ast.RegoV1)
@@ -69,6 +58,27 @@ func Check(modules map[string]string) error {
 			strings.Join(missing, " and no "))
 	}
 	return nil
+}
+
+// parseModules parses the Rego files of a policy directory, tests too.
+func parseModules(modules map[string]string, capabilities *ast.Capabilities) (
+	map[string]*ast.Module, error) {
+	parsed := map[string]*ast.Module{}
+	for name, source := range modules {
+		if !strings.HasSuffix(name, ".rego") {
+			continue
+		}
+		module, err := ast.ParseModuleWithOpts(name, source,
+			ast.ParserOptions{RegoVersion: ast.RegoV1, Capabilities: capabilities})
+		if err != nil {
+			return nil, fmt.Errorf("the rules do not parse: %w", err)
+		}
+		parsed[name] = module
+	}
+	if len(parsed) == 0 {
+		return nil, errors.New("the policy has no Rego file")
+	}
+	return parsed, nil
 }
 
 // Classify runs the tier rules (data.clanker.tier.decision) over an input that is not a

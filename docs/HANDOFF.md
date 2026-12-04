@@ -147,11 +147,50 @@ Limits:
 - The update is not rolled back automatically.
 - A hand-written pull request whose plans change nothing still ends `Done` with its pull
   request open, as before #258.
-- The `runbooks` repository is not updated: a pull request cannot change it. An upgraded
-  core keeps the policy, the routes and the approvals file of its first start.
+- Since #378 the `runbooks` repository has the same update: "Update the runbooks and the
+  policies to release X", a work item of kind `runbooks-update` that a person approves.
+  See "The update of the runbooks" below.
 - A core that stands by does nothing; the next start that can plan does it.
 - A failure is in the log, in the event `platform.update_failed` and in a finding of the
   detector `platform-update`. Only the core can push `upstream` and the release branches.
+
+## The update of the runbooks
+
+Built for #378 (`runbooks/README.md`, "The update of this repository"; `docs/PACKS.md`
+C.8). The `runbooks` repository has its own `upstream` and its own pull request "Update the
+runbooks and the policies to release X", from the release tree of `runbooks/` with the
+approvals file of the setting and `jobs/<pack>/` of each installed pack. Its work item has
+the kind `runbooks-update` and the path of a policy change (`docs/GIT.md`, "Change a
+policy"): the check of the files, the tier of the rules at `main`, at least T2, the
+approval, the merge and the load of the policy. It never merges without an approval. An
+addition or a removal records the release tree of the runbooks on `upstream` too. A forge
+from before #378 gets `upstream` at the head of `main` at the start, after the move of the
+runbooks of the first pack.
+
+Ran on 2026-12-04 on this machine, without kind, each core with the sign-in of the fake
+identity provider and its own data directory, database and ports, in replay mode:
+
+- The core of the commit before #371 started with Paperboat and nginx. Its runbooks
+  repository had the four runbooks of Paperboat in `jobs/` and none of nginx, and alice
+  signed the standing approval of `restart-component`.
+- This core on the same data moved them to `jobs/paperboat/` and opened two pull requests:
+  the update of the platform code, which merged without a plan (no layer had state), and
+  the update of the runbooks. The second added `jobs/nginx/restart-component.json` and
+  `.sh`, `policy/repository.rego` and its test, changed `README.md`, `tier.rego` and
+  `tier_test.rego`, and set the executable bit of the four scripts of Paperboat, which the
+  move of #371 had dropped. Its work item was T3 by `unclassified-runbooks-change`, because
+  the rules of that forge have no section for it. Before the approval the Runbooks list had
+  no runbook of nginx. After alice and bob approved, it was Done, the list had
+  `nginx/restart-component` and the four runbooks of Paperboat, and the signature of alice
+  stayed. A restart opened no pull request. The audit chain verified, and the log had no
+  error line.
+
+What the live installation sees at its next upgrade: the same two pull requests. The
+update of the runbooks adds `jobs/<pack>/` for each pack after the first, brings the changed
+runbooks of new pack versions and the policy files of the release, and sets the executable
+bit of the moved scripts. It is T3, so it needs the approvers of tier T3 (one with
+`t3_approvers` 1). Until it merges, the restart and the mitigations of a pack after the
+first are refused as before. Not run on AWS.
 
 ## The AWS installer and the live run
 
@@ -1536,8 +1575,6 @@ output of the pack, which the step `install` checked on the host, and the monito
 sample of it.
 
 Not done:
-
-- A new version of a pack does not change its runbooks in the runbooks repository.
 
 - Open OnDemand waits for the runtime on hosts (`docs/PACKS.md` section B.14, steps 4 to 6).
 - No pack other than Paperboat ran on a cloud. The AWS checks use fixture stacks.

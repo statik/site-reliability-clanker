@@ -46,7 +46,10 @@ func startCore(db *sql.DB, dir string) ([]orchestrator.PlatformUpdate, error) {
 	orch := &orchestrator.Orchestrator{DB: db, Audit: audit.New(db, clock), Forge: f,
 		Clock: clock, App: packs[0].Pack,
 		Envs: map[string]orchestrator.EnvConfig{localEnv.Name: localEnv}}
-	return platformUpdates(orch, source, packs, localEnv.Name)
+	if err := prepareRunbooks(orch, packs[0].Pack.Name); err != nil {
+		return nil, err
+	}
+	return platformUpdates(orch, source, packs, localEnv.Name, approvalSeed{})
 }
 
 // startPacks returns the packs of a new environment that starts from the source files with

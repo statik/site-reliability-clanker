@@ -152,7 +152,8 @@ func TestTheForgeOfTwoPacksHasTheFilesOfBoth(t *testing.T) {
 	orch := &orchestrator.Orchestrator{DB: db, Audit: audit.New(db, fixedClock{}), Forge: f,
 		Clock: fixedClock{}, App: packs[0].Pack,
 		Envs: map[string]orchestrator.EnvConfig{"local": localEnv}}
-	if updates, err := platformUpdates(orch, o.source, packs, "local"); err != nil ||
+	if updates, err := platformUpdates(orch, o.source, packs, "local",
+		approvalSeed{}); err != nil ||
 		len(updates) != 0 {
 		t.Errorf("a start with the same packs: %+v, %v", updates, err)
 	}
