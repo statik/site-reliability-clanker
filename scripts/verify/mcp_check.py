@@ -21,6 +21,7 @@ For example: mcp_check.py http://127.0.0.1:7480 http://127.0.0.1:7490
 The core runs with CLANKER_OIDC_ISSUER set to the fake identity provider, carol is its admin,
 and alice an approver. The last line is "RESULT: every check of the MCP server passed".
 """
+
 import http.cookiejar
 import json
 import sys
@@ -52,21 +53,32 @@ class Person:
 
     def api(self, method, path, body=None):
         """Calls the API of the dashboard with the session of the browser."""
-        request = urllib.request.Request(self.base + "/api/v1" + path, method=method,
-                                         data=None if body is None else json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json"})
+        request = urllib.request.Request(
+            self.base + "/api/v1" + path,
+            method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+        )
         with self.browser.open(request, timeout=60) as answer:
             return json.load(answer)
 
     def mcp(self, method, params, secret=None):
         """Sends one MCP request and returns the HTTP status and the JSON-RPC message."""
         self.calls += 1
-        params = dict(params, _meta={"io.modelcontextprotocol/protocolVersion": REVISION,
-                                     "io.modelcontextprotocol/clientInfo": CLIENT,
-                                     "io.modelcontextprotocol/clientCapabilities": {}})
-        headers = {"Content-Type": "application/json",
-                   "Accept": "application/json, text/event-stream",
-                   "MCP-Protocol-Version": REVISION, "Mcp-Method": method}
+        params = dict(
+            params,
+            _meta={
+                "io.modelcontextprotocol/protocolVersion": REVISION,
+                "io.modelcontextprotocol/clientInfo": CLIENT,
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        )
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": REVISION,
+            "Mcp-Method": method,
+        }
         if "name" in params:
             headers["Mcp-Name"] = params["name"]
         if secret != "":
@@ -91,16 +103,18 @@ class Person:
 
 
 def post(url, body):
-    request = urllib.request.Request(url, method="POST",
-                                     data=None if body is None else json.dumps(body).encode())
+    request = urllib.request.Request(
+        url, method="POST", data=None if body is None else json.dumps(body).encode()
+    )
     with urllib.request.urlopen(request, timeout=30) as answer:
         return answer.read()
 
 
 def send(url, body, headers):
     """Posts a JSON-RPC message and reads the answer, as JSON or as server-sent events."""
-    request = urllib.request.Request(url, method="POST", data=json.dumps(body).encode(),
-                                     headers=headers)
+    request = urllib.request.Request(
+        url, method="POST", data=json.dumps(body).encode(), headers=headers
+    )
     try:
         with urllib.request.urlopen(request, timeout=120) as answer:
             text, status = answer.read().decode(), answer.status
@@ -108,7 +122,7 @@ def send(url, body, headers):
         return error.code, {"error": error.read().decode()}
     for line in text.splitlines():
         if line.startswith("data: "):
-            return status, json.loads(line[len("data: "):])
+            return status, json.loads(line[len("data: ") :])
     return status, json.loads(text)
 
 
@@ -148,13 +162,17 @@ def check_reading(check, dave):
     check.expect(status == 401, f"a request with no token is refused ({status})")
     status, listed = dave.mcp("tools/list", {})
     names = {tool["name"] for tool in listed.get("result", {}).get("tools", [])}
-    check.expect(status == 200 and {"get_overview", "get_plan", "run_runbook",
-                                     "decide_work_item"} <= names,
-                 f"the client lists {len(names)} tools")
+    check.expect(
+        status == 200 and {"get_overview", "get_plan", "run_runbook", "decide_work_item"} <= names,
+        f"the client lists {len(names)} tools",
+    )
     overview = dave.data("get_overview")
     waiting = overview["waiting"]
-    check.expect(True, "the overview lists what waits: " +
-                 (", ".join(f"{w['id']} {w['tier']}" for w in waiting) or "nothing"))
+    check.expect(
+        True,
+        "the overview lists what waits: "
+        + (", ".join(f"{w['id']} {w['tier']}" for w in waiting) or "nothing"),
+    )
     return overview["environments"][0]["name"], waiting
 
 
@@ -166,8 +184,10 @@ def waiting_t3(check, carol, env, waiting):
         return t3
     added = carol.data("add_pack", {"env": env, "name": "nginx"})
     state = wait_state(carol, added["id"], {"AwaitingApproval", "Failed"}, 900)
-    check.expect(state == "AwaitingApproval",
-                 f"the addition {added['id']} of nginx through MCP waits ({state})")
+    check.expect(
+        state == "AwaitingApproval",
+        f"the addition {added['id']} of nginx through MCP waits ({state})",
+    )
     return carol.data("get_work_item", {"id": added["id"]})["work_item"]
 
 
@@ -175,29 +195,38 @@ def check_plan(check, dave, work_item):
     """Checks that the client reads the plan of the first layer of a work item."""
     plans = dave.data("get_work_item", {"id": work_item})["plans"]
     plan = dave.data("get_plan", {"work_item": work_item, "layer": plans[0]["layer"]})
-    check.expect(len(plan.get("plan_sha256", "")) == 64,
-                 f"the plan of {work_item} {plans[0]['layer']} is read")
+    check.expect(
+        len(plan.get("plan_sha256", "")) == 64,
+        f"the plan of {work_item} {plans[0]['layer']} is read",
+    )
 
 
 def check_reject(check, carol, work_item):
     """Checks that a rejection through MCP ends the work item and names the client."""
-    wi = carol.data("decide_work_item", {"work_item": work_item, "decision": "reject",
-                                         "comment": "the MCP check rejects it"})
+    wi = carol.data(
+        "decide_work_item",
+        {"work_item": work_item, "decision": "reject", "comment": "the MCP check rejects it"},
+    )
     events = carol.api("GET", f"/events?work_item={work_item}&types=approval.recorded")
     named = any(e["data"].get("origin", {}).get("client") == CLIENT["name"] for e in events)
-    check.expect(wi["state"] == "Rejected" and named,
-                 f"{work_item} is {wi['state']} through MCP and names the client")
+    check.expect(
+        wi["state"] == "Rejected" and named,
+        f"{work_item} is {wi['state']} through MCP and names the client",
+    )
 
 
 def check_refusal(check, carol, work_item):
     """Checks that an approval through MCP is refused and recorded on the work item."""
-    refused, text = carol.tool("decide_work_item", {"work_item": work_item,
-                                                    "decision": "approve"})
-    check.expect(refused and "approvals are not given through MCP" in text and
-                 f"/work/{work_item}" in text, f"an approval of {work_item} is refused: {text}")
+    refused, text = carol.tool("decide_work_item", {"work_item": work_item, "decision": "approve"})
+    check.expect(
+        refused and "approvals are not given through MCP" in text and f"/work/{work_item}" in text,
+        f"an approval of {work_item} is refused: {text}",
+    )
     events = carol.api("GET", f"/events?work_item={work_item}&types=approval.refused")
-    check.expect(any(e["data"].get("origin", {}).get("platform") == "mcp" for e in events),
-                 f"{work_item} records the refused approval")
+    check.expect(
+        any(e["data"].get("origin", {}).get("platform") == "mcp" for e in events),
+        f"{work_item} records the refused approval",
+    )
 
 
 def deploy(check, carol, alice, work_item):
@@ -211,8 +240,12 @@ def deploy(check, carol, alice, work_item):
 def check_runbook(check, carol, dave, env):
     """Checks a run of a T1 runbook under a standing approval, and a refused run."""
     carol.api("POST", "/runbooks/paperboat/restart-component/standing-approval")
-    arguments = {"pack": "paperboat", "name": "restart-component", "env": env,
-                 "params": {"component": "api"}}
+    arguments = {
+        "pack": "paperboat",
+        "name": "restart-component",
+        "env": env,
+        "params": {"component": "api"},
+    }
     run = carol.data("run_runbook", arguments)
     check.expect(run["state"] == "Approved", f"the T1 run {run['id']} starts at once")
     state = wait_state(carol, run["id"], {"Done", "Failed"}, 600)
@@ -238,8 +271,10 @@ def main():
     status, _ = dave.mcp("tools/list", {})
     check.expect(status == 401, f"the revoked token of dave is refused ({status})")
     calls = carol.data("list_events", {"type_prefix": "mcp.", "limit": 500})
-    check.expect(any(e["data"].get("client") == CLIENT["name"] for e in calls),
-                 f"the audit log records {len(calls)} calls with their client")
+    check.expect(
+        any(e["data"].get("client") == CLIENT["name"] for e in calls),
+        f"the audit log records {len(calls)} calls with their client",
+    )
     check.expect(carol.data("verify_audit_chain")["ok"], "the audit chain verifies")
     if check.failures:
         print(f"RESULT: {check.failures} checks of the MCP server failed")
