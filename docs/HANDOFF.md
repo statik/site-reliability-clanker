@@ -68,6 +68,7 @@ ran on the local target.
 | Site and video | https://statik.github.io/site-reliability-clanker/, built from the main branch. The video uses the owner's ElevenLabs voice |
 | Platform code of a new release | A start whose platform code differs from the branch `upstream` of the forge opens the pull request "Update the platform code to release X" and its work item (#258). See "Platform code of a new release" |
 | Core on Google Cloud | Built offline (#388, slice 1a): the disk image `clanker-core-gcp-arm64.tar.gz`, `clanker gcp import-image` and the core with `--cloud gcp`, which stands by, or (slice 1b) reads its settings from Secret Manager and stops at the missing GCP parts. Tested with `internal/gcptest` and under QEMU. Not booted on Compute Engine yet. See "The core on Google Cloud" |
+| Home stack on Google Cloud | Built offline (#388, slice 3): phase 1 in `internal/setup/stack/gcp`, `clanker install --cloud gcp`, `clanker uninstall --cloud gcp` with its proof, the guards and the wizard's path. Tested with mock providers, `internal/gcptest` and a stand-in for OpenTofu; nothing was applied to Google Cloud. See "The home stack on Google Cloud" |
 | Drift: reconcile, keep or delegate | `scripts/verify/drift_check.py --secret-pack gatehouse` passed on kind with real OpenTofu plans on 2026-12-03 (#394). See "Drift: reconcile, keep or delegate" |
 | MCP server | `/mcp` on the core (#427, `docs/MCP.md`): eleven tools that read, six that start work as the routes of the dashboard do, and `decide_work_item`, which approves, rejects or requests changes. Each tool calls one route with the token of the person; each call records `mcp.tool_called`. Since #432 an approval through MCP counts for the tiers of `mcp_approve_tiers` in `policy/approvals.json` (by default T1, T2 and T3; `[]` for none), under the rules of the dashboard, and is refused for work that the same person asked for through MCP (`requested_via` of `workitem.created`), with the page where the person approves. Settings and `GET /settings/approvals` show the list. The tier rules give a change of the file that widens the list to T2 or T3 tier T3, and since #378 a person proposes such a change with git (`docs/GIT.md`, "Change a policy"). #432 was tested with the Go tests of `internal/policy`, `internal/orchestrator`, `internal/agent` and `internal/api` (an MCP client over HTTP), `opa test` and the dashboard tests on 2026-12-04. Before #432, `scripts/verify/mcp_check.py` passed twice on 2026-12-04 on its own local environment with the sign-in (the fake identity provider): the refused approval of the T3 blank slate, its deployment after two approvals in the dashboard, the T1 run of `restart-component` to `Done`, the refused run of a viewer, a revoked token, and the addition of nginx through MCP, refused for approval and rejected. The check now expects the rule of #432 and did not run again. Claude Code 2.1.336 (revision 2026-07-28), Codex 0.160.1 (2025-06-18), opencode 1.16.2 and pi 1.3.0 (2025-11-25) each connected with a token, listed the tools and called a tool; Claude Code ran against a local stand-in for the model. Claude Desktop is not supported: its connectors reach only a public address. Not run behind the load balancer on AWS |
 | Token scopes | Each token has the scope `api` (the API and git) or `mcp` (only `/mcp`), chosen when it is made and never changed (#433, `docs/MCP.md`). The gate checks the scope of each request before its route, on every path but `/mcp`, and records `token.refused`; the tokens of a database from before the scope get `api`. On 2026-12-04 a token made by the core of the main branch kept working after the new core started on the same database, with the scope `api`; with the new core on a local PostgreSQL and the fake identity provider, a token of scope `mcp` listed the tools and called one through MCP, and got 403 with its scope on `GET /api/v1/me`, the decision route, the stream of events, `git ls-remote` and `git push --dry-run`; the revoked tokens got 401 on both. The form in Settings made a token of scope `mcp` by default, and the list showed where each token works. `scripts/verify/mcp_check.py` with the new check of the scope did not run yet. Not run behind the load balancer on AWS |
@@ -1438,6 +1439,17 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
   the project policy that are its accounts. It asks again for up to 10 minutes while the
   inventory catches up, then lists each part that is left and fails. Each of 11 rules of
   the removal was broken once, and a test failed each time.
+- **Wizard.** After Survey, Google Cloud has the steps Network, Review, Create and Done
+  (`internal/setup/gcpwizard.go`, `internal/setup/ui/app.js`). Network takes the network,
+  the subnet of the surveyed region, the range of the proxy-only subnet, the delegated
+  domain and the access mode, and shows the box to run without the deny guard when the
+  survey found no right to create it (`POST /api/gcp/place`). Review lists what phase 1
+  creates. Create runs the steps of `clanker install --cloud gcp` with the Google sign-in
+  of the wizard, and Done shows Keycloak, the NS records and Remove (`POST
+  /api/gcp/remove`, the name of the environment to confirm, and the box of the final
+  backup). The Go tests walk the routes against the stand-ins; the browser walk
+  `web/scripts/setup-gcp-signin-check.mjs` expects the new steps and did not run in this
+  change.
 - **Guards.** `guardGCPPlan` guards each plan of the home stack as `guardPlan` does on AWS,
   with the label `clanker_env` in `effective_labels` (Cloud SQL: `settings.user_labels`);
   the types without labels pass, because only the person writes that state. Only the
@@ -1815,8 +1827,8 @@ command line: in the wizard (Google Cloud on the step Where to run) or with
   hand.
 - In the wizard, Google Cloud has the steps Sign in and Project, with the routes
   `/api/gcp/signin`, `/api/gcp/projects` (projects.search of Cloud Resource Manager v3)
-  and `/api/gcp/project`. The saved state keeps the project, not the email. The wizard
-  does not create the control plane in Google Cloud yet: Review and Create refuse. While
+  and `/api/gcp/project`. The saved state keeps the project, not the email. Phase 1 of
+  the home stack follows in the wizard (see "The home stack on Google Cloud"). While
   the wizard holds an installation on AWS, it refuses Google Cloud: use `clanker gcp login`,
   or `clanker setup --data DIR` with another data directory.
 - The checks:

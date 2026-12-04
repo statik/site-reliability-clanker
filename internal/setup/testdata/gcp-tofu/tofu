@@ -55,8 +55,9 @@ show() {
 }
 
 outputs() {
-  local env domain core idp
+  local env domain core idp project
   env="$(input env_name)"
+  project="$(input project_id)"
   domain="$(input dns_domain)"
   core="${SRC_FIXTURE_CORE_URL:-https://src-${env}.${domain}}"
   idp="${SRC_FIXTURE_IDP_URL:-https://src-${env}-idp.${domain}}"
@@ -65,13 +66,13 @@ outputs() {
   "admin_email": {"sensitive": false, "type": "string", "value": "admin@src-${env}-idp.${domain}"},
   "admin_password": {"sensitive": true, "type": "string", "value": "fixture-admin-password"},
   "approver_email": {"sensitive": false, "type": "string", "value": "approver@src-${env}-idp.${domain}"},
-  "certificate": {"sensitive": false, "type": "string", "value": "projects/fixture-project/locations/us-central1/certificates/clanker-${env}-core"},
-  "core_service_account": {"sensitive": false, "type": "string", "value": "clanker-${env}-core@fixture-project.iam.gserviceaccount.com"},
+  "certificate": {"sensitive": false, "type": "string", "value": "projects/${project}/locations/us-central1/certificates/clanker-${env}-core"},
+  "core_service_account": {"sensitive": false, "type": "string", "value": "clanker-${env}-core@${project}.iam.gserviceaccount.com"},
   "core_url": {"sensitive": false, "type": "string", "value": "${core}"},
   "database_instance": {"sensitive": false, "type": "string", "value": "clanker-${env}-core"},
   "dns_domain": {"sensitive": false, "type": "string", "value": "${domain}"},
   "idp_url": {"sensitive": false, "type": "string", "value": "${idp}"},
-  "image_registry": {"sensitive": false, "type": "string", "value": "us-central1-docker.pkg.dev/fixture-project/clanker-${env}-core"},
+  "image_registry": {"sensitive": false, "type": "string", "value": "us-central1-docker.pkg.dev/${project}/clanker-${env}-core"},
   "keycloak_instance": {"sensitive": false, "type": "string", "value": "clanker-${env}-core-idp"},
   "load_balancer_address": {"sensitive": false, "type": "string", "value": "10.20.0.5"},
   "name_servers": {"sensitive": false, "type": ["list", "string"], "value": ["ns-cloud-a1.googledomains.com.", "ns-cloud-a2.googledomains.com.", "ns-cloud-a3.googledomains.com.", "ns-cloud-a4.googledomains.com."]},
