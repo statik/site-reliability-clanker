@@ -86,7 +86,13 @@ Usage:
                                     user data of the instance, which the home stack writes.
                                     With --cloud gcp the core on Compute Engine reads its
                                     project and zone from the metadata server, checks DNS,
-                                    and stands by: it reads no settings there yet
+                                    and reads the secrets clanker-<env>-<NAME> of Secret
+                                    Manager as its settings, with the token of the
+                                    instance. <env> is --env or the instance attribute
+                                    clanker-env. When a read fails it stands by with the
+                                    reason; when it works it stops, because the model
+                                    client, the runner launcher and the state backend of
+                                    Google Cloud are not built yet
   clanker destroy --env local       destroy every layer of an environment
   clanker destroy --cloud aws --env NAME --profile NAME --region NAME --broker-principal ARN
                                     check the state of each layer of an AWS environment,

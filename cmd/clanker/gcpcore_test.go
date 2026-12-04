@@ -14,6 +14,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/statik/site-reliability-clanker/internal/gcemetadata"
+	"github.com/statik/site-reliability-clanker/internal/gcptest"
 )
 
 // syncBuffer is a log that the standby writes from its goroutine while the test reads it.
@@ -44,28 +47,23 @@ func captureLog(t *testing.T) *syncBuffer {
 	return log
 }
 
-// metadataServer stands in for the metadata server of Compute Engine. It answers only a
-// request with the header Metadata-Flavor, as the real one does.
+// instanceValues are what the metadata server of the tests knows about the instance.
+func instanceValues() map[string]string {
+	return map[string]string{
+		"project/project-id":    "fixture-project",
+		"instance/zone":         "projects/123/zones/us-central1-a",
+		"instance/name":         "clanker-core",
+		"instance/machine-type": "projects/123/machineTypes/c4a-standard-1",
+		"instance/id":           "4567",
+	}
+}
+
+// metadataServer stands in for the metadata server of Compute Engine, for an instance that
+// has a service account and no attribute clanker-env.
 func metadataServer(t *testing.T) string {
 	t.Helper()
-	values := map[string]string{
-		"/computeMetadata/v1/project/project-id": "fixture-project",
-		"/computeMetadata/v1/instance/zone":      "projects/123/zones/us-central1-a",
-		"/computeMetadata/v1/instance/machine-type": "projects/123/machineTypes/" +
-			"c4a-standard-1",
-		"/computeMetadata/v1/instance/id": "4567",
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		value, found := values[r.URL.Path]
-		if r.Header.Get("Metadata-Flavor") != "Google" || !found {
-			http.Error(w, "not found", http.StatusForbidden)
-			return
-		}
-		w.Header().Set("Metadata-Flavor", "Google")
-		_, _ = io.WriteString(w, value+"\n")
-	}))
-	t.Cleanup(server.Close)
-	return server.URL + "/computeMetadata/v1/"
+	return gcptest.StartMetadata(t, &gcptest.Metadata{Token: "instance-token",
+		Values: instanceValues()})
 }
 
 func answeringDNS(_ context.Context, host string) ([]string, error) {
@@ -77,9 +75,10 @@ func answeringDNS(_ context.Context, host string) ([]string, error) {
 
 func testStandby(metadataURL string,
 	lookup func(context.Context, string) ([]string, error)) gcpStandby {
-	return gcpStandby{metadataURL: metadataURL, client: &http.Client{Timeout: time.Second},
+	return gcpStandby{metadata: gcemetadata.Reader{URL: metadataURL,
+		Client: &http.Client{Timeout: time.Second}, Attempts: 1, Wait: time.Millisecond},
 		lookup: lookup, tryFor: 500 * time.Millisecond, tryEvery: 10 * time.Millisecond,
-		every: 20 * time.Millisecond}
+		settingsFor: 5 * time.Second, every: 20 * time.Millisecond}
 }
 
 var addrPattern = regexp.MustCompile(`addr=(127\.0\.0\.1:\d+)`)
@@ -90,7 +89,7 @@ func startStandby(t *testing.T, standby gcpStandby, log *syncBuffer) (string, <-
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- standby.run(ctx, options{cloud: "gcp", addr: "127.0.0.1:0"}) }()
+	go func() { done <- standby.run(ctx, options{cloud: "gcp", addr: "127.0.0.1:0", env: "local"}) }()
 	t.Cleanup(func() {
 		cancel()
 		<-done
@@ -128,11 +127,12 @@ func TestTheCoreOnGoogleCloudReportsWhatItFindsAndStandsBy(t *testing.T) {
 	for _, want := range []string{
 		`msg="the core started" version=dev cloud=gcp`,
 		`msg="the metadata server answers" project=fixture-project zone=us-central1-a ` +
-			`machine_type=c4a-standard-1 instance_id=4567`,
+			`instance=clanker-core machine_type=c4a-standard-1 instance_id=4567`,
 		`msg="DNS answers" metadata.google.internal=169.254.169.254 ` +
 			`www.googleapis.com=142.250.0.95`,
 		`level=WARN msg="the control plane stands by" cloud=gcp ` +
-			`reason="the core reads no settings on Google Cloud yet"`,
+			`reason="the core does not know its environment: set the attribute clanker-env ` +
+			`of the instance, or start the core with --env"`,
 	} {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("the log lacks %s:\n%s", want, log)
@@ -142,7 +142,7 @@ func TestTheCoreOnGoogleCloudReportsWhatItFindsAndStandsBy(t *testing.T) {
 		t.Errorf("/livez = %d %q", status, body)
 	}
 	status, body := get(t, "http://"+addr+"/healthz")
-	if status != http.StatusServiceUnavailable || body != gcpStandbyReason {
+	if status != http.StatusServiceUnavailable || !strings.HasPrefix(body, "the core does not know its environment") {
 		t.Errorf("/healthz = %d %q", status, body)
 	}
 	// The standby line comes again each period: each one is a step of the gate of /livez.
@@ -179,8 +179,7 @@ func TestTheCoreOnGoogleCloudStandsByWhenTheMetadataServerAndDNSDoNotAnswer(t *t
 		"without the header Metadata-Flavor: Google",
 		`level=ERROR msg="DNS does not answer" error="resolve metadata.google.internal: ` +
 			`no such host"`,
-		`reason="the core reads no settings on Google Cloud yet; the metadata server does ` +
-			`not answer; DNS does not answer"`,
+		`reason="the metadata server does not answer; DNS does not answer"`,
 	} {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("the log lacks %s:\n%s", want, log)
