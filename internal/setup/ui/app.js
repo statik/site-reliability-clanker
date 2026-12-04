@@ -1098,8 +1098,8 @@ function modelSection(model) {
   return [
     el("h2", {}, "Gemini on Vertex AI"),
     el("p", { class: "help" }, "The control plane on Google Cloud calls Gemini on Vertex AI with the service " +
-      "account of its instance. It uses gemini-3.1-pro-preview as the Author, the Investigator and the Reviewer, " +
-      "and gemini-3.5-flash-lite for the triage and the explanations. Google bills each token to the project."),
+      "account of its instance. It uses gemini-3.1-pro-preview as the Author, the Investigator, the Reviewer and the Explainer, " +
+      "and gemini-3.5-flash-lite for the triage. Google bills each token to the project."),
     el("p", { class: model.answers === "yes" ? "ok" : model.answers === "no" ? "bad" : "" },
       model.answers ? `${model.model} answers: ${model.answers}. ${model.detail}` : `${model.model}: ${model.detail}`),
   ];

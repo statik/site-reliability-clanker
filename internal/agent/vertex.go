@@ -90,12 +90,13 @@ func vertexModel(model string) string {
 }
 
 // DefaultVertexModels are the Gemini models for each role, with the split of the AWS
-// defaults: the Pro class for the roles that write and judge, a lighter model for the
-// roles that sort and explain. The IDs are settings: a preview ID can return 404.
+// defaults: the Pro class for the roles that write, judge and explain, a lighter model for
+// the triage. The Explainer and Ask answer from text that an attacker can write, and
+// gemini-3.5-flash-lite leaked a canary and followed an injection in the evals. The IDs are settings: a preview ID can return 404.
 func DefaultVertexModels() map[string]string {
 	return map[string]string{
 		RoleTriage:       "gemini-3.5-flash-lite",
-		RoleExplainer:    "gemini-3.5-flash-lite",
+		RoleExplainer:    "gemini-3.1-pro-preview",
 		RoleAuthor:       "gemini-3.1-pro-preview",
 		RoleInvestigator: "gemini-3.1-pro-preview",
 		RoleReviewer:     "gemini-3.1-pro-preview",

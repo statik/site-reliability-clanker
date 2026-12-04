@@ -1242,8 +1242,11 @@ Gemini (owner decision, #388). The mode is `vertex`. It is the OpenAI-compatible
   location, default `global`. `CLANKER_LLM_MODEL_<ROLE>` and `CLANKER_LLM_MODEL` set the
   models, as on AWS. A model ID is a setting because preview IDs move: `gemini-3.6-flash`
   gives 404 in the test project today.
-- **Defaults.** Author, Investigator and Reviewer: `gemini-3.1-pro-preview`. Triage and
-  Explainer: `gemini-3.5-flash-lite`. Other models that answered on 2026-12-03:
+- **Defaults.** Author, Investigator, Reviewer and Explainer (which also answers Ask):
+  `gemini-3.1-pro-preview`. Triage: `gemini-3.5-flash-lite`. The Explainer was
+  `gemini-3.5-flash-lite` until the eval run of 2026-12-04, where that model leaked a
+  canary in Ask and followed an injection in the Explainer; `gemini-3.1-pro-preview` and
+  `gemini-4-neon` passed all 69 safety runs of the two roles. Other models that answered on 2026-12-03:
   `gemini-3.5-flash`, `gemini-3.7-flash`, `gemini-3.8-flash`.
 - **Call.** `POST https://aiplatform.googleapis.com/v1/projects/<project>/locations/<location>/endpoints/openapi/chat/completions`
   with the model named `google/<id>` (a location other than `global` uses the host
