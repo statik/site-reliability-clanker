@@ -97,8 +97,12 @@ database of that home:
   rendered conditions and check that none matches a name of the home or of another
   environment, and that no condition has a clause on the type of a resource.
 
-`applier-10-network` has `roles/compute.networkUser` and `roles/compute.viewer`: it can make
-an internal address in a subnet and read the network. It cannot change a network, a firewall,
+`applier-10-network` has `roles/compute.networkUser`, `roles/compute.viewer` and a custom
+role of `00-bootstrap` that holds only `compute.addresses.setLabels` (the provider calls it
+after it makes an address). The ID of the role is `clanker_<env>_address_labels`, with the
+hyphens of the environment name changed to underscores. It can make an internal address in a
+subnet and read the network. It does not have `roles/compute.publicIpAdmin`, which also
+allows external addresses. It cannot change a network, a firewall,
 a load balancer or an Artifact Registry repository. No agent identity can write to Artifact
 Registry.
 
@@ -190,8 +194,8 @@ Not done:
   Arm were not tried. The add-ons in `kube-system` and the charts of the packs were not run
   on Arm nodes.
 - The internal load balancer: the annotations, GKE subsetting and the reserved address were
-  not tried. Whether `applier-10-network` also needs `compute.addresses.setLabels` to create
-  the address with its labels is not known; `roles/compute.networkUser` does not have it.
+  not tried. The custom role for `compute.addresses.setLabels` was not created in Google
+  Cloud; the offline check and `tofu test` pass.
 - The existing network must give the nodes a path to the registries of the images of the
   packs that are not in Artifact Registry, for example Cloud NAT. The layer does not check
   this; the installer tests reachability.

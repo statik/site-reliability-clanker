@@ -10,6 +10,13 @@ locals {
 
   account_prefix = "clanker-${var.env_name}"
 
+  # A custom role ID has 64 characters at most and holds letters, digits, underscores and
+  # periods, not hyphens. env_name has 13 characters at most, so this ID has 36 at most. The
+  # name is built here, not read from the role, so the offline permission check can tie each
+  # binding to the permissions of the role.
+  address_labels_role_id = "clanker_${replace(var.env_name, "-", "_")}_address_labels"
+  address_labels_role    = "projects/${var.project_id}/roles/${local.address_labels_role_id}"
+
   # The members of the agent identities and of the node account, known before the apply.
   own_members = [
     for suffix in concat(values(local.account_suffixes), ["node"]) :
@@ -35,10 +42,13 @@ locals {
     debugger = ["roles/container.clusterViewer"]
     # 10-network makes only the internal address of the gateway in the existing subnet:
     # compute.addresses.createInternal and compute.subnetworks.use. It changes no network,
-    # firewall or load balancer, and no Artifact Registry repository.
+    # firewall or load balancer, and no Artifact Registry repository. The provider also calls
+    # compute.addresses.setLabels after the insert. The custom role holds only that
+    # permission: roles/compute.publicIpAdmin would allow external addresses too.
     "applier-10-network" = [
       "roles/compute.networkUser",
       "roles/compute.viewer",
+      local.address_labels_role,
     ]
     "applier-20-cluster" = [
       "roles/compute.viewer",
@@ -196,12 +206,22 @@ resource "google_service_account_iam_binding" "broker_token_creator" {
   }
 }
 
+resource "google_project_iam_custom_role" "address_labels" {
+  project     = var.project_id
+  role_id     = local.address_labels_role_id
+  title       = "Clanker ${var.env_name} address labels"
+  description = "Sets the labels of an address. 10-network needs it after it makes the address."
+  permissions = ["compute.addresses.setLabels"]
+}
+
 resource "google_project_iam_member" "project" {
   for_each = local.project_bindings
 
   project = var.project_id
   role    = each.value.role
   member  = google_service_account.agent[each.value.identity].member
+
+  depends_on = [google_project_iam_custom_role.address_labels]
 }
 
 resource "google_project_iam_member" "scoped" {

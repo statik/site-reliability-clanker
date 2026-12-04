@@ -252,3 +252,59 @@ run "without_the_deny_guard_the_outputs_say_so" {
     error_message = "Without deny_guard, permission_guard must be empty and deny_guard false."
   }
 }
+
+# 10-network needs compute.addresses.setLabels, which the provider calls after the insert of
+# an address. A custom role holds only that permission (roles/compute.publicIpAdmin would
+# allow external addresses too).
+run "network_10_sets_address_labels_with_a_custom_role_of_one_permission" {
+  command = plan
+
+  module {
+    source = "../../../modules/gcp/agent-identities"
+  }
+
+  assert {
+    condition     = google_project_iam_custom_role.address_labels.permissions == toset(["compute.addresses.setLabels"])
+    error_message = "The custom role must hold compute.addresses.setLabels and nothing else."
+  }
+
+  assert {
+    condition = contains(
+      [
+        for key, binding in google_project_iam_member.project : binding.role
+        if startswith(key, "applier-10-network/")
+      ],
+      "projects/test-project/roles/clanker_test_address_labels",
+    )
+    error_message = "applier-10-network must hold the custom role of its environment."
+  }
+
+  assert {
+    condition = !contains(
+      [for binding in values(google_project_iam_member.project) : binding.role],
+      "roles/compute.publicIpAdmin",
+    )
+    error_message = "No identity may hold roles/compute.publicIpAdmin: it allows external addresses."
+  }
+}
+
+# A custom role ID has 64 characters at most and no hyphen.
+run "the_custom_role_id_has_no_hyphen_and_fits_at_the_longest_env_name" {
+  command = plan
+
+  module {
+    source = "../../../modules/gcp/agent-identities"
+  }
+
+  variables {
+    env_name = "abcdefghij-lm"
+  }
+
+  assert {
+    condition = (
+      google_project_iam_custom_role.address_labels.role_id == "clanker_abcdefghij_lm_address_labels" &&
+      can(regex("^[a-zA-Z0-9_.]{3,64}$", google_project_iam_custom_role.address_labels.role_id))
+    )
+    error_message = "The custom role ID must be clanker_<env with underscores>_address_labels, with letters, digits and underscores only."
+  }
+}

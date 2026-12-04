@@ -1559,7 +1559,13 @@ each predefined role that `agent-identities` binds.
   nothing else: no API, bucket, secret or deny policy. It refuses an account that exists and
   that it did not make (the description is its marker), before any change, and changes the
   policy of the project by read-modify-write at version 3 with the etag. The bindings on the
-  state bucket and on the secret are left out, so their entries show as not checked.
+  state bucket and on the secret are left out, so their entries show as not checked. It also
+  makes each custom role of the plan, before the bindings that name them, with the same
+  marker in the description: it refuses a role that exists without the marker, undeletes a
+  deleted role of its own, and sets its permissions to those of the plan. The teardown
+  deletes the roles that have the marker (Google Cloud keeps a deleted role, and the next
+  setup undeletes it). The person also needs `iam.roles.create`, `iam.roles.get`,
+  `iam.roles.update`, `iam.roles.undelete` and `iam.roles.delete`.
 
   ```
   scripts/verify/gcp-permissions-check.sh --render "${TMPDIR}/bindings.json" \
@@ -1579,7 +1585,10 @@ each predefined role that `agent-identities` binds.
   types of the API. Not known: whether Policy Troubleshooter resolves the full resource name
   of a resource that does not exist yet, and the permissions that GKE and Filestore check
   on the network of the person. The address of 10-network needs `compute.addresses.setLabels`
-  after its insert, which no role of `applier-10-network` holds (a gap on #386).
+  after its insert. `00-bootstrap` makes a custom role `clanker_<env>_address_labels` with
+  only that permission and binds it to `applier-10-network` (`roles/compute.publicIpAdmin`
+  would also allow external addresses). Not tried live: that Google accepts the role and that
+  the apply of 10-network then succeeds.
 
 ## The tunnel of the desktop app on Google Cloud
 

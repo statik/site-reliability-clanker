@@ -264,3 +264,20 @@ func TestV1Permission(t *testing.T) {
 		}
 	}
 }
+
+func TestReadRenderedNamesACustomRoleFromItsProjectAndRoleID(t *testing.T) {
+	b := basePlan()
+	b.resource("google_project_iam_custom_role", "labels", nil, map[string]any{
+		"project": "my-project", "role_id": "clanker_env_address_labels",
+		"name": "made-up-by-the-mock", "id": "also-made-up",
+		"permissions": []any{"compute.addresses.setLabels"}})
+	rendered, err := b.read(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "projects/my-project/roles/clanker_env_address_labels"
+	if len(rendered.CustomRoles) != 1 || !slices.Equal(rendered.CustomRoles[name],
+		[]string{"compute.addresses.setLabels"}) {
+		t.Errorf("custom roles: %v", rendered.CustomRoles)
+	}
+}
