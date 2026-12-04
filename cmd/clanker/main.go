@@ -75,6 +75,14 @@ Usage:
                                     you delete it (0.095 USD per GiB each month), unless
                                     --final-snapshot=false; then it turns off the deletion
                                     protection of the database
+  clanker uninstall --cloud gcp --env NAME [--final-snapshot=false]
+                                    remove all that install --cloud gcp created: turn off the
+                                    deletion protection of the database, destroy the home
+                                    stack through its guard, record the final backup that
+                                    Cloud SQL keeps for 30 days (none with
+                                    --final-snapshot=false), print the NS records to delete in
+                                    the parent zone, and check with Cloud Asset Inventory and
+                                    lists of the types without labels that nothing is left
   clanker restore-drill --cloud aws --env NAME [--profile NAME] [--snapshot ID]
                                     prove that a snapshot of the database restores: restore
                                     it into a new database next to the one that runs (10 to

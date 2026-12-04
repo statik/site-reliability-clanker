@@ -28,8 +28,10 @@ import (
 
 	"golang.org/x/oauth2"
 	"google.golang.org/api/certificatemanager/v1"
+	"google.golang.org/api/cloudasset/v1"
 	compute "google.golang.org/api/compute/v1"
 	"google.golang.org/api/option"
+	sqladmin "google.golang.org/api/sqladmin/v1"
 	storage "google.golang.org/api/storage/v1"
 )
 
@@ -69,6 +71,12 @@ type Project struct {
 	// Certificates are the answers of Certificate Manager for each certificate by its full
 	// name, in order; the last one repeats.
 	Certificates map[string][]*certificatemanager.Certificate
+	// Assets are the answers of Cloud Asset Inventory, in order; the last one repeats
+	// (removal.go).
+	Assets [][]*cloudasset.ResourceSearchResult
+	// SQLInstances are the instances of Cloud SQL, and Backups their backups.
+	SQLInstances []*sqladmin.DatabaseInstance
+	Backups      []*sqladmin.Backup
 
 	mu         sync.Mutex
 	server     *httptest.Server
@@ -231,6 +239,7 @@ func (p *Project) routes() http.Handler {
 	p.secretRoutes(mux)
 	p.instanceRoutes(mux)
 	p.homeRoutes(mux)
+	p.removalRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, Error{Status: http.StatusNotImplemented, Reason: "notImplemented",
 			Message: "gcptest does not answer " + r.Method + " " + r.URL.Path})

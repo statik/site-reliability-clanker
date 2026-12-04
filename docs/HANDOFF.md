@@ -1403,6 +1403,22 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
   The Go tests run it against `internal/gcptest` (Compute Engine lists and gets, Certificate
   Manager, the deny check) and `internal/setup/testdata/gcp-tofu`, a stand-in for OpenTofu.
   Each of 13 rules of the steps was broken once, and a test failed each time.
+- **Removal.** `clanker uninstall --cloud gcp --env NAME [--final-snapshot=false]`
+  (`internal/setup/gcpuninstall.go`, `gcpprove.go`) runs five steps: the sign-in and the
+  outputs from the state; a guarded plan for `google_sql_database_instance.core` alone
+  that turns off the deletion protection in Cloud SQL and in OpenTofu and sets the final
+  backup; the guarded destroy, which must leave the state empty, and the NS records to
+  delete in the parent zone (a delegation to a zone that no longer exists lets someone
+  else serve the names); the final backup from `backups.list` of Cloud SQL (type `FINAL`,
+  the instance of the home), kept in `install.json`; and the proof. The proof searches
+  Cloud Asset Inventory for `labels.clanker_env:<env>` and keeps the exact matches, without
+  the backups of Cloud SQL, and lists the service accounts, the firewall rules, the
+  subnets, the routers, the health checks, the backend services, the URL maps, the HTTPS
+  proxies, the SSL policies and the network endpoint groups named `clanker-<env>-core*`,
+  the secrets `clanker-<env>-*`, the Cloud SQL instances of the home and the members of
+  the project policy that are its accounts. It asks again for up to 10 minutes while the
+  inventory catches up, then lists each part that is left and fails. Each of 11 rules of
+  the removal was broken once, and a test failed each time.
 - **Guards.** `guardGCPPlan` guards each plan of the home stack as `guardPlan` does on AWS,
   with the label `clanker_env` in `effective_labels` (Cloud SQL: `settings.user_labels`);
   the types without labels pass, because only the person writes that state. Only the
