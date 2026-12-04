@@ -271,7 +271,11 @@ func checkPathValue(name, value string) error {
 // secret replaced. The JSON encoder writes < and > as \u003c and \u003e, so no text in the
 // answer can close the tag.
 func mcpData(value any) (string, error) {
-	data, err := json.Marshal(value)
+	decoded, err := jsonRoundTrip(value)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(scrubbed(decoded))
 	if err != nil {
 		return "", fmt.Errorf("encode the answer: %w", err)
 	}
@@ -280,21 +284,67 @@ func mcpData(value any) (string, error) {
 			"%d bytes, more than the limit of %d: ask for less, such as with a filter or a "+
 			"lower limit", len(data), mcpResultLimit)}
 	}
-	return mcpDataNote + "\n<untrusted-data>\n" + scrub.Text(string(data)) +
-		"\n</untrusted-data>", nil
+	return mcpDataNote + "\n<untrusted-data>\n" + string(data) + "\n</untrusted-data>", nil
 }
 
-// jsonRoundTrip returns a value as JSON decodes it: objects as maps, lists as slices.
+// jsonRoundTrip returns a value as JSON decodes it: objects as maps, lists as slices and
+// numbers as json.Number, which keeps each digit.
 func jsonRoundTrip(value any) (any, error) {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return nil, fmt.Errorf("encode the answer: %w", err)
 	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
 	var decoded any
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := decoder.Decode(&decoded); err != nil {
 		return nil, fmt.Errorf("decode the answer: %w", err)
 	}
 	return decoded, nil
+}
+
+// scrubbed replaces every secret in a decoded JSON value and returns it. The scrubber
+// reads each string with the name of its member, so that a member such as "password"
+// loses its value, and it never sees a number or the text of the JSON itself: a number
+// named "token" stays, and the JSON stays valid.
+func scrubbed(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		for name, member := range v {
+			if text, ok := member.(string); ok {
+				v[name] = scrubMember(name, text)
+				continue
+			}
+			v[name] = scrubbed(member)
+		}
+		return v
+	case []any:
+		for i, item := range v {
+			v[i] = scrubbed(item)
+		}
+		return v
+	case string:
+		return scrub.Text(v)
+	}
+	return value
+}
+
+// scrubMember returns the text of a member of an object with every secret replaced, as the
+// scrubber reads it in the JSON of the member.
+func scrubMember(name, text string) string {
+	data, err := json.Marshal(map[string]string{name: text})
+	if err != nil {
+		return "[REDACTED]"
+	}
+	var member map[string]string
+	if err := json.Unmarshal([]byte(scrub.Text(string(data))), &member); err != nil {
+		return "[REDACTED]"
+	}
+	value, ok := member[name]
+	if !ok {
+		return "[REDACTED]"
+	}
+	return value
 }
 
 // mcpRefusal says why a call has no answer, with the HTTP status that the API gives the
@@ -374,7 +424,8 @@ func (m *mcpServer) record(c mcpCaller, eventType string, rec mcpRecord) {
 		data["arguments"] = rec.arguments
 	}
 	if c.token != nil {
-		data["token"], data["token_name"] = c.token.Number, c.token.Name
+		// The names hold no "token": the scrubber hides the value of such a name.
+		data["credential"], data["credential_name"] = c.token.Number, c.token.Name
 	}
 	if rec.err != nil {
 		data["reason"] = scrub.Text(rec.err.Error())
@@ -395,13 +446,10 @@ func (m *mcpServer) record(c mcpCaller, eventType string, rec mcpRecord) {
 // An argument in secret keeps only its keys: the record of a licence names the inputs and
 // holds no value.
 func mcpArguments(in any, secret []string) map[string]any {
-	data, err := json.Marshal(in)
-	if err != nil {
-		return map[string]any{"error": "the arguments could not be encoded: " + err.Error()}
-	}
-	arguments := map[string]any{}
-	if err := json.Unmarshal([]byte(scrub.Text(string(data))), &arguments); err != nil {
-		return map[string]any{"error": "the arguments could not be decoded: " + err.Error()}
+	decoded, err := jsonRoundTrip(in)
+	arguments, ok := decoded.(map[string]any)
+	if err != nil || !ok {
+		return map[string]any{"error": fmt.Sprintf("the arguments are not an object: %v", err)}
 	}
 	for _, name := range secret {
 		values, ok := arguments[name].(map[string]any)
@@ -411,5 +459,5 @@ func mcpArguments(in any, secret []string) map[string]any {
 		}
 		arguments[name] = slices.Sorted(maps.Keys(values))
 	}
-	return arguments
+	return scrubbed(arguments).(map[string]any)
 }

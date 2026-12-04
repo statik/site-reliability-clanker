@@ -183,6 +183,28 @@ func TestListWorkItemsKeepsTheNewestThatTheFiltersAsk(t *testing.T) {
 	}
 }
 
+func TestTheDataOfAnAnswerStaysValidJSONWithNoSecret(t *testing.T) {
+	answer := map[string]any{"token": 7, "token_name": "laptop", "password": "hunter2xyz",
+		"log": "connect with PGPASSWORD=s3cretvalue psql", "seq": int64(1) << 60,
+		"keys":   []any{"sk-abcdefghijklmnopqrstuvwxyz", 3, true, nil},
+		"nested": map[string]any{"api_key": "abc123def456", "count": 2.5}}
+	text, err := mcpData(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := unwrap(t, text).(map[string]any)
+	for _, secret := range []string{"hunter2xyz", "s3cretvalue", "sk-abcdefghij", "abc123def"} {
+		if strings.Contains(text, secret) {
+			t.Errorf("the data shows the secret %s: %s", secret, text)
+		}
+	}
+	if got["token"] != float64(7) || got["seq"] != float64(int64(1)<<60) ||
+		got["nested"].(map[string]any)["count"] != 2.5 ||
+		!strings.Contains(text, `"seq":1152921504606846976`) {
+		t.Errorf("the numbers changed: %s", text)
+	}
+}
+
 func TestTheDataOfAnAnswerHasNoSecretAndALimit(t *testing.T) {
 	text, err := mcpData(map[string]string{"note": "token=abcdefgh12345678 <b>"})
 	if err != nil {

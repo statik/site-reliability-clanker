@@ -148,8 +148,9 @@ func TestAToolActsAsThePersonOfTheTokenAndMarksTheTextOfTheAnswerAsData(t *testi
 	}
 	token, secret := site.tokens.give("dave@example.com", "assistant")
 	want := map[string]any{"tool": "list_work_items", "client": "test-client",
-		"client_version": "1.2.3", "token": float64(token.Number), "token_name": "assistant",
-		"outcome": "ok", "status": float64(200), "arguments": map[string]any{}}
+		"client_version": "1.2.3", "credential": float64(token.Number),
+		"credential_name": "assistant",
+		"outcome":         "ok", "status": float64(200), "arguments": map[string]any{}}
 	for _, version := range mcpVersions {
 		session := site.connectAs(t, secret, version)
 		text := resultText(t, callTool(t, session, "list_work_items", map[string]any{}))
@@ -348,7 +349,7 @@ func TestTheDemoActsAsTheUserOfTheHeader(t *testing.T) {
 		t.Fatal("no runbooks")
 	}
 	e := lastCall(t, orch, "mcp.tool_called")
-	if e.Actor != "alice" || e.Data["token"] != nil || e.Data["tool"] != "list_runbooks" {
+	if e.Actor != "alice" || e.Data["credential"] != nil || e.Data["tool"] != "list_runbooks" {
 		t.Errorf("the record: %s %+v", e.Actor, e.Data)
 	}
 }
