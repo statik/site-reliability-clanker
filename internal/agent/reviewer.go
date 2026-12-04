@@ -137,7 +137,7 @@ func (a *Agent) Review(ctx context.Context, wi orchestrator.WorkItem, plans []or
 	if detail := detailKey(wi, plans); detail != "" {
 		key += "_" + detail
 	}
-	resp, err := a.complete(ctx, RoleReviewer, wi.ID, Request{ReplayKey: key,
+	resp, err := a.complete(ctx, RoleReviewer, wi.ID, Request{ReplayKey: key, JSON: true,
 		Messages: []ChatMessage{
 			{Role: "system", Content: reviewerSystem},
 			{Role: "user", Content: frame(a.reviewInput(wi, plans, policyTier))},

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -70,6 +71,7 @@ type settingsAnswer struct {
 	Models   map[string]string `json:"models"`
 	BaseURL  string            `json:"base_url"`
 	Region   string            `json:"region"`
+	Project  string            `json:"project"`
 	KeySet   *bool             `json:"key_set"`
 	Local    ollama.State      `json:"local"`
 	Done     string            `json:"done"`
@@ -116,6 +118,9 @@ func TestTheModelSettingsNameTheProviderOfEachMode(t *testing.T) {
 			false, "http://127.0.0.1:11434/v1", "", 2},
 		{&agent.Bedrock{Region: "us-west-2"}, "bedrock", "Amazon Bedrock", false, "",
 			"us-west-2", 2},
+		{agent.NewVertex("a-project", "us-central1", func(context.Context) (string, error) {
+			return canaryKey, nil
+		}), "vertex", "Gemini on Vertex AI", false, "", "us-central1", 2},
 		{agent.Replay{}, "replay", "Recorded answers", false, "", "", 0},
 	}
 	for _, tc := range cases {
@@ -239,5 +244,18 @@ func TestAModelThatOllamaDoesNotHoldIsARefusalAndNoEvent(t *testing.T) {
 	}
 	if events := server.modelEvents(t); len(events) != 0 {
 		t.Errorf("a refused start wrote audit events: %+v", events)
+	}
+}
+
+func TestTheVertexSettingsShowTheProjectAndNoToken(t *testing.T) {
+	token := func(context.Context) (string, error) { return canaryKey, nil }
+	server := withSettings(t, agent.NewVertex("a-project", "global", token), theModel)
+	code, got, body := server.call(t, "GET", "", "dave")
+	if code != http.StatusOK || got.Project != "a-project" || got.Region != "global" ||
+		got.Models["author"] != "m-author" {
+		t.Fatalf("status %d: %s", code, body)
+	}
+	if strings.Contains(body, canaryKey) || strings.Contains(body, "token") {
+		t.Errorf("the answer holds a token: %s", body)
 	}
 }

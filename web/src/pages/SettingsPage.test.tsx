@@ -104,6 +104,13 @@ describe("the section Language model", () => {
     expect(host.textContent).not.toContain("Endpoint");
     expect(host.textContent).toContain("the role of its instance");
     expect(host.textContent).toContain("us.anthropic.claude-sonnet-5-5");
+    show(settings({ mode: "vertex", provider: "Gemini on Vertex AI", region: "global",
+      project: "a-project", models: { author: "gemini-3.1-pro-preview" } }), "admin");
+    expect(host.textContent).toContain("Gemini model on Vertex AI");
+    expect(host.textContent).toContain("Project a-project");
+    expect(host.textContent).toContain("Region global");
+    expect(host.textContent).toContain("gemini-3.1-pro-preview");
+    expect(host.textContent).toContain("short-lived access token");
   });
 
   it("sends a person to the wizard to change the provider", () => {

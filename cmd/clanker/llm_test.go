@@ -35,7 +35,7 @@ func TestChooseLLMPicksTheClientFromTheSettings(t *testing.T) {
 			"replay"},
 	}
 	for _, tc := range cases {
-		llm, _, err := chooseLLM(environment(tc.settings), noBedrock(t))
+		llm, _, err := chooseLLM(environment(tc.settings), noBedrock(t), nil)
 		if err != nil {
 			t.Errorf("%s: %v", tc.name, err)
 			continue
@@ -48,7 +48,7 @@ func TestChooseLLMPicksTheClientFromTheSettings(t *testing.T) {
 
 func TestChooseLLMKeepsTheDefaultModelsForOpenRouter(t *testing.T) {
 	_, models, err := chooseLLM(environment(map[string]string{"OPENROUTER_API_KEY": "sk-or-x",
-		"CLANKER_LLM_MODEL": "ignored-without-a-base-url"}), noBedrock(t))
+		"CLANKER_LLM_MODEL": "ignored-without-a-base-url"}), noBedrock(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestChooseLLMKeepsTheDefaultModelsForOpenRouter(t *testing.T) {
 func TestOneModelNameServesEveryRoleAndARoleCanOverrideIt(t *testing.T) {
 	llm, models, err := chooseLLM(environment(map[string]string{
 		"CLANKER_LLM_BASE_URL": "http://127.0.0.1:11434/v1", "CLANKER_LLM_API_KEY": "secret",
-		"CLANKER_LLM_MODEL": "small", "CLANKER_LLM_MODEL_REVIEWER": "large"}), noBedrock(t))
+		"CLANKER_LLM_MODEL": "small", "CLANKER_LLM_MODEL_REVIEWER": "large"}), noBedrock(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,14 +87,14 @@ func TestOneModelNameServesEveryRoleAndARoleCanOverrideIt(t *testing.T) {
 
 func TestAnEndpointWithoutAModelForARoleIsAnError(t *testing.T) {
 	_, _, err := chooseLLM(environment(map[string]string{
-		"CLANKER_LLM_BASE_URL": "http://127.0.0.1:11434/v1"}), noBedrock(t))
+		"CLANKER_LLM_BASE_URL": "http://127.0.0.1:11434/v1"}), noBedrock(t), nil)
 	if err == nil || !strings.Contains(err.Error(), "CLANKER_LLM_MODEL") {
 		t.Errorf("error = %v, want one that names CLANKER_LLM_MODEL", err)
 	}
 	_, _, err = chooseLLM(environment(map[string]string{
 		"CLANKER_LLM_BASE_URL":     "http://127.0.0.1:11434/v1",
 		"CLANKER_LLM_MODEL_TRIAGE": "m", "CLANKER_LLM_MODEL_EXPLAINER": "m",
-		"CLANKER_LLM_MODEL_AUTHOR": "m", "CLANKER_LLM_MODEL_INVESTIGATOR": "m"}), noBedrock(t))
+		"CLANKER_LLM_MODEL_AUTHOR": "m", "CLANKER_LLM_MODEL_INVESTIGATOR": "m"}), noBedrock(t), nil)
 	if err == nil || !strings.Contains(err.Error(), "CLANKER_LLM_MODEL_REVIEWER") {
 		t.Errorf("error = %v, want one that names CLANKER_LLM_MODEL_REVIEWER", err)
 	}
@@ -102,7 +102,7 @@ func TestAnEndpointWithoutAModelForARoleIsAnError(t *testing.T) {
 		"CLANKER_LLM_BASE_URL":     "http://127.0.0.1:11434/v1",
 		"CLANKER_LLM_MODEL_TRIAGE": "m", "CLANKER_LLM_MODEL_EXPLAINER": "m",
 		"CLANKER_LLM_MODEL_AUTHOR": "m", "CLANKER_LLM_MODEL_INVESTIGATOR": "m",
-		"CLANKER_LLM_MODEL_REVIEWER": "m"}), noBedrock(t))
+		"CLANKER_LLM_MODEL_REVIEWER": "m"}), noBedrock(t), nil)
 	if err != nil {
 		t.Errorf("five role settings with no common model gave the error %v", err)
 	}
@@ -131,7 +131,7 @@ func standInBedrock(region string) (agent.ConverseAPI, error) {
 func TestBedrockSettings(t *testing.T) {
 	llm, models, err := chooseLLM(environment(map[string]string{
 		"CLANKER_LLM_PROVIDER": "bedrock", "AWS_REGION": "us-west-2",
-		"OPENROUTER_API_KEY": "sk-or-x"}), standInBedrock)
+		"OPENROUTER_API_KEY": "sk-or-x"}), standInBedrock, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestBedrockSettings(t *testing.T) {
 	llm, models, err = chooseLLM(environment(map[string]string{
 		"CLANKER_LLM_PROVIDER": "bedrock", "AWS_REGION": "us-west-2",
 		"CLANKER_LLM_REGION": "eu-west-1", "CLANKER_LLM_MODEL": "eu.anthropic.claude-haiku-5-5",
-		"CLANKER_LLM_MODEL_AUTHOR": "eu.anthropic.claude-sonnet-5-5"}), standInBedrock)
+		"CLANKER_LLM_MODEL_AUTHOR": "eu.anthropic.claude-sonnet-5-5"}), standInBedrock, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestBedrockSettings(t *testing.T) {
 			"for the rest", llm.(*agent.Bedrock).Region, models)
 	}
 	replay, _, err := chooseLLM(environment(map[string]string{"CLANKER_AGENT_MODE": "replay",
-		"CLANKER_LLM_PROVIDER": "bedrock"}), noBedrock(t))
+		"CLANKER_LLM_PROVIDER": "bedrock"}), noBedrock(t), nil)
 	if err != nil || replay.Mode() != "replay" {
 		t.Errorf("replay mode with Bedrock = %v, %v; want replay", replay, err)
 	}
@@ -190,7 +190,7 @@ func TestBedrockSettingsThatStopTheStart(t *testing.T) {
 		}, []string{"no session for the profile"}},
 	}
 	for _, tc := range cases {
-		_, _, err := chooseLLM(environment(tc.settings), tc.bedrock)
+		_, _, err := chooseLLM(environment(tc.settings), tc.bedrock, nil)
 		if err == nil {
 			t.Errorf("%s: no error", tc.name)
 			continue

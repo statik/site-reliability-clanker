@@ -126,7 +126,7 @@ func (c gcpCommand) survey(ctx context.Context, args []string) error {
 	project := flags.String("project", "", "ID of the Google Cloud project")
 	region := flags.String("region", gcpRegion, "region of the control plane")
 	checkModel := flags.Bool("check-model", false, "call "+gcpsurvey.DefaultModel+" on "+
-		"Vertex AI once, with one token, which costs a fraction of a cent")
+		"Vertex AI once, with a short answer, which costs a fraction of a cent")
 	asJSON := flags.Bool("json", false, "print the report as JSON")
 	if err := parseGCP(flags, args); err != nil {
 		return err

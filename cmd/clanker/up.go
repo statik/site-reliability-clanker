@@ -621,7 +621,7 @@ func buildWatchers(ctx context.Context, c *components, o options, on target,
 			}
 			return notify.ParseRules([]byte(raw))
 		})
-	llm, models, err := chooseLLM(os.Getenv, bedrockFor(ctx, o))
+	llm, models, err := chooseLLM(os.Getenv, bedrockFor(ctx, o), gceToken(newGCPStandby()))
 	if err != nil {
 		return err
 	}

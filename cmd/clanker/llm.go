@@ -18,6 +18,10 @@ const (
 	llmRegionEnv = "CLANKER_LLM_REGION"
 	// providerBedrock is the value of CLANKER_LLM_PROVIDER for Amazon Bedrock.
 	providerBedrock = "bedrock"
+	// providerVertex is the value of CLANKER_LLM_PROVIDER for Gemini on Vertex AI.
+	providerVertex = "vertex"
+	// llmProjectEnv names the Google Cloud project that Gemini on Vertex AI bills.
+	llmProjectEnv = "CLANKER_LLM_PROJECT"
 )
 
 // bedrockRuntime makes the client of the Bedrock runtime in a region.
@@ -27,8 +31,8 @@ type bedrockRuntime func(region string) (agent.ConverseAPI, error)
 // the model for each role. The order is: replay mode, then Amazon Bedrock, then an
 // OpenAI-compatible endpoint, then OpenRouter. Without a setting it returns the replay
 // client.
-func chooseLLM(getenv func(string) string, bedrock bedrockRuntime) (agent.LLM,
-	map[string]string, error) {
+func chooseLLM(getenv func(string) string, bedrock bedrockRuntime,
+	vertexToken agent.TokenSource) (agent.LLM, map[string]string, error) {
 	// CLANKER_AGENT_MODE=replay forces recorded responses, for a repeatable demo.
 	if getenv("CLANKER_AGENT_MODE") == "replay" {
 		return agent.Replay{}, agent.DefaultModels(), nil
@@ -37,10 +41,12 @@ func chooseLLM(getenv func(string) string, bedrock bedrockRuntime) (agent.LLM,
 	case "":
 	case providerBedrock:
 		return chooseBedrock(getenv, bedrock)
+	case providerVertex:
+		return chooseVertex(getenv, vertexToken)
 	default:
-		return nil, nil, fmt.Errorf("%s is %q: the one value is %s. Unset it to use "+
+		return nil, nil, fmt.Errorf("%s is %q: the values are %s and %s. Unset it to use "+
 			"OpenRouter or the endpoint of CLANKER_LLM_BASE_URL", providerEnv, provider,
-			providerBedrock)
+			providerBedrock, providerVertex)
 	}
 	if baseURL := getenv("CLANKER_LLM_BASE_URL"); baseURL != "" {
 		models, err := localModels(getenv)
@@ -78,6 +84,44 @@ func chooseBedrock(getenv func(string) string, bedrock bedrockRuntime) (agent.LL
 	return &agent.Bedrock{API: api, Region: region}, bedrockModels(getenv), nil
 }
 
+// chooseVertex returns the client of Gemini on Vertex AI for the project of
+// CLANKER_LLM_PROJECT or GOOGLE_CLOUD_PROJECT, in the location of CLANKER_LLM_REGION
+// (default global). A role without a model setting gets its default Gemini model.
+func chooseVertex(getenv func(string) string, token agent.TokenSource) (agent.LLM,
+	map[string]string, error) {
+	if getenv("CLANKER_LLM_BASE_URL") != "" {
+		return nil, nil, fmt.Errorf("%s=%s and CLANKER_LLM_BASE_URL are both set: unset one "+
+			"of them", providerEnv, providerVertex)
+	}
+	project := getenv(llmProjectEnv)
+	if project == "" {
+		project = getenv("GOOGLE_CLOUD_PROJECT")
+	}
+	if project == "" {
+		return nil, nil, fmt.Errorf("%s=%s needs a project: set %s or GOOGLE_CLOUD_PROJECT",
+			providerEnv, providerVertex, llmProjectEnv)
+	}
+	location := getenv(llmRegionEnv)
+	if location == "" {
+		location = "global"
+	}
+	models := agent.DefaultVertexModels()
+	overrideModels(getenv, models)
+	return agent.NewVertex(project, location, token), models, nil
+}
+
+// overrideModels sets the model of each role of models from CLANKER_LLM_MODEL_<ROLE>, then
+// from CLANKER_LLM_MODEL.
+func overrideModels(getenv func(string) string, models map[string]string) {
+	for role := range models {
+		if model := getenv("CLANKER_LLM_MODEL_" + strings.ToUpper(role)); model != "" {
+			models[role] = model
+		} else if model := getenv("CLANKER_LLM_MODEL"); model != "" {
+			models[role] = model
+		}
+	}
+}
+
 // localModels gives the model of each role on the endpoint of the operator. The default
 // models are OpenRouter names, which such an endpoint does not serve, so each role needs a
 // name from the environment.
@@ -103,13 +147,7 @@ func localModels(getenv func(string) string) (map[string]string, error) {
 // CLANKER_LLM_MODEL, then the default of the role.
 func bedrockModels(getenv func(string) string) map[string]string {
 	models := agent.DefaultBedrockModels()
-	for role := range models {
-		if model := getenv("CLANKER_LLM_MODEL_" + strings.ToUpper(role)); model != "" {
-			models[role] = model
-		} else if model := getenv("CLANKER_LLM_MODEL"); model != "" {
-			models[role] = model
-		}
-	}
+	overrideModels(getenv, models)
 	return models
 }
 

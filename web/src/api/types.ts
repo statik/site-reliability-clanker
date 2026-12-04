@@ -550,8 +550,10 @@ export interface ModelSettings {
   provider: string;
   models: Record<string, string> | null;
   base_url?: string;
-  /** The AWS region of the mode bedrock. */
+  /** The AWS region of the mode bedrock, or the location of the mode vertex. */
   region?: string;
+  /** The Google Cloud project of the mode vertex. */
+  project?: string;
   key_set: boolean;
   local: LocalInference;
   /** What a start or a stop did. */

@@ -2,7 +2,7 @@
 // needs from it: the permissions of the person, whether the person can create the IAM deny
 // policy of the guard, the organization policies that block a part of the plan, the APIs
 // that are not enabled, the Arm machines and the CPU quota of a region, and, when the person
-// asks, whether a Claude model answers on Vertex AI. It only reads: it makes no change, it
+// asks, whether a Gemini model answers on Vertex AI. It only reads: it makes no change, it
 // enables no API and it creates nothing. The one call of the model costs a fraction of a
 // cent.
 package gcpsurvey
@@ -99,7 +99,7 @@ type Quota struct {
 	Usage  float64 `json:"usage"`
 }
 
-// Model is the check of a Claude model on Vertex AI. Answers is Yes or No when the survey
+// Model is the check of a Gemini model on Vertex AI. Answers is Yes or No when the survey
 // called the model, and "" when it did not.
 type Model struct {
 	Model   string `json:"model"`

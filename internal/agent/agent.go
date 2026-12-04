@@ -315,7 +315,7 @@ func (a *Agent) Explain(ctx context.Context, wi orchestrator.WorkItem,
 	if detail != "" {
 		key += "_" + detail
 	}
-	resp, err := a.complete(ctx, RoleExplainer, wi.ID, Request{ReplayKey: key,
+	resp, err := a.complete(ctx, RoleExplainer, wi.ID, Request{ReplayKey: key, JSON: true,
 		Messages: []ChatMessage{
 			{Role: "system", Content: explainerSystem},
 			{Role: "user", Content: frame(input)},

@@ -28,7 +28,7 @@ func TestLiveBedrock(t *testing.T) {
 		t.Skipf("set %s=1 to call Amazon Bedrock", liveBedrockEnv)
 	}
 	ctx := context.Background()
-	llm, models, err := chooseLLM(os.Getenv, bedrockFor(ctx, options{cloud: "local"}))
+	llm, models, err := chooseLLM(os.Getenv, bedrockFor(ctx, options{cloud: "local"}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
