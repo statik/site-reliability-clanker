@@ -40,6 +40,17 @@ mount_data_disk() {
   chown 1000:0 "${mount_point}"
 }
 
+# Prints the lines of a metadata attribute, each one ended by a newline. OpenTofu joins the
+# lines of an attribute with newlines and adds none after the last one, and read drops a last
+# line without one.
+attribute_lines() {
+  local text
+  text="$(attribute "$1")"
+  if [[ -n "${text}" ]]; then
+    printf '%s\n' "${text}"
+  fi
+}
+
 secret_value() {
   local token
   token="$(metadata_get instance/service-accounts/default/token |
@@ -112,12 +123,12 @@ main() {
   local -a settings=(-e "REALM_JSON=$(attribute keycloak-realm)")
   while IFS= read -r line; do
     settings+=(-e "${line}")
-  done < <(attribute keycloak-environment)
+  done < <(attribute_lines keycloak-environment)
   while IFS='=' read -r name reference; do
     value="$(secret_value "${reference}")"
     secret_values+=("${value}")
     settings+=(-e "${name}=${value}")
-  done < <(attribute keycloak-secrets)
+  done < <(attribute_lines keycloak-secrets)
 
   local -a realm_vars
   read -r -a realm_vars <<<"$(attribute keycloak-realm-vars)"
@@ -132,4 +143,7 @@ main() {
   watch_container "${secret_values[@]}"
 }
 
-main
+# The tests source this file to call its functions.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main
+fi

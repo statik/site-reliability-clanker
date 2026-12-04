@@ -86,6 +86,10 @@ The stack opens no SSH port, so the logs come from two places.
   three secrets are replaced by `***`. The container restarts at most 10 times after a failure
   (`--restart=on-failure:10`).
 
+`keycloak-vm.sh` reads the attributes `keycloak-environment` and `keycloak-secrets` line by
+line. OpenTofu ends their last line without a newline, and the script adds it, so the last
+variable of each attribute (the approver email, the approver password) reaches the container.
+
 The new metadata and the new script reach the VM when it boots: reset it after an apply that
 changes them.
 
