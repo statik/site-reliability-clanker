@@ -379,7 +379,8 @@ entries:
     source: ["tofu gcs backend"]
 
   # ---------------------------------------------------------------------------------------
-  # 10-network: modules/gcp/network and modules/gcp/image-registry. Compute Engine answers a
+  # 10-network: it reads the network, the subnet and the private services range of the
+  # person and makes only the internal address of the gateway. Compute Engine answers a
   # change with an operation, which the provider waits for.
   # ---------------------------------------------------------------------------------------
   - layer: 10-network
@@ -389,129 +390,37 @@ entries:
     permissions: [compute.zones.list]
     source: [provider compute/data_source_google_compute_zones.go, map compute.zones.list]
   - layer: 10-network
-    roles: [applier]
-    resource: google_compute_network
-    phases: [create, update, delete]
-    permissions: [compute.networks.create, compute.networks.get, compute.networks.update,
-      compute.networks.delete, compute.globalOperations.get]
-    source: [provider compute/resource_compute_network.go, map compute.networks.patch]
-  - layer: 10-network
     roles: [planner, applier]
-    resource: google_compute_network
-    phases: [read]
-    permissions: [compute.networks.get]
-    source: [provider compute/resource_compute_network.go]
-  - layer: 10-network
-    roles: [applier]
-    resource: google_compute_subnetwork
-    phases: [create, update, delete]
-    permissions: [compute.subnetworks.create, compute.subnetworks.get,
-      compute.subnetworks.update, compute.subnetworks.setPrivateIpGoogleAccess,
-      compute.subnetworks.expandIpCidrRange, compute.subnetworks.delete,
-      compute.networks.updatePolicy, compute.regionOperations.get]
-    source: [provider compute/resource_compute_subnetwork.go,
-      "doc https://cloud.google.com/compute/docs/reference/rest/v1/subnetworks/insert"]
-    note: The network field of the insert needs compute.networks.updatePolicy on the network.
-  - layer: 10-network
-    roles: [planner, applier]
-    resource: google_compute_subnetwork
-    phases: [read]
+    resource: data.google_compute_subnetwork
+    phases: [data]
     permissions: [compute.subnetworks.get]
-    source: [provider compute/resource_compute_subnetwork.go]
-  - layer: 10-network
-    roles: [applier]
-    resource: google_compute_router
-    phases: [create, update, delete]
-    permissions: [compute.routers.create, compute.routers.get, compute.routers.update,
-      compute.routers.delete, compute.networks.updatePolicy, compute.regionOperations.get]
-    source: [provider compute/resource_compute_router.go,
-      "doc https://cloud.google.com/compute/docs/reference/rest/v1/routers/insert"]
+    source: [map compute.subnetworks.get]
   - layer: 10-network
     roles: [planner, applier]
-    resource: google_compute_router
-    phases: [read]
-    permissions: [compute.routers.get]
-    source: [provider compute/resource_compute_router.go]
-  - layer: 10-network
-    roles: [applier]
-    resource: google_compute_router_nat
-    phases: [create, update, delete]
-    permissions: [compute.routers.get, compute.routers.update, compute.networks.updatePolicy,
-      compute.regionOperations.get]
-    source: [provider compute/resource_compute_router_nat.go,
-      "doc https://cloud.google.com/compute/docs/reference/rest/v1/routers/patch"]
-    note: The NAT is a part of the router, so each change is a patch of the router.
-  - layer: 10-network
-    roles: [planner, applier]
-    resource: google_compute_router_nat
-    phases: [read]
-    permissions: [compute.routers.get]
-    source: [provider compute/resource_compute_router_nat.go]
-  - layer: 10-network
-    roles: [applier]
-    resource: google_compute_global_address
-    phases: [create, update, delete]
-    permissions: [compute.globalAddresses.createInternal, compute.globalAddresses.get,
-      compute.globalAddresses.setLabels, compute.globalAddresses.deleteInternal,
-      compute.networks.use, compute.globalOperations.get]
-    source: [provider compute/resource_compute_global_address.go,
-      "doc https://cloud.google.com/compute/docs/reference/rest/v1/globalAddresses/insert"]
-    note: >-
-      An INTERNAL address. The insert cannot set labels, so the provider calls setLabels
-      after it with the default labels; the network field needs compute.networks.use.
-  - layer: 10-network
-    roles: [planner, applier]
-    resource: google_compute_global_address
-    phases: [read]
+    resource: data.google_compute_global_address
+    phases: [data]
     permissions: [compute.globalAddresses.get]
-    source: [provider compute/resource_compute_global_address.go]
-  - layer: 10-network
-    roles: [applier]
-    resource: google_service_networking_connection
-    phases: [create, update, delete]
-    permissions: [servicenetworking.services.addPeering, servicenetworking.services.get,
-      servicenetworking.services.deleteConnection, servicenetworking.operations.get,
-      resourcemanager.projects.get]
-    source: [provider servicenetworking/resource_service_networking_connection.go,
-      map servicenetworking.services.connections.deleteConnection]
-    note: The provider reads the project to get its number before each call.
-  - layer: 10-network
-    roles: [planner, applier]
-    resource: google_service_networking_connection
-    phases: [read]
-    permissions: [servicenetworking.services.get, resourcemanager.projects.get]
-    source: [provider servicenetworking/resource_service_networking_connection.go,
-      map servicenetworking.services.connections.list]
-    gap: "#386: no role of the planner holds servicenetworking.services.get"
+    source: [map compute.globalAddresses.get]
   - layer: 10-network
     roles: [applier]
     resource: google_compute_address
     phases: [create, update, delete]
-    permissions: [compute.addresses.create, compute.addresses.get, compute.addresses.setLabels,
-      compute.addresses.delete, compute.regionOperations.get]
+    permissions: [compute.addresses.createInternal, compute.addresses.get,
+      compute.addresses.setLabels, compute.addresses.deleteInternal, compute.subnetworks.use,
+      compute.regionOperations.get]
     source: [provider compute/resource_compute_address.go,
       "doc https://cloud.google.com/compute/docs/reference/rest/v1/addresses/insert"]
-    note: An EXTERNAL address. The provider calls setLabels after the insert.
+    note: >-
+      An INTERNAL address in the subnet of the person. The insert cannot set labels, so the
+      provider calls setLabels after it with the default labels; the subnetwork field needs
+      compute.subnetworks.use.
+    gap: "#386: no role of applier-10-network holds compute.addresses.setLabels"
   - layer: 10-network
     roles: [planner, applier]
     resource: google_compute_address
     phases: [read]
     permissions: [compute.addresses.get]
     source: [provider compute/resource_compute_address.go]
-  - layer: 10-network
-    roles: [applier]
-    resource: google_artifact_registry_repository
-    phases: [create, update, delete]
-    permissions: [artifactregistry.repositories.create, artifactregistry.repositories.get,
-      artifactregistry.repositories.update, artifactregistry.repositories.delete]
-    source: [provider artifactregistry/resource_artifact_registry_repository.go,
-      map artifactregistry.projects.locations.repositories.patch]
-  - layer: 10-network
-    roles: [planner, applier]
-    resource: google_artifact_registry_repository
-    phases: [read]
-    permissions: [artifactregistry.repositories.get]
-    source: [provider artifactregistry/resource_artifact_registry_repository.go]
 
   # ---------------------------------------------------------------------------------------
   # 20-cluster: modules/gcp/kubernetes. GKE answers a change with an operation.
@@ -1069,14 +978,6 @@ overgrants:
     note: >-
       Can create, change and delete each .tflock below <env>/, and holds the other rights of
       objectUser on them.
-  - identity: applier-10-network
-    role: roles/artifactregistry.admin
-    issue: "#386"
-    note: Can change the IAM policy of every repository, and make Cloud KMS keys with Autokey.
-  - identity: applier-10-network
-    role: roles/compute.networkAdmin
-    issue: "#386"
-    note: Can change the IAM policy of subnetworks, backend services and other resources.
   - identity: applier-10-network
     role: roles/storage.objectUser
     issue: "#386"

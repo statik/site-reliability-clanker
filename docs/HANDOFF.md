@@ -1577,8 +1577,9 @@ each predefined role that `agent-identities` binds.
   from `roles.get`; every name of the table is in that dataset. No answer of Policy
   Troubleshooter was seen: the stand-in of `internal/gcptest` answers with the generated
   types of the API. Not known: whether Policy Troubleshooter resolves the full resource name
-  of a resource that does not exist yet, the permissions that GKE, Filestore and Service
-  Networking check on the network, and the permission of an Artifact Registry operation.
+  of a resource that does not exist yet, and the permissions that GKE and Filestore check
+  on the network of the person. The address of 10-network needs `compute.addresses.setLabels`
+  after its insert, which no role of `applier-10-network` holds (a gap on #386).
 
 ## Decisions of the owner
 
