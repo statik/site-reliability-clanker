@@ -1578,6 +1578,22 @@ as the documentation says; the serial port of a VM of a group; the on-demand bac
 SQL on `db-g1-small`; the relay of the core to the load balancer inside the network; IAP to
 the VM of a group.
 
+The removal (`clanker uninstall --cloud gcp`) has seven steps now. After it turns off the
+protection of the database, it deletes the backups of the upgrades (`clanker upgrade: ...`;
+an automatic backup, a backup of a person and the final backup stay), because Cloud SQL keeps
+on-demand backups after the deletion of the instance until someone deletes them. After the
+destroy it deletes the images of the core (label and name), which the installer made outside
+the state, and clears them from the record. The proof also lists the managed instance groups
+of every zone, the instance templates of the region and the images named `clanker-<env>-core*`
+(with a label or not), and the backups of the project of the database of the home whose
+description is of an upgrade. Each of 8 rules of the removal was broken once, and a test
+failed each time.
+
+The wizard lists the bucket, the image, the template and the group on Review. Done shows the
+dashboard and Keycloak, and with the tunnel how to open the dashboard: Open Dashboard
+Through Tunnel… in the menu of the app, with the project, the zone, the group of the core and
+the two names, and the role the person needs.
+
 ## Application packs
 
 The design is issue #148, approved by the owner on 2026-11-25 with the changes in its first

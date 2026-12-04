@@ -162,9 +162,10 @@ func (r *gcpRun) accountsLeft(service *iam.Service) func(context.Context) ([]str
 }
 
 // computeLists are the lists of the resources of Compute Engine: the firewall rules, the
-// regional parts of the network and of the load balancer, and the VM of Keycloak with its
-// disks and its group, in whatever zone they are. The VM and the disks carry the label too,
-// so Asset Inventory finds them first; the lists name them again by the names of the home.
+// regional parts of the network and of the load balancer, the VMs with their disks and their
+// groups, in whatever zone they are, the templates of the core and its images. The VMs, the
+// disks, the templates and the images carry the label too, so Asset Inventory finds them
+// first; the lists name them again by the names of the home.
 func (r *gcpRun) computeLists(service *compute.Service) []gcpLeftoverList {
 	project, region := r.vars.Project, r.vars.Region
 	named := func(kind string, call func(ctx context.Context) (any, error)) gcpLeftoverList {
@@ -213,6 +214,16 @@ func (r *gcpRun) computeLists(service *compute.Service) []gcpLeftoverList {
 		}),
 		zoned("instance groups", "instanceGroups", func(ctx context.Context) (any, error) {
 			return service.InstanceGroups.AggregatedList(project).Context(ctx).Do()
+		}),
+		zoned("managed instance groups", "instanceGroupManagers", func(ctx context.Context) (
+			any, error) {
+			return service.InstanceGroupManagers.AggregatedList(project).Context(ctx).Do()
+		}),
+		named("instance templates", func(ctx context.Context) (any, error) {
+			return service.RegionInstanceTemplates.List(project, region).Context(ctx).Do()
+		}),
+		named("images", func(ctx context.Context) (any, error) {
+			return service.Images.List(project).Context(ctx).Do()
 		}),
 	}
 }
@@ -283,7 +294,8 @@ func (r *gcpRun) homeNames(names []string) []string {
 }
 
 // otherLists are the lists of the secrets of the environment, the instances of Cloud SQL of
-// the home and the members of the project policy that are accounts of the home.
+// the home, the backups of its upgrades and the members of the project policy that are
+// accounts of the home.
 func (r *gcpRun) otherLists(ctx context.Context) ([]gcpLeftoverList, error) {
 	secrets, err := secretmanager.NewService(ctx, r.options("/secretmanager/")...)
 	if err != nil {
@@ -299,7 +311,29 @@ func (r *gcpRun) otherLists(ctx context.Context) ([]gcpLeftoverList, error) {
 	}
 	return []gcpLeftoverList{{"secrets", r.secretsLeft(secrets)},
 		{"Cloud SQL instances", r.instancesLeft(sql)},
+		{"backups of upgrades", r.upgradeBackupsLeft(sql)},
 		{"members of the IAM policy of the project", r.membersLeft(projects)}}, nil
+}
+
+// upgradeBackupsLeft lists the on-demand backups of the upgrades of the database of the
+// home, which Cloud SQL keeps after the deletion of the instance. The final backup and the
+// automatic backups, which Cloud SQL deletes itself, are not of this list.
+func (r *gcpRun) upgradeBackupsLeft(service *sqladmin.Service) func(context.Context) (
+	[]string, error) {
+	return func(ctx context.Context) ([]string, error) {
+		left := []string{}
+		err := service.Backups.ListBackups("projects/"+r.vars.Project).Pages(ctx,
+			func(page *sqladmin.ListBackupsResponse) error {
+				for _, backup := range page.Backups {
+					if backup.Instance == r.homePrefix() && backup.Type == "ON_DEMAND" &&
+						strings.HasPrefix(backup.Description, upgradeBackupPrefix) {
+						left = append(left, backup.Name+" ("+backup.Description+")")
+					}
+				}
+				return nil
+			})
+		return left, err
+	}
 }
 
 // secretsLeft lists the secrets clanker-<env>-*: the settings of the core and of Keycloak.

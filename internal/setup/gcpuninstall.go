@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -15,7 +16,9 @@ import (
 var GCPRemoveSteps = []string{
 	"Check this machine and the Google Cloud sign-in",
 	"Turn off the deletion protection of the database",
+	"Delete the backups of the upgrades of the database",
 	"Destroy the home of the control plane",
+	"Delete the images of the core",
 	"Find the final backup of the database",
 	"Check that nothing is left",
 }
@@ -33,7 +36,8 @@ func (i *GCPInstaller) Uninstall(ctx context.Context, in GCPInstallInput, report
 			"machine, or its inputs are gone", in.Env, r.home.jsonVars())
 	}
 	err = r.steps(ctx, report, GCPRemoveSteps, []func(context.Context) error{
-		r.removalPreflight, r.unprotectDatabase, r.destroyHome, r.findFinalBackup, r.prove})
+		r.removalPreflight, r.unprotectDatabase, r.deleteUpgradeBackups, r.destroyHome,
+		r.deleteImages, r.findFinalBackup, r.prove})
 	if err != nil {
 		return err
 	}
@@ -115,6 +119,54 @@ func (r *gcpRun) unprotectDatabase(ctx context.Context) error {
 	r.log("The database has no deletion protection. Cloud SQL takes a final backup when it " +
 		"deletes it, and keeps it for 30 days.")
 	return nil
+}
+
+// deleteUpgradeBackups deletes the on-demand backups that the upgrades took, before the
+// database goes: Cloud SQL keeps them after the deletion of the instance until someone
+// deletes them. The final backup that the destroy takes stays, as the person chose.
+func (r *gcpRun) deleteUpgradeBackups(ctx context.Context) error {
+	resources, err := r.homeResources(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(resources, databaseAddress) {
+		r.log("The state holds no database: no backup of an upgrade to delete.")
+		return nil
+	}
+	service, err := sqladmin.NewService(ctx, r.options("/sqladmin/")...)
+	if err != nil {
+		return fmt.Errorf("make the client of Cloud SQL: %w", err)
+	}
+	instance := cmp.Or(r.record.Outputs.Database, r.homePrefix())
+	if err := r.pruneUpgradeBackups(ctx, service, instance, 0); err != nil {
+		return err
+	}
+	r.log("No backup of an upgrade of %s is left.", instance)
+	return nil
+}
+
+// deleteImages deletes the images of the core of the environment, which the installer made
+// outside the state. The destroy removed the template that used them.
+func (r *gcpRun) deleteImages(ctx context.Context) error {
+	images, err := r.compute(ctx)
+	if err != nil {
+		return err
+	}
+	names, err := r.environmentImages(ctx, images)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := r.deleteImage(ctx, images, name); err != nil {
+			return err
+		}
+		r.log("Deleted the image %s of the core.", name)
+	}
+	r.record.Images, r.record.CheckedImages, r.record.CoreImage = nil, nil, ""
+	if len(names) == 0 {
+		r.log("The environment has no image of the core.")
+	}
+	return r.save()
 }
 
 // destroyHome destroys the home stack through a guarded plan and checks that its state holds

@@ -49,6 +49,15 @@ func (s *gcpStage) uninstall(in GCPInstallInput) error {
 
 func TestTheGCPRemovalRemovesTheHomeAndKeepsTheFinalBackup(t *testing.T) {
 	s := installed(t)
+	s.project.BackupRuns = append(s.project.BackupRuns,
+		&sqladmin.BackupRun{Id: 41, Instance: "clanker-test-core", Type: "ON_DEMAND",
+			Status: "SUCCESSFUL", Description: upgradeBackupPrefix + "a to b"},
+		&sqladmin.BackupRun{Id: 42, Instance: "clanker-test-core", Type: "AUTOMATED",
+			Status: "SUCCESSFUL"},
+		&sqladmin.BackupRun{Id: 43, Instance: "clanker-test-core", Type: "ON_DEMAND",
+			Status: "SUCCESSFUL", Description: "taken by a person"})
+	s.project.Images["other-image"] = &compute.Image{Name: "other-image",
+		Labels: map[string]string{"clanker_env": "test"}}
 	// Asset Inventory shows the VM of Keycloak in its first answer, after its deletion.
 	s.project.Assets = [][]*cloudasset.ResourceSearchResult{{{
 		Name: "//compute.googleapis.com/projects/fixture-project/zones/us-central1-a/" +
@@ -90,6 +99,20 @@ func TestTheGCPRemovalRemovesTheHomeAndKeepsTheFinalBackup(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(s.state, "applied")); err == nil {
 		t.Error("the state of the home stack still holds resources")
 	}
+	kept := []int64{}
+	for _, run := range s.project.BackupRuns {
+		kept = append(kept, run.Id)
+	}
+	if !slices.Equal(kept, []int64{42, 43}) {
+		t.Errorf("backup runs = %v, want the automatic one and the one of a person", kept)
+	}
+	if _, found := s.project.Images[imageOf(s.core.want)]; found ||
+		s.project.Images["other-image"] == nil || len(s.project.Images) != 1 {
+		t.Errorf("images = %v, want only the image of another owner", s.project.Images)
+	}
+	if record.CoreImage != "" || len(record.Images) != 0 {
+		t.Errorf("the record keeps the core: %+v", record)
+	}
 }
 
 func TestTheGCPRemovalWithoutAFinalBackup(t *testing.T) {
@@ -100,7 +123,9 @@ func TestTheGCPRemovalWithoutAFinalBackup(t *testing.T) {
 	if !strings.Contains(s.calls(), "-var=database_final_backup=false") {
 		t.Errorf("tofu calls:\n%s", s.calls())
 	}
-	if len(s.project.Calls("sqladmin.backups.list")) != 0 || s.record().FinalBackup != "" {
+	// The one list of the backups is the proof, which looks for the backups of upgrades.
+	if len(s.project.Calls("sqladmin.backups.list")) != 1 || s.record().FinalBackup != "" ||
+		!strings.Contains(s.log(), "You chose no final backup of the database.") {
 		t.Error("the removal looked for a final backup that the person did not want")
 	}
 }
@@ -135,8 +160,9 @@ func TestTheGCPRemovalProvesThatNothingIsLeft(t *testing.T) {
 		"clanker-test2-CLANKER_PUBLIC_URL": nil}
 	s.project.SQLInstances = []*sqladmin.DatabaseInstance{{Name: "clanker-test-core"},
 		{Name: "clanker-test-core2"}}
+	s.coreLeft()
 	err := s.uninstall(GCPInstallInput{Env: "test"})
-	if err == nil || !strings.Contains(err.Error(), "step 5 of 5 (Check that nothing is left)") {
+	if err == nil || !strings.Contains(err.Error(), "step 7 of 7 (Check that nothing is left)") {
 		t.Fatalf("err = %v", err)
 	}
 	for _, want := range []string{
@@ -146,17 +172,40 @@ func TestTheGCPRemovalProvesThatNothingIsLeft(t *testing.T) {
 		"health checks clanker-test-core-idp", "VMs clanker-test-core-idp",
 		"disks clanker-test-core-idp-data", "instance groups clanker-test-core-idp",
 		"secrets clanker-test-CLANKER_PUBLIC_URL", "Cloud SQL instances clanker-test-core",
-		"members of the IAM policy of the project roles/secretmanager.viewer deleted:"} {
+		"members of the IAM policy of the project roles/secretmanager.viewer deleted:",
+		"managed instance groups clanker-test-core", "instance templates clanker-test-core-1",
+		"images clanker-test-core-unlabeled",
+		"backups of upgrades projects/fixture-project/backups/upgrade-1 (" +
+			upgradeBackupPrefix + "a to b)"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the proof does not name %q: %v", want, err)
 		}
 	}
 	for _, other := range []string{"default-ssh", "edge", "clanker-test2-", "clanker-test-core2",
-		"other@", "VMs other"} {
+		"other@", "VMs other", "by a person", "backups/daily", "images other"} {
 		if strings.Contains(err.Error(), other) {
 			t.Errorf("the proof names %q, which is not of the environment: %v", other, err)
 		}
 	}
+}
+
+// coreLeft leaves parts of the core in the project, as a destroy that stopped would, with
+// parts of other owners beside them.
+func (s *gcpStage) coreLeft() {
+	s.project.Resources["aggregated/instanceGroupManagers"] = []any{
+		&compute.InstanceGroupManager{Name: "clanker-test-core"},
+		&compute.InstanceGroupManager{Name: "other-group"}}
+	s.project.Resources["regions/us-central1/instanceTemplates"] = []any{
+		&compute.InstanceTemplate{Name: "clanker-test-core-1"}}
+	s.project.Images["clanker-test-core-unlabeled"] = &compute.Image{
+		Name: "clanker-test-core-unlabeled"}
+	s.project.Images["other"] = &compute.Image{Name: "other"}
+	s.project.Backups = append(s.project.Backups,
+		&sqladmin.Backup{Name: "projects/fixture-project/backups/upgrade-1",
+			Instance: "clanker-test-core", Type: "ON_DEMAND",
+			Description: upgradeBackupPrefix + "a to b"},
+		&sqladmin.Backup{Name: "projects/fixture-project/backups/person",
+			Instance: "clanker-test-core", Type: "ON_DEMAND", Description: "by a person"})
 }
 
 func TestTheGCPRemovalNeedsTheInputsOfThisMachine(t *testing.T) {
