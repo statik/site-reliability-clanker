@@ -20,10 +20,13 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
+// standingPrefix starts the key of each standing approval.
+const standingPrefix = "standing_approval."
+
 // standingKey holds the user who signed the standing approval of a runbook of a pack, and
 // standingTimeKey the time of the signature.
 func standingKey(packName, name string) string {
-	return "standing_approval." + packName + "/" + name
+	return standingPrefix + packName + "/" + name
 }
 func standingTimeKey(packName, name string) string {
 	return "standing_approval_at." + packName + "/" + name

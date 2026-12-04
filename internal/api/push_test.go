@@ -249,7 +249,7 @@ func TestAPushOfABranchProposeOpensAWorkItemThatWaitsForApproval(t *testing.T) {
 	}
 }
 
-func TestOnlyABranchProposeOfThePlatformRepositoryTakesAPush(t *testing.T) {
+func TestOnlyABranchProposeOfAProposalRepositoryTakesAPush(t *testing.T) {
 	s := newPushSite(t)
 	checkout := s.cloneAs(t, "carol", "2")
 	before, _ := s.server.Forge.Head(orchestrator.PlatformRepo, "main")
@@ -261,10 +261,14 @@ func TestOnlyABranchProposeOfThePlatformRepositoryTakesAPush(t *testing.T) {
 	}
 	expectRefused(t, checkout, "push one branch at a time", "push", "origin",
 		"HEAD:propose/one", "HEAD:propose/two")
-	mustRun(t, checkout, "remote", "add", "runbooks", s.remote("carol", "secret-carol",
-		orchestrator.RunbooksRepo))
-	expectRefused(t, checkout, "a push changes only the repository platform-live", "push",
-		"runbooks", "HEAD:propose/policy")
+	releases := map[string]fs.FS{".": fstest.MapFS{"notes.md": {Data: []byte("Notes\n")}}}
+	if err := s.server.Forge.Seed("paperboat", releases, "Seed releases"); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, checkout, "remote", "add", "releases", s.remote("carol", "secret-carol",
+		"paperboat"))
+	expectRefused(t, checkout, "a push changes only the repositories platform-live and "+
+		"runbooks", "push", "releases", "HEAD:propose/notes")
 	if after, _ := s.server.Forge.Head(orchestrator.PlatformRepo, "main"); after != before {
 		t.Fatal("a refused push moved main")
 	}
@@ -348,5 +352,55 @@ func TestWithASignInOnlyAPushOpensAPullRequest(t *testing.T) {
 	}
 	if _, err := s.orch.Get("WI-0001"); err == nil {
 		t.Fatal("the refused request opened a work item")
+	}
+}
+
+// cloneRunbooks clones the runbooks repository as a person and writes the approval
+// settings in a commit.
+func (s pushSite) cloneRunbooks(t *testing.T, user, settings string) string {
+	t.Helper()
+	work := t.TempDir()
+	mustRun(t, work, "clone", "--quiet", s.remote(user, "secret-"+user,
+		orchestrator.RunbooksRepo), "runbooks")
+	checkout := filepath.Join(work, "runbooks")
+	path := filepath.Join(checkout, "policy", "approvals.json")
+	if err := os.WriteFile(path, []byte(settings), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, checkout, "commit", "--quiet", "-am", "Change the approval settings")
+	return checkout
+}
+
+func TestAPushOfAPolicyChangeOpensAWorkItemAndMainOfRunbooksIsRefused(t *testing.T) {
+	s := newPushSite(t)
+	before, _ := s.server.Forge.Head(orchestrator.RunbooksRepo, "main")
+	checkout := s.cloneRunbooks(t, "carol", `{"t3_approvers": 1}`+"\n")
+	expectRefused(t, checkout, "git push origin HEAD:propose/<name>", "push", "origin",
+		"HEAD:main")
+	if after, _ := s.server.Forge.Head(orchestrator.RunbooksRepo, "main"); after != before {
+		t.Fatal("a refused push moved main of the runbooks repository")
+	}
+	out := mustRun(t, checkout, "push", "origin", "HEAD:propose/one-approver")
+	expectText(t, out, "remote: Proposed as work item WI-0001 with pull request #1. It "+
+		"checks the files now")
+	wi := s.workItem(t, "WI-0001")
+	if wi.Kind != orchestrator.KindRunbooksChange ||
+		wi.State != orchestrator.StateAwaitingApproval || len(wi.Layers) != 0 {
+		t.Fatalf("the work item is %+v", wi)
+	}
+	pr, err := s.server.Forge.Pull(wi.PRID)
+	if err != nil || pr.Repo != orchestrator.RunbooksRepo || pr.Author != "carol" {
+		t.Fatalf("the pull request is %+v: %v", pr, err)
+	}
+}
+
+func TestAPushOfApprovalSettingsThatAreNotValidSaysWhy(t *testing.T) {
+	s := newPushSite(t)
+	checkout := s.cloneRunbooks(t, "carol", `{"t3_approvers": 3}`+"\n")
+	out := mustRun(t, checkout, "push", "origin", "HEAD:propose/three")
+	expectText(t, out, "remote: The files of the branch do not pass the checks: "+
+		"policy/approvals.json")
+	if wi := s.workItem(t, "WI-0001"); wi.State != orchestrator.StateChangesRequested {
+		t.Fatalf("the work item is %+v", wi)
 	}
 }

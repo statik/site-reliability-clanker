@@ -49,8 +49,10 @@ The tier rules (`policy/tier.rego`) give a change of this file a tier, with the 
 `approval-settings` and the content of the file before and after the change. A change that
 lets a person approve tier T2 or T3 through MCP is tier T3, with the rule
 `mcp-approvals-widen`: the approvers of tier T3 decide on it. The removal of the key widens
-the list to its default. Each other change of the file is tier T2, with the rule
-`approval-settings`.
+the list to its default. A change that lowers `t3_approvers` is tier T3 too, with the rule
+`t3-approvers-lowered` (owner, 2026-12-04); a file without the key, or no file, counts as 2.
+Each other change of the file is tier T2, with the rule `approval-settings`, also a change
+that raises `t3_approvers`.
 
 The control plane copies this directory into the forge only at the first start. The
 setting `CLANKER_T3_APPROVERS` of that start (1 or 2) replaces this file: the forge gets
@@ -61,9 +63,54 @@ setting, as with `make demo`, the forge gets the file of this directory, which s
 setting that is not 1 or 2 stops each start.
 
 After the first start the file in the forge rules. A new value of the setting changes
-nothing, and the control plane logs a warning when the setting and the file differ. The
-`runbooks` repository takes no pull request yet, so the file cannot change after the first
-start. Issue #378 adds the reviewed path into that repository.
+nothing, and the control plane logs a warning when the setting and the file differ. To
+change the file, a person proposes a change with git (`docs/GIT.md`, "Change a policy").
+
+## A change of this repository
+
+A person proposes a change of this repository with a push of a branch `propose/<name>`
+(`docs/GIT.md`). The pull request is a work item of kind `runbooks-change` without layers.
+The control plane checks the files of the branch, merged with `main`, as it reads them:
+
+- The Rego files of `policy/` compile together in strict mode, as `opa check --strict`
+  does, tests too. A rule cannot call `http.send`, `net.lookup_ip_addr` or `opa.runtime`:
+  a rule decides from its input. The rules `data.clanker.tier.decision`,
+  `data.clanker.tier.create_only` and `data.clanker.guard.refusals` must exist.
+- `policy/approvals.json` and `policy/maintenance-windows.json`, when they exist, are valid
+  as the sections above say. The parser of the control plane is their schema.
+- `notifications/routes.json` exists and is valid.
+- `jobs/` has one directory for each pack, and each holds a definition `<name>.json` and a
+  script `<name>.sh` for each runbook, and nothing else. Each definition is valid.
+
+A change that does not pass waits in ChangesRequested with the problems.
+
+The tier rules at `main` give the change its tier, never the rules of the change.
+`policy/repository.rego` has the rules for the input kind `runbooks-change`, with the
+changed paths (`paths`) and the runbooks that have a standing approval (`standing`):
+
+| Change | Tier | Rule |
+|---|---|---|
+| A Rego file of `policy/` that is not a test | T3 | `policy-rules` |
+| A runbook that has a standing approval, its definition or its script | T3 | `standing-runbook` |
+| `policy/approvals.json`, so that a person may approve tier T2 or T3 through MCP | T3 | `mcp-approvals-widen` |
+| `policy/approvals.json`, with fewer approvers of tier T3 | T3 | `t3-approvers-lowered` |
+| Each other change | T2 | `runbooks-change` |
+
+For a change of `policy/approvals.json` the control plane also evaluates the rules of
+`policy/tier.rego` for the input kind `approval-settings`, with the file before and after the
+change (`approvals.before` and `approvals.after`; `{}` for no file). A missing key counts as
+its default: two approvers of tier T3, and `T1`, `T2` and `T3` through MCP. The higher tier
+wins. No rule makes a change of this repository less than T2. When the rules at `main` give
+no decision for the change, as the rules from before these sections do, or cannot be
+evaluated, the change is T3 with the rule `unclassified-runbooks-change`.
+
+An approved change merges at the commit that the approvals cover. A change of tier T3 does
+not wait for a maintenance window. When `main` moved after the check, the control plane
+checks the change again, and the approvals of the earlier commit do not count. A merge that
+removes a runbook drops its standing approval. Then the control plane loads the policy at the
+new head of `main`, which it reads each time that it needs the policy, and records the event
+`policy.reloaded`. A failure of that load ends the work item Failed, and the control plane
+does not revert the merge: fix forward with another change.
 
 ## The maintenance windows
 

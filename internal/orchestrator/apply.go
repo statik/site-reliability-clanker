@@ -510,6 +510,9 @@ func (o *Orchestrator) Apply(ctx context.Context, id string) (WorkItem, error) {
 	if _, _, isRunbook := RunbookOf(wi); isRunbook {
 		return o.applyRunbook(ctx, wi)
 	}
+	if RunbooksWork(wi) {
+		return o.applyRunbooks(ctx, wi)
+	}
 	approvers, err := o.validApprovers(wi)
 	if err != nil {
 		return WorkItem{}, err

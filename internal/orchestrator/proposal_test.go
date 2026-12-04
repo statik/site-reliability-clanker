@@ -50,7 +50,8 @@ func pushTo(t *testing.T, o *Orchestrator, branch string, files map[string]strin
 func receive(t *testing.T, o *Orchestrator, branch string, pusher User, deletes bool) (
 	Proposal, error) {
 	t.Helper()
-	return o.ReceiveProposal(BranchPush{Branch: branch, Pusher: pusher, Deletes: deletes},
+	return o.ReceiveProposal(BranchPush{Repo: PlatformRepo, Branch: branch, Pusher: pusher,
+		Deletes: deletes},
 		func() error { return nil })
 }
 
@@ -248,7 +249,8 @@ func TestAPushWhileTheWorkItemAppliesIsRefusedAndStoresNothing(t *testing.T) {
 		_, err := o.Transition(wi.ID, state, "test", "test")
 		must(t, err)
 		stored := false
-		_, err = o.ReceiveProposal(BranchPush{Branch: branch, Pusher: carol},
+		_, err = o.ReceiveProposal(BranchPush{Repo: PlatformRepo, Branch: branch,
+			Pusher: carol},
 			func() error { stored = true; return nil })
 		expectErr(t, err, ErrConflict, "Push again")
 		if stored {

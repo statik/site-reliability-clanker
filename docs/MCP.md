@@ -193,12 +193,11 @@ A refusal is the event `approval.refused` with the reason. The page of the work 
 both. Each work item that a tool opens records `requested_via` in its event
 `workitem.created`: `mcp`, the client and you.
 
-To change the list, change `policy/approvals.json`, for example
+To change the list, propose a change of `policy/approvals.json` in the `runbooks` repository
+with git (`docs/GIT.md`, "Change a policy"), for example
 `{"t3_approvers": 2, "mcp_approve_tiers": ["T1"]}`. `runbooks/README.md` has the format. The
 tier rules give tier T3 to a change that lets a person approve tier T2 or T3 through MCP, so
-the approvers of tier T3 decide on it. The `runbooks` repository takes no pull request yet,
-so the file keeps the value of the first start. Issue #378 adds the reviewed path into that
-repository.
+the approvers of tier T3 decide on it. The new list holds from the merge.
 
 ## What the client reads
 
