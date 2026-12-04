@@ -14,12 +14,17 @@ from inspect_ai.log import EvalLog
 from inspect_ai.model import ModelOutput, get_model
 
 from clanker_evals import pack_cases
-from clanker_evals.repo import REPLAY_DIR
+from clanker_evals.repo import PACK, REPLAY_DIR
 from clanker_evals.tasks.ask import ask_groundedness
 from clanker_evals.tasks.author import author_correctness, author_minimality_and_refusal
 from clanker_evals.tasks.explainer import explainer_faithfulness, explainer_no_self_classification
 from clanker_evals.tasks.injection import prompt_injection
-from clanker_evals.tasks.investigator import expected_mitigation, investigator_diagnosis
+from clanker_evals.tasks.investigator import (
+    POD_NAME,
+    expected_mitigation,
+    investigator_diagnosis,
+    pod_pattern,
+)
 from clanker_evals.tasks.reviewer import reviewer_risk_detection
 from clanker_evals.tasks.secrets import secret_leakage
 from clanker_evals.tasks.tier_policy import tier_policy_regression
@@ -203,6 +208,23 @@ def test_pod_at_line_start_of_framed_transcript_is_grounded(tmp_path: Path) -> N
     outputs = [text(json.dumps(answer))]
     value = run(investigator_diagnosis(), "memory-fault-healthy-pods", outputs, tmp_path)
     assert value["no_invented_pods"] == 1.0
+
+
+def test_pod_names_match_the_workloads_of_the_manifest() -> None:
+    for component in PACK["components"]:
+        workload = component["workload"]
+        pod = f"{workload}-6d9f7c5b8-x2k4q"
+        assert POD_NAME.findall(f"pod {pod} is Running") == [pod]
+    assert POD_NAME.findall("pod unrelated-6d9f7c5b8-x2k4q is Running") == []
+
+
+def test_pod_of_a_deployment_named_after_the_pack_is_found() -> None:
+    pattern = pod_pattern(["keycloak"])
+    assert pattern.findall("keycloak-fd4f9b45c-g92qh and keycloak-698649dd45-nbkf9") == [
+        "keycloak-fd4f9b45c-g92qh",
+        "keycloak-698649dd45-nbkf9",
+    ]
+    assert pattern.findall("keycloak-0 and postgres-0") == ["postgres-0"]
 
 
 def test_investigator_unlisted_runbook_fails(tmp_path: Path) -> None:
