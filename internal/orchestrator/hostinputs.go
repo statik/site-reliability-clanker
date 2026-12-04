@@ -215,7 +215,7 @@ func (o *Orchestrator) writeHostInputs(ctx context.Context, env string, p pack.P
 func (o *Orchestrator) applyGiven(ctx context.Context, env string, p pack.Pack,
 	record hostInputs) (GiveResult, error) {
 	result := GiveResult{Pack: p.Name, Given: record.Given}
-	wi, found, err := o.ApplyNewInputs(env)
+	wi, found, err := o.applyNewInputs(env, RequestedViaOf(ctx))
 	if err != nil {
 		return result, err
 	}

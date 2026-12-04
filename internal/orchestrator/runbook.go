@@ -313,6 +313,8 @@ type RunbookRequest struct {
 	Incident string
 	// RetryOf names the run that this one runs again, or is empty.
 	RetryOf string
+	// Via is set when the person asked for the run through the MCP server.
+	Via *RequestedVia
 }
 
 // Ref names the runbook of a request as <pack>/<name>: the path of its script below

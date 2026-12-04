@@ -8,10 +8,12 @@ The check is an MCP client of the revision 2026-07-28, with the tokens of scope 
   - the client lists the tools and what waits;
   - with no work item of tier T3 that waits, carol proposes to add the pack nginx;
   - the client reads the plan of the work item of tier T3;
-  - its approval through MCP is refused with the page of the dashboard, and the work item
-    records the refusal;
-  - carol and alice approve it in the dashboard when it is the first deployment; carol
-    rejects it through MCP otherwise;
+  - when carol asked for it through MCP, her approval through MCP is refused with the page
+    of the dashboard, and the work item records the refusal (#432); else her approval
+    through MCP counts and names the client;
+  - the first deployment gets the approvals that it still needs in the dashboard: alice's,
+    and carol's when her approval through MCP did not count; carol rejects another work
+    item through MCP;
   - a run of the T1 runbook restart-component under a standing approval runs to Done;
   - dave cannot start the run; a revoked token is refused;
   - the audit log names the client and the chain verifies.
@@ -247,23 +249,42 @@ def check_reject(check, carol, work_item):
     )
 
 
-def check_refusal(check, carol, work_item):
-    """Checks that an approval through MCP is refused and recorded on the work item."""
+def asked_through_mcp(carol, work_item):
+    """Reports whether carol asked for the work item through MCP, as it records it."""
+    events = carol.api("GET", f"/events?work_item={work_item}&types=workitem.created")
+    via = events[0]["data"].get("requested_via", {}) if events else {}
+    return via.get("platform") == "mcp" and via.get("person") == "carol"
+
+
+def check_approval(check, carol, work_item):
+    """Checks an approval of carol through MCP: refused with the page of the dashboard for
+    work that she asked for through MCP, else counted with the client. Returns whether it
+    counted."""
+    asked = asked_through_mcp(carol, work_item)
     refused, text = carol.tool("decide_work_item", {"work_item": work_item, "decision": "approve"})
+    if asked:
+        check.expect(
+            refused and "you asked for" in text and f"/work/{work_item}" in text,
+            f"an approval of {work_item}, which carol asked for through MCP, is refused: {text}",
+        )
+        events = carol.api("GET", f"/events?work_item={work_item}&types=approval.refused")
+        check.expect(
+            any(e["data"].get("via") == "mcp" for e in events),
+            f"{work_item} records the refused approval",
+        )
+        return False
+    events = carol.api("GET", f"/events?work_item={work_item}&types=approval.recorded")
     check.expect(
-        refused and "approvals are not given through MCP" in text and f"/work/{work_item}" in text,
-        f"an approval of {work_item} is refused: {text}",
+        not refused and any(e["data"].get("client") == CLIENT["name"] for e in events),
+        f"the approval of {work_item} by carol through MCP counts and names the client",
     )
-    events = carol.api("GET", f"/events?work_item={work_item}&types=approval.refused")
-    check.expect(
-        any(e["data"].get("origin", {}).get("platform") == "mcp" for e in events),
-        f"{work_item} records the refused approval",
-    )
+    return True
 
 
-def deploy(check, carol, alice, work_item):
-    """Approves the first deployment in the dashboard as two people and waits for its end."""
-    for person in (carol, alice):
+def deploy(check, carol, alice, work_item, counted):
+    """Approves the first deployment in the dashboard, as alice and, when her approval through
+    MCP did not count, as carol, and waits for its end."""
+    for person in (alice,) if counted else (carol, alice):
         person.api("POST", f"/work-items/{work_item}/decision", {"decision": "approve"})
     state = wait_state(carol, work_item, {"Done", "Failed", "RolledBack"}, 1800)
     check.expect(state == "Done", f"the first deployment {work_item} ends {state}")
@@ -294,9 +315,9 @@ def main():
     env, waiting = check_reading(check, dave)
     t3 = waiting_t3(check, carol, env, waiting)
     check_plan(check, dave, t3["id"])
-    check_refusal(check, carol, t3["id"])
+    counted = check_approval(check, carol, t3["id"])
     if t3["kind"] == "blank-slate":
-        deploy(check, carol, alice, t3["id"])
+        deploy(check, carol, alice, t3["id"], counted)
     else:
         check_reject(check, carol, t3["id"])
     check_runbook(check, carol, dave, env)

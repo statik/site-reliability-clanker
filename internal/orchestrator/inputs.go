@@ -35,6 +35,13 @@ const inputsOutput = "pack_inputs_revision"
 // calls it at each start, after it read its settings, when a person gives inputs to a host
 // pack, and when a work item on these layers ends.
 func (o *Orchestrator) ApplyNewInputs(env string) (wi WorkItem, found bool, err error) {
+	return o.applyNewInputs(env, nil)
+}
+
+// applyNewInputs is ApplyNewInputs for the inputs that a person gave through the MCP server
+// when via is set: the work item records it.
+func (o *Orchestrator) applyNewInputs(env string, via *RequestedVia) (wi WorkItem, found bool,
+	err error) {
 	changed, hasOutput, err := o.changedInputs(env)
 	if err != nil {
 		return WorkItem{}, false, err
@@ -56,7 +63,7 @@ func (o *Orchestrator) ApplyNewInputs(env string) (wi WorkItem, found bool, err 
 	}
 	wi, err = o.StartWork(NewWorkItem{
 		Title: "Apply the new inputs of " + strings.Join(titles, " and "), Kind: KindPackInputs,
-		Env: env, Layers: layers, Packs: names, Actor: "orchestrator",
+		Env: env, Layers: layers, Packs: names, Actor: "orchestrator", RequestedVia: via,
 		Trigger: fmt.Sprintf("The inputs of %s changed since the last apply of %s",
 			strings.Join(titles, " and "), layers[0])})
 	if errors.Is(err, ErrConflict) {

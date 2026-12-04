@@ -554,6 +554,18 @@ export interface LocalInference {
   started_by_src: boolean;
 }
 
+/** The approval settings: policy/approvals.json of the runbooks repository. */
+export interface ApprovalSettings {
+  repository: string;
+  file: string;
+  /** The number of different people who approve a change of tier T3: 1 or 2. */
+  t3_approvers: number;
+  /** True when one person approves alone. */
+  one_person_alone: boolean;
+  /** The tiers that a person may approve through the MCP server; empty for none. */
+  mcp_approve_tiers: string[];
+}
+
 /** The language model of the control plane. The API never sends a key. */
 export interface ModelSettings {
   mode: string;

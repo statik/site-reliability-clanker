@@ -208,8 +208,10 @@ func (a *Agent) submit(ctx context.Context, d *draft) (orchestrator.WorkItem, er
 	if kind == "" {
 		kind = "change"
 	}
+	// A change that a person asked for through the MCP server records it.
 	wi, err := a.Orch.Create(orchestrator.NewWorkItem{Title: d.pull.Title, Kind: kind,
-		Env: d.finding.Env, Trigger: d.finding.Title, Actor: RoleAuthor})
+		Env: d.finding.Env, Trigger: d.finding.Title, Actor: RoleAuthor,
+		RequestedVia: orchestrator.RequestedViaOf(ctx)})
 	if err != nil {
 		return orchestrator.WorkItem{}, err
 	}

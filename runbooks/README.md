@@ -6,44 +6,64 @@ This directory is the content of the `runbooks` repository in the forge.
 |---|---|
 | `jobs/<pack>/` | The runbooks of one application pack, one for each pair of files: `<name>.json` is the definition and `<name>.sh` is the script. This directory is empty here: the runbooks come from the packs (`apps/paperboat/runbooks/` for the example application). The control plane puts the runbooks of each pack of the first start in `jobs/<pack>/` when it seeds the repository, and those of a pack that it adds later when the addition merges (`docs/PACKS.md` C.8) |
 | `policy/` | The rules that give a plan its risk tier (Rego) |
-| `policy/approvals.json` | The number of approvers that a tier T3 change needs |
+| `policy/approvals.json` | The number of approvers that a tier T3 change needs, and the tiers that a person may approve through the MCP server |
 | `policy/maintenance-windows.json` | The weekly windows in which a tier T3 change can apply. The file is optional and this directory does not have it |
 | `notifications/routes.json` | Who is told about which event |
 
 ## The approval settings
 
-`policy/approvals.json` has one key:
+`policy/approvals.json` has the key `t3_approvers` and the optional key
+`mcp_approve_tiers`:
 
 ```json
-{"t3_approvers": 2}
+{"t3_approvers": 2, "mcp_approve_tiers": ["T1", "T2", "T3"]}
 ```
 
-The value is the number of different approvers that a tier T3 change needs. The allowed
-values are 1 and 2. A repository without the file needs two approvers. The control plane
-reads the file at the head of `main` each time that it needs the number.
+`t3_approvers` is the number of different approvers that a tier T3 change needs. The
+allowed values are 1 and 2. A repository without the file needs two approvers. The control
+plane reads the file at the head of `main` each time that it needs the number.
+
+`mcp_approve_tiers` lists the tiers that a person may approve through the MCP server
+(`docs/MCP.md`). The names are `T0` to `T3`, each one time, in any order. A file without
+the key, as each file from before the key, allows `T1`, `T2` and `T3`. An empty list, `[]`,
+means that no approval comes through MCP. An approval through MCP counts as the approval
+of the person of the token, under the same rules as an approval in the dashboard. It is
+refused for a work item that the same person asked for through MCP, at every tier, whatever
+the list says.
 
 A file that is not valid is an error. This includes text that is not JSON, a key that is
-not `t3_approvers`, a value that is not 1 or 2, and data after the object. While the file
-is not valid, no work item is approved and the broker issues no apply grant.
+not `t3_approvers` or `mcp_approve_tiers`, a key that comes twice, a missing
+`t3_approvers`, a value of `t3_approvers` that is not 1 or 2, a value of
+`mcp_approve_tiers` that is not a list of strings, a name in the list that is not a tier,
+a tier twice in the list, and data after the object. While the file is not valid, no work
+item is approved, no approval comes through MCP and the broker issues no apply grant.
 
-Tier T2 always needs one approver. No other tier has a setting.
+Tier T2 always needs one approver. No other tier has a number of approvers.
 
-The value also says whether one person approves alone. A run of a runbook that no standing
-approval covers needs the approvers of its tier and at least one. With `2`, the person who
-asked for the run does not count, so another approver decides. With `1`, the person who
-asked may approve the run.
+The value of `t3_approvers` also says whether one person approves alone. A run of a runbook
+that no standing approval covers needs the approvers of its tier and at least one. With
+`2`, the person who asked for the run does not count, so another approver decides. With
+`1`, the person who asked may approve the run.
+
+The tier rules (`policy/tier.rego`) give a change of this file a tier, with the input kind
+`approval-settings` and the content of the file before and after the change. A change that
+lets a person approve tier T2 or T3 through MCP is tier T3, with the rule
+`mcp-approvals-widen`: the approvers of tier T3 decide on it. The removal of the key widens
+the list to its default. Each other change of the file is tier T2, with the rule
+`approval-settings`.
 
 The control plane copies this directory into the forge only at the first start. The
 setting `CLANKER_T3_APPROVERS` of that start (1 or 2) replaces this file: the forge gets
-`{"t3_approvers": N}` with the number of the setting. The wizard and `clanker install
---cloud aws --t3-approvers N` give the setting, with 1 as their default. On AWS it is a
-parameter in Parameter Store. Without the setting, as with `make demo`, the forge gets the
-file of this directory, which says 2. A setting that is not 1 or 2 stops each start.
+`{"t3_approvers": N}` with the number of the setting, and the default list of
+`mcp_approve_tiers`. The wizard and `clanker install --cloud aws --t3-approvers N` give the
+setting, with 1 as their default. On AWS it is a parameter in Parameter Store. Without the
+setting, as with `make demo`, the forge gets the file of this directory, which says 2. A
+setting that is not 1 or 2 stops each start.
 
 After the first start the file in the forge rules. A new value of the setting changes
-nothing, and the control plane logs a warning when the setting and the file differ. Until a
-pull request on the `runbooks` repository is possible, the number cannot change after the
-first start.
+nothing, and the control plane logs a warning when the setting and the file differ. The
+`runbooks` repository takes no pull request yet, so the file cannot change after the first
+start. Issue #378 adds the reviewed path into that repository.
 
 ## The maintenance windows
 

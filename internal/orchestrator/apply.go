@@ -129,12 +129,25 @@ type Decision struct {
 	Origin map[string]string
 }
 
-// record adds the origin of a decision to the data of its audit event.
+// record adds the origin of a decision to the data of its audit event. A decision through
+// the MCP server also has via "mcp" and the client.
 func (d Decision) record(data map[string]any) map[string]any {
 	if d.Origin != nil {
 		data["origin"] = d.Origin
 	}
+	if d.Origin["platform"] == MCPPlatform {
+		data["via"], data["client"] = MCPPlatform, d.Origin["client"]
+	}
 	return data
+}
+
+// through names the way of a decision through the MCP server for the summary of its event,
+// or is empty.
+func (d Decision) through() string {
+	if d.Origin["platform"] != MCPPlatform {
+		return ""
+	}
+	return " through MCP with " + d.Origin["client"]
 }
 
 // Decide records a decision of a human on a work item that waits for approval. The decision
@@ -166,10 +179,7 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 	if err := checkDecision(user, d, id); err != nil {
 		return WorkItem{}, err
 	}
-	if err := o.checkRunDecision(wi, user, d); err != nil {
-		return WorkItem{}, err
-	}
-	if err := o.checkProposalDecision(wi, user, d); err != nil {
+	if err := o.checkDecider(wi, user, d); err != nil {
 		return WorkItem{}, err
 	}
 	if err := o.checkScheduledFor(d.ScheduledFor); err != nil {
@@ -197,7 +207,8 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 		return WorkItem{}, fmt.Errorf("record decision on %s: %w", id, err)
 	}
 	o.emit(audit.Event{Type: "approval.recorded", Actor: user.Name, Env: wi.Env,
-		WorkItem: wi.ID, Summary: fmt.Sprintf("%s: %s by %s", wi.Title, d.Decision, user.Display),
+		WorkItem: wi.ID, Summary: fmt.Sprintf("%s: %s by %s%s", wi.Title, d.Decision,
+			user.Display, d.through()),
 		Data: d.record(map[string]any{"decision": d.Decision, "comment": d.Comment,
 			"commit": wi.Commit, "plan_hashes": planHashes(plans), "tier": wi.Tier})})
 	switch d.Decision {
@@ -221,6 +232,19 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 		}
 		return o.afterApproval(ctx, wi, d)
 	}
+}
+
+// checkDecider refuses a decision of a person whom a rule of the work item does not let
+// decide it so: the rule of the person who asked for a run, the rule of the author of a
+// proposal, and the rules of an approval through the MCP server.
+func (o *Orchestrator) checkDecider(wi WorkItem, user User, d Decision) error {
+	if err := o.checkRunDecision(wi, user, d); err != nil {
+		return err
+	}
+	if err := o.checkProposalDecision(wi, user, d); err != nil {
+		return err
+	}
+	return o.checkMCPDecision(wi, user, d)
 }
 
 // lockDecisions takes the lock of the decisions on one work item and returns its unlock.

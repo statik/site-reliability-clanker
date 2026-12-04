@@ -1,6 +1,7 @@
 package policy_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -75,19 +76,19 @@ func TestParseApprovalsRefusesEverythingElse(t *testing.T) {
 		`{"t3_approvers": 1e0}`:                  "t3_approvers = 1e0",
 		`{"t3_approvers": "1"}`:                  "is not a number",
 		`{"t3_approvers": null}`:                 "is not a number",
-		`{"t3_approvers": [1]}`:                  "is not one JSON object",
-		`{"t3_approvers": {"value": 1}}`:         "is not one JSON object",
-		`{}`:                                     "is not one JSON object",
+		`{"t3_approvers": [1]}`:                  "t3_approvers is not a number",
+		`{"t3_approvers": {"value": 1}}`:         "t3_approvers is not a number",
+		`{}`:                                     "it has no key t3_approvers",
 		`null`:                                   "is not one JSON object",
 		`1`:                                      "is not one JSON object",
 		`[1]`:                                    "is not one JSON object",
-		`{"t3_approvers": 1, "t2_approvers": 0}`: "is not one JSON object",
-		`{"t2_approvers": 0}`:                    "is not one JSON object",
-		`{"T3_APPROVERS": 1}`:                    "is not one JSON object",
-		`{"t3_approvers": 2, "t3_approvers": 1}`: "is not one JSON object",
+		`{"t3_approvers": 1, "t2_approvers": 0}`: `the key "t2_approvers" is not`,
+		`{"t2_approvers": 0}`:                    `the key "t2_approvers" is not`,
+		`{"T3_APPROVERS": 1}`:                    `the key "T3_APPROVERS" is not`,
+		`{"t3_approvers": 2, "t3_approvers": 1}`: "the key t3_approvers comes twice",
 		`{"t3_approvers": 1} {"t3_approvers": 2}`: "is not one JSON object",
 		`{"t3_approvers": 1} 2`:                   "is not one JSON object",
-		`{"t3_approvers": 1`:                      "is not one JSON object",
+		`{"t3_approvers": 1`:                      "unexpected end of JSON input",
 		``:                                        "is not one JSON object",
 		`{"t3_approvers": 1} x`:                   "is not valid",
 		`{"t3_approvers" 1}`:                      "is not valid",
@@ -108,6 +109,76 @@ func TestParseApprovalsRefusesEverythingElse(t *testing.T) {
 		if got := approvals.Required("T3"); got != 2 {
 			t.Errorf("%q: the value beside the error gives %d approvers for T3, want 2",
 				source, got)
+		}
+	}
+}
+
+// A file without mcp_approve_tiers, as every file before the key, and a repository without
+// a file let a person approve tiers T1, T2 and T3 through MCP. An empty list lets nobody.
+func TestTheTiersThatAPersonMayApproveThroughMCP(t *testing.T) {
+	var absent policy.Approvals
+	if got := absent.MCPTiers(); !slices.Equal(got, []string{"T1", "T2", "T3"}) {
+		t.Errorf("without a file: %v, want T1, T2 and T3", got)
+	}
+	for source, want := range map[string][]string{
+		`{"t3_approvers": 2}`:                                        {"T1", "T2", "T3"},
+		`{"t3_approvers": 1, "mcp_approve_tiers": []}`:               {},
+		`{"t3_approvers": 2, "mcp_approve_tiers": ["T1"]}`:           {"T1"},
+		`{"mcp_approve_tiers": ["T3", "T1"], "t3_approvers": 2}`:     {"T1", "T3"},
+		`{"t3_approvers": 2, "mcp_approve_tiers": ["T0", "T2"]}`:     {"T0", "T2"},
+		"{\"t3_approvers\": 2,\n \"mcp_approve_tiers\": [\"T2\"]}\n": {"T2"},
+	} {
+		approvals, err := policy.ParseApprovals([]byte(source))
+		if err != nil {
+			t.Errorf("%s: %v", source, err)
+			continue
+		}
+		if got := approvals.MCPTiers(); !slices.Equal(got, want) {
+			t.Errorf("%s: the tiers through MCP are %v, want %v", source, got, want)
+		}
+		for _, tier := range policy.Tiers {
+			if got := approvals.MCPApproves(tier); got != slices.Contains(want, tier) {
+				t.Errorf("%s: tier %s through MCP = %v", source, tier, got)
+			}
+		}
+		if approvals.MCPApproves("") {
+			t.Errorf("%s: a work item with no tier may be approved through MCP", source)
+		}
+	}
+}
+
+func TestParseApprovalsRefusesAListOfTiersThatIsNotValid(t *testing.T) {
+	notList := "mcp_approve_tiers is not a list of tier names"
+	for list, want := range map[string]string{
+		`["T4"]`:       `the tier "T4" in mcp_approve_tiers, which is not one of T0, T1`,
+		`["t1"]`:       `the tier "t1"`,
+		`["T1", ""]`:   `the tier ""`,
+		`["T2", "T2"]`: "the tier T2 twice",
+		`"T1"`:         notList,
+		`[1]`:          notList,
+		`[["T1"]]`:     notList,
+		`null`:         notList,
+		`{"T1": true}`: notList,
+		`[], "x": 1`:   `the key "x" is not`,
+
+		`[], "mcp_approve_tiers": ["T1"]`: "the key mcp_approve_tiers comes twice",
+	} {
+		source := `{"t3_approvers": 2, "mcp_approve_tiers": ` + list + `}`
+		_, err := policy.ParseApprovals([]byte(source))
+		if err == nil {
+			t.Errorf("%s: want an error", source)
+			continue
+		}
+		for _, part := range []string{want, "policy/approvals.json", "T0 to T3"} {
+			if !strings.Contains(err.Error(), part) {
+				t.Errorf("%s: the error %q does not contain %q", source, err, part)
+			}
+		}
+	}
+	for _, source := range []string{`{"mcp_approve_tiers": []}`,
+		`{"t3_approvers": 2, "MCP_APPROVE_TIERS": []}`} {
+		if _, err := policy.ParseApprovals([]byte(source)); err == nil {
+			t.Errorf("%s: want an error", source)
 		}
 	}
 }

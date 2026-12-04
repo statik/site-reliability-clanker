@@ -448,6 +448,9 @@ type NewWorkItem struct {
 	RetryOf string
 	// Packs are the packs of the work item (WorkItem.Packs).
 	Packs []string
+	// RequestedVia is set when a person asked for the work item through the MCP server.
+	// The event workitem.created records it before the work item can wait for a decision.
+	RequestedVia *RequestedVia
 }
 
 // packList returns the packs of a work item, an empty list for none.
@@ -491,6 +494,9 @@ func (o *Orchestrator) Create(n NewWorkItem) (WorkItem, error) {
 	data := map[string]any{"kind": wi.Kind, "trigger": wi.Trigger}
 	if wi.RetryOf != "" {
 		data["retry_of"] = wi.RetryOf
+	}
+	if n.RequestedVia != nil {
+		data["requested_via"] = n.RequestedVia.record()
 	}
 	o.emit(audit.Event{Type: "workitem.created", Actor: n.Actor, Env: wi.Env, WorkItem: wi.ID,
 		Summary: wi.Title, Data: data})

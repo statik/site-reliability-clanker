@@ -3,12 +3,15 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LocalInference, ModelSettings, Role, User, VersionInfo } from "@/api/types";
+import type { ApprovalSettings, LocalInference, ModelSettings, Role, User, VersionInfo }
+  from "@/api/types";
 import type { ApiState } from "@/hooks/useApi";
-import { localControl, ModelSection, SettingsPage } from "@/pages/SettingsPage";
+import { ApprovalSection, localControl, ModelSection, SettingsPage, tierList }
+  from "@/pages/SettingsPage";
 
 const post = vi.hoisted(() => vi.fn());
-const api = vi.hoisted(() => ({ state: null as unknown, version: null as unknown }));
+const api = vi.hoisted(() => ({ state: null as unknown, version: null as unknown,
+  approvals: null as unknown }));
 const session = vi.hoisted(() => ({ user: null as unknown }));
 
 vi.mock("@/api/client", () => ({
@@ -17,7 +20,12 @@ vi.mock("@/api/client", () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 vi.mock("@/hooks/useApi", () => ({
-  useApi: (path: string) => (path === "/version" ? api.version : api.state),
+  useApi: (path: string) => {
+    if (path === "/version") {
+      return api.version;
+    }
+    return path === "/settings/approvals" ? api.approvals : api.state;
+  },
 }));
 vi.mock("@/state/session", () => ({ useSession: () => ({ user: session.user }) }));
 
@@ -207,10 +215,49 @@ describe("the buttons Start and Stop", () => {
   });
 });
 
+function approvalSettings(change: Partial<ApprovalSettings> = {}): ApprovalSettings {
+  return { repository: "runbooks", file: "policy/approvals.json", t3_approvers: 2,
+    one_person_alone: false, mcp_approve_tiers: ["T1", "T2", "T3"], ...change };
+}
+
+function showApprovals(data: ApprovalSettings): string {
+  act(() => root.render(<ApprovalSection data={data} />));
+  return host.textContent ?? "";
+}
+
+describe("the section Approvals", () => {
+  it("shows the approvers of tier T3, the tiers through MCP and the file", () => {
+    const text = showApprovals(approvalSettings());
+    expect(text).toContain("2 different approvers.");
+    expect(text).toContain("A person may approve tier T1, T2 and T3 through an AI client.");
+    expect(text).toContain("refused for a work item that the same person asked for through MCP");
+    expect(text).toContain("policy/approvals.json in the repository runbooks");
+  });
+
+  it("says when one person approves alone and when no approval comes through MCP", () => {
+    const text = showApprovals(approvalSettings({ t3_approvers: 1, one_person_alone: true,
+      mcp_approve_tiers: [] }));
+    expect(text).toContain("One approver. One person approves alone");
+    expect(text).toContain("No approval. An AI client rejects or requests changes");
+    expect(text).not.toContain("may approve tier");
+    expect(showApprovals(approvalSettings({ mcp_approve_tiers: ["T1"] })))
+      .toContain("may approve tier T1 through an AI client");
+  });
+
+  it("names a list of tiers in words", () => {
+    expect(tierList([])).toBe("");
+    expect(tierList(["T2"])).toBe("T2");
+    expect(tierList(["T1", "T3"])).toBe("T1 and T3");
+    expect(tierList(["T0", "T1", "T2"])).toBe("T0, T1 and T2");
+  });
+});
+
 function page(state: Partial<ApiState<ModelSettings>>, role: Role,
   version: VersionInfo = { version: "v0.4.0" }): string {
   api.state = { data: null, error: null, loading: false, reload: () => undefined, ...state };
   api.version = { data: version, error: null, loading: false, reload: () => undefined };
+  api.approvals = { data: approvalSettings(), error: null, loading: false,
+    reload: () => undefined };
   session.user = person(role);
   act(() => root.render(<SettingsPage />));
   return host.textContent ?? "";
@@ -240,6 +287,11 @@ describe("the page Settings", () => {
   it("shows the version of the control plane to every user", () => {
     expect(page({ data: settings() }, "viewer"))
       .toContain("The control plane runs S.R.C. v0.4.0.");
+  });
+
+  it("shows the approval settings to every user", () => {
+    expect(page({ data: settings() }, "viewer"))
+      .toContain("A person may approve tier T1, T2 and T3 through an AI client.");
   });
 
   it("shows a newer release to an admin only", () => {
