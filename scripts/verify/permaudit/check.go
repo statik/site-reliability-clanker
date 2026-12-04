@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/statik/site-reliability-clanker/internal/iampolicy"
 	"github.com/statik/site-reliability-clanker/internal/permtable"
 )
 
@@ -15,7 +16,7 @@ const Unmodeled permtable.Outcome = "MODEL"
 // Verdict is the outcome of one request, with the evaluation behind it.
 type Verdict struct {
 	Request permtable.Request
-	Result  Result
+	Result  iampolicy.Result
 	Outcome permtable.Outcome
 	// DirectCall is the decision of a call that an AWS service makes for the role
 	// (aws:ViaAWSService true) when it is made as a direct call. It is empty for direct calls
@@ -28,11 +29,11 @@ type Verdict struct {
 }
 
 // passes tells whether a result meets the expectation of the entry.
-func passes(entry permtable.Entry, result Result) bool {
+func passes(entry permtable.Entry, result iampolicy.Result) bool {
 	if entry.Expect == permtable.ExpectResourcePolicy {
-		return result.Decision != ExplicitDeny && result.BoundaryAllows
+		return result.Decision != iampolicy.ExplicitDeny && result.BoundaryAllows
 	}
-	return result.Decision == Allowed
+	return result.Decision == iampolicy.Allowed
 }
 
 // CheckOffline evaluates each request against the rendered policies of its role.
@@ -45,7 +46,7 @@ func CheckOffline(table permtable.Table, requests []permtable.Request,
 			return nil, fmt.Errorf("the rendered policies have no role %s, or it has an AWS "+
 				"managed policy that the check cannot read", request.Role)
 		}
-		result, err := Evaluate(policies, NewCall(request.Action, request.Resource,
+		result, err := iampolicy.Evaluate(policies, iampolicy.NewCall(request.Action, request.Resource,
 			request.Context, request.Absent))
 		if err != nil {
 			return nil, fmt.Errorf("%s %s on %s: %w", request.Role, request.Action,
@@ -67,7 +68,7 @@ func CheckOffline(table permtable.Table, requests []permtable.Request,
 	return verdicts, nil
 }
 
-func outcome(entry permtable.Entry, result Result) permtable.Outcome {
+func outcome(entry permtable.Entry, result iampolicy.Result) permtable.Outcome {
 	ok := passes(entry, result)
 	switch {
 	case len(result.Unmodeled) > 0:
@@ -84,14 +85,14 @@ func outcome(entry permtable.Entry, result Result) permtable.Outcome {
 
 // directCall evaluates a call of a service again as a direct call of the role, and describes
 // the decision when it differs: the call then works only as long as the service makes it.
-func directCall(policies RolePolicies, request permtable.Request, viaService Result) (string,
+func directCall(policies iampolicy.RolePolicies, request permtable.Request, viaService iampolicy.Result) (string,
 	error) {
 	context := map[string][]string{}
 	for key, values := range request.Context {
 		context[key] = values
 	}
 	context["aws:ViaAWSService"] = []string{"false"}
-	result, err := Evaluate(policies, NewCall(request.Action, request.Resource, context,
+	result, err := iampolicy.Evaluate(policies, iampolicy.NewCall(request.Action, request.Resource, context,
 		request.Absent))
 	if err != nil {
 		return "", err
@@ -99,12 +100,12 @@ func directCall(policies RolePolicies, request permtable.Request, viaService Res
 	if result.Decision == viaService.Decision {
 		return "", nil
 	}
-	return describe(result), nil
+	return result.Describe(), nil
 }
 
 // checkSimulated fails a verdict whose entry gives the simulation a form of the call that
 // does not stand for the call.
-func checkSimulated(policies RolePolicies, verdict *Verdict) error {
+func checkSimulated(policies iampolicy.RolePolicies, verdict *Verdict) error {
 	if verdict.Request.Simulated == nil {
 		return nil
 	}
@@ -122,16 +123,16 @@ func checkSimulated(policies RolePolicies, verdict *Verdict) error {
 // simulationProblem checks the form of the call that the simulation gets: on the resource
 // of the simulation, the left-out policies must refuse the call (or the simulation would
 // need no change), and the other policies must decide as they decide the call itself.
-func simulationProblem(policies RolePolicies, request permtable.Request, real Result) (string,
+func simulationProblem(policies iampolicy.RolePolicies, request permtable.Request, real iampolicy.Result) (string,
 	error) {
-	call := NewCall(request.Action, request.Simulated.Resource, request.Context,
+	call := iampolicy.NewCall(request.Action, request.Simulated.Resource, request.Context,
 		request.Absent)
-	withAll, err := Evaluate(policies, call)
+	withAll, err := iampolicy.Evaluate(policies, call)
 	if err != nil {
 		return "", err
 	}
 	kept, left := withoutPolicies(policies, request.Simulated.Without)
-	reduced, err := Evaluate(kept, call)
+	reduced, err := iampolicy.Evaluate(kept, call)
 	if err != nil {
 		return "", err
 	}
@@ -142,22 +143,22 @@ func simulationProblem(policies RolePolicies, request permtable.Request, real Re
 	case len(left) > 0 && !deniedOnlyBy(withAll, left):
 		return fmt.Sprintf("on %s the left-out policies %s are not what alone refuses the "+
 			"call (%s)", request.Simulated.Resource, strings.Join(left, ", "),
-			describe(withAll)), nil
+			withAll.Describe()), nil
 	case reduced.Decision != real.Decision:
 		return fmt.Sprintf("the simulated form gives %s, the call gives %s",
-			describe(reduced), describe(real)), nil
+			reduced.Describe(), real.Describe()), nil
 	}
 	return "", nil
 }
 
 // withoutPolicies returns the policies of a role without the identity policies that the
 // ARNs name, and the names of the policies that it left out.
-func withoutPolicies(policies RolePolicies, arns []string) (RolePolicies, []string) {
+func withoutPolicies(policies iampolicy.RolePolicies, arns []string) (iampolicy.RolePolicies, []string) {
 	names := make([]string, 0, len(arns))
 	for _, arn := range arns {
 		names = append(names, arn[strings.LastIndex(arn, "/")+1:])
 	}
-	kept := RolePolicies{Boundary: policies.Boundary}
+	kept := iampolicy.RolePolicies{Boundary: policies.Boundary}
 	var left []string
 	for _, policy := range policies.Identity {
 		if slices.Contains(names, policy.Name) {
@@ -171,8 +172,8 @@ func withoutPolicies(policies RolePolicies, arns []string) (RolePolicies, []stri
 
 // deniedOnlyBy tells whether an explicit deny of the named policies, and of no other,
 // refuses the call.
-func deniedOnlyBy(result Result, names []string) bool {
-	if result.Decision != ExplicitDeny {
+func deniedOnlyBy(result iampolicy.Result, names []string) bool {
+	if result.Decision != iampolicy.ExplicitDeny {
 		return false
 	}
 	for _, ref := range result.DeniedBy {
@@ -181,27 +182,6 @@ func deniedOnlyBy(result Result, names []string) bool {
 		}
 	}
 	return true
-}
-
-// describe says why a call has its decision.
-func describe(result Result) string {
-	switch result.Decision {
-	case ExplicitDeny:
-		refs := make([]string, 0, len(result.DeniedBy))
-		for _, ref := range result.DeniedBy {
-			refs = append(refs, ref.String())
-		}
-		return "explicit deny by " + strings.Join(refs, "; ")
-	case ImplicitDeny:
-		if len(result.AllowedBy) > 0 {
-			return "implicit deny: the permission boundary allows it nowhere"
-		}
-		if result.BoundaryAllows {
-			return "implicit deny: no identity policy allows it (the boundary does)"
-		}
-		return "implicit deny: no identity policy and not the boundary allow it"
-	}
-	return "allowed"
 }
 
 // WriteOfflineReport writes the verdicts by layer and role. It returns the number of
@@ -253,9 +233,9 @@ func reason(entry permtable.Entry, verdict Verdict) string {
 	case permtable.StaleGap:
 		return fmt.Sprintf("the policies allow it now: remove gap %q from the entry", entry.Gap)
 	case permtable.KnownGap:
-		return fmt.Sprintf("known gap (%s): %s", entry.Gap, describe(verdict.Result))
+		return fmt.Sprintf("known gap (%s): %s", entry.Gap, verdict.Result.Describe())
 	}
-	return describe(verdict.Result)
+	return verdict.Result.Describe()
 }
 
 type verdictGroup struct {

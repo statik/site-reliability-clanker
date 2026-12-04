@@ -1,4 +1,4 @@
-package main
+package iampolicy
 
 import (
 	"slices"
@@ -59,7 +59,7 @@ func TestAnExplicitDenyNamesItsStatement(t *testing.T) {
 	if !slices.Contains(result.DeniedBy, want) {
 		t.Fatalf("denied by %v, want %v", result.DeniedBy, want)
 	}
-	if got := describe(result); !strings.Contains(got, "scope / TagOnCreate") {
+	if got := result.Describe(); !strings.Contains(got, "scope / TagOnCreate") {
 		t.Fatalf("describe gives %q", got)
 	}
 }
@@ -81,8 +81,8 @@ func TestAnAllowNeedsTheIdentityPolicyAndTheBoundary(t *testing.T) {
 	if notInBoundary.Decision != ImplicitDeny || notInBoundary.BoundaryAllows {
 		t.Fatalf("an action outside the boundary: %+v", notInBoundary)
 	}
-	if !strings.Contains(describe(notInBoundary), "boundary") {
-		t.Fatalf("the reason must name the boundary: %s", describe(notInBoundary))
+	if !strings.Contains(notInBoundary.Describe(), "boundary") {
+		t.Fatalf("the reason must name the boundary: %s", notInBoundary.Describe())
 	}
 }
 

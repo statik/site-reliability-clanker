@@ -1,4 +1,4 @@
-package main
+package iampolicy
 
 import (
 	"encoding/json"
