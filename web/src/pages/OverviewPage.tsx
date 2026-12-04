@@ -76,6 +76,9 @@ export function CatchUpPanel({ catchUp, waiting }: { catchUp: CatchUp; waiting: 
 }
 
 function healthOf(env: EnvironmentSummary) {
+  if (env.no_runner !== "") {
+    return <StatusTag status="no runner" />;
+  }
   if (!env.deployed) {
     return <StatusTag status="not deployed" />;
   }
@@ -133,6 +136,12 @@ export function EnvironmentTile({ env }: { env: EnvironmentSummary }) {
         <Tag type="outline" size="sm">{env.cloud}</Tag>
       </div>
       {healthOf(env)}
+      {env.no_runner !== "" && (
+        <p className="app-secondary">
+          {env.no_runner}. The dashboard, the API, the forge and the sign-in work; each plan,
+          apply and run of a runbook fails with this reason.
+        </p>
+      )}
       <p className="app-label">
         {layers.filter(Boolean).length} of {layers.length} layers applied · state as of{" "}
         {formatTime(env.snapshot_ts)}

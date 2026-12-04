@@ -310,6 +310,9 @@ func (o *Orchestrator) checkRunDecision(wi WorkItem, user User, d Decision) erro
 // named, with the parameters of the request, under a grant that names the standing
 // approval or the approvers. The work item ends Done, or Failed with the reason.
 func (o *Orchestrator) applyRunbook(ctx context.Context, wi WorkItem) (WorkItem, error) {
+	if err := o.needsRunner(wi.Env); err != nil {
+		return wi, o.fail(&wi, "orchestrator", err)
+	}
 	req, signer, err := o.runbookRequest(wi)
 	if err != nil {
 		return wi, o.fail(&wi, "orchestrator", err)

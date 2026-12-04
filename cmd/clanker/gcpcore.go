@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ const (
 	gcpStandbyLine    = "the control plane stands by"
 	gcpSettingsLine   = "settings read from Secret Manager"
 	gcpNoSettingsLine = "the core cannot read its settings"
+	gcpStartsLine     = "the control plane starts"
 )
 
 // gcpReadingReason is what /healthz says while the core reads its instance and its settings.
@@ -35,13 +37,6 @@ const gcpReadingReason = "the core is reading its instance and its settings"
 // instance. --env replaces it.
 const gcpEnvAttribute = "clanker-env"
 
-// errGCPPartsMissing ends a start of the core on Google Cloud whose settings were read: the
-// parts that are specific to a cloud are not built for Google Cloud yet. Slice numbers are
-// those of issue #388.
-var errGCPPartsMissing = errors.New("the core on Google Cloud cannot start yet, and its " +
-	"settings were read: it has no runner launcher (Cloud Run jobs, slice 6) and no state " +
-	"backend (Cloud Storage, slice 6)")
-
 // gceNames are the names that the check of DNS resolves: the metadata server, which the DNS
 // of Compute Engine answers itself, and a name of the Google APIs, which it forwards.
 var gceNames = []string{"metadata.google.internal", "www.googleapis.com"}
@@ -49,7 +44,7 @@ var gceNames = []string{"metadata.google.internal", "www.googleapis.com"}
 // gcpStandby is the core on Google Cloud: it reads its instance and its settings and reports
 // what it finds. When a read fails it stands by with the reason on /healthz, while /livez
 // answers 200, so that the console of the instance shows the reason. When the settings are
-// read, it stops with the parts that Google Cloud lacks (errGCPPartsMissing).
+// read, it starts the control plane, which has no runner yet (gcpNoRunner).
 type gcpStandby struct {
 	// metadata reads the metadata server of the instance.
 	metadata gcemetadata.Reader
@@ -74,8 +69,9 @@ func newGCPStandby() gcpStandby {
 }
 
 // run logs the start, serves /livez and /healthz on o.addr, checks the metadata server and
-// DNS, reads the settings and stands by until ctx ends. A failed check is a line in the log
-// and a part of the reason, not an end: the console then shows it.
+// DNS, reads the settings and starts the control plane, until ctx ends. A failed check is a
+// line in the log and a part of the reason, not an end: the core stands by, and the console
+// shows it.
 func (s gcpStandby) run(ctx context.Context, o options) error {
 	if o.instanceSettings {
 		return errors.New("--instance-settings reads the user data of an EC2 instance: it " +
@@ -108,9 +104,15 @@ func (s gcpStandby) run(ctx context.Context, o options) error {
 }
 
 // standBy answers each request with the reason, and logs it every period, until ctx ends or
-// the server fails.
+// the server fails. The relay of the tunnel runs meanwhile when the environment of the
+// program has its settings.
 func (s gcpStandby) standBy(ctx context.Context, front *httpFront, gate *startGate,
 	reason string) error {
+	stopRelay, err := startRelay(ctx, os.Getenv)
+	if err != nil {
+		return err
+	}
+	defer stopRelay()
 	ticker := time.NewTicker(s.every)
 	defer ticker.Stop()
 	for {

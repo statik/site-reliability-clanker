@@ -14,47 +14,56 @@ import (
 )
 
 // startWithSettings reads the settings of the environment from Secret Manager into the
-// environment of the core, as loadParameters does from Parameter Store on AWS, and checks
-// them. When a read fails it stands by with the reason. When the settings are good it stops
-// with the parts that Google Cloud lacks.
+// environment of the core, as loadParameters does from Parameter Store on AWS. When a read
+// fails it stands by with the reason. With the settings read, it starts the relay of the
+// tunnel, whose two settings are secrets too, and the control plane behind front. The
+// control plane has no runner on Google Cloud yet (gcpNoRunner): it serves the dashboard,
+// the API, the forge and the sign-in, and each step that needs a runner fails with the
+// reason.
 func (s gcpStandby) startWithSettings(ctx context.Context, o options,
 	instance gcemetadata.Instance, front *httpFront, gate *startGate,
 	reasons []string) error {
-	if err := s.loadSettings(ctx, o, instance); err != nil {
+	env, err := s.loadSettings(ctx, o, instance)
+	if err != nil {
 		slog.Error(gcpNoSettingsLine, "error", err)
 		return s.standBy(ctx, front, gate, strings.Join(append(reasons, err.Error()), "; "))
 	}
-	if _, err := startSettings(o); err != nil {
+	stopRelay, err := startRelay(ctx, os.Getenv)
+	if err != nil {
 		return err
 	}
-	return errGCPPartsMissing
+	defer stopRelay()
+	o.env = env
+	slog.Info(gcpStartsLine, "env", env, "runner", gcpNoRunner)
+	return runControlPlane(ctx, o, front, gate)
 }
 
 // loadSettings puts the settings of the environment into the environment of the core, before
-// any part of the core reads a setting. A secret replaces a variable that is set already.
-// The token for Secret Manager is the one of the service account of the instance.
+// any part of the core reads a setting, and returns the name of the environment. A secret
+// replaces a variable that is set already. The token for Secret Manager is the one of the
+// service account of the instance.
 func (s gcpStandby) loadSettings(ctx context.Context, o options,
-	instance gcemetadata.Instance) error {
+	instance gcemetadata.Instance) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.settingsFor)
 	defer cancel()
 	env, err := s.environment(ctx, o)
 	if err != nil {
-		return err
+		return "", err
 	}
 	source := s.metadata.TokenSource(ctx)
 	if _, err := source.Token(); err != nil {
-		return fmt.Errorf("%w. The instance needs a service account with the access scope "+
-			"cloud-platform", err)
+		return "", fmt.Errorf("%w. The instance needs a service account with the access "+
+			"scope cloud-platform", err)
 	}
 	service, err := gcpsecrets.NewService(ctx, source, s.secretsURL)
 	if err != nil {
-		return err
+		return "", err
 	}
 	settings, err := gcpsecrets.Load(ctx, service, instance.Project, env)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return applySettings(settings, instance.Project, env)
+	return env, applySettings(settings, instance.Project, env)
 }
 
 // environment returns the name of the environment: --env, or else the attribute

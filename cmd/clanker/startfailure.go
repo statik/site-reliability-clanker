@@ -30,10 +30,14 @@ func runUp(args []string) error {
 var gcpCore = newGCPStandby
 
 // startUp reads the settings of the control plane and starts it, with the relay port of the
-// tunnel of the desktop app when its settings are set.
+// tunnel of the desktop app when its settings are set. The core on Google Cloud reads those
+// settings from Secret Manager, so it starts the relay itself.
 func startUp(ctx context.Context, o options) error {
 	if err := loadEnvFiles(o); err != nil {
 		return err
+	}
+	if o.cloud == "gcp" {
+		return gcpCore().run(ctx, o)
 	}
 	stopRelay, err := startRelay(ctx, os.Getenv)
 	if err != nil {
@@ -66,9 +70,6 @@ func startCloud(ctx context.Context, o options) error {
 		if err := preflight(o, setup.TargetLocal); err != nil {
 			return err
 		}
-	}
-	if o.cloud == "gcp" {
-		return gcpCore().run(ctx, o)
 	}
 	var err error
 	if o.aws, err = chooseAWSAPIs(o.fakeAWS, os.Getenv); err != nil {

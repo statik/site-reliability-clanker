@@ -209,6 +209,31 @@ type EnvConfig struct {
 	// TF_VAR_<name> to the value. Only the jobs of the layers get them. The common inputs
 	// of the platform contract replace a variable of the same name.
 	Variables map[string]string `json:"-"`
+	// NoRunner says why the control plane cannot start a runner for the environment, or is
+	// empty when it can. Then each step that needs a runner, such as a plan, an apply or a
+	// run of a runbook, fails at its start with this reason: no grant is issued, no job is
+	// recorded and nothing pretends to run.
+	NoRunner string `json:"no_runner,omitempty"`
+}
+
+// ErrNoRunner is the error of a step that needs a runner in an environment that has none
+// (EnvConfig.NoRunner). Its text is the reason of the environment.
+var ErrNoRunner = errors.New("the environment has no runner")
+
+// noRunner is the reason of an environment without a runner, as an error that is
+// ErrNoRunner.
+type noRunner struct{ reason string }
+
+func (e noRunner) Error() string { return e.reason }
+
+func (e noRunner) Is(target error) bool { return target == ErrNoRunner }
+
+// needsRunner returns the reason of the environment as an error when it has no runner.
+func (o *Orchestrator) needsRunner(env string) error {
+	if reason := o.Envs[env].NoRunner; reason != "" {
+		return noRunner{reason: reason}
+	}
+	return nil
 }
 
 // OnCloud reports whether the environment is on a cloud and not on the local target.

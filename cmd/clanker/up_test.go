@@ -44,10 +44,31 @@ func TestTheLocalTargetNeverStandsByAndAnotherCloudAlwaysDoes(t *testing.T) {
 		someLauncher{}); got != "" {
 		t.Errorf("local: reason %q, want none", got)
 	}
-	want := "the control plane cannot plan a layer on gcp yet"
-	if got := standbyReason("gcp", orchestrator.EnvConfig{Cloud: "gcp"}, true,
+	want := "the control plane cannot plan a layer on azure yet"
+	if got := standbyReason("azure", orchestrator.EnvConfig{Cloud: "azure"}, true,
 		someLauncher{}); got != want {
-		t.Errorf("gcp: reason %q, want %q", got, want)
+		t.Errorf("azure: reason %q, want %q", got, want)
+	}
+	if got := standbyReason("gcp", orchestrator.EnvConfig{Cloud: "gcp", NoRunner: gcpNoRunner},
+		true, someLauncher{}); got != gcpNoRunner {
+		t.Errorf("gcp: reason %q, want %q", got, gcpNoRunner)
+	}
+}
+
+// The core on Google Cloud has no launcher of runners: a job that reaches the dispatcher
+// fails with the reason, and the environment names it.
+func TestTheCoreOnGoogleCloudHasNoRunnerAndSaysWhy(t *testing.T) {
+	d, err := newDispatcher(context.Background(), options{cloud: "gcp", addr: ":7070"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Launcher.Launch(context.Background(), "token"); err == nil ||
+		err.Error() != gcpNoRunner {
+		t.Errorf("launch: %v, want %q", err, gcpNoRunner)
+	}
+	env, err := envConfig(nil, options{cloud: "gcp", env: "prod"}, &target{})
+	if err != nil || env.NoRunner != gcpNoRunner || env.Name != "prod" {
+		t.Errorf("environment = %+v, %v; want the reason of Google Cloud", env, err)
 	}
 }
 

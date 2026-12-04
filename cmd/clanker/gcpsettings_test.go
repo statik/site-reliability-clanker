@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/statik/site-reliability-clanker/internal/gcptest"
+	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 // settingsFixture is an instance with a service account and the attribute clanker-env, and a
@@ -33,7 +34,7 @@ func newSettingsFixture(t *testing.T) *settingsFixture {
 	gcptest.Start(t, f.project)
 	f.standby = testStandby(gcptest.StartMetadata(t, f.metadata), answeringDNS)
 	f.standby.secretsURL = f.project.URL() + "/secretmanager/"
-	for _, name := range []string{adminEmailEnv, publicURLEnv} {
+	for _, name := range []string{adminEmailEnv, publicURLEnv, store.URLEnv} {
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
 			t.Fatal(err)
@@ -50,16 +51,22 @@ func (f *settingsFixture) reads() []string {
 	return paths
 }
 
-// With its settings read, the core stops and names the parts that Google Cloud lacks. It
-// read the secrets of its own environment with the token of the metadata server, and no
-// other secret.
+// noDatabase is the error of a start of the control plane whose settings have no database:
+// the settings of the fixture have none, so a start with them ends there.
+const noDatabase = "the control plane for gcp needs a database: set " + store.URLEnv
+
+// With its settings read, the core starts the control plane with them. It read the secrets
+// of its own environment with the token of the metadata server, and no other secret.
 func TestTheCoreOnGoogleCloudReadsItsSettingsFromSecretManager(t *testing.T) {
 	log := captureLog(t)
 	f := newSettingsFixture(t)
 	err := f.standby.run(context.Background(), options{cloud: "gcp", addr: "127.0.0.1:0",
 		env: "local"})
-	if err == nil || err.Error() != errGCPPartsMissing.Error() {
-		t.Fatalf("error = %v", err)
+	if err == nil || !strings.Contains(err.Error(), noDatabase) {
+		t.Fatalf("error = %v, want the start of the control plane to name %q", err, noDatabase)
+	}
+	if want := `msg="the control plane starts" env=prod`; !strings.Contains(log.String(), want) {
+		t.Errorf("the log lacks %s:\n%s", want, log)
 	}
 	if got := os.Getenv(adminEmailEnv); got != "admin@example.test" {
 		t.Errorf("%s = %q", adminEmailEnv, got)
@@ -90,21 +97,12 @@ func TestTheCoreOnGoogleCloudReadsItsSettingsFromSecretManager(t *testing.T) {
 	}
 }
 
-// The error names each part that is missing, and no part is pretended.
-func TestTheCoreOnGoogleCloudNamesTheMissingPartsOfItsStart(t *testing.T) {
-	for _, part := range []string{"runner launcher", "state backend"} {
-		if !strings.Contains(errGCPPartsMissing.Error(), part) {
-			t.Errorf("the error does not name the %s: %v", part, errGCPPartsMissing)
-		}
-	}
-}
-
 func TestTheCoreOnGoogleCloudTakesTheEnvironmentOfTheFlagOverTheAttribute(t *testing.T) {
 	captureLog(t)
 	f := newSettingsFixture(t)
 	err := f.standby.run(context.Background(), options{cloud: "gcp", addr: "127.0.0.1:0",
 		env: "staging"})
-	if err == nil || err.Error() != errGCPPartsMissing.Error() {
+	if err == nil || !strings.Contains(err.Error(), noDatabase) {
 		t.Fatalf("error = %v", err)
 	}
 	if got := os.Getenv(adminEmailEnv); got != "staging-admin@example.test" {

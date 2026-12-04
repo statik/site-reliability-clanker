@@ -503,6 +503,9 @@ func (o *Orchestrator) planCredential(ctx context.Context, wi WorkItem, layer st
 
 // planLayer runs plan and policy for one layer and stores the result.
 func (o *Orchestrator) planLayer(ctx context.Context, wi WorkItem, layer string) (Plan, error) {
+	if err := o.needsRunner(wi.Env); err != nil {
+		return Plan{}, err
+	}
 	spec, err := o.layerJob(wi, jobspec.KindPlan, layer)
 	if err != nil {
 		return Plan{}, err
@@ -674,11 +677,14 @@ func refusal(plan Plan) error {
 		strings.Join(plan.Policy.RefusalTexts(), "; "))
 }
 
-// failedBy names the actor of a failure: the policy for a refused plan, the runner for
-// the other failures of a job.
+// failedBy names the actor of a failure: the policy for a refused plan, the orchestrator
+// for a plan in an environment without a runner, the runner for the other failures of a job.
 func failedBy(err error) string {
-	if errors.Is(err, errPlanRefused) {
+	switch {
+	case errors.Is(err, errPlanRefused):
 		return "policy"
+	case errors.Is(err, ErrNoRunner):
+		return "orchestrator"
 	}
 	return "runner"
 }
@@ -714,6 +720,11 @@ type planned struct {
 // preview of each layer that is planned at apply time. A change of the rules of drift
 // gets the floor of its tier (drift.Change.Floor).
 func (o *Orchestrator) planLayers(ctx context.Context, wi WorkItem) (planned, error) {
+	// A layer that waits for the layers below it would be planned at apply time, by a
+	// runner too: without a runner the work item must not wait for an approval.
+	if err := o.needsRunner(wi.Env); err != nil && len(wi.Layers) > 0 {
+		return planned{}, err
+	}
 	change, err := o.rulesChange(wi)
 	if err != nil {
 		return planned{}, err

@@ -550,6 +550,9 @@ func writeTranscript(out io.Writer, namespace string, reads []jobspec.Read,
 // scrubbed transcript.
 func (o *Orchestrator) DebugSession(ctx context.Context, wi WorkItem, actor, reason string) (
 	string, error) {
+	if err := o.needsRunner(wi.Env); err != nil {
+		return "", err
+	}
 	app := o.packOf(wi)
 	targets, err := o.PackTargets(wi.Env, app.Name)
 	if err != nil {

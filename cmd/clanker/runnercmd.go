@@ -68,11 +68,18 @@ func recordRefusal(log *audit.Log) func(dispatch.Refusal) {
 // request.
 const fargateStartGrace = 5 * time.Minute
 
+// gcpNoRunner is why the core on Google Cloud starts no runner: the runners are Cloud Run
+// jobs, which slice 6 of #388 builds. Each step that needs a runner fails with it.
+const gcpNoRunner = "Google Cloud has no runner yet: slice 6 of #388"
+
 // noLauncher is the launcher of a cloud that has none yet, and of AWS without the setting
 // of the runners.
 type noLauncher struct{ cloud string }
 
 func (n noLauncher) Launch(context.Context, string) error {
+	if n.cloud == "gcp" {
+		return errors.New(gcpNoRunner)
+	}
 	return errors.New("the control plane cannot start a runner on " + n.cloud + " yet")
 }
 
