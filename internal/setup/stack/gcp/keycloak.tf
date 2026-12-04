@@ -116,6 +116,7 @@ resource "google_compute_instance" "keycloak" {
   metadata = {
     enable-oslogin         = "TRUE"
     block-project-ssh-keys = "TRUE"
+    google-logging-enabled = "true"
     startup-script         = file("${path.module}/keycloak-vm.sh")
     keycloak-data-device   = local.keycloak_data_device
     keycloak-image         = local.keycloak_image
@@ -139,6 +140,7 @@ resource "google_compute_instance" "keycloak" {
 
   depends_on = [
     google_secret_manager_secret_iam_member.idp,
+    google_project_iam_member.keycloak_writes_logs,
     google_artifact_registry_repository_iam_member.keycloak_pulls,
   ]
 }

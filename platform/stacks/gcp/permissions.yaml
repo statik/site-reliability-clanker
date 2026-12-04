@@ -854,8 +854,8 @@ entries:
       resourcemanager.projects.getIamPolicy, resourcemanager.projects.setIamPolicy]
     source: [internal/setup/stack/gcp]
     note: >-
-      The accounts of the core and of Keycloak, and roles/secretmanager.viewer of the core
-      on the project.
+      The accounts of the core and of Keycloak, roles/secretmanager.viewer of the core on the
+      project, and roles/logging.logWriter of Keycloak on the project.
   - layer: home
     roles: [person]
     resource: applier tokens

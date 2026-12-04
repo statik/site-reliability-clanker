@@ -1348,6 +1348,13 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
   account, `35.235.240.0/20` to 8443 (the relay of the tunnel), and the health checks and
   the proxy-only subnet to 7070; for Keycloak's service account, the same health checks and
   proxy-only subnet to 8080. No SSH rule. Nothing has an external address.
+- **Logs of Keycloak (#444).** The first live apply showed a Keycloak container that restarted
+  every minute with no readable log. The VM now sets `google-logging-enabled`, and its service
+  account has `roles/logging.logWriter` on the project. `keycloak-vm.sh` watches the container
+  for 3 minutes after `docker run` and writes `keycloak-vm:` lines to the serial console: the
+  ready line, or the exit code and the last 60 log lines with the three secrets masked. See
+  "Read the logs of Keycloak" in the stack README. Verified offline with `tofu test` and shell
+  checks; not yet seen on a VM.
 - **Database.** Cloud SQL for PostgreSQL 18, edition `ENTERPRISE` (Cloud SQL makes
   `ENTERPRISE_PLUS` for 16 and later when none is named), `db-g1-small`, no IPv4, reached
   through a Private Service Connect endpoint in the subnet. No private services access:
