@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/iampolicy"
 )
 
 type fakePlan struct {
@@ -100,14 +102,14 @@ func TestRenderedPoliciesGoToTheirRoles(t *testing.T) {
 			t.Errorf("%s has %s, want %s", role, got, want)
 		}
 	}
-	result := evaluate(t, roles["planner"], NewCall("s3:GetObject", "*", nil, nil))
-	if result.Decision != ExplicitDeny {
+	result := evaluate(t, roles["planner"], iampolicy.NewCall("s3:GetObject", "*", nil, nil))
+	if result.Decision != iampolicy.ExplicitDeny {
 		t.Fatalf("the scope policy must take part: %+v", result)
 	}
 }
 
 // policyNames lists the identity policies of a role and its boundary.
-func policyNames(policies RolePolicies) string {
+func policyNames(policies iampolicy.RolePolicies) string {
 	var names []string
 	for _, policy := range policies.Identity {
 		names = append(names, policy.Name)

@@ -25,15 +25,18 @@
 #                stands for an ID that AWS chooses. Placeholders: {partition}, {account},
 #                {region}, {env}, and {pack} (only in the entries of `clanker host run`: the pack
 #                of the host step; the offline checks use connect-vm). Where a live call
-#                showed that AWS tests another resource,
-#                arn is that resource, and simulate tells the simulator what it can take.
+#                showed that AWS tests another resource, arn is that resource, or the
+#                candidate for it when the call did not show which (the note says so), and
+#                simulate tells the simulator what it can take.
 # simulate       Only where AWS tests another resource than the SAR gives. The IAM simulator
 #                takes only the resource of the SAR (simulate.arn) and refuses any other ARN
 #                with no matched statement. simulate.without names the policies that the
 #                simulation leaves out, because they decide the call on the resource of arn.
 #                The offline check evaluates the call on arn with every policy, and checks
 #                that the simulated form stands for it: on simulate.arn the left-out policies
-#                refuse the call, and the other policies decide as they decide the call.
+#                refuse the call, and the other policies decide as they decide the call. The
+#                rehearsal of a plan reads the left-out policies from IAM and evaluates them
+#                on arn itself, so a Deny of them on arn refuses the call there too.
 # context        The context keys that the policies test, with their values. Every call has
 #                aws:ViaAWSService; the tools give it false unless the entry sets it. An entry
 #                with aws:ViaAWSService true is a call that an AWS service makes with the
@@ -969,6 +972,70 @@ entries:
     absent: [aws:RequestTag/clanker_env]
     form: guessed
     source: [pike]
+  # The REST paths of the calls on the cluster, below /clusters/clanker-{env} (#398), next to
+  # the cluster ARN of the SAR above. The simulator takes no path ARN: an update or a delete
+  # gets * without the scope policy, which refuses every such call on *, and the rehearsal
+  # evaluates the scope policy on the path itself. The scope refuses no eks:Describe*, so
+  # DescribeUpdate gets the cluster ARN.
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_cluster
+    phases: [update]
+    actions: [eks:UpdateClusterConfig]
+    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/update-config"
+    simulate:
+      arn: "*"
+      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
+    form: guessed
+    source: ["seen live #398", provider eks/cluster.go,
+      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_UpdateClusterConfig.html"]
+    note: >-
+      The live apply of #398 failed at UpdateClusterConfig of the endpoint (403, no message,
+      no resource in CloudTrail), while the scope statement ClusterOfThisEnvironmentOnly
+      passed the cluster ARN and the identity policy and the boundary allow eks:* on *. So
+      EKS checked another resource, and the simulator, which got the cluster ARN, allowed the
+      call. Which resource was not seen. This ARN, the REST path of the call, is the candidate
+      that names the cluster. In 2020 and 2021 EKS checked the POST calls of add-ons against
+      the name of the operation (aws/containers-roadmap#1172), which would be
+      :/updateclusterconfig here; that path names no cluster, and the scope does not pass it.
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_cluster
+    phases: [update]
+    actions: [eks:UpdateClusterVersion]
+    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/updates"
+    simulate:
+      arn: "*"
+      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
+    form: guessed
+    source: [provider eks/cluster.go,
+      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_UpdateClusterVersion.html"]
+    note: Not seen live. The REST path, as for UpdateClusterConfig.
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_cluster
+    phases: [update]
+    actions: [eks:DescribeUpdate]
+    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/updates/*"
+    simulate:
+      arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
+    form: guessed
+    source: [provider eks/cluster.go,
+      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_DescribeUpdate.html"]
+    note: Not seen live. The REST path, as for UpdateClusterConfig.
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_cluster
+    phases: [delete]
+    actions: [eks:DeleteCluster]
+    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}"
+    simulate:
+      arn: "*"
+      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
+    form: guessed
+    source: [provider eks/cluster.go,
+      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_DeleteCluster.html"]
+    note: Not seen live. The REST path, as for UpdateClusterConfig.
 
   # The launch template of the nodes.
   - layer: 20-cluster
@@ -1245,6 +1312,54 @@ entries:
     context: *retag
     form: guessed
     source: [pike]
+  # The REST paths of the calls on the node group, as for the cluster (#398). Not seen live.
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_node_group
+    phases: [update]
+    actions: [eks:UpdateNodegroupConfig]
+    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/node-groups/default/update-config"
+    simulate:
+      arn: "*"
+      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
+    form: guessed
+    source: [provider eks/node_group.go,
+      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_UpdateNodegroupConfig.html"]
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_node_group
+    phases: [update]
+    actions: [eks:UpdateNodegroupVersion]
+    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/node-groups/default/update-version"
+    simulate:
+      arn: "*"
+      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
+    form: guessed
+    source: [provider eks/node_group.go,
+      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_UpdateNodegroupVersion.html"]
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_node_group
+    phases: [update]
+    actions: [eks:DescribeUpdate]
+    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/updates/*"
+    simulate:
+      arn: "arn:{partition}:eks:{region}:{account}:nodegroup/clanker-{env}/default/*"
+    form: guessed
+    source: [provider eks/node_group.go,
+      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_DescribeUpdate.html"]
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_node_group
+    phases: [delete]
+    actions: [eks:DeleteNodegroup]
+    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/node-groups/default"
+    simulate:
+      arn: "*"
+      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
+    form: guessed
+    source: [provider eks/node_group.go,
+      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_DeleteNodegroup.html"]
 
   # The add-ons: the Pod Identity agent, and the EFS CSI driver with its pod identity.
   - layer: 20-cluster
@@ -1377,7 +1492,8 @@ entries:
     actions: [eks:DeleteAddon]
     arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/addons/eks-pod-identity-agent"
     simulate:
-      arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/eks-pod-identity-agent/*"
+      arn: "*"
+      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
     form: guessed
     source: ["doc https://github.com/aws/containers-roadmap/issues/1172"]
     note: Not seen live. If EKS still checks the create on a path ARN, it may check the
@@ -1389,7 +1505,8 @@ entries:
     actions: [eks:DeleteAddon]
     arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/addons/aws-efs-csi-driver"
     simulate:
-      arn: "arn:{partition}:eks:{region}:{account}:addon/clanker-{env}/aws-efs-csi-driver/*"
+      arn: "*"
+      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
     form: guessed
     source: ["doc https://github.com/aws/containers-roadmap/issues/1172"]
     note: As for eks-pod-identity-agent.

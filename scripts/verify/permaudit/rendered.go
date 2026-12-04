@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/statik/site-reliability-clanker/internal/iampolicy"
 )
 
 // The policies come from `tofu test -json -verbose` of
@@ -49,7 +52,7 @@ type configResource struct {
 
 // RenderedRoles are the policies of each agent role, by the key of the role in the module
 // (planner, applier-20-cluster, ...).
-type RenderedRoles map[string]RolePolicies
+type RenderedRoles map[string]iampolicy.RolePolicies
 
 // ReadRendered reads the plan of the named run from the output of `tofu test -json -verbose`.
 func ReadRendered(r io.Reader, run string) (RenderedRoles, error) {
@@ -121,7 +124,7 @@ func rolesOf(plan *testPlan) (RenderedRoles, error) {
 	}
 	roles := RenderedRoles{}
 	for _, role := range names {
-		roles[role] = RolePolicies{Boundary: &boundary}
+		roles[role] = iampolicy.RolePolicies{Boundary: &boundary}
 	}
 	if err := addInlinePolicies(index, roles); err != nil {
 		return nil, err
@@ -157,26 +160,26 @@ func roleNames(index planIndex) (map[string]string, error) {
 	return names, nil
 }
 
-func singlePolicy(index planIndex, address string) (Policy, error) {
+func singlePolicy(index planIndex, address string) (iampolicy.Policy, error) {
 	instances := index.planned[address]
 	if len(instances) != 1 {
-		return Policy{}, fmt.Errorf("the plan has %d instances of %s, not 1", len(instances),
+		return iampolicy.Policy{}, fmt.Errorf("the plan has %d instances of %s, not 1", len(instances),
 			address)
 	}
 	return policyOf(address, instances[0])
 }
 
-func policyOf(address string, resource plannedResource) (Policy, error) {
+func policyOf(address string, resource plannedResource) (iampolicy.Policy, error) {
 	text, isString := resource.Values["policy"].(string)
 	if !isString || text == "" {
-		return Policy{}, fmt.Errorf("%s has no rendered policy: the run must use the real AWS "+
+		return iampolicy.Policy{}, fmt.Errorf("%s has no rendered policy: the run must use the real AWS "+
 			"provider, not a mock", address)
 	}
 	name, _ := resource.Values["name"].(string)
 	if name == "" {
 		name = address
 	}
-	return ParsePolicy(name, text)
+	return iampolicy.ParsePolicy(name, text)
 }
 
 var roleReference = regexp.MustCompile(`^aws_iam_role\.[a-z_]+\["([^"]+)"\]$`)
@@ -184,7 +187,7 @@ var roleReference = regexp.MustCompile(`^aws_iam_role\.[a-z_]+\["([^"]+)"\]$`)
 // addInlinePolicies adds each aws_iam_role_policy to its role. The role comes from the
 // configuration: a reference to aws_iam_role.<group>["<key>"], or each.key of a for_each.
 func addInlinePolicies(index planIndex, roles RenderedRoles) error {
-	for _, address := range sortedKeys(index.planned) {
+	for _, address := range slices.Sorted(maps.Keys(index.planned)) {
 		if !strings.HasPrefix(address, "aws_iam_role_policy.") {
 			continue
 		}
@@ -240,7 +243,7 @@ func addAttachedPolicies(index planIndex, roles RenderedRoles, names map[string]
 			scopes[kind] = policy
 		}
 	}
-	for _, address := range sortedKeys(index.planned) {
+	for _, address := range slices.Sorted(maps.Keys(index.planned)) {
 		if !strings.HasPrefix(address, "aws_iam_role_policy_attachment.") {
 			continue
 		}

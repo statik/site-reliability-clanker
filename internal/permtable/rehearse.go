@@ -18,7 +18,8 @@ type Rehearsal struct {
 	Role string `json:"role"`
 	// Calls is the number of calls that the simulator got.
 	Calls int `json:"calls"`
-	// Refusals are the calls that the simulator refuses, each once.
+	// Refusals are the calls that the simulator refuses, and the calls that a policy that
+	// the simulation leaves out denies on their own resource (leftout.go), each once.
 	Refusals []Refusal `json:"refusals,omitempty"`
 	// Unchecked are the AWS resource types of the plan that no entry of the table covers.
 	Unchecked []string `json:"unchecked,omitempty"`
@@ -30,7 +31,7 @@ type Rehearsal struct {
 	Error string `json:"error,omitempty"`
 }
 
-// Refusal is one call that the simulator refuses.
+// Refusal is one call that the rehearsal refuses.
 type Refusal struct {
 	Action   string `json:"action"`
 	Resource string `json:"resource"`
@@ -70,7 +71,21 @@ func (r Rehearser) Rehearse(ctx context.Context, table Table, layer string,
 	rehearsal.Guessed = guessedActions(entries, requests)
 	rehearsal.Refusals, rehearsal.Error = refusals(entries,
 		r.Simulator.Run(ctx, entries, requests))
+	leftOut, problem := r.leftOutRefusals(ctx, entries, requests)
+	for _, refusal := range leftOut {
+		rehearsal.Refusals = appendRefusal(rehearsal.Refusals, refusal)
+	}
+	rehearsal.Error = strings.Join(slices.DeleteFunc([]string{rehearsal.Error, problem},
+		func(text string) bool { return text == "" }), "; ")
 	return rehearsal
+}
+
+// appendRefusal adds a refusal whose text the list does not have yet.
+func appendRefusal(found []Refusal, refusal Refusal) []Refusal {
+	if slices.ContainsFunc(found, func(r Refusal) bool { return r.Text == refusal.Text }) {
+		return found
+	}
+	return append(found, refusal)
 }
 
 // refusals returns the refusals of the verdicts, each text once, and an error text when
@@ -81,10 +96,7 @@ func refusals(table Table, verdicts []LiveVerdict) ([]Refusal, string) {
 	for _, verdict := range verdicts {
 		switch verdict.Outcome {
 		case Fail, KnownGap:
-			refusal := refusalOf(table.Entries[verdict.Request.Entry], verdict)
-			if !slices.ContainsFunc(found, func(r Refusal) bool { return r.Text == refusal.Text }) {
-				found = append(found, refusal)
-			}
+			found = appendRefusal(found, refusalOf(table.Entries[verdict.Request.Entry], verdict))
 		case SimulationError:
 			failed = append(failed, verdict)
 		}

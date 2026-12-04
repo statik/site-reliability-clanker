@@ -635,8 +635,8 @@ run "bedrock_models_become_settings_and_a_statement_of_the_core" {
   }
 
   assert {
-    condition     = length(data.aws_iam_policy_document.core.statement) == 12
-    error_message = "With Bedrock the role of the core has its eleven statements and the one for the models."
+    condition     = length(data.aws_iam_policy_document.core.statement) == 13
+    error_message = "With Bedrock the role of the core has its twelve statements and the one for the models."
   }
 
   assert {
@@ -883,6 +883,14 @@ run "the_core_role_has_only_its_statements" {
           "arn:aws:iam::123456789012:role/clanker/clanker-test-applier-50-app",
         ])
       }
+      ReadTheScopeOfThisEnvironment = {
+        actions = toset(["iam:GetPolicy", "iam:GetPolicyVersion"])
+        resources = toset([
+          "arn:aws:iam::123456789012:policy/clanker-test-scope",
+          "arn:aws:iam::123456789012:policy/clanker-test-scope-tags",
+          "arn:aws:iam::123456789012:policy/clanker-test-scope-hosts",
+        ])
+      }
       ReadTheCallsOfTheApplies = {
         actions   = toset(["cloudtrail:LookupEvents"])
         resources = toset(["*"])
@@ -898,7 +906,7 @@ run "the_core_role_has_only_its_statements" {
         resources = toset(["arn:aws:kms:us-west-2:123456789012:key/test"])
       }
     }
-    error_message = "The role of the core must have exactly its eleven statements."
+    error_message = "The role of the core must have exactly its twelve statements."
   }
 
   assert {

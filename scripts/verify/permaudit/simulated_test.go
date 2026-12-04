@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/iam/types"
+
+	"github.com/statik/site-reliability-clanker/internal/iampolicy"
 	"github.com/statik/site-reliability-clanker/internal/permtable"
 	"github.com/statik/site-reliability-clanker/internal/permtable/permtabletest"
 )
@@ -61,14 +63,16 @@ func TestAnAllowedSimulatedCallIsANote(t *testing.T) {
 
 // clusterRole allows eks:* on allowed; its scope policy refuses eks:Create* on every
 // resource but the cluster, "*" too.
-func clusterRole(t *testing.T, allowed string) RolePolicies {
+func clusterRole(t *testing.T, allowed string) iampolicy.RolePolicies {
 	t.Helper()
 	inline := mustPolicy(t, "apply", `{"Statement":{"Sid":"Cluster","Effect":"Allow",
 		"Action":"eks:*","Resource":"`+allowed+`"}}`)
-	return RolePolicies{Identity: []Policy{inline, testRole(t).Identity[1]}}
+	scope := mustPolicy(t, "scope", `{"Statement":{"Sid":"OnlyThisCluster","Effect":"Deny",
+		"Action":"eks:Create*","NotResource":"arn:aws:eks:*:000000000000:cluster/mine"}}`)
+	return iampolicy.RolePolicies{Identity: []iampolicy.Policy{inline, scope}}
 }
 
-func checkCluster(t *testing.T, text string, role RolePolicies) Verdict {
+func checkCluster(t *testing.T, text string, role iampolicy.RolePolicies) Verdict {
 	t.Helper()
 	table, requests := tableRequests(t, text)
 	verdicts, err := CheckOffline(table, requests, RenderedRoles{"applier-20-cluster": role})
@@ -89,7 +93,7 @@ func TestTheOfflineCheckRefusesASimulatedFormThatDoesNotStandForTheCall(t *testi
 	cluster := "arn:aws:eks:us-east-1:000000000000:cluster/mine"
 	cases := map[string]struct {
 		text string
-		role RolePolicies
+		role iampolicy.RolePolicies
 		want string
 	}{
 		"a policy that the role lacks": {strings.Replace(clusterTable, "policy/scope",
@@ -97,7 +101,7 @@ func TestTheOfflineCheckRefusesASimulatedFormThatDoesNotStandForTheCall(t *testi
 		"a left-out policy that refuses nothing": {strings.Replace(clusterTable, `arn: "*"`,
 			`arn: "`+cluster+`"`, 1), clusterRole(t, "*"), "are not what alone refuses"},
 		"a refusal of a policy that the simulation keeps": {clusterTable,
-			RolePolicies{Identity: append(clusterRole(t, "*").Identity, mustPolicy(t, "deny",
+			iampolicy.RolePolicies{Identity: append(clusterRole(t, "*").Identity, mustPolicy(t, "deny",
 				`{"Statement":{"Effect":"Deny","Action":"eks:CreateCluster","Resource":"?"}}`))},
 			"are not what alone refuses"},
 		// The Allow names only the cluster ARN: without the scope policy, the simulator

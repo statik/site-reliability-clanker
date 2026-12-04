@@ -1,9 +1,13 @@
-package main
+// Package iampolicy evaluates IAM identity policies and permission boundaries offline, as
+// IAM decides a call of a principal of the account. The check of the permission table
+// (scripts/verify/permaudit) and the rehearsal of a plan (package permtable) use it.
+package iampolicy
 
 import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // RolePolicies are the policies that decide a call of a role: its identity policies (inline
@@ -191,8 +195,9 @@ func matchAny(patterns []string, value string, foldCase bool) bool {
 	return false
 }
 
-// patterns holds the compiled form of each IAM pattern that an evaluation used.
-var patterns = map[string]*regexp.Regexp{}
+// patterns holds the compiled form of each IAM pattern that an evaluation used. The core
+// rehearses the plans of several work items at once.
+var patterns sync.Map
 
 // wildcardMatch matches a value against an IAM pattern, where * matches any run of
 // characters and ? matches one character.
@@ -202,13 +207,33 @@ func wildcardMatch(pattern, value string, foldCase bool) bool {
 		flags = "(?is)"
 	}
 	expr := flags + "^" + wildcards.Replace(regexp.QuoteMeta(pattern)) + "$"
-	compiled, found := patterns[expr]
+	compiled, found := patterns.Load(expr)
 	if !found {
-		compiled = regexp.MustCompile(expr)
-		patterns[expr] = compiled
+		compiled, _ = patterns.LoadOrStore(expr, regexp.MustCompile(expr))
 	}
-	return compiled.MatchString(value)
+	return compiled.(*regexp.Regexp).MatchString(value)
 }
 
 // wildcards turns the quoted wildcards of an IAM pattern into their regular expressions.
 var wildcards = strings.NewReplacer(`\*`, ".*", `\?`, ".")
+
+// Describe says why a call has its decision.
+func (r Result) Describe() string {
+	switch r.Decision {
+	case ExplicitDeny:
+		refs := make([]string, 0, len(r.DeniedBy))
+		for _, ref := range r.DeniedBy {
+			refs = append(refs, ref.String())
+		}
+		return "explicit deny by " + strings.Join(refs, "; ")
+	case ImplicitDeny:
+		if len(r.AllowedBy) > 0 {
+			return "implicit deny: the permission boundary allows it nowhere"
+		}
+		if r.BoundaryAllows {
+			return "implicit deny: no identity policy allows it (the boundary does)"
+		}
+		return "implicit deny: no identity policy and not the boundary allow it"
+	}
+	return "allowed"
+}

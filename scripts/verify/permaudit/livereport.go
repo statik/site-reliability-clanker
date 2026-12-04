@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam/types"
+
 	"github.com/statik/site-reliability-clanker/internal/permtable"
 )
 
@@ -72,7 +74,7 @@ func writeMissingKeys(w io.Writer, verdicts []permtable.LiveVerdict) {
 	if len(missing) == 0 {
 		fmt.Fprintln(w, "none")
 	}
-	for _, role := range sortedKeys(missing) {
+	for _, role := range slices.Sorted(maps.Keys(missing)) {
 		slices.Sort(missing[role])
 		fmt.Fprintf(w, "%s: %s\n", role, strings.Join(missing[role], ", "))
 	}
