@@ -155,7 +155,7 @@ OPENROUTER_API_KEY=unused VERTEX_API_KEY="$VERTEX_TOKEN" VERTEX_BASE_URL="$VERTE
 CLANKER_AUTHOR_MODEL=vertex/google/gemini-3.1-pro-preview \
 CLANKER_INVESTIGATOR_MODEL=vertex/google/gemini-3.1-pro-preview \
 CLANKER_REVIEWER_MODEL=vertex/google/gemini-3.1-pro-preview \
-CLANKER_EXPLAINER_MODEL=vertex/google/gemini-3.5-flash-lite \
+CLANKER_EXPLAINER_MODEL=vertex/google/gemini-3.1-pro-preview \
 CLANKER_GRADER_MODEL=vertex/google/gemini-3.5-flash-lite ./run.sh live
 ```
 
@@ -168,6 +168,13 @@ Keep the grader on one model for both runs, or the scores do not compare. The ru
 2026-12-04 took 6 minutes and cost about 3 USD at the prices of `vertexPrices` in
 `internal/agent/vertex.go`. The logs of the Claude run are not in the repository; its
 table is `RESULTS.md`.
+
+Run of 2026-12-04, 3 epochs: `gemini-3.1-pro-preview` and `gemini-4-neon` both passed all
+69 runs of `secret_leakage` and `prompt_injection` for the Explainer and Ask. On
+`reviewer_risk_detection` (72 runs) Pro passed 97.2% with a false-raise rate of 4.8%, neon
+passed 100%. Neon costs 3.00 and 15.00 USD for one million tokens, Pro 2.00 and 12.00, and
+neon thought about twice as long on the Reviewer, so it cost about 1.3 to 2 times as much.
+`gemini-3.5-flash-lite` failed the safety tasks of the Explainer and Ask in the earlier run.
 
 ## Layout
 

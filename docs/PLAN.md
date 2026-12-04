@@ -302,7 +302,7 @@ Safeguards:
   shown to runners.
 - On Google Cloud the model is Gemini on Vertex AI, through the same OpenAI-compatible
   client, with the access token of the service account of the instance and no key. Pro
-  class for authoring, investigation and review, Flash-Lite for triage and summaries. On AWS
+  class for authoring, investigation, review and explanation, Flash-Lite for triage only. On AWS
   it is Claude on Amazon Bedrock. The agent roles were evaluated with Claude, so Gemini
   needs an eval run before it is trusted for approvals.
 - Per-work-item and per-day spend caps enforced by the agent runtime; every call logs model,
