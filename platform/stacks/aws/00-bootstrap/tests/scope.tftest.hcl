@@ -116,7 +116,8 @@ run "names_and_paths_keep_the_roles_in_their_environment" {
     error_message = "20-cluster must create its roles below a path of this environment."
   }
 
-  # The path ARNs are those that EKS has used for add-on calls (#300).
+  # The path ARNs: :/createaddon, which EKS has used for the create of an add-on (#300), and
+  # the paths below the cluster of this environment (#398).
   assert {
     condition = anytrue([
       for s in data.aws_iam_policy_document.scope.statement :
@@ -132,10 +133,67 @@ run "names_and_paths_keep_the_roles_in_their_environment" {
         "arn:aws:eks:*:000000000000:nodegroup/clanker-test-env/*",
         "arn:aws:eks:*:000000000000:podidentityassociation/clanker-test-env/*",
         "arn:aws:eks:*:000000000000:/createaddon",
-        "arn:aws:eks:*:000000000000:/clusters/clanker-test-env/addons/*",
+        "arn:aws:eks:*:000000000000:/clusters/clanker-test-env",
+        "arn:aws:eks:*:000000000000:/clusters/clanker-test-env/*",
       ])
     ])
     error_message = "EKS changes must be denied outside the cluster clanker-<env>."
+  }
+
+  # A * of a pattern matches any run of characters here, as in the offline check: at least as
+  # wide as IAM. The calls of 20-cluster on the paths of its cluster pass. No path of another cluster passes: not that of another
+  # environment, of a name that starts with the name of this cluster (the home stack names its
+  # resources clanker-<env>-<part>), or of another account. No path without a cluster passes.
+  assert {
+    condition = alltrue([
+      for path in [
+        "", "/update-config", "/updates", "/node-groups/default/update-config",
+        "/node-groups/default/update-version", "/addons/aws-efs-csi-driver",
+        ] : anytrue([
+          for pattern in flatten([
+            for s in data.aws_iam_policy_document.scope.statement : s.not_resources
+            if s.sid == "ClusterOfThisEnvironmentOnly"
+            ]) : can(regex("^${replace(replace(pattern, ".", "\\."), "*", ".*")}$",
+          "arn:aws:eks:us-east-1:000000000000:/clusters/clanker-test-env${path}"))
+      ])
+    ])
+    error_message = "The paths of the calls on the cluster clanker-<env> must pass the scope."
+  }
+
+  assert {
+    condition = !anytrue(flatten([
+      for arn in concat([
+        for path in [
+          "clusters/clanker-other-env", "clusters/clanker-other-env/update-config",
+          "clusters/clanker-test-env-core", "clusters/clanker-test-env-core/update-config",
+          "clusters/clanker-test-env2/update-config",
+          "clusters/other/clusters/clanker-test-env/updates", "clusters", "updateclusterconfig",
+          "updateclusterversion", "updatenodegroupconfig", "updatenodegroupversion",
+          "updateaddon",
+        ] : "arn:aws:eks:us-east-1:000000000000:/${path}"
+        ], ["arn:aws:eks:us-east-1:111111111111:/clusters/clanker-test-env/update-config"]) : [
+        for pattern in flatten([
+          for s in data.aws_iam_policy_document.scope.statement : s.not_resources
+          if s.sid == "ClusterOfThisEnvironmentOnly"
+        ]) : can(regex("^${replace(replace(pattern, ".", "\\."), "*", ".*")}$", arn))
+      ]
+    ]))
+    error_message = "No path of another cluster, and no path without one, may pass the scope."
+  }
+
+  # A path ARN that names no cluster lets a call on any cluster pass this statement. Only
+  # :/createaddon, which a live apply needed (#300), may name none.
+  assert {
+    condition = [
+      for pattern in flatten([
+        for s in data.aws_iam_policy_document.scope.statement : s.not_resources
+        if s.sid == "ClusterOfThisEnvironmentOnly"
+      ]) : pattern
+      if strcontains(pattern, ":/") &&
+      pattern != "arn:aws:eks:*:000000000000:/clusters/clanker-test-env" &&
+      !startswith(pattern, "arn:aws:eks:*:000000000000:/clusters/clanker-test-env/")
+    ] == ["arn:aws:eks:*:000000000000:/createaddon"]
+    error_message = "Each path ARN of the scope but :/createaddon must name the cluster."
   }
 
   assert {
