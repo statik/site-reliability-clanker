@@ -296,20 +296,20 @@ func (i *Installer) opentofu() tofu.Finder {
 	return finder
 }
 
-func (i *Installer) home(env string) (awsHome, error) {
+func (i *Installer) home(env string) (stackHome, error) {
 	root := i.Root
 	if root == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return awsHome{}, fmt.Errorf("find the home directory: %w", err)
+			return stackHome{}, fmt.Errorf("find the home directory: %w", err)
 		}
 		root = filepath.Join(home, ".clanker", "aws")
 	}
 	if !envNamePattern.MatchString(env) {
-		return awsHome{}, fmt.Errorf("the environment name %q is not valid: use 3 to 24 "+
+		return stackHome{}, fmt.Errorf("the environment name %q is not valid: use 3 to 24 "+
 			"lowercase letters, digits or hyphens, and start with a letter", env)
 	}
-	return awsHome{dir: filepath.Join(root, env)}, nil
+	return stackHome{dir: filepath.Join(root, env)}, nil
 }
 
 // Defaults reads home.tfvars of an environment: the values that an empty input takes.

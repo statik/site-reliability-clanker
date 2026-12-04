@@ -64,7 +64,7 @@ func (r *installRun) checkHealth(ctx context.Context) error {
 	case !reached:
 		return fmt.Errorf("the load balancer reports the core healthy, but this machine "+
 			"cannot reach %s: %v. %s, then run the installation again: it goes on from "+
-			"this check", url, last, pathAdvice)
+			"this check", url, last, awsIdentityAdvice.path)
 	}
 	r.log("%s answers from this machine.", url)
 	return r.checkCoreVersion(url, reported)

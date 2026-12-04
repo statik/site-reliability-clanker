@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	"golang.org/x/oauth2"
+	"google.golang.org/api/certificatemanager/v1"
 	compute "google.golang.org/api/compute/v1"
 	"google.golang.org/api/option"
 	storage "google.golang.org/api/storage/v1"
@@ -62,6 +63,12 @@ type Project struct {
 	// Secrets are the latest values of the secrets of Secret Manager by secret ID. A nil
 	// value is a secret with no version.
 	Secrets map[string][]byte
+	// Resources are the resources of Compute Engine by their collection below the project,
+	// such as "regions/us-central1/subnetworks" (home.go).
+	Resources map[string][]any
+	// Certificates are the answers of Certificate Manager for each certificate by its full
+	// name, in order; the last one repeats.
+	Certificates map[string][]*certificatemanager.Certificate
 
 	mu         sync.Mutex
 	server     *httptest.Server
@@ -223,6 +230,7 @@ func (p *Project) routes() http.Handler {
 	p.auditRoutes(mux)
 	p.secretRoutes(mux)
 	p.instanceRoutes(mux)
+	p.homeRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, Error{Status: http.StatusNotImplemented, Reason: "notImplemented",
 			Message: "gcptest does not answer " + r.Method + " " + r.URL.Path})

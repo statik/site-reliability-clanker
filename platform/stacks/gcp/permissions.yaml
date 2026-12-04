@@ -831,6 +831,16 @@ entries:
       object and deletes the object.
   - layer: home
     roles: [person]
+    resource: installer checks
+    phases: [data]
+    permissions: [compute.subnetworks.get, compute.subnetworks.list, compute.routers.list,
+      certificatemanager.certs.get]
+    source: [internal/setup/gcpchecks.go, internal/setup/gcpreach.go]
+    note: >-
+      `clanker install --cloud gcp` reads the subnet, the proxy-only subnet and the NAT
+      gateways of the region before the plan, and waits for the certificate after it.
+  - layer: home
+    roles: [person]
     resource: services
     phases: [create]
     permissions: [serviceusage.services.enable, serviceusage.services.get]

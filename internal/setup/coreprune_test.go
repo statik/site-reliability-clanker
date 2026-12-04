@@ -62,7 +62,7 @@ func pruneAccount(t *testing.T, count int) *awstest.Account {
 func pruneRun(t *testing.T, current, recorded int, checked ...int) (*installRun, *[]string) {
 	t.Helper()
 	lines := []string{}
-	run := &installRun{in: InstallInput{Env: "prod"}, home: awsHome{dir: t.TempDir()},
+	run := &installRun{in: InstallInput{Env: "prod"}, home: stackHome{dir: t.TempDir()},
 		aws: testAWS(), out: &lineWriter{send: func(line string) { lines = append(lines, line) }}}
 	image, _ := ourImage(current)
 	run.record.Applied.CoreImage = image.ID

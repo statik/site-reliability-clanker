@@ -14,12 +14,29 @@ import (
 	"time"
 )
 
-// pathAdvice says what a person checks when this machine does not reach the load balancer.
-const pathAdvice = "The load balancer is internal: it admits the address ranges of the " +
-	"network, the ranges of access_cidrs and the security group of a router. Check the " +
-	"path from this machine into the network (a router, a VPN, a peering or a transit " +
-	"gateway), or add the address range that this machine comes from with --access-cidr " +
-	"or in the step Network of the wizard"
+// awsIdentityAdvice says what a person checks on AWS when this machine does not reach
+// Keycloak through the load balancer.
+var awsIdentityAdvice = identityAdvice{logs: "The log of Keycloak is in CloudWatch Logs",
+	path: "The load balancer is internal: it admits the address ranges of the " +
+		"network, the ranges of access_cidrs and the security group of a router. Check the " +
+		"path from this machine into the network (a router, a VPN, a peering or a transit " +
+		"gateway), or add the address range that this machine comes from with --access-cidr " +
+		"or in the step Network of the wizard"}
+
+// identityAdvice says where the log of Keycloak is and how a person checks the path into
+// the network of a cloud.
+type identityAdvice struct {
+	logs, path string
+}
+
+// identityPath is how this machine asks Keycloak for its discovery document through the
+// load balancer.
+type identityPath struct {
+	client  *http.Client
+	resolve func(ctx context.Context, host string) ([]string, error)
+	wait    time.Duration
+	advice  identityAdvice
+}
 
 // identityTries is the number of requests for the discovery document of Keycloak, and
 // pathTries the number in a row that may fail before an answer of the load balancer.
@@ -56,7 +73,7 @@ func (r *installRun) checkIdentity(ctx context.Context) error {
 		r.log("%s does not resolve yet: %v.", core, err)
 	}
 	discovery := outputs.OIDCIssuer + "/.well-known/openid-configuration"
-	attempt, err := r.pollIdentity(ctx, discovery)
+	attempt, err := r.identityPath().poll(ctx, discovery)
 	if err != nil {
 		return err
 	}
@@ -69,12 +86,17 @@ func (r *installRun) checkIdentity(ctx context.Context) error {
 	return nil
 }
 
-// pollIdentity requests the discovery document until Keycloak answers it, while the load
-// balancer answers at most identityTries times, and without an answer pathTries times.
-func (r *installRun) pollIdentity(ctx context.Context, discovery string) (identityAttempt,
-	error) {
+// identityPath is the path of this run from this machine to Keycloak.
+func (r *installRun) identityPath() identityPath {
+	return identityPath{client: r.HTTP, resolve: r.resolve, wait: r.wait(),
+		advice: awsIdentityAdvice}
+}
+
+// poll requests the discovery document until Keycloak answers it, while the load balancer
+// answers at most identityTries times, and without an answer pathTries times.
+func (p identityPath) poll(ctx context.Context, discovery string) (identityAttempt, error) {
 	for try := 1; ; try++ {
-		attempt := r.tryIdentity(ctx, discovery)
+		attempt := p.try(ctx, discovery)
 		if attempt.err == nil {
 			return attempt, nil
 		}
@@ -83,26 +105,26 @@ func (r *installRun) pollIdentity(ctx context.Context, discovery string) (identi
 			limit = pathTries
 		}
 		if try >= limit {
-			return attempt, identityFailure(discovery, attempt)
+			return attempt, identityFailure(discovery, attempt, p.advice)
 		}
 		select {
 		case <-ctx.Done():
 			return attempt, ctx.Err()
-		case <-time.After(r.wait()):
+		case <-time.After(p.wait):
 		}
 	}
 }
 
-// tryIdentity resolves the name of Keycloak and requests the discovery document.
-func (r *installRun) tryIdentity(ctx context.Context, discovery string) identityAttempt {
+// try resolves the name of Keycloak and requests the discovery document.
+func (p identityPath) try(ctx context.Context, discovery string) identityAttempt {
 	host := hostOf(discovery)
-	addresses, err := r.resolve(ctx, host)
+	addresses, err := p.resolve(ctx, host)
 	if err != nil {
 		return identityAttempt{err: fmt.Errorf("the name %s does not resolve from this "+
 			"machine: %w", host, err)}
 	}
 	attempt := identityAttempt{addresses: addresses}
-	client := r.HTTP
+	client := p.client
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
@@ -134,7 +156,7 @@ func (r *installRun) tryIdentity(ctx context.Context, discovery string) identity
 }
 
 // identityFailure says what was tried, what answered and what the person can check.
-func identityFailure(discovery string, attempt identityAttempt) error {
+func identityFailure(discovery string, attempt identityAttempt, advice identityAdvice) error {
 	host := hostOf(discovery)
 	where := fmt.Sprintf("%s (%s)", host, strings.Join(attempt.addresses, ", "))
 	var certificate *tls.CertificateVerificationError
@@ -146,9 +168,8 @@ func identityFailure(discovery string, attempt identityAttempt) error {
 			"installation again: it goes on from this check", discovery, attempt.err)
 	case attempt.status != 0:
 		return fmt.Errorf("this machine reached the load balancer at %s, so the path works, "+
-			"but Keycloak did not serve %s: %w. The log of Keycloak is in CloudWatch Logs; "+
-			"run the installation again to go on from this check", where, discovery,
-			attempt.err)
+			"but Keycloak did not serve %s: %w. %s; run the installation again to go on from "+
+			"this check", where, discovery, attempt.err, advice.logs)
 	case errors.As(attempt.err, &certificate) || errors.As(attempt.err, &record):
 		return fmt.Errorf("the TLS handshake with %s failed: %w. Something between this "+
 			"machine and the load balancer answers for the name, such as a proxy", where,
@@ -156,7 +177,7 @@ func identityFailure(discovery string, attempt identityAttempt) error {
 	default:
 		return fmt.Errorf("this machine cannot reach the load balancer at %s for %s: %w. %s, "+
 			"then run the installation again: it goes on from this check", where, discovery,
-			attempt.err, pathAdvice)
+			attempt.err, advice.path)
 	}
 }
 

@@ -1,0 +1,358 @@
+package setup
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"golang.org/x/oauth2"
+	compute "google.golang.org/api/compute/v1"
+	"google.golang.org/api/option"
+
+	"github.com/statik/site-reliability-clanker/internal/gcpauth"
+	"github.com/statik/site-reliability-clanker/internal/setup/stack"
+	"github.com/statik/site-reliability-clanker/internal/tofu"
+)
+
+// GCPInstallSteps are the steps of an installation on Google Cloud, in order: phase 1 of the
+// home stack (#388). The core, its runners and 00-bootstrap are not built for Google Cloud
+// yet.
+var GCPInstallSteps = []string{
+	"Check this machine and the Google Cloud sign-in",
+	"Check the inputs",
+	"Create the home of the control plane (phase 1)",
+	"Delegate the zone of the names",
+	"Wait for the certificate of the names",
+	"Reach Keycloak through the load balancer",
+}
+
+// How people reach the internal load balancer on Google Cloud, a choice of the
+// installation: through a path into the network, or through the tunnel of the desktop app.
+const (
+	AccessNetwork = "network"
+	AccessTunnel  = "tunnel"
+)
+
+// gcpWeeklyUSD is the price of one week of phase 1 at the list prices of the README of the
+// home stack: about 130 USD a month.
+const gcpWeeklyUSD = 30.0
+
+// GCPInstaller creates and removes the home of the control plane on Google Cloud. The wizard
+// and `clanker install --cloud gcp` run the same steps.
+type GCPInstaller struct {
+	// Tokens is the sign-in of the person. The calls of the installer and each OpenTofu
+	// process get its access tokens.
+	Tokens oauth2.TokenSource
+	// APIs is the address of a stand-in for the Google APIs, or "" for Google.
+	APIs string
+	// Tofu chooses the OpenTofu of each run. Its LookPath defaults to the LookPath of this
+	// package.
+	Tofu tofu.Finder
+	// Root holds a directory for each environment. Empty means ~/.clanker/gcp.
+	Root string
+	// HTTP asks Keycloak for its discovery document. Nil means a client with a timeout.
+	HTTP *http.Client
+	// Resolve finds the addresses of a name, and LookupNS its name servers. Nil means the
+	// resolver of this machine.
+	Resolve  func(ctx context.Context, host string) ([]string, error)
+	LookupNS func(ctx context.Context, domain string) ([]string, error)
+	// Wait is the pause between two checks. Zero means 10 seconds.
+	Wait time.Duration
+	// Now is the time of a recorded choice. Nil means time.Now.
+	Now func() time.Time
+	// delegationTime and certificateTime are the waits for the delegation and the
+	// certificate. Zero means delegationTime and certificateTime of the package.
+	delegationTime, certificateTime time.Duration
+}
+
+// GCPInstallInput is what the person chooses. An empty field takes the value of
+// home.tfvars.json or of the record, when they have one.
+type GCPInstallInput struct {
+	Env     string
+	Project string
+	Region  string
+	// Network and Subnet are the network of the person and its subnet in the region, by
+	// their paths. Domain is the delegated domain of the names.
+	Network string
+	Subnet  string
+	Domain  string
+	// ProxyRange is the range of the proxy-only subnet that the stack makes when the network
+	// has no active one in the region.
+	ProxyRange string
+	// Access is AccessNetwork or AccessTunnel.
+	Access string
+	// WithoutDenyGuard is the choice to run without the IAM deny policy of the guard, which
+	// a person without roles/iam.denyAdmin on the organization must make explicitly.
+	WithoutDenyGuard bool
+	T3Approvers      int
+	// DatabaseTier is db-g1-small (test) or db-custom-1-3840 (production).
+	DatabaseTier string
+	BackupDays   int
+	// NoFinalBackup says that the removal deletes the database without a final backup.
+	NoFinalBackup bool
+}
+
+// GCPInstallResult is what the person needs after phase 1. It holds no password.
+type GCPInstallResult struct {
+	DashboardURL  string   `json:"dashboard_url"`
+	KeycloakURL   string   `json:"keycloak_url"`
+	AdminEmail    string   `json:"admin_email"`
+	ApproverEmail string   `json:"approver_email"`
+	Domain        string   `json:"dns_domain"`
+	NameServers   []string `json:"name_servers"`
+	Directory     string   `json:"directory"`
+	WeeklyUSD     float64  `json:"weekly_usd"`
+}
+
+// gcpRun is one run of the installer or of the removal on Google Cloud.
+type gcpRun struct {
+	*GCPInstaller
+	in     GCPInstallInput
+	vars   GCPHomeVars
+	home   stackHome
+	record gcpRecord
+	out    *lineWriter
+	output *stepOutput
+	redact redactor
+	stack  homeStack
+}
+
+func (i *GCPInstaller) home(env string) (stackHome, error) {
+	if err := checkGCPEnv(env); err != nil {
+		return stackHome{}, err
+	}
+	root := i.Root
+	if root == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return stackHome{}, fmt.Errorf("find the home directory: %w", err)
+		}
+		root = filepath.Join(home, ".clanker", "gcp")
+	}
+	return stackHome{dir: filepath.Join(root, env)}, nil
+}
+
+// gcpSession gives OpenTofu the access token of the sign-in of the person, and no other
+// Google credential.
+type gcpSession struct{ tokens oauth2.TokenSource }
+
+func (s gcpSession) environment(_ context.Context, base []string) ([]string, error) {
+	env, err := gcpauth.Environment(s.tokens, base)
+	if err != nil {
+		return nil, fmt.Errorf("get an access token of the Google Cloud sign-in for "+
+			"OpenTofu: %w", err)
+	}
+	return env, nil
+}
+
+func (i *GCPInstaller) begin(in GCPInstallInput, report *Report) (*gcpRun, error) {
+	report.complete()
+	home, err := i.home(in.Env)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(home.dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create the directory of the environment %s: %w", home.dir, err)
+	}
+	if err := os.Chmod(home.dir, 0o700); err != nil {
+		return nil, fmt.Errorf("make %s readable only by you: %w", home.dir, err)
+	}
+	saved, _, err := readGCPVars(home.jsonVars())
+	if err != nil {
+		return nil, err
+	}
+	record, err := readGCPRecord(home.record())
+	if err != nil {
+		return nil, err
+	}
+	r := &gcpRun{GCPInstaller: i, in: in, vars: mergeGCP(in, saved), home: home,
+		record: record, redact: newRedactor(), output: &stepOutput{}}
+	r.record.Env = in.Env
+	r.out = &lineWriter{redact: r.redact, send: func(line string) {
+		r.output.add(line)
+		report.Line(line)
+	}}
+	r.stack = homeStack{home: home, env: in.Env, session: gcpSession{tokens: i.Tokens},
+		files: stack.GCP, varsFile: home.jsonVars(), guard: guardGCPPlan, out: r.out,
+		redact: r.redact, planned: report.Plan}
+	return r, nil
+}
+
+// mergeGCP fills the empty fields of the input with the values of home.tfvars.json. A run
+// in another network finds its proxy-only subnet and its NAT again.
+func mergeGCP(in GCPInstallInput, saved GCPHomeVars) GCPHomeVars {
+	vars := saved
+	vars.Env = in.Env
+	vars.Project = cmp.Or(in.Project, saved.Project)
+	vars.Region = cmp.Or(in.Region, saved.Region)
+	vars.Network = cmp.Or(in.Network, saved.Network)
+	vars.Subnet = cmp.Or(in.Subnet, saved.Subnet)
+	vars.Domain = cmp.Or(in.Domain, saved.Domain)
+	vars.ProxyRange = cmp.Or(in.ProxyRange, saved.ProxyRange)
+	vars.DatabaseTier = cmp.Or(in.DatabaseTier, saved.DatabaseTier, DefaultDatabaseTier)
+	vars.BackupDays = cmp.Or(in.BackupDays, saved.BackupDays, DefaultBackupDays)
+	vars.T3Approvers = cmp.Or(in.T3Approvers, saved.T3Approvers, DefaultT3Approvers)
+	return vars
+}
+
+// The machine types of the database on Google Cloud: DefaultDatabaseTier for a test
+// environment, ProductionDatabaseTier for production.
+const (
+	DefaultDatabaseTier    = "db-g1-small"
+	ProductionDatabaseTier = "db-custom-1-3840"
+)
+
+func (r *gcpRun) log(format string, args ...any) {
+	fmt.Fprintf(r.out, format+"\n", args...)
+}
+
+func (r *gcpRun) save() error { return writeGCPRecord(r.home.record(), r.record) }
+
+func (r *gcpRun) wait() time.Duration {
+	if r.Wait > 0 {
+		return r.Wait
+	}
+	return 10 * time.Second
+}
+
+func (r *gcpRun) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// steps runs the steps in order and stops at the first that fails. A step that a run
+// before finished checks that its result still exists and then does nothing again.
+func (r *gcpRun) steps(ctx context.Context, report Report, titles []string,
+	steps []func(context.Context) error) error {
+	defer r.out.Flush()
+	for index, step := range steps {
+		report.Step(index, titles[index])
+		r.output.reset()
+		r.log("== Step %d of %d: %s", index+1, len(steps), titles[index])
+		if err := step(ctx); err != nil {
+			r.out.Flush()
+			return r.redact.err(fmt.Errorf("step %d of %d (%s) failed: %w. Run it again to "+
+				"continue from this step", index+1, len(steps), titles[index], err))
+		}
+	}
+	return nil
+}
+
+// Install creates phase 1 of the home of the control plane on Google Cloud. Each step can
+// run again: a run after a failure continues where the last one stopped.
+func (i *GCPInstaller) Install(ctx context.Context, in GCPInstallInput, report Report) (
+	GCPInstallResult, error) {
+	r, err := i.begin(in, &report)
+	if err != nil {
+		return GCPInstallResult{}, err
+	}
+	// A new installation makes a new database: the final backup of a removal before it stays
+	// in Cloud SQL, and the record no longer names it.
+	r.record.FinalBackup = ""
+	err = r.steps(ctx, report, GCPInstallSteps, []func(context.Context) error{r.preflight,
+		r.checkInputs, r.phaseOne, r.delegate, r.waitCertificate, r.reachKeycloak})
+	if err != nil {
+		return GCPInstallResult{}, err
+	}
+	r.record.Installed = true
+	if err := r.save(); err != nil {
+		return GCPInstallResult{}, err
+	}
+	result := r.result()
+	r.log("Phase 1 of the control plane is in the project %s: Keycloak runs at %s, and the "+
+		"dashboard will run at %s. The core, its runners and 00-bootstrap are not built for "+
+		"Google Cloud yet (#388).", r.vars.Project, result.KeycloakURL, result.DashboardURL)
+	r.log("It costs about %.0f USD each week until you remove it: clanker uninstall --cloud "+
+		"gcp --env %s.", result.WeeklyUSD, r.in.Env)
+	r.out.Flush()
+	return result, nil
+}
+
+func (r *gcpRun) result() GCPInstallResult {
+	outputs := r.record.Outputs
+	return GCPInstallResult{DashboardURL: outputs.CoreURL, KeycloakURL: outputs.IDPURL,
+		AdminEmail: outputs.AdminEmail, ApproverEmail: outputs.ApproverEmail,
+		Domain: outputs.Domain, NameServers: outputs.NameServers, Directory: r.home.dir,
+		WeeklyUSD: gcpWeeklyUSD}
+}
+
+// preflight checks the names of the run, the sign-in and the OpenTofu of the run. The log
+// names the project, never the person.
+func (r *gcpRun) preflight(ctx context.Context) error {
+	if !gcpProjectPattern.MatchString(r.vars.Project) {
+		return fmt.Errorf("%q is not the ID of a Google Cloud project: give --project",
+			r.vars.Project)
+	}
+	if !gcpRegion.MatchString(r.vars.Region) {
+		return fmt.Errorf("%q is not a Google Cloud region: give --region, such as "+
+			"us-central1", r.vars.Region)
+	}
+	if r.Tokens == nil {
+		return errors.New("the installer has no Google Cloud sign-in")
+	}
+	if _, err := r.Tokens.Token(); err != nil {
+		return fmt.Errorf("the Google Cloud sign-in gives no access token: %w. Sign in "+
+			"with `clanker gcp login`, then run the installation again", err)
+	}
+	r.log("Signed in to Google Cloud. The project is %s, the region %s.", r.vars.Project,
+		r.vars.Region)
+	finder := r.Tofu
+	if finder.LookPath == nil {
+		finder.LookPath = LookPath
+	}
+	program, err := finder.Find(ctx, r.out)
+	if err != nil {
+		return err
+	}
+	r.stack.opentofu = program
+	return nil
+}
+
+// options are the options of a client of a Google API: the sign-in, the project as the
+// quota project, and the stand-in at prefix when there is one.
+func (r *gcpRun) options(prefix string) []option.ClientOption {
+	options := []option.ClientOption{option.WithTokenSource(r.Tokens),
+		option.WithQuotaProject(r.vars.Project), option.WithUserAgent("clanker")}
+	if r.APIs != "" {
+		options = append(options, option.WithEndpoint(r.APIs+prefix))
+	}
+	return options
+}
+
+func (r *gcpRun) compute(ctx context.Context) (*compute.Service, error) {
+	service, err := compute.NewService(ctx, r.options("/compute/v1/")...)
+	if err != nil {
+		return nil, fmt.Errorf("make the client of Compute Engine: %w", err)
+	}
+	return service, nil
+}
+
+func (r *gcpRun) resolve(ctx context.Context, host string) ([]string, error) {
+	if r.Resolve != nil {
+		return r.Resolve(ctx, host)
+	}
+	return net.DefaultResolver.LookupHost(ctx, host)
+}
+
+func (r *gcpRun) lookupNS(ctx context.Context, domain string) ([]string, error) {
+	if r.LookupNS != nil {
+		return r.LookupNS(ctx, domain)
+	}
+	servers, err := net.DefaultResolver.LookupNS(ctx, domain)
+	if err != nil {
+		return nil, err
+	}
+	names := []string{}
+	for _, server := range servers {
+		names = append(names, server.Host)
+	}
+	return names, nil
+}

@@ -103,6 +103,10 @@ the core reads neither.
 
 ## Order
 
+`clanker install --cloud gcp` does all of this, with the working copy in
+`~/.clanker/gcp/<env>/stack`, the state in `home.tfstate` next to it and the inputs in
+`home.tfvars.json` (`docs/HANDOFF.md`, "The home stack on Google Cloud"). By hand:
+
 1. Apply. OpenTofu waits until Cloud SQL, the Private Service Connect endpoint and Keycloak
    are ready. Keycloak is ready when its startup probe gets the discovery document.
 2. Add the four NS records of `name_servers` for `dns_domain` in its parent zone, for
