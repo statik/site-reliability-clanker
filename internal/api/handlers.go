@@ -335,9 +335,10 @@ func (s *Server) postDecision(r *http.Request) (any, error) {
 	if err := decodeBody(r, &body); err != nil {
 		return nil, err
 	}
+	// A decision through the MCP server names the client in its audit event.
 	wi, err := s.Orch.Decide(context.WithoutCancel(r.Context()), r.PathValue("id"),
 		orchestrator.Decision{User: user.Name, Decision: body.Decision, Comment: body.Comment,
-			ScheduledFor: body.ScheduledFor})
+			ScheduledFor: body.ScheduledFor, Origin: callOrigin(r.Context())})
 	if err != nil {
 		return nil, err
 	}
