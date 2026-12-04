@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
+	"github.com/statik/site-reliability-clanker/internal/layerpreview"
 	"github.com/statik/site-reliability-clanker/internal/permtable"
 	"github.com/statik/site-reliability-clanker/internal/planfacts"
 )
@@ -22,26 +23,62 @@ const rehearsalTimeout = 3 * time.Minute
 // AWS get no rehearsal. A rehearsal never fails the plan.
 func (o *Orchestrator) rehearse(ctx context.Context, wi WorkItem, layer string,
 	facts planfacts.Facts, log io.Writer) *permtable.Rehearsal {
-	env := o.Envs[wi.Env]
-	if o.Hooks.Rehearse == nil || env.Cloud != awsCloud || !facts.HasChanges() {
+	if !o.canRehearse(wi.Env) || !facts.HasChanges() {
 		return nil
 	}
-	rehearsal := permtable.Rehearsal{Role: "applier-" + layer}
+	rehearsal := o.rehearseChanges(ctx, wi, layer, changesOf(facts))
+	writeRehearsal(log, rehearsal)
+	o.emitRehearsal(wi, layer, rehearsal, false)
+	return &rehearsal
+}
+
+// rehearsePreview rehearses the apply of a layer that is planned at apply time, from the
+// resources of its preview as creates: such a layer has no plan before the approval. A
+// preview with an error, and a preview without resources, get no rehearsal.
+func (o *Orchestrator) rehearsePreview(ctx context.Context, wi WorkItem,
+	preview layerpreview.Preview) *permtable.Rehearsal {
+	if !o.canRehearse(wi.Env) || preview.Error != "" || len(preview.Resources) == 0 {
+		return nil
+	}
+	changes := make([]permtable.Change, 0, len(preview.Resources))
+	for _, resource := range preview.Resources {
+		changes = append(changes, permtable.Change{Type: resource.Type, Action: "create",
+			Address: resource.Address})
+	}
+	rehearsal := o.rehearseChanges(ctx, wi, preview.Layer, changes)
+	o.emitRehearsal(wi, preview.Layer, rehearsal, true)
+	return &rehearsal
+}
+
+// canRehearse tells whether the core can rehearse the applies of an environment: it has the
+// hook, and the environment is on AWS.
+func (o *Orchestrator) canRehearse(env string) bool {
+	return o.Hooks.Rehearse != nil && o.Envs[env].Cloud == awsCloud
+}
+
+// rehearseChanges reads the permission table at the commit of the work item and asks the
+// hook about the apply of the changes in the layer. A table that cannot be read gives a
+// rehearsal with the error.
+func (o *Orchestrator) rehearseChanges(ctx context.Context, wi WorkItem, layer string,
+	changes []permtable.Change) permtable.Rehearsal {
 	table, err := o.permissionTable(wi.Commit)
 	if err != nil {
-		rehearsal.Error = err.Error()
-	} else {
-		ctx, cancel := context.WithTimeout(ctx, rehearsalTimeout)
-		defer cancel()
-		rehearsal = o.Hooks.Rehearse(ctx, env, layer, table, changesOf(facts))
+		return permtable.Rehearsal{Role: "applier-" + layer, Error: err.Error()}
 	}
-	writeRehearsal(log, rehearsal)
+	ctx, cancel := context.WithTimeout(ctx, rehearsalTimeout)
+	defer cancel()
+	return o.Hooks.Rehearse(ctx, o.Envs[wi.Env], layer, table, changes)
+}
+
+// emitRehearsal records a rehearsal in the audit log. preview is true for the rehearsal of
+// a layer that is planned at apply time.
+func (o *Orchestrator) emitRehearsal(wi WorkItem, layer string, rehearsal permtable.Rehearsal,
+	preview bool) {
 	o.emit(audit.Event{Type: "plan.rehearsed", Actor: "orchestrator", Env: wi.Env,
 		Layer: layer, WorkItem: wi.ID, Summary: rehearsalSummary(layer, rehearsal),
 		Data: map[string]any{"role": rehearsal.Role, "calls": rehearsal.Calls,
 			"refusals": refusalTexts(rehearsal), "unchecked": rehearsal.Unchecked,
-			"error": rehearsal.Error}})
-	return &rehearsal
+			"error": rehearsal.Error, "preview": preview}})
 }
 
 // permissionTable reads the permission table of the platform code at a commit.
@@ -65,7 +102,7 @@ func changesOf(facts planfacts.Facts) []permtable.Change {
 	changes := make([]permtable.Change, 0, len(facts.Resources))
 	for _, resource := range facts.Resources {
 		changes = append(changes, permtable.Change{Type: resource.Type,
-			Action: string(resource.Action)})
+			Action: string(resource.Action), Address: resource.Address})
 	}
 	return changes
 }
@@ -105,13 +142,18 @@ func writeRehearsal(log io.Writer, rehearsal permtable.Rehearsal) {
 }
 
 // permissionWarnings returns the warnings of the rehearsals of the current plans of a work
-// item. When the plans cannot be read, the one warning says so.
+// item, and of the previews of its layers that are planned at apply time. When they cannot
+// be read, the one warning says so.
 func (o *Orchestrator) permissionWarnings(workItem string) []string {
 	plans, err := o.Plans(workItem, false)
 	if err != nil {
 		return []string{"The core could not read the rehearsals of the plans: " + err.Error()}
 	}
-	return rehearsalWarnings(plans)
+	previews, err := o.Previews(workItem)
+	if err != nil {
+		return []string{"The core could not read the rehearsals of the previews: " + err.Error()}
+	}
+	return append(rehearsalWarnings(plans), previewWarnings(previews)...)
 }
 
 // rehearsalWarnings returns the warnings of the rehearsals of the plans for the approver:
@@ -119,17 +161,33 @@ func (o *Orchestrator) permissionWarnings(workItem string) []string {
 func rehearsalWarnings(plans []Plan) []string {
 	warnings := []string{}
 	for _, plan := range plans {
-		rehearsal := plan.Rehearsal
-		if rehearsal == nil {
-			continue
-		}
-		for _, refusal := range rehearsal.Refusals {
-			warnings = append(warnings, fmt.Sprintf("Layer %s: %s", plan.Layer, refusal.Text))
-		}
-		if rehearsal.Error != "" {
-			warnings = append(warnings, fmt.Sprintf("Layer %s: the permissions of the apply "+
-				"were not rehearsed in full: %s", plan.Layer, rehearsal.Error))
-		}
+		warnings = append(warnings, warningsOf("Layer "+plan.Layer, plan.Rehearsal)...)
+	}
+	return warnings
+}
+
+// previewWarnings is rehearsalWarnings for the layers that are planned at apply time.
+func previewWarnings(previews []layerpreview.Preview) []string {
+	warnings := []string{}
+	for _, preview := range previews {
+		warnings = append(warnings, warningsOf("Layer "+preview.Layer+" (planned at apply "+
+			"time)", preview.Rehearsal)...)
+	}
+	return warnings
+}
+
+// warningsOf returns the warnings of one rehearsal, each starting with the name of the layer.
+func warningsOf(name string, rehearsal *permtable.Rehearsal) []string {
+	if rehearsal == nil {
+		return nil
+	}
+	var warnings []string
+	for _, refusal := range rehearsal.Refusals {
+		warnings = append(warnings, fmt.Sprintf("%s: %s", name, refusal.Text))
+	}
+	if rehearsal.Error != "" {
+		warnings = append(warnings, fmt.Sprintf("%s: the permissions of the apply were not "+
+			"rehearsed in full: %s", name, rehearsal.Error))
 	}
 	return warnings
 }

@@ -23,7 +23,9 @@
 # arn            The resource that IAM tests: the resource type that the Service Authorization
 #                Reference (SAR) gives for the action, or "*" when it gives none. * in a name
 #                stands for an ID that AWS chooses. Placeholders: {partition}, {account},
-#                {region}, {env}. Where a live call showed that AWS tests another resource,
+#                {region}, {env}, and {pack} (only in the entries of `clanker host run`: the pack
+#                of the host step; the offline checks use connect-vm). Where a live call
+#                showed that AWS tests another resource,
 #                arn is that resource, and simulate tells the simulator what it can take.
 # simulate       Only where AWS tests another resource than the SAR gives. The IAM simulator
 #                takes only the resource of the SAR (simulate.arn) and refuses any other ARN
@@ -2739,7 +2741,7 @@ entries:
     resource: clanker host run
     phases: [create, update, delete]
     actions: [ssm:SendCommand]
-    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-deploy-connect-vm"
+    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-deploy-{pack}"
     source: [SAR ssm SendCommand]
     note: The steps of docs/PACKS.md E.5, from a local-exec provisioner.
   - layer: 50-app
@@ -2747,7 +2749,7 @@ entries:
     resource: clanker host run
     phases: [create, update, delete]
     actions: [ssm:SendCommand]
-    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-kit-connect-vm-unit"
+    arn: "arn:{partition}:ssm:{region}:{account}:document/clanker-{env}-kit-{pack}-unit"
     source: [SAR ssm SendCommand]
   - layer: 50-app
     roles: [applier]

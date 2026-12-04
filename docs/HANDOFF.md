@@ -878,14 +878,27 @@ What it shows:
   not valid, a role that `00-bootstrap` does not name, a call that IAM refused or still
   throttled), says so on the same page and in the same warnings. It never fails a plan.
 - Resource types of the plan with no entry of the applier are listed as not rehearsed.
-  The entries of the commands of the core (`clanker host run` and the others) have no
-  resource type in a plan and are not rehearsed yet; the host steps of 50-app will have the
-  address `terraform_data.host_step["<step>"]` to map on.
-- The local target, and a plan that changes nothing, have no rehearsal. Layers that are
-  planned at apply time (on a first deployment 20 to 50, where #248 and #300 failed) are
-  rehearsed only when they are planned, after the approval: the rehearsal is stored with
-  their plan and shows on the work item page and in the log of the plan job then, and it
-  does not stop the apply. The page says so for each such layer.
+- The calls of `clanker host run` have no resource type, so the plan gives them by address
+  (#369). A change of `module.app_<pack>.terraform_data.host_step[...]` or
+  `module.app_<pack>.terraform_data.licence` in 50-app selects the applier entries with
+  `resource: clanker host run` for the phases of its action. The table writes the pack as
+  `{pack}` in their `arn` (the deploy document and the kit document), and the rehearsal puts
+  the pack of the module address there, once for each pack. The offline checks use the pack
+  `connect-vm`. The plan of the addition of a pack has no instance ID, so the entry of
+  `instance/*` is all that the simulator can test for the host. The other commands of the
+  core (`clanker host snapshot` and the others) are not rehearsed yet.
+- The local target, and a plan that changes nothing, have no rehearsal.
+- A layer that is planned at apply time (on a first deployment 20 to 50, where #248 and
+  #300 failed) has no plan before the approval, but it has a preview of its resources
+  (`layer_previews`). The core rehearses the resources of the preview as creates, with
+  the same table and the same simulator, at the commit of the work item (#355). It keeps the
+  result in the preview (`rehearsal`). The approval page, `approval.requested`
+  (`permission_warnings`: "Layer 20-cluster (planned at apply time): …") and the event
+  `plan.rehearsed` (`preview: true`) show it as for a plan. The preview does not know the
+  actions of the plan: the rehearsal assumes creates, which is what the plan of such a layer
+  must be. A resource with `count` or `for_each` is rehearsed as one that exists. A preview
+  with an error has no rehearsal. The layer is rehearsed again when it is planned, after the
+  approval; that rehearsal does not stop the apply.
 
 The role of the core gets `iam:SimulatePrincipalPolicy` on the five applier roles of its own
 environment in the home stack (statement `RehearseTheAppliesOfThisEnvironment`); the next

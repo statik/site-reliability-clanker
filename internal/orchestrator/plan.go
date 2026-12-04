@@ -713,7 +713,7 @@ func (o *Orchestrator) planLayers(ctx context.Context, wi WorkItem) (planned, er
 	if tier, rule := change.Floor(); tier > result.tier {
 		result.tier, result.rule = tier, rule
 	}
-	return result, o.previewLayers(wi, result.deferred)
+	return result, o.previewLayers(ctx, wi, result.deferred)
 }
 
 // PlanWorkItem plans every layer of the work item that can be planned now, assigns the tier

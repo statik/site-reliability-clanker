@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 	"github.com/statik/site-reliability-clanker/internal/price"
 )
 
@@ -47,6 +48,9 @@ type Preview struct {
 	// Error says why the configuration could not be read. A preview with an error has no
 	// resources.
 	Error string `json:"error,omitempty"`
+	// Rehearsal is what the IAM simulator says about the calls of the apply of the layer,
+	// when its resources are created. The core adds it on AWS; the preview itself does not.
+	Rehearsal *permtable.Rehearsal `json:"rehearsal,omitempty"`
 }
 
 // maxDepth bounds a chain of module calls. OpenTofu refuses a module that calls itself,
