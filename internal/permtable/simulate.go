@@ -12,10 +12,15 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/iam/types"
 )
 
-// IAM is the call of the IAM client that a simulation makes.
+// IAM is the calls of the IAM client that a simulation and a rehearsal make: the simulation,
+// and the reads of the managed policies that a simulation leaves out (leftout.go).
 type IAM interface {
 	SimulatePrincipalPolicy(ctx context.Context, input *iam.SimulatePrincipalPolicyInput,
 		optFns ...func(*iam.Options)) (*iam.SimulatePrincipalPolicyOutput, error)
+	GetPolicy(ctx context.Context, input *iam.GetPolicyInput,
+		optFns ...func(*iam.Options)) (*iam.GetPolicyOutput, error)
+	GetPolicyVersion(ctx context.Context, input *iam.GetPolicyVersionInput,
+		optFns ...func(*iam.Options)) (*iam.GetPolicyVersionOutput, error)
 }
 
 // RoleARN is the ARN of an agent role of an environment, as the module agent-identities

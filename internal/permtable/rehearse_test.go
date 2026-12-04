@@ -156,13 +156,14 @@ var createCluster = []permtable.Change{{Type: "aws_eks_cluster", Action: "create
 	{Type: "aws_eks_addon", Action: "create"}}
 
 func TestTheRehearsalSimulatesTheCallsOfTheApplierAndNamesARefusal(t *testing.T) {
-	client := &permtabletest.IAM{Decide: func(_, action, _ string) types.EvaluationResult {
-		if action == "eks:DescribeCluster" {
-			return permtabletest.Result(types.PolicyEvaluationDecisionTypeExplicitDeny, true,
-				"clanker-test-env-scope")
-		}
-		return permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true)
-	}}
+	client := &permtabletest.IAM{Policies: theScope,
+		Decide: func(_, action, _ string) types.EvaluationResult {
+			if action == "eks:DescribeCluster" {
+				return permtabletest.Result(types.PolicyEvaluationDecisionTypeExplicitDeny, true,
+					"clanker-test-env-scope")
+			}
+			return permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true)
+		}}
 	var pauses []time.Duration
 	rehearsal := rehearser(client, &pauses).Rehearse(context.Background(),
 		parsePlanTable(t), "20-cluster", createCluster)
@@ -221,12 +222,13 @@ func hasContext(call *iam.SimulatePrincipalPolicyInput, key, value string) bool 
 // simulator gets "*" without the scope policy, so a scope that refuses every resource but
 // the cluster does not give a false refusal.
 func TestACallThatTheSimulatorMisModelsGetsTheFormOfTheTable(t *testing.T) {
-	client := &permtabletest.IAM{Decide: func(_, action, resource string) types.EvaluationResult {
-		if strings.HasPrefix(resource, "arn:aws:eks:") && strings.Contains(resource, ":/") {
-			return permtabletest.Result(types.PolicyEvaluationDecisionTypeImplicitDeny, true)
-		}
-		return permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true)
-	}}
+	client := &permtabletest.IAM{Policies: theScope,
+		Decide: func(_, action, resource string) types.EvaluationResult {
+			if strings.HasPrefix(resource, "arn:aws:eks:") && strings.Contains(resource, ":/") {
+				return permtabletest.Result(types.PolicyEvaluationDecisionTypeImplicitDeny, true)
+			}
+			return permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true)
+		}}
 	var pauses []time.Duration
 	rehearsal := rehearser(client, &pauses).Rehearse(context.Background(),
 		parsePlanTable(t), "20-cluster", createCluster)
@@ -272,14 +274,15 @@ func TestAMissingContextKeyAndAKnownGapAreInTheText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &permtabletest.IAM{Decide: func(_, action, _ string) types.EvaluationResult {
-		result := permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true)
-		if action == "eks:DescribeCluster" {
-			result = permtabletest.Result(types.PolicyEvaluationDecisionTypeImplicitDeny, true)
-			result.MissingContextValues = []string{"aws:PrincipalOrgID"}
-		}
-		return result
-	}}
+	client := &permtabletest.IAM{Policies: theScope,
+		Decide: func(_, action, _ string) types.EvaluationResult {
+			result := permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true)
+			if action == "eks:DescribeCluster" {
+				result = permtabletest.Result(types.PolicyEvaluationDecisionTypeImplicitDeny, true)
+				result.MissingContextValues = []string{"aws:PrincipalOrgID"}
+			}
+			return result
+		}}
 	var pauses []time.Duration
 	rehearsal := rehearser(client, &pauses).Rehearse(context.Background(), table,
 		"20-cluster", createCluster)
@@ -299,7 +302,7 @@ var throttling = &smithy.GenericAPIError{Code: "Throttling", Message: "Rate exce
 
 func TestAThrottledCallWaitsLongerEachTimeAndThenGoesOn(t *testing.T) {
 	throttled := 3
-	client := &permtabletest.IAM{
+	client := &permtabletest.IAM{Policies: theScope,
 		Decide: func(string, string, string) types.EvaluationResult {
 			return permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true)
 		},
@@ -325,7 +328,7 @@ func TestAThrottledCallWaitsLongerEachTimeAndThenGoesOn(t *testing.T) {
 // The create of the cluster and of the add-on share a batch: the same simulated resource,
 // left-out policy and context.
 func TestACallThatStaysThrottledIsAnErrorAndNotARefusal(t *testing.T) {
-	client := &permtabletest.IAM{
+	client := &permtabletest.IAM{Policies: theScope,
 		Decide: func(string, string, string) types.EvaluationResult {
 			return permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true)
 		},
@@ -349,7 +352,7 @@ func TestACallThatStaysThrottledIsAnErrorAndNotARefusal(t *testing.T) {
 }
 
 func TestTheRehearsalStopsWhenItsTimeIsOver(t *testing.T) {
-	client := &permtabletest.IAM{
+	client := &permtabletest.IAM{Policies: theScope,
 		Decide: func(string, string, string) types.EvaluationResult {
 			return permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true)
 		},

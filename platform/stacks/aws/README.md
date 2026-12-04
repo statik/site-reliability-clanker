@@ -327,7 +327,7 @@ characters.
 |---|---|
 | S3 | The state bucket, the evidence bucket and `clanker-<env>-backup-<account>`. No other bucket, not even to list it |
 | IAM | Roles below `/clanker-workload/<env>/`, where `20-cluster` makes the roles of the cluster, and service-linked roles. A role must carry the tag `clanker_env` = `<env>` when it is made, and no agent role can change or remove that tag. `applier-20-cluster` can attach only the five AWS managed policies of the cluster module. An applier can make and read only the service-linked roles of its layer: EKS, EKS node groups and Auto Scaling for `20-cluster`, RDS and EFS for `30-data`. EKS checks with the rights of the caller that the role of node groups exists |
-| EKS | The cluster `clanker-<env>` and its node groups, add-ons, access entries and pod identity associations |
+| EKS | The cluster `clanker-<env>` and its node groups, add-ons, access entries and pod identity associations, by their ARNs and by the path ARNs below `arn:aws:eks:<region>:<account>:/clusters/clanker-<env>`, which EKS checks for some calls instead (#398) |
 | RDS | The database and the subnet group `clanker-<env>`, with the default parameter group and option group of the engine |
 | CloudWatch Logs | Events and changes only in `/aws/eks/clanker-<env>/` and `/aws/rds/instance/clanker-<env>/` |
 | Secrets Manager | Only the admin secret that RDS made for `clanker-<env>`: RDS tags it with `aws:rds:primaryDBInstanceArn`. No agent role writes a secret |
@@ -381,7 +381,10 @@ These calls are not scoped, and why that is acceptable:
 - The path ARN `arn:aws:eks:<region>:<account>:/createaddon`, which names no cluster. EKS has
   checked the create of an add-on and its tags against it (#300). The create also names the
   cluster, and the scope still checks that ARN (Service Authorization Reference, IAM
-  simulator).
+  simulator). No other path ARN without a cluster passes the scope. If EKS checks
+  `UpdateClusterConfig` against `:/updateclusterconfig`, as it checked the update of an
+  add-on against `:/updateaddon` in 2021 (aws/containers-roadmap#1172), the scope still
+  refuses it: `docs/HANDOFF.md`, "The path ARNs of EKS", tells how to find out.
 - A call that an AWS service makes for the role (`aws:ViaAWSService`): EFS makes the network
   interfaces of its mount targets, and RDS makes its admin secret and uses the default keys.
   The service acts only on the resource that the scoped call named.

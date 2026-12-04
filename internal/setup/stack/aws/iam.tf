@@ -10,6 +10,11 @@ locals {
     for layer in ["10-network", "20-cluster", "30-data", "40-platform", "50-app"] :
     "arn:${local.partition}:iam::${local.account_id}:role/clanker/${local.name}-applier-${layer}"
   ]
+  # The scope policies that 00-bootstrap attaches to each agent role.
+  scope_policy_arns = [
+    for part in ["scope", "scope-tags", "scope-hosts"] :
+    "arn:${local.partition}:iam::${local.account_id}:policy/${local.name}-${part}"
+  ]
 
   ecs_arn             = "arn:${local.partition}:ecs:${local.arn_suffix}"
   cluster_arn         = "${local.ecs_arn}:cluster/${local.name}"
@@ -136,6 +141,16 @@ data "aws_iam_policy_document" "core" {
     effect    = "Allow"
     actions   = ["iam:SimulatePrincipalPolicy"]
     resources = local.applier_role_arns
+  }
+
+  # The simulator takes only the resources of the Service Authorization Reference. For a call
+  # that AWS checks on another resource, such as a path ARN of EKS, the rehearsal reads the
+  # scope policies of this environment and evaluates them on that resource itself.
+  statement {
+    sid       = "ReadTheScopeOfThisEnvironment"
+    effect    = "Allow"
+    actions   = ["iam:GetPolicy", "iam:GetPolicyVersion"]
+    resources = local.scope_policy_arns
   }
 
   # After each apply the core reads the calls of the session of its grant from the event

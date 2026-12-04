@@ -640,7 +640,9 @@ On AWS the core rehearses the permissions of each plan before the approval. It m
 resource changes of the plan through the permission table `platform/stacks/aws/permissions.yaml`
 of the platform code at the commit of the plan, and asks the IAM simulator
 (`iam:SimulatePrincipalPolicy`) whether the applier role of the layer may make each call.
-A call that the simulator refuses is a warning on the approval page and in the approval
+For a call that AWS checks on a resource that the simulator does not take, such as a path
+ARN of EKS, the core also evaluates the scope policies of the environment on that resource
+itself. A call that the rehearsal refuses is a warning on the approval page and in the approval
 request: "This apply would be refused: <action> on <resource> by <what refuses it>". The
 warning does not block the approval, because the simulator can be wrong both ways. After
 each apply the core reads the calls of the STS session of the grant from CloudTrail, also
