@@ -33,12 +33,10 @@ locals {
   rds_arn  = "arn:${local.partition}:rds:*:${local.account_id}"
   logs_arn = "arn:${local.partition}:logs:*:${local.account_id}:log-group"
 
-  # The path ARNs of EKS calls (ClusterOfThisEnvironmentOnly): the REST path of the call below
-  # the cluster of this environment, and /createaddon.
-  env_eks_paths = [
+  # The path ARNs of the add-on calls (ClusterOfThisEnvironmentOnly).
+  env_addon_paths = [
     "${local.eks_arn}:/createaddon",
-    "${local.eks_arn}:/clusters/${local.name_prefix}",
-    "${local.eks_arn}:/clusters/${local.name_prefix}/*",
+    "${local.eks_arn}:/clusters/${local.name_prefix}/addons/*",
   ]
 
   # A call that an AWS service makes for the role, for example EFS when it makes the network
@@ -146,16 +144,12 @@ data "aws_iam_policy_document" "scope" {
     }
   }
 
-  # EKS checks some calls against path ARNs and not against the ARNs of the Service
-  # Authorization Reference. The create of an add-on needed :/createaddon (#300, #301), which
-  # names no cluster; CreateAddon also names the cluster ARN, and this statement still checks
-  # that ARN. UpdateClusterConfig was refused on a resource outside this list while the
-  # cluster ARN was in it (#398); which resource is not confirmed. The REST path of a call,
-  # below /clusters/<cluster>, is the candidate that names the cluster
-  # (platform/stacks/aws/permissions.yaml). These paths name the cluster of this environment,
-  # so no other cluster passes. A path that names no cluster, such as :/updateclusterconfig,
-  # could let the role change another cluster of the account, so it stays out until a live
-  # call shows that EKS checks it.
+  # EKS checks add-on calls against path ARNs (#300, #301): CreateAddon against :/createaddon,
+  # which names no cluster, and DeleteAddon against :/clusters/<cluster>/addons/<name>.
+  # For a call on an existing cluster, such as UpdateClusterConfig, EKS also checks a second
+  # resource, cluster/<cluster>/<something> (probed live, #398). The Deny names the cluster
+  # of this environment and what is below it. A cluster name cannot contain "/", so
+  # clanker-<env>2 and clanker-<env>-core do not match cluster/<cluster>/*.
   statement {
     sid    = "ClusterOfThisEnvironmentOnly"
     effect = "Deny"
@@ -163,7 +157,9 @@ data "aws_iam_policy_document" "scope" {
       "eks:Associate*", "eks:Create*", "eks:Delete*", "eks:Deregister*", "eks:Disassociate*",
       "eks:Put*", "eks:Register*", "eks:Start*", "eks:Tag*", "eks:Untag*", "eks:Update*",
     ]
-    not_resources = concat(local.env_eks_paths, [local.env_cluster_arn], [
+    not_resources = concat(local.env_addon_paths, [
+      local.env_cluster_arn, "${local.env_cluster_arn}/*",
+      ], [
       for kind in [
         "access-entry", "addon", "fargateprofile", "identityproviderconfig", "nodegroup",
         "podidentityassociation",

@@ -947,12 +947,10 @@ entries:
     roles: [applier]
     resource: aws_eks_cluster
     phases: [update, delete]
-    actions: [eks:UpdateClusterConfig, eks:UpdateClusterVersion, eks:DescribeUpdate,
-      eks:DeleteCluster]
+    actions: [eks:UpdateClusterConfig, eks:UpdateClusterVersion, eks:DeleteCluster]
     arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
     context: *env
-    form: guessed
-    source: [pike, provider eks/cluster.go, SAR eks UpdateClusterVersion]
+    source: ["seen live #398", pike, provider eks/cluster.go, SAR eks UpdateClusterVersion]
   - layer: 20-cluster
     roles: [applier]
     resource: aws_eks_cluster
@@ -972,70 +970,67 @@ entries:
     absent: [aws:RequestTag/clanker_env]
     form: guessed
     source: [pike]
-  # The REST paths of the calls on the cluster, below /clusters/clanker-{env} (#398), next to
-  # the cluster ARN of the SAR above. The simulator takes no path ARN: an update or a delete
-  # gets * without the scope policy, which refuses every such call on *, and the rehearsal
-  # evaluates the scope policy on the path itself. The scope refuses no eks:Describe*, so
-  # DescribeUpdate gets the cluster ARN.
   - layer: 20-cluster
     roles: [applier]
     resource: aws_eks_cluster
     phases: [update]
-    actions: [eks:UpdateClusterConfig]
-    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/update-config"
+    actions: [eks:TagResource]
+    arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}/*"
     simulate:
       arn: "*"
       without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
+    context: *retag
     form: guessed
-    source: ["seen live #398", provider eks/cluster.go,
-      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_UpdateClusterConfig.html"]
+    source: [pike]
+    note: Not probed. EKS may check the second ARN of UpdateClusterConfig for tags too (#398).
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_cluster
+    phases: [update]
+    actions: [eks:UntagResource]
+    arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}/*"
+    simulate:
+      arn: "*"
+      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
+    context: *untag
+    absent: [aws:RequestTag/clanker_env]
+    form: guessed
+    source: [pike]
+    note: As for the tags above.
+  # EKS checks UpdateClusterConfig on a cluster that exists against the cluster ARN and a
+  # second ARN, cluster/<name>/<something> (probed live, #398). The simulator takes the
+  # first. The second is evaluated by the rehearsal on the scope policy itself (simulate:
+  # the simulator gets * without the scope policy, which refuses every such call on *). The
+  # other calls on the cluster are listed with both ARNs as well. The scope refuses no
+  # eks:Describe*, so DescribeUpdate gets the cluster ARN only.
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_cluster
+    phases: [update, delete]
+    actions: [eks:UpdateClusterConfig, eks:UpdateClusterVersion, eks:DeleteCluster]
+    arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}/*"
+    simulate:
+      arn: "*"
+      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
+    source: ["seen live #398", provider eks/cluster.go]
     note: >-
       The live apply of #398 failed at UpdateClusterConfig of the endpoint (403, no message,
       no resource in CloudTrail), while the scope statement ClusterOfThisEnvironmentOnly
-      passed the cluster ARN and the identity policy and the boundary allow eks:* on *. So
-      EKS checked another resource, and the simulator, which got the cluster ARN, allowed the
-      call. Which resource was not seen. This ARN, the REST path of the call, is the candidate
-      that names the cluster. In 2020 and 2021 EKS checked the POST calls of add-ons against
-      the name of the operation (aws/containers-roadmap#1172), which would be
-      :/updateclusterconfig here; that path names no cluster, and the scope does not pass it.
+      passed the cluster ARN. A no-change probe with a session policy that denied the action
+      on one ARN at a time showed that EKS checks the cluster ARN and a second resource that
+      matches cluster/<name>/*, and no REST path ARN. UpdateClusterVersion, DeleteCluster
+      and the tags are not probed; they have the same two ARNs by the same shape.
   - layer: 20-cluster
     roles: [applier]
     resource: aws_eks_cluster
-    phases: [update]
-    actions: [eks:UpdateClusterVersion]
-    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/updates"
-    simulate:
-      arn: "*"
-      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
-    form: guessed
-    source: [provider eks/cluster.go,
-      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_UpdateClusterVersion.html"]
-    note: Not seen live. The REST path, as for UpdateClusterConfig.
-  - layer: 20-cluster
-    roles: [applier]
-    resource: aws_eks_cluster
-    phases: [update]
+    phases: [update, delete]
     actions: [eks:DescribeUpdate]
-    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/updates/*"
-    simulate:
-      arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
+    arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
+    context: *env
     form: guessed
     source: [provider eks/cluster.go,
       "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_DescribeUpdate.html"]
-    note: Not seen live. The REST path, as for UpdateClusterConfig.
-  - layer: 20-cluster
-    roles: [applier]
-    resource: aws_eks_cluster
-    phases: [delete]
-    actions: [eks:DeleteCluster]
-    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}"
-    simulate:
-      arn: "*"
-      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
-    form: guessed
-    source: [provider eks/cluster.go,
-      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_DeleteCluster.html"]
-    note: Not seen live. The REST path, as for UpdateClusterConfig.
+    note: Not seen live. The scope refuses no eks:Describe*.
 
   # The launch template of the nodes.
   - layer: 20-cluster
@@ -1312,55 +1307,6 @@ entries:
     context: *retag
     form: guessed
     source: [pike]
-  # The REST paths of the calls on the node group, as for the cluster (#398). Not seen live.
-  - layer: 20-cluster
-    roles: [applier]
-    resource: aws_eks_node_group
-    phases: [update]
-    actions: [eks:UpdateNodegroupConfig]
-    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/node-groups/default/update-config"
-    simulate:
-      arn: "*"
-      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
-    form: guessed
-    source: [provider eks/node_group.go,
-      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_UpdateNodegroupConfig.html"]
-  - layer: 20-cluster
-    roles: [applier]
-    resource: aws_eks_node_group
-    phases: [update]
-    actions: [eks:UpdateNodegroupVersion]
-    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/node-groups/default/update-version"
-    simulate:
-      arn: "*"
-      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
-    form: guessed
-    source: [provider eks/node_group.go,
-      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_UpdateNodegroupVersion.html"]
-  - layer: 20-cluster
-    roles: [applier]
-    resource: aws_eks_node_group
-    phases: [update]
-    actions: [eks:DescribeUpdate]
-    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/updates/*"
-    simulate:
-      arn: "arn:{partition}:eks:{region}:{account}:nodegroup/clanker-{env}/default/*"
-    form: guessed
-    source: [provider eks/node_group.go,
-      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_DescribeUpdate.html"]
-  - layer: 20-cluster
-    roles: [applier]
-    resource: aws_eks_node_group
-    phases: [delete]
-    actions: [eks:DeleteNodegroup]
-    arn: "arn:{partition}:eks:{region}:{account}:/clusters/clanker-{env}/node-groups/default"
-    simulate:
-      arn: "*"
-      without: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope"]
-    form: guessed
-    source: [provider eks/node_group.go,
-      "doc https://docs.aws.amazon.com/eks/latest/APIReference/API_DeleteNodegroup.html"]
-
   # The add-ons: the Pod Identity agent, and the EFS CSI driver with its pod identity.
   - layer: 20-cluster
     roles: [applier]
