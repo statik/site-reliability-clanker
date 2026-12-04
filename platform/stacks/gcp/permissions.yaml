@@ -1035,7 +1035,7 @@ entries:
       compute.firewalls.list, compute.subnetworks.list, compute.routers.list,
       compute.regionHealthChecks.list, compute.regionBackendServices.list,
       compute.regionUrlMaps.list, compute.regionTargetHttpsProxies.list,
-      compute.regionSslPolicies.list, compute.networkEndpointGroups.list,
+      compute.regionSslPolicies.list, compute.regionNetworkEndpointGroups.list,
       secretmanager.secrets.list, cloudsql.instances.list,
       resourcemanager.projects.getIamPolicy]
     source: [internal/setup/gcpprove.go]
