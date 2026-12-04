@@ -1,42 +1,49 @@
 #!/usr/bin/env bash
-# Boots the core as a Nanos unikernel on one Arm instance of Compute Engine and reads its
-# serial console. It is the live check of slice 1a of the Google Cloud control plane (#388).
+# Boots the core as a Nanos unikernel on one instance of Compute Engine and reads its serial
+# console. It is the live check of slice 1a of the Google Cloud control plane (#388). The
+# instance is Arm (the default), or with --arch amd64 an x86-64 one with virtio-net: the
+# fallback for a Nanos whose gVNIC driver does not bring up the network on Arm.
 #
 # It builds the disk image of the core from this checkout (scripts/release/coreimage -cloud
-# gcp), or takes one with --asset and --info. It imports the image with `clanker gcp
+# gcp -arch ARCH), or takes one with --asset and --info. It imports the image with `clanker gcp
 # import-image`, the importer of the product, which needs no gcloud. Then it creates one
 # instance with gcloud: no external address, no service account, the label
 # clanker_env=<env>, and Shielded VM with vTPM and integrity monitoring when the image is
-# UEFI-compatible. Secure Boot stays off: the boot loader of Nanos is not signed. It reads
-# the serial console until the core stands by, reports a failure, or the timeout passes.
+# UEFI-compatible; the x86-64 image boots without UEFI. Secure Boot stays off: the boot
+# loader of Nanos is not signed. It reads the serial console until the core stands by,
+# reports a failure, or the timeout passes.
 #
 # At the end, also after a failure or Ctrl-C, it deletes the instance, the image and the
 # uploaded object, and names each one that stays.
 #
 # Usage: scripts/verify/gcp-core-boot-check.sh --project ID --zone ZONE --bucket NAME
-#          --yes-create [--env NAME] [--machine-type TYPE] [--subnet NAME]
-#          [--timeout SECONDS] [--asset FILE --info FILE]
+#          --yes-create [--env NAME] [--arch arm64|amd64] [--nic virtio|gvnic]
+#          [--machine-type TYPE] [--subnet NAME] [--timeout SECONDS] [--asset FILE --info FILE]
 #
-#   --machine-type  default c4a-standard-1, else t2a-standard-1 where the zone has no C4A.
+#   --arch          arm64 (default) or amd64. An asset from --asset must be of that arch.
+#   --nic           gvnic for arm64 (Arm machine types need it); virtio for amd64.
+#   --machine-type  arm64: c4a-standard-1, else t2a-standard-1 where the zone has no C4A.
+#                   amd64: e2-small, with a pd-balanced boot disk.
 #   --subnet        a subnet of the region of the zone; default the network "default".
 #   --timeout       how long it reads the serial console, default 600.
 #
 # It needs gcloud with a sign-in that can use Cloud Storage and Compute Engine in the
-# project, and Go. Without --asset it also needs ops, pnpm and a checkout with no change
-# that is not committed, as scripts/verify/nanos-check.sh does. The instance costs a few
-# cents for the minutes that it runs.
+# project, curl and Go. Without --asset it also needs ops, pnpm and a checkout with no
+# change that is not committed, as scripts/verify/nanos-check.sh does. The instance costs a
+# few cents for the minutes that it runs.
 set -euo pipefail
 
 usage() {
-  sed -n '16,18p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '/^# Usage:/,/^# It needs/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2
   exit 2
 }
 
 project="" zone="" bucket="" env="boot-check" machine_type="" subnet="" timeout=600
-asset="" info="" confirmed=""
+asset="" info="" confirmed="" arch="arm64" nic=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-  --project | --zone | --bucket | --env | --machine-type | --subnet | --timeout | --asset | --info)
+  --project | --zone | --bucket | --env | --arch | --nic | --machine-type | --subnet | \
+    --timeout | --asset | --info)
     [ "$#" -ge 2 ] || usage
     name="${1#--}"
     printf -v "${name//-/_}" '%s' "$2"
@@ -50,6 +57,19 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ -n "${project}" ] && [ -n "${zone}" ] && [ -n "${bucket}" ] || usage
+case "${arch}" in
+arm64) nic="${nic:-gvnic}" ;;
+amd64) nic="${nic:-virtio}" ;;
+*) usage ;;
+esac
+case "${nic}" in
+gvnic | virtio) ;;
+*) usage ;;
+esac
+if [ "${arch}" = arm64 ] && [ "${nic}" = virtio ]; then
+  echo "Arm machine types of Compute Engine have no virtio-net: use --nic gvnic" >&2
+  usage
+fi
 # --asset and --info come together.
 if [ -z "${asset}" ] && [ -n "${info}" ]; then usage; fi
 if [ -n "${asset}" ] && [ -z "${info}" ]; then usage; fi
@@ -62,7 +82,7 @@ fi
 [[ "${timeout}" =~ ^[1-9][0-9]*$ ]] || usage
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
-for program in gcloud go; do
+for program in gcloud go curl; do
   command -v "${program}" >/dev/null || {
     echo "the program ${program} is not installed" >&2
     exit 1
@@ -84,14 +104,47 @@ remove() {
   shift
   if gcloud "$@" --quiet >"${work}/remove.log" 2>&1; then
     echo "removed ${label}"
-  elif grep -qiE 'not found|was not found|NOT_FOUND|No URLs matched|matched no objects' \
-    "${work}/remove.log"; then
+  elif grep -qiE 'not found|was not found|NOT_FOUND' "${work}/remove.log"; then
     echo "no ${label} to remove"
   else
     echo "LEFT: ${label} stays. Remove it with: gcloud $*"
     sed 's/^/  /' "${work}/remove.log"
     left=1
   fi
+}
+
+# remove_object deletes the uploaded object with the Storage JSON API. The importer deletes
+# it too, so the check asks first and names the object only when it is still there. It does
+# not use `gcloud storage`, which crashes in gcloud 575 (module 'ssl' has no attribute
+# 'PROTOCOL_TLSv1').
+# shellcheck disable=SC2329 # cleanup, the trap on EXIT, calls it.
+remove_object() {
+  local url code token
+  url="https://storage.googleapis.com/storage/v1/b/${bucket}/o/${name}.tar.gz"
+  if ! token="$(gcloud auth print-access-token 2>/dev/null)" || [ -z "${token}" ]; then
+    echo "LEFT: object ${object} may stay: gcloud gave no token to look for it"
+    left=1
+    return
+  fi
+  printf 'Authorization: Bearer %s\n' "${token}" >"${work}/auth"
+  code="$(curl -sS -o "${work}/object.log" -w '%{http_code}' -H "@${work}/auth" \
+    "${url}?fields=name" 2>"${work}/curl.log")" || code="000"
+  if [ "${code}" = 404 ]; then
+    echo "no object ${object} to remove"
+    return
+  fi
+  if [ "${code}" = 200 ]; then
+    code="$(curl -sS -o "${work}/object.log" -w '%{http_code}' -X DELETE -H "@${work}/auth" \
+      "${url}" 2>"${work}/curl.log")" || code="000"
+    if [ "${code}" = 204 ]; then
+      echo "removed object ${object}"
+      return
+    fi
+  fi
+  echo "LEFT: object ${object} stays (the Storage API answered ${code}). Remove it with:" \
+    "curl -X DELETE -H \"Authorization: Bearer \$(gcloud auth print-access-token)\" ${url}"
+  sed 's/^/  /' "${work}/object.log" "${work}/curl.log"
+  left=1
 }
 
 # shellcheck disable=SC2329 # the trap on EXIT calls it.
@@ -101,7 +154,7 @@ cleanup() {
   echo "== delete the instance, the image and the object"
   remove "instance ${name}" compute instances delete "${name}" "${where[@]}"
   remove "image ${name}" compute images delete "${name}" --project "${project}"
-  remove "object ${object}" storage rm "${object}"
+  remove_object
   if [ "${left}" -ne 0 ]; then code=1; fi
   if command -v trash >/dev/null; then trash "${work}"; else echo "the files are in ${work}"; fi
   exit "${code}"
@@ -115,28 +168,39 @@ gcloud auth print-access-token >/dev/null 2>"${work}/token.log" || {
   echo "RESULT: gcloud has no sign-in. Run 'gcloud auth login' first." >&2
   exit 1
 }
-if [ -z "${machine_type}" ]; then
-  for candidate in c4a-standard-1 t2a-standard-1; do
-    if gcloud compute machine-types describe "${candidate}" "${where[@]}" >/dev/null 2>&1; then
-      machine_type="${candidate}"
-      break
-    fi
-  done
-  [ -n "${machine_type}" ] || {
-    echo "RESULT: the zone ${zone} has neither c4a-standard-1 nor t2a-standard-1" >&2
+if [ "${arch}" = amd64 ]; then
+  machine_type="${machine_type:-e2-small}"
+  disk_type=pd-balanced
+  case "${machine_type}" in
+  c4a-* | t2a-*)
+    echo "RESULT: ${machine_type} is an Arm machine type: use --arch arm64" >&2
     exit 1
-  }
+    ;;
+  esac
+else
+  if [ -z "${machine_type}" ]; then
+    for candidate in c4a-standard-1 t2a-standard-1; do
+      if gcloud compute machine-types describe "${candidate}" "${where[@]}" >/dev/null 2>&1; then
+        machine_type="${candidate}"
+        break
+      fi
+    done
+    [ -n "${machine_type}" ] || {
+      echo "RESULT: the zone ${zone} has neither c4a-standard-1 nor t2a-standard-1" >&2
+      exit 1
+    }
+  fi
+  # C4A boots only from Hyperdisk Balanced, T2A only from Persistent Disk.
+  case "${machine_type}" in
+  c4a-*) disk_type=hyperdisk-balanced ;;
+  t2a-*) disk_type=pd-balanced ;;
+  *)
+    echo "RESULT: ${machine_type} is not an Arm machine type of C4A or T2A" >&2
+    exit 1
+    ;;
+  esac
 fi
-# C4A boots only from Hyperdisk Balanced, T2A only from Persistent Disk.
-case "${machine_type}" in
-c4a-*) disk_type=hyperdisk-balanced ;;
-t2a-*) disk_type=pd-balanced ;;
-*)
-  echo "RESULT: ${machine_type} is not an Arm machine type of C4A or T2A" >&2
-  exit 1
-  ;;
-esac
-echo "machine type ${machine_type}, boot disk ${disk_type}"
+echo "architecture ${arch}, machine type ${machine_type}, boot disk ${disk_type}, nic ${nic}"
 
 cd "${repo}"
 if [ -z "${asset}" ]; then
@@ -152,12 +216,13 @@ if [ -z "${asset}" ]; then
     echo "RESULT: make bundle failed" >&2
     exit 1
   }
-  CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags bundle -trimpath \
-    -o "${work}/clanker-linux-arm64" ./cmd/clanker
-  asset="${work}/clanker-core-gcp-arm64.tar.gz"
+  CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -tags bundle -trimpath \
+    -o "${work}/clanker-linux-${arch}" ./cmd/clanker
+  asset="${work}/clanker-core-gcp-${arch}.tar.gz"
   info="${work}/gcp.json"
-  go run ./scripts/release/coreimage -cloud gcp -ops "${ops}" -work "${work}/image" \
-    -binary "${work}/clanker-linux-arm64" -out "${asset}" -info "${info}"
+  go run ./scripts/release/coreimage -cloud gcp -arch "${arch}" -ops "${ops}" \
+    -work "${work}/image" -binary "${work}/clanker-linux-${arch}" -out "${asset}" \
+    -info "${info}"
 fi
 go build -o "${work}/clanker" ./cmd/clanker
 
@@ -165,7 +230,8 @@ echo "== import the image ${name} with clanker gcp import-image"
 # A token lives about an hour, so it is fetched after the build, just before the import.
 token="$(gcloud auth print-access-token)"
 GOOGLE_OAUTH_ACCESS_TOKEN="${token}" "${work}/clanker" gcp import-image --project "${project}" \
-  --bucket "${bucket}" --image "${name}" --env "${env}" --asset "${asset}" --info "${info}"
+  --bucket "${bucket}" --image "${name}" --env "${env}" --arch "${arch}" --nic "${nic}" \
+  --asset "${asset}" --info "${info}"
 
 shielded=()
 features="$(gcloud compute images describe "${name}" --project "${project}" \
@@ -176,11 +242,12 @@ fi
 echo "guest OS features ${features}; Shielded VM flags: ${shielded[*]:-none}"
 
 echo "== create the instance ${name}"
-nic="nic-type=GVNIC,no-address"
-if [ -n "${subnet}" ]; then nic="${nic},subnet=${subnet}"; fi
+interface="nic-type=GVNIC,no-address"
+if [ "${nic}" = virtio ]; then interface="nic-type=VIRTIO_NET,no-address"; fi
+if [ -n "${subnet}" ]; then interface="${interface},subnet=${subnet}"; fi
 gcloud compute instances create "${name}" "${where[@]}" --machine-type "${machine_type}" \
   --image "${name}" --image-project "${project}" --boot-disk-type "${disk_type}" \
-  --boot-disk-size 10GB --network-interface "${nic}" --no-service-account --no-scopes \
+  --boot-disk-size 10GB --network-interface "${interface}" --no-service-account --no-scopes \
   --labels "clanker_env=${env}" ${shielded[@]+"${shielded[@]}"}
 
 # The lines of the core (cmd/clanker/gcpcore.go) in the text log on the serial console.

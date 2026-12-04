@@ -6,6 +6,7 @@
 package gcpimage
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -96,6 +97,11 @@ type Target struct {
 	Image string
 	// Labels are the labels of the image, such as clanker_env.
 	Labels map[string]string
+	// Arch is the architecture of the image, arm64 or amd64. Empty means arm64.
+	Arch string
+	// NIC is the network driver that the image asks for, gvnic or virtio. Empty means gvnic.
+	// An Arm instance needs gvnic. virtio is for the x86-64 fallback of the boot check.
+	NIC string
 }
 
 // Image is an image that Compute Engine made.
@@ -140,6 +146,9 @@ func (t Target) validate() error {
 		return fmt.Errorf("the image name %q is not valid: use 1 to 63 lowercase letters, "+
 			"digits or hyphens, starting with a letter", t.Image)
 	}
+	if err := t.validateKind(); err != nil {
+		return err
+	}
 	for _, key := range slices.Sorted(maps.Keys(t.Labels)) {
 		if !labelKey.MatchString(key) || !labelValue.MatchString(t.Labels[key]) {
 			return fmt.Errorf("the label %s=%s is not valid: use lowercase letters, digits, "+
@@ -147,6 +156,36 @@ func (t Target) validate() error {
 		}
 	}
 	return nil
+}
+
+// validateKind checks the architecture and the network driver of the target.
+func (t Target) validateKind() error {
+	arch, nic := cmp.Or(t.Arch, "arm64"), cmp.Or(t.NIC, "gvnic")
+	switch {
+	case arch != "arm64" && arch != "amd64":
+		return fmt.Errorf("the architecture %q is not arm64 or amd64", arch)
+	case nic != "gvnic" && nic != "virtio":
+		return fmt.Errorf("the network driver %q is not gvnic or virtio", nic)
+	case arch == "arm64" && nic != "gvnic":
+		return errors.New("an Arm image needs the network driver gvnic: Arm instances of " +
+			"Compute Engine have no virtio-net")
+	}
+	return nil
+}
+
+// imageKind returns the architecture and the guest OS features of the image. An Arm image
+// boots with UEFI; an x86-64 one boots the way ops makes it for Compute Engine.
+func (t Target) imageKind() (string, []*compute.GuestOsFeature) {
+	var features []*compute.GuestOsFeature
+	architecture := "X86_64"
+	if cmp.Or(t.Arch, "arm64") == "arm64" {
+		architecture = "ARM64"
+		features = append(features, &compute.GuestOsFeature{Type: "UEFI_COMPATIBLE"})
+	}
+	if cmp.Or(t.NIC, "gvnic") == "gvnic" {
+		features = append(features, &compute.GuestOsFeature{Type: "GVNIC"})
+	}
+	return architecture, features
 }
 
 // verify reads the asset and checks its size and its SHA-256 against the release. It
@@ -197,13 +236,13 @@ func (i *Importer) upload(ctx context.Context, path, bucket, object, crc string)
 func (i *Importer) makeImage(ctx context.Context, want release.CoreImage, target Target,
 	object string) (Image, error) {
 	source := "https://storage.googleapis.com/" + target.Bucket + "/" + object
+	architecture, features := target.imageKind()
 	op, err := i.compute.Images.Insert(target.Project, &compute.Image{
-		Name:         target.Image,
-		Architecture: "ARM64",
-		RawDisk:      &compute.ImageRawDisk{Source: source},
-		GuestOsFeatures: []*compute.GuestOsFeature{{Type: "UEFI_COMPATIBLE"},
-			{Type: "GVNIC"}},
-		Labels: target.Labels,
+		Name:            target.Image,
+		Architecture:    architecture,
+		RawDisk:         &compute.ImageRawDisk{Source: source},
+		GuestOsFeatures: features,
+		Labels:          target.Labels,
 		Description: fmt.Sprintf("The core of S.R.C. on Nanos %s, from %s with the "+
 			"SHA-256 %s", want.Nanos, release.CoreImageGCPAsset, want.SHA256),
 	}).Context(ctx).Do()

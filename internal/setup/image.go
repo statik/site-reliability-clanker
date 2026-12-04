@@ -131,26 +131,32 @@ func imageConfig() opsConfig {
 }
 
 // gcpImageConfig is the configuration of the disk image of the core on Google Cloud. An
-// Arm instance of Compute Engine boots with UEFI. The core reads no setting yet: it reports
-// what it finds and stands by.
-func gcpImageConfig() opsConfig {
+// Arm instance of Compute Engine boots with UEFI; an x86-64 one boots the image the way ops
+// makes it for Compute Engine, without UEFI. The core reads no setting yet: it reports what
+// it finds and stands by.
+func gcpImageConfig(arch string) opsConfig {
 	return opsConfig{
 		Args: []string{"up", "--cloud", "gcp", "--demo=false", "--addr", coreAddr,
 			coreExitDelay},
 		NameServers: []string{gceDNS},
-		Uefi:        true,
+		Uefi:        arch == "arm64",
 	}
 }
 
 // ReleaseImageConfig returns the configuration file of ops for the disk image of the core of
-// a release on a cloud, aws or gcp, which scripts/release/coreimage gives `ops build`.
-func ReleaseImageConfig(cloud string) ([]byte, error) {
+// a release on a cloud, aws or gcp, for the architecture arm64 or amd64, which
+// scripts/release/coreimage gives `ops build`. Only gcp has an amd64 image.
+func ReleaseImageConfig(cloud, arch string) ([]byte, error) {
 	var config opsConfig
-	switch cloud {
-	case "aws":
+	switch {
+	case arch != "arm64" && arch != "amd64":
+		return nil, fmt.Errorf("the architecture %q is not arm64 or amd64", arch)
+	case cloud == "aws" && arch == "arm64":
 		config = imageConfig()
-	case "gcp":
-		config = gcpImageConfig()
+	case cloud == "gcp":
+		config = gcpImageConfig(arch)
+	case cloud == "aws":
+		return nil, errors.New("the disk image of the core on aws is for arm64 only")
 	default:
 		return nil, fmt.Errorf("a release has no disk image of the core for the cloud %q: use "+
 			"aws or gcp", cloud)
@@ -198,21 +204,25 @@ func (a AWS) validateBuild(build ImageBuild) error {
 	if build.Dir == "" {
 		return errors.New("the directory for the configuration of ops is not set")
 	}
-	return CheckARM64(build.Binary)
+	return CheckBinary(build.Binary, "arm64")
 }
 
-// CheckARM64 fails unless the file is a 64-bit ELF program for arm64, the architecture
-// of the instance type.
-func CheckARM64(path string) error {
+// CheckBinary fails unless the file is a 64-bit ELF program for arch, arm64 or amd64, the
+// architecture of the instance type.
+func CheckBinary(path, arch string) error {
+	machine, ok := map[string]elf.Machine{"arm64": elf.EM_AARCH64, "amd64": elf.EM_X86_64}[arch]
+	if !ok {
+		return fmt.Errorf("the architecture %q is not arm64 or amd64", arch)
+	}
 	file, err := elf.Open(path)
 	if err != nil {
 		return fmt.Errorf("read the binary %s: %w. Build it with `make release` and give "+
-			"dist/clanker-linux-arm64", path, err)
+			"dist/clanker-linux-%s", path, err, arch)
 	}
 	defer file.Close()
-	if file.Class != elf.ELFCLASS64 || file.Machine != elf.EM_AARCH64 {
-		return fmt.Errorf("the binary %s is for %s, not for arm64: give "+
-			"dist/clanker-linux-arm64", path, file.Machine)
+	if file.Class != elf.ELFCLASS64 || file.Machine != machine {
+		return fmt.Errorf("the binary %s is for %s, not for %s: give dist/clanker-linux-%s",
+			path, file.Machine, arch, arch)
 	}
 	return nil
 }

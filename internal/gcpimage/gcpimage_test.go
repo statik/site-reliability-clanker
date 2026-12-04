@@ -141,6 +141,52 @@ func checkImageRequest(t *testing.T, project *gcptest.Project, asset Asset) {
 	}
 }
 
+// The x86-64 fallback of the boot check asks for an x86-64 image with no UEFI feature, and
+// with GVNIC only when it is asked to.
+func TestImportMakesAnX86ImageForVirtioOrGVNIC(t *testing.T) {
+	for nic, features := range map[string][]string{"virtio": {}, "gvnic": {"GVNIC"}} {
+		importer, project := newImporter(t, &gcptest.Project{})
+		target := testTarget()
+		target.Arch, target.NIC = "amd64", nic
+		asset := writeAsset(t, 100<<10)
+		if _, err := importer.Import(context.Background(), asset, target); err != nil {
+			t.Fatal(err)
+		}
+		var image compute.Image
+		body := project.Calls("compute.images.insert")[0].Body
+		if err := json.Unmarshal(body, &image); err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, feature := range image.GuestOsFeatures {
+			got = append(got, feature.Type)
+		}
+		if image.Architecture != "X86_64" || !slices.Equal(got, features) {
+			t.Errorf("nic %s: architecture %q and features %q, want X86_64 and %q", nic,
+				image.Architecture, got, features)
+		}
+	}
+}
+
+func TestImportRefusesAnArchitectureOrDriverThatCannotWork(t *testing.T) {
+	importer, project := newImporter(t, &gcptest.Project{})
+	for _, test := range []struct{ arch, nic, want string }{
+		{"arm64", "virtio", "needs the network driver gvnic"},
+		{"riscv64", "", "not arm64 or amd64"},
+		{"amd64", "e1000", "not gvnic or virtio"},
+	} {
+		target := testTarget()
+		target.Arch, target.NIC = test.arch, test.nic
+		_, err := importer.Import(context.Background(), writeAsset(t, 1<<10), target)
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s/%s: error = %v, want %q", test.arch, test.nic, err, test.want)
+		}
+	}
+	if calls := methods(project); len(calls) != 0 {
+		t.Errorf("Google was called: %q", calls)
+	}
+}
+
 // An asset larger than a chunk goes up in a resumable upload, chunk by chunk.
 func TestImportUploadsALargeAssetInChunks(t *testing.T) {
 	importer, project := newImporter(t, &gcptest.Project{})

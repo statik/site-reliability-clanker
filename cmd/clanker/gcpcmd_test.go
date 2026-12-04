@@ -65,12 +65,26 @@ func TestGCPImportImageImportsTheAssetOfTheDescription(t *testing.T) {
 		t.Errorf("asset = %+v, want %+v", importer.asset, want)
 	}
 	wantTarget := gcpimage.Target{Project: "fixture-project", Bucket: "b",
-		Image: "clanker-check", Labels: map[string]string{"clanker_env": "test"}}
+		Image: "clanker-check", Labels: map[string]string{"clanker_env": "test"},
+		Arch: "arm64", NIC: "gvnic"}
 	if !reflect.DeepEqual(importer.target, wantTarget) {
 		t.Errorf("target = %+v, want %+v", importer.target, wantTarget)
 	}
 	if !strings.Contains(out.String(), "The image clanker-check (42) is ready") {
 		t.Errorf("output = %q", out.String())
+	}
+}
+
+func TestGCPImportImageTakesTheArchitectureAndTheDriverOfTheFallback(t *testing.T) {
+	importer := &recordingImporter{}
+	args := append(importArgs(imageInfo(t, testImageInfo)), "--arch", "amd64", "--nic", "virtio")
+	err := runGCPImport(context.Background(), args, &bytes.Buffer{},
+		func(context.Context) (imageImporter, error) { return importer, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if importer.target.Arch != "amd64" || importer.target.NIC != "virtio" {
+		t.Errorf("target = %+v, want amd64 and virtio", importer.target)
 	}
 }
 

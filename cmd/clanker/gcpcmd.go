@@ -19,7 +19,8 @@ import (
 )
 
 const gcpImportUsage = "usage: clanker gcp import-image --project ID --bucket NAME " +
-	"--image NAME --env NAME --asset FILE --info FILE"
+	"--image NAME --env NAME --asset FILE --info FILE [--arch arm64|amd64] " +
+	"[--nic gvnic|virtio]"
 
 // gcpEnvLabel is the label of a resource of Google Cloud that names its environment, as the
 // tag clanker_env does on AWS.
@@ -69,6 +70,9 @@ func parseImageImport(args []string) (gcpimage.Asset, gcpimage.Target, error) {
 	flags.StringVar(&target.Image, "image", "", "the name of the new image")
 	flags.StringVar(&env, "env", "", "the environment, the value of the label clanker_env")
 	flags.StringVar(&asset.Path, "asset", "", "the file "+release.CoreImageGCPAsset)
+	flags.StringVar(&target.Arch, "arch", "arm64", "the architecture of the image")
+	flags.StringVar(&target.NIC, "nic", "gvnic", "the network driver the image asks for: "+
+		"gvnic, or virtio for the x86-64 fallback of the boot check")
 	flags.StringVar(&info, "info", "", "the JSON file of scripts/release/coreimage -info")
 	if err := flags.Parse(args); err != nil {
 		return asset, target, err
