@@ -1,5 +1,5 @@
-# What the home adds to the network of the person: Cloud NAT for the subnet, and two firewall
-# rules that admit traffic to the core only. Nothing of the home has an external IP address.
+# What the home adds to the network of the person: Cloud NAT for the subnet, and three firewall
+# rules that admit traffic to the core and to Keycloak only. Nothing of the home has an external IP address.
 
 # The VMs of the subnet reach the registries of images and packages through Cloud NAT.
 # Google APIs answer through Private Google Access.
@@ -71,5 +71,23 @@ resource "google_compute_firewall" "load_balancer" {
   allow {
     protocol = "tcp"
     ports    = [tostring(local.core_port)]
+  }
+}
+
+# The proxies of the load balancer and its health checks reach Keycloak on its port. No rule
+# opens SSH: OS Login and the IAP tunnel are the ways to sign in.
+resource "google_compute_firewall" "keycloak" {
+  name        = "${local.name}-idp"
+  network     = var.network
+  description = "The load balancer to Keycloak of the S.R.C. environment ${var.env_name}"
+  direction   = "INGRESS"
+  priority    = 1000
+
+  source_ranges           = concat(local.health_check_ranges, [var.proxy_subnet_range])
+  target_service_accounts = [google_service_account.keycloak.email]
+
+  allow {
+    protocol = "tcp"
+    ports    = [tostring(local.keycloak_port)]
   }
 }

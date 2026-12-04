@@ -77,7 +77,7 @@ type GCPHomeOutputs struct {
 	LoadBalancer  string   `json:"load_balancer_address"`
 	Database      string   `json:"database_instance"`
 	ImageRegistry string   `json:"image_registry"`
-	Keycloak      string   `json:"keycloak_service"`
+	Keycloak      string   `json:"keycloak_instance"`
 }
 
 // denyGuardChoice is the choice of the person about the IAM deny policy of the guard of

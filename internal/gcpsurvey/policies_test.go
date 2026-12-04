@@ -43,7 +43,12 @@ func TestEachConstraintSaysWhetherItBlocksThePlan(t *testing.T) {
 	}{
 		{"compute.trustedImageProjects", nil, No},
 		{"compute.trustedImageProjects", policyOf(allow("projects/other")), Yes},
-		{"compute.trustedImageProjects", policyOf(allow("is:projects/alpha-project")), No},
+		{"compute.trustedImageProjects", policyOf(allow("is:projects/alpha-project")), Yes},
+		{"compute.trustedImageProjects", policyOf(allow("projects/cos-cloud")), Yes},
+		{"compute.trustedImageProjects", policyOf(allow("is:projects/alpha-project",
+			"projects/cos-cloud")), No},
+		{"compute.trustedImageProjects", policyOf(&rule{AllowAll: true}), No},
+		{"compute.trustedImageProjects", policyOf(deny("projects/cos-cloud")), Yes},
 		{"compute.trustedImageProjects", policyOf(allow("under:organizations/1")), Check},
 		{"compute.trustedImageProjects", policyOf(&rule{DenyAll: true}), Yes},
 		{"compute.requireShieldedVm", policyOf(&rule{Enforce: true}), Check},
@@ -61,9 +66,9 @@ func TestEachConstraintSaysWhetherItBlocksThePlan(t *testing.T) {
 		{"gcp.restrictNonCmekServices", policyOf(deny("sqladmin.googleapis.com")), Yes},
 		{"gcp.restrictNonCmekServices", policyOf(deny("bigquery.googleapis.com")), No},
 		{"iam.disableServiceAccountKeyCreation", policyOf(&rule{Enforce: true}), No},
-		{"run.allowedIngress", policyOf(allow("internal")), Yes},
-		{"run.allowedIngress", policyOf(allow("is:internal-and-cloud-load-balancing")), No},
-		{"run.allowedIngress", policyOf(deny("internal-and-cloud-load-balancing")), Yes},
+		{"run.managed.requireInvokerIam", policyOf(&rule{Enforce: true}), No},
+		{"compute.requireOsLogin", policyOf(&rule{Enforce: true}), No},
+		{"compute.requireOsLogin", nil, No},
 		{"run.allowedVPCEgress", policyOf(allow("all-traffic")), Check},
 		{"run.allowedVPCEgress", policyOf(allow("private-ranges-only")), No},
 		{"compute.requireShieldedVm", policyOf(&rule{Enforce: false,
@@ -98,10 +103,11 @@ func TestTheEffectOfAPolicyIsInWords(t *testing.T) {
 
 func TestTheSurveyReadsTheConstraintsOfTheTask(t *testing.T) {
 	want := []string{"compute.trustedImageProjects", "compute.requireShieldedVm",
-		"gcp.resourceLocations", "compute.vmExternalIpAccess", "compute.restrictVpcPeering",
+		"compute.requireOsLogin", "gcp.resourceLocations", "compute.vmExternalIpAccess",
+		"compute.restrictVpcPeering",
 		"compute.restrictLoadBalancerCreationForTypes", "gcp.restrictNonCmekServices",
 		"iam.allowedPolicyMemberDomains", "iam.disableServiceAccountKeyCreation",
-		"run.allowedIngress", "run.allowedVPCEgress"}
+		"run.managed.requireInvokerIam", "run.allowedVPCEgress"}
 	if len(constraints) != len(want) {
 		t.Fatalf("%d constraints, want %d", len(constraints), len(want))
 	}

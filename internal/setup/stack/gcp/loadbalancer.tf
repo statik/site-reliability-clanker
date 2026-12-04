@@ -61,26 +61,36 @@ resource "google_compute_region_backend_service" "core" {
   health_checks                   = [google_compute_region_health_check.core.id]
 }
 
-# Keycloak is a service of Cloud Run behind a serverless network endpoint group. Google
-# checks the health of the service itself, so the backend service has no health check.
-resource "google_compute_region_network_endpoint_group" "keycloak" {
-  name                  = "${local.name}-idp"
-  region                = var.region
-  network_endpoint_type = "SERVERLESS"
+# The load balancer asks Keycloak for the discovery document of its realm, as the load
+# balancer of the home stack on AWS does. The document answers 200 when Keycloak has imported
+# the realm. The checks come from the proxy-only subnet and from the ranges of Google.
+resource "google_compute_region_health_check" "keycloak" {
+  name                = "${local.name}-idp"
+  region              = var.region
+  check_interval_sec  = 15
+  timeout_sec         = 5
+  healthy_threshold   = 2
+  unhealthy_threshold = 5
 
-  cloud_run {
-    service = google_cloud_run_v2_service.keycloak.name
+  http_health_check {
+    port         = local.keycloak_port
+    request_path = local.discovery
   }
+
+  depends_on = [google_project_service.home]
 }
 
+# Keycloak speaks HTTP on its port: the load balancer ends TLS.
 resource "google_compute_region_backend_service" "keycloak" {
   name                  = "${local.name}-idp"
   region                = var.region
   load_balancing_scheme = "INTERNAL_MANAGED"
-  protocol              = "HTTPS"
+  protocol              = "HTTP"
+  port_name             = "keycloak"
+  health_checks         = [google_compute_region_health_check.keycloak.id]
 
   backend {
-    group           = google_compute_region_network_endpoint_group.keycloak.id
+    group           = google_compute_instance_group.keycloak.id
     balancing_mode  = "UTILIZATION"
     capacity_scaler = 1
   }

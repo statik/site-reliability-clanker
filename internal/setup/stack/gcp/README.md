@@ -20,29 +20,29 @@ tofu init -backend-config=path=<directory with mode 0700>/home.tfstate
 ## What it creates
 
 The stack uses the existing network and subnet of the person. It adds to that network only
-the proxy-only subnet, Cloud Router with Cloud NAT and two firewall rules. Every name starts
+the proxy-only subnet, Cloud Router with Cloud NAT and three firewall rules. Every name starts
 with `clanker-<env>-core`. The agent identities of `00-bootstrap` can touch no such name
 (`platform/stacks/gcp/README.md`, "Scope").
 
 | Part | Resources |
 |---|---|
-| APIs | Artifact Registry, Cloud Asset, Certificate Manager, Compute Engine, Cloud DNS, IAM, IAP, Cloud Run, Secret Manager and Cloud SQL Admin. A removal leaves them enabled |
+| APIs | Artifact Registry, Cloud Asset, Certificate Manager, Compute Engine, Cloud DNS, IAM, IAP, Cloud Run (for the runners), Secret Manager and Cloud SQL Admin. A removal leaves them enabled |
 | Service accounts | `clanker-<env>-core`, the core and the broker principal of `00-bootstrap`. `clanker-<env>-core-idp`, Keycloak. Neither has a key |
 | Settings | One Secret Manager secret for each setting of the core, `clanker-<env>-<NAME>` (see below), and three for Keycloak, `clanker-<env>-core-idp-<NAME>`. The replicas are in the region. Each secret has one accessor: the core, or Keycloak. The core also has `roles/secretmanager.viewer` on the project, because Secret Manager checks the list of secrets on the project: it shows names and metadata, never a value |
 | Database | Cloud SQL for PostgreSQL 18, edition `ENTERPRISE`, `database_tier` (`db-g1-small` for a test environment, `db-custom-1-3840` for production), one zone, 10 GB SSD that grows by itself up to 100 GB. No IPv4 address and no private services access: a Private Service Connect endpoint (an internal address and a forwarding rule `clanker-<env>-core-db` in the subnet) to the service attachment of the instance, which allows this project only. TLS is required (`ENCRYPTED_ONLY`). `database_backup_days` daily backups (7 by default) and 7 days of the log for point-in-time recovery. Deletion protection in Cloud SQL and in OpenTofu. A final backup at the deletion, kept for 30 days. The flags of the parameter group on AWS (see `database.tf`) |
-| Registry | Artifact Registry `clanker-<env>-core` for the release images (`image_registry`), which removes an image one day after it lost its tag. A remote repository `clanker-<env>-core-quay` of `https://quay.io`, through which Cloud Run pulls Keycloak |
+| Registry | Artifact Registry `clanker-<env>-core` for the release images (`image_registry`), which removes an image one day after it lost its tag. A remote repository `clanker-<env>-core-quay` of `https://quay.io`, through which the VM of Keycloak pulls its image. Only the service account of Keycloak may read it |
 | Load balancer | A regional internal Application Load Balancer on an internal address of the subnet: the proxy-only subnet `clanker-<env>-core-proxy` (unless `proxy_subnet_exists`), the forwarding rule on port 443, the HTTPS proxy with the SSL policy `MODERN` and TLS 1.2 or later, and the URL map. The URL map sends `src-<env>.<dns_domain>` to the backend service of the core and `src-<env>-idp.<dns_domain>` to Keycloak. It redirects the exact path `/` of the Keycloak name to the dashboard (302, #228), and another name to the dashboard. The backend service of the core has its health check on `/livez`, port 7070, and no backend until the group of the core joins it |
 | Names | A public Cloud DNS zone `clanker-<env>-core` for `dns_domain`, with the A records of the two names to the address of the load balancer. A regional Google-managed certificate of Certificate Manager for both names, with one regional DNS authorization of the type `PER_PROJECT_RECORD` for each name and its CNAME record in the zone |
-| Keycloak | Keycloak 26.8.2 in a Cloud Run service `clanker-<env>-core-idp`: the image index of the home stack on AWS by its digest (it has linux/amd64), 1 vCPU and 2 GiB, one instance at a time, CPU billed only during requests, ingress from the load balancer only, through a serverless network endpoint group. The invoker check is off, so no member `allUsers` is needed. A startup probe asks for the discovery document of the realm |
+| Keycloak | Keycloak 26.8.2 on one VM `clanker-<env>-core-idp`: an `e2-small` of Container-Optimized OS in the first zone of the region, a Shielded VM with no external address, OS Login and no SSH key of the project, as the service account of Keycloak. `keycloak-vm.sh` starts the container at each boot: the image index of the home stack on AWS by its digest (it has linux/amd64) with the secrets that it reads from Secret Manager. The file database is on the persistent disk `clanker-<env>-core-idp-data` (10 GB). The unmanaged instance group `clanker-<env>-core-idp` holds the VM, and the backend service of Keycloak (HTTP, the named port 8080) has the health check `clanker-<env>-core-idp`, which asks for the discovery document of the realm |
 | Egress | Cloud Router and Cloud NAT `clanker-<env>-core` for the subnet only (unless `nat_exists`), with automatic addresses |
-| Firewall | `clanker-<env>-core-iap-relay`: from `35.235.240.0/20` (IAP TCP forwarding) to TCP 8443, the relay port of the core. `clanker-<env>-core-lb`: from the ranges of the health checks (`35.191.0.0/16`, `130.211.0.0/22`) and the proxy-only subnet to TCP 7070. Both target only the service account of the core. No rule admits SSH |
+| Firewall | `clanker-<env>-core-iap-relay`: from `35.235.240.0/20` (IAP TCP forwarding) to TCP 8443, the relay port of the core. `clanker-<env>-core-lb`: from the ranges of the health checks (`35.191.0.0/16`, `130.211.0.0/22`) and the proxy-only subnet to TCP 7070. Both target only the service account of the core. `clanker-<env>-core-idp`: the same sources to TCP 8080, the target is only the service account of Keycloak. No rule admits SSH |
 
 The provider puts the labels `clanker_env = <env>` and `clanker_layer = home` on each
 resource that has labels (`default_labels`). The Cloud SQL instance gets them as
 `user_labels`, because the provider gives it no default labels. Service accounts, IAM
 members, secret versions, subnetworks, routers, firewall rules, health checks, backend
-services, URL maps, proxies, SSL policies, network endpoint groups and DNS records have no
-labels; their names start with `clanker-<env>-core`.
+services, instance groups, URL maps, proxies, SSL policies and DNS records have no
+labels. The VM, its boot disk and its data disk carry them; their names start with `clanker-<env>-core`.
 
 The load balancer has no listener on port 80. Google bills a regional internal Application
 Load Balancer for at least three proxies on each forwarding rule, so a redirect on port 80
@@ -56,8 +56,17 @@ Both are the files of the home stack on AWS, and `internal/setup/stack` tests th
 stacks pin the same digest. The plan fails when the realm reads a variable that the
 container does not get, and the entry point stops the container when such a variable is
 empty. Keycloak keeps its users in a file of the instance (`--db=dev-file`), so a new
-instance imports the realm again and sessions end, as on AWS. It needs no database and no
-path into the network, so the service has no VPC egress.
+instance imports the realm again and sessions end, as on AWS. The file is on a persistent
+disk, so a restart of the VM keeps the users, and the realm is imported again at each start.
+It needs no database. A change of the image, the realm or the variables reaches the VM at
+its next boot.
+
+Keycloak runs on a VM and not on Cloud Run, because an organization that enforces
+`run.managed.requireInvokerIam` refuses a Cloud Run service whose invoker check is off, and
+a browser behind the internal load balancer carries no identity token for a service whose
+check is on. The VM needs Container-Optimized OS (`compute.trustedImageProjects` must allow
+`projects/cos-cloud`), a Shielded VM if `compute.requireShieldedVm` is enforced, and OS Login
+(`compute.requireOsLogin`), which the VM sets. Step 2 of the installer reads these.
 
 ### The settings of the core
 
@@ -108,7 +117,8 @@ the core reads neither.
 `home.tfvars.json` (`docs/HANDOFF.md`, "The home stack on Google Cloud"). By hand:
 
 1. Apply. OpenTofu waits until Cloud SQL, the Private Service Connect endpoint and Keycloak
-   are ready. Keycloak is ready when its startup probe gets the discovery document.
+   are ready. The load balancer sends requests to Keycloak when its health check gets the
+   discovery document, a few minutes after the VM boots.
 2. Add the four NS records of `name_servers` for `dns_domain` in its parent zone, for
    example a record set of the type NS in Route 53.
 3. Google issues the certificate once the CNAME records of its authorizations answer in
@@ -136,9 +146,10 @@ free tiers or taxes. Check them with the pricing calculator before a decision.
 | Proxies of the load balancer | at least 3 for each forwarding rule (Google documents the minimum), about 0.025 USD an hour each | 55 |
 | Cloud SQL | `db-g1-small`, 10 GB SSD, 7 backups | 28 |
 | Private Service Connect endpoint | 1 | 7 |
-| Keycloak | Cloud Run, 1 vCPU and 2 GiB, one instance that waits | about 20 |
+| Keycloak | `e2-small` | about 12 |
+| Disks of Keycloak | two of 10 GB, balanced | about 2 |
 | Cloud NAT, the zone, the secrets, the registry, the certificate | small | about 2 |
-| **Total** | | **about 130** |
+| **Total** | | **about 124** |
 
 `db-custom-1-3840` adds about 25 USD a month.
 
@@ -151,15 +162,17 @@ Validated, with no Google Cloud credentials:
   Private Service Connect endpoint and TLS of the database; its protection, backups, final
   backup and flags; the inputs of the removal; the firewall rules; the proxy-only subnet
   and the NAT, made or not; the certificate, its authorizations and the records; the URL map;
-  the image, the secrets and the scaling of Keycloak; each secret and its one accessor; the
+  the VM of Keycloak (no external address, Shielded VM, OS Login, labels, its disk), its group,
+  health check and firewall rule, the image, the variables and the secrets of Keycloak; each secret and its one accessor; the
   values of the settings; the plan failures for a wrong tier, too few backups, a small proxy
   range, a third approver, a long environment name, a subnet of another network, a subnet
   without Private Google Access and a missing realm variable.
 - `internal/setup/stack`: the default labels of the provider, and the same Keycloak as on AWS.
 
-Not done: no plan or apply against Google Cloud. Not known yet: that a serverless network
-endpoint group answers with the backend service protocol `HTTPS` and the balancing mode
-`UTILIZATION`; that Cloud SQL accepts the flags on `db-g1-small` with PostgreSQL 18; that the
-endpoint is accepted at once; that Keycloak starts within the probe with the CPU of a
-request; the organization policies on Private Service Connect, Cloud NAT and remote
-repositories; the prices.
+Not done: no plan or apply against Google Cloud. Not known yet: that an unmanaged instance
+group takes the balancing mode `UTILIZATION` in a regional internal backend service; that
+Container-Optimized OS runs `keycloak-vm.sh` with `docker-credential-gcr` for the remote
+repository; that Keycloak starts on 2 GB with a heap of half of it; that the management
+port of Keycloak is not needed; that Cloud SQL accepts the flags on `db-g1-small` with
+PostgreSQL 18; that the endpoint is accepted at once; the organization policies on Private
+Service Connect, Cloud NAT and remote repositories; the prices.

@@ -11,6 +11,10 @@ mock_provider "google" {
     }
   }
 
+  mock_data "google_compute_zones" {
+    defaults = { names = ["us-central1-c", "us-central1-a", "us-central1-b"] }
+  }
+
   mock_resource "google_sql_database_instance" {
     defaults = {
       psc_service_attachment_link = "projects/tenant-1/regions/us-central1/serviceAttachments/a-1"
@@ -136,8 +140,62 @@ run "nothing_has_an_external_address" {
   }
 
   assert {
-    condition     = google_cloud_run_v2_service.keycloak.ingress == "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
-    error_message = "Only the load balancer may reach Keycloak."
+    condition = (
+      length(google_compute_instance.keycloak.network_interface) == 1 &&
+      length(google_compute_instance.keycloak.network_interface[0].access_config) == 0 &&
+      length(google_compute_instance.keycloak.network_interface[0].ipv6_access_config) == 0
+    )
+    error_message = "The VM of Keycloak must have no external address."
+  }
+}
+
+run "the_vm_of_keycloak_is_a_shielded_vm_with_os_login_and_its_own_account" {
+  command = apply
+
+  assert {
+    condition = (
+      google_compute_instance.keycloak.shielded_instance_config[0].enable_secure_boot &&
+      google_compute_instance.keycloak.shielded_instance_config[0].enable_vtpm &&
+      google_compute_instance.keycloak.shielded_instance_config[0].enable_integrity_monitoring
+    )
+    error_message = "The VM of Keycloak must be a Shielded VM."
+  }
+
+  assert {
+    condition = (
+      google_compute_instance.keycloak.metadata["enable-oslogin"] == "TRUE" &&
+      google_compute_instance.keycloak.metadata["block-project-ssh-keys"] == "TRUE"
+    )
+    error_message = "The VM of Keycloak must use OS Login and no SSH key of the project."
+  }
+
+  assert {
+    condition = (
+      google_compute_instance.keycloak.service_account[0].email == "clanker-test-core-idp@test-project.iam.gserviceaccount.com" &&
+      google_compute_instance.keycloak.machine_type == "e2-small" &&
+      google_compute_instance.keycloak.zone == "us-central1-a" &&
+      google_compute_instance.keycloak.boot_disk[0].initialize_params[0].image == "cos-cloud/cos-stable"
+    )
+    error_message = "Keycloak must run on an e2-small of Container-Optimized OS, in the first zone of the region, as its own account."
+  }
+
+  assert {
+    condition = (
+      google_compute_instance.keycloak.labels == tomap({ clanker_env = "test", clanker_layer = "home" }) &&
+      google_compute_instance.keycloak.boot_disk[0].initialize_params[0].labels == tomap({ clanker_env = "test", clanker_layer = "home" }) &&
+      google_compute_disk.keycloak_data.labels == tomap({ clanker_env = "test", clanker_layer = "home" })
+    )
+    error_message = "The VM, its boot disk and its data disk must carry the labels clanker_env and clanker_layer."
+  }
+
+  assert {
+    condition = (
+      google_compute_disk.keycloak_data.size == 10 &&
+      google_compute_disk.keycloak_data.zone == google_compute_instance.keycloak.zone &&
+      google_compute_instance.keycloak.attached_disk[0].device_name == "keycloak-data" &&
+      google_compute_instance.keycloak.metadata["keycloak-data-device"] == "keycloak-data"
+    )
+    error_message = "The file database must be on a persistent disk of 10 GB that the VM attaches as keycloak-data."
   }
 }
 
@@ -297,7 +355,7 @@ run "the_backups_last_a_week_or_more" {
   expect_failures = [var.database_backup_days]
 }
 
-run "the_firewall_admits_only_iap_and_the_load_balancer_to_the_core" {
+run "the_firewall_admits_only_iap_and_the_load_balancer" {
   command = apply
 
   assert {
@@ -323,8 +381,17 @@ run "the_firewall_admits_only_iap_and_the_load_balancer_to_the_core" {
   }
 
   assert {
+    condition = (
+      toset(google_compute_firewall.keycloak.source_ranges) == toset(["35.191.0.0/16", "130.211.0.0/22", "10.129.0.0/23"]) &&
+      tolist(google_compute_firewall.keycloak.target_service_accounts) == tolist(["clanker-test-core-idp@test-project.iam.gserviceaccount.com"]) &&
+      tolist(one(google_compute_firewall.keycloak.allow).ports) == tolist(["8080"])
+    )
+    error_message = "Only the health checks and the proxy-only subnet may reach the port of Keycloak, of its service account only."
+  }
+
+  assert {
     condition = alltrue([
-      for rule in [google_compute_firewall.relay, google_compute_firewall.load_balancer] :
+      for rule in [google_compute_firewall.relay, google_compute_firewall.load_balancer, google_compute_firewall.keycloak] :
       !contains(rule.source_ranges, "0.0.0.0/0") && alltrue([
         for allow in rule.allow : !contains(allow.ports, "22")
       ])
@@ -482,20 +549,36 @@ run "the_load_balancer_sends_each_name_to_its_service" {
 
   assert {
     condition = (
-      google_compute_region_network_endpoint_group.keycloak.network_endpoint_type == "SERVERLESS" &&
-      google_compute_region_network_endpoint_group.keycloak.cloud_run[0].service == "clanker-test-core-idp"
+      google_compute_region_health_check.keycloak.http_health_check[0].request_path == "/realms/clanker/.well-known/openid-configuration" &&
+      google_compute_region_health_check.keycloak.http_health_check[0].port == 8080 &&
+      google_compute_region_backend_service.keycloak.protocol == "HTTP" &&
+      google_compute_region_backend_service.keycloak.port_name == "keycloak" &&
+      google_compute_region_backend_service.keycloak.load_balancing_scheme == "INTERNAL_MANAGED" &&
+      length(google_compute_region_backend_service.keycloak.health_checks) == 1 &&
+      length(google_compute_region_backend_service.keycloak.backend) == 1
     )
-    error_message = "Keycloak must be a serverless network endpoint group of its Cloud Run service."
+    error_message = "Keycloak must be a health-checked backend service of HTTP on the named port keycloak."
+  }
+
+  assert {
+    condition = (
+      google_compute_instance_group.keycloak.zone == google_compute_instance.keycloak.zone &&
+      length(google_compute_instance_group.keycloak.instances) == 1 &&
+      one(google_compute_instance_group.keycloak.named_port).name == "keycloak" &&
+      one(google_compute_instance_group.keycloak.named_port).port == 8080
+    )
+    error_message = "The group of Keycloak must hold its VM and name the port 8080."
   }
 }
 
-run "keycloak_runs_the_digest_of_aws_with_one_instance" {
+run "keycloak_runs_the_digest_of_aws_in_a_container_of_the_vm" {
   command = apply
 
   assert {
     condition = (
-      google_cloud_run_v2_service.keycloak.template[0].containers[0].image ==
-      "us-central1-docker.pkg.dev/test-project/clanker-test-core-quay/keycloak/keycloak@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3"
+      google_compute_instance.keycloak.metadata["keycloak-image"] ==
+      "us-central1-docker.pkg.dev/test-project/clanker-test-core-quay/keycloak/keycloak@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3" &&
+      google_compute_instance.keycloak.metadata["keycloak-registry"] == "us-central1-docker.pkg.dev"
     )
     error_message = "Keycloak must run its digest through the remote repository of quay.io."
   }
@@ -503,26 +586,18 @@ run "keycloak_runs_the_digest_of_aws_with_one_instance" {
   assert {
     condition = (
       google_artifact_registry_repository.quay.mode == "REMOTE_REPOSITORY" &&
-      google_artifact_registry_repository.quay.remote_repository_config[0].docker_repository[0].custom_repository[0].uri == "https://quay.io"
+      google_artifact_registry_repository.quay.remote_repository_config[0].docker_repository[0].custom_repository[0].uri == "https://quay.io" &&
+      google_artifact_registry_repository_iam_member.keycloak_pulls.role == "roles/artifactregistry.reader" &&
+      google_artifact_registry_repository_iam_member.keycloak_pulls.member == "serviceAccount:clanker-test-core-idp@test-project.iam.gserviceaccount.com"
     )
-    error_message = "The remote repository must pull from quay.io."
-  }
-
-  assert {
-    condition = (
-      google_cloud_run_v2_service.keycloak.template[0].scaling[0].min_instance_count == 1 &&
-      google_cloud_run_v2_service.keycloak.template[0].scaling[0].max_instance_count == 1 &&
-      google_cloud_run_v2_service.keycloak.template[0].service_account == "clanker-test-core-idp@test-project.iam.gserviceaccount.com" &&
-      google_cloud_run_v2_service.keycloak.invoker_iam_disabled
-    )
-    error_message = "Keycloak must run as its own account, in one instance, with no invoker binding."
+    error_message = "The remote repository must pull from quay.io, and only the account of Keycloak may read it."
   }
 
   assert {
     condition = (
       {
-        for env in google_cloud_run_v2_service.keycloak.template[0].containers[0].env :
-        env.name => env.value if env.value != null
+        for line in split("\n", google_compute_instance.keycloak.metadata["keycloak-environment"]) :
+        split("=", line)[0] => substr(line, length(split("=", line)[0]) + 1, -1)
         } == {
         CLANKER_PUBLIC_URL   = "https://src-test.gcp.example.com"
         CLANKER_ADMIN_EMAIL  = "admin@src-test-idp.gcp.example.com"
@@ -531,30 +606,34 @@ run "keycloak_runs_the_digest_of_aws_with_one_instance" {
         KC_HOSTNAME          = "https://src-test-idp.gcp.example.com"
         KC_HTTP_ENABLED      = "true"
         KC_PROXY_HEADERS     = "xforwarded"
-        REALM_JSON           = file("../keycloak-realm.json")
-      }
+        JAVA_OPTS_KC_HEAP    = "-XX:MaxRAMPercentage=50 -XX:MinRAMPercentage=50"
+      } &&
+      google_compute_instance.keycloak.metadata["keycloak-realm"] == file("../keycloak-realm.json") &&
+      google_compute_instance.keycloak.metadata["keycloak-start"] == file("keycloak-start.sh")
     )
-    error_message = "Keycloak must get the plain variables of AWS with the names of this stack."
-  }
-
-  assert {
-    condition = {
-      for env in google_cloud_run_v2_service.keycloak.template[0].containers[0].env :
-      env.name => env.value_source[0].secret_key_ref[0].secret if length(env.value_source) > 0
-      } == {
-      CLANKER_OIDC_CLIENT_SECRET = "clanker-test-core-idp-CLANKER_OIDC_CLIENT_SECRET"
-      REALM_ADMIN_PASSWORD       = "clanker-test-core-idp-REALM_ADMIN_PASSWORD"
-      REALM_APPROVER_PASSWORD    = "clanker-test-core-idp-REALM_APPROVER_PASSWORD"
-    }
-    error_message = "Keycloak must read its three secrets from Secret Manager."
+    error_message = "Keycloak must get the plain variables of AWS with the names of this stack, the realm and the entry point."
   }
 
   assert {
     condition = (
-      google_cloud_run_v2_service.keycloak.template[0].containers[0].startup_probe[0].http_get[0].path ==
-      "/realms/clanker/.well-known/openid-configuration"
+      {
+        for line in split("\n", google_compute_instance.keycloak.metadata["keycloak-secrets"]) :
+        split("=", line)[0] => split("=", line)[1]
+        } == {
+        CLANKER_OIDC_CLIENT_SECRET = "projects/test-project/secrets/clanker-test-core-idp-CLANKER_OIDC_CLIENT_SECRET/versions/1"
+        REALM_ADMIN_PASSWORD       = "projects/test-project/secrets/clanker-test-core-idp-REALM_ADMIN_PASSWORD/versions/1"
+        REALM_APPROVER_PASSWORD    = "projects/test-project/secrets/clanker-test-core-idp-REALM_APPROVER_PASSWORD/versions/1"
+      }
     )
-    error_message = "The startup probe must ask for the discovery document of the realm."
+    error_message = "Keycloak must read its three secrets from Secret Manager, by version."
+  }
+
+  assert {
+    condition = (
+      google_compute_instance.keycloak.metadata["keycloak-realm-vars"] == "CLANKER_ADMIN_EMAIL CLANKER_OIDC_CLIENT_SECRET CLANKER_PUBLIC_URL REALM_ADMIN_PASSWORD REALM_APPROVER_EMAIL REALM_APPROVER_PASSWORD" &&
+      !strcontains(google_compute_instance.keycloak.metadata["keycloak-environment"], "PASSWORD")
+    )
+    error_message = "The VM must check the variables of the realm, and its metadata must hold no secret value."
   }
 }
 
@@ -565,7 +644,7 @@ run "a_missing_realm_variable_fails_the_plan" {
     keycloak_realm = replace(file("../keycloak-realm.json"), "$${CLANKER_ADMIN_EMAIL}", "$${UNKNOWN_VARIABLE}")
   }
 
-  expect_failures = [google_cloud_run_v2_service.keycloak]
+  expect_failures = [google_compute_instance.keycloak]
 }
 
 run "each_setting_is_a_secret_that_only_the_core_reads" {

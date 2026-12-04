@@ -73,7 +73,7 @@ outputs() {
   "dns_domain": {"sensitive": false, "type": "string", "value": "${domain}"},
   "idp_url": {"sensitive": false, "type": "string", "value": "${idp}"},
   "image_registry": {"sensitive": false, "type": "string", "value": "us-central1-docker.pkg.dev/${project}/clanker-${env}-core"},
-  "keycloak_service": {"sensitive": false, "type": "string", "value": "clanker-${env}-core-idp"},
+  "keycloak_instance": {"sensitive": false, "type": "string", "value": "clanker-${env}-core-idp"},
   "load_balancer_address": {"sensitive": false, "type": "string", "value": "10.20.0.5"},
   "name_servers": {"sensitive": false, "type": ["list", "string"], "value": ["ns-cloud-a1.googledomains.com.", "ns-cloud-a2.googledomains.com.", "ns-cloud-a3.googledomains.com.", "ns-cloud-a4.googledomains.com."]},
   "oidc_issuer": {"sensitive": false, "type": "string", "value": "${idp}/realms/clanker"}

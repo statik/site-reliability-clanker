@@ -49,10 +49,12 @@ func (s *gcpStage) uninstall(in GCPInstallInput) error {
 
 func TestTheGCPRemovalRemovesTheHomeAndKeepsTheFinalBackup(t *testing.T) {
 	s := installed(t)
-	// Asset Inventory shows Keycloak in its first answer, after its deletion.
+	// Asset Inventory shows the VM of Keycloak in its first answer, after its deletion.
 	s.project.Assets = [][]*cloudasset.ResourceSearchResult{{{
-		Name:      "//run.googleapis.com/projects/fixture-project/locations/us-central1/services/k",
-		AssetType: "run.googleapis.com/Service", Labels: map[string]string{"clanker_env": "test"}}},
+		Name: "//compute.googleapis.com/projects/fixture-project/zones/us-central1-a/" +
+			"instances/k",
+		AssetType: "compute.googleapis.com/Instance",
+		Labels:    map[string]string{"clanker_env": "test"}}},
 		{{Name: "//sqladmin.googleapis.com/projects/fixture-project/backups/final-1",
 			AssetType: "sqladmin.googleapis.com/Backup",
 			Labels:    map[string]string{"clanker_env": "test"}},
@@ -114,7 +116,16 @@ func TestTheGCPRemovalProvesThatNothingIsLeft(t *testing.T) {
 	s.project.Resources["global/firewalls"] = append(s.project.Resources["global/firewalls"],
 		&compute.Firewall{Name: "clanker-test-core-iap-relay"})
 	s.project.Resources["regions/us-central1/healthChecks"] = []any{
-		&compute.HealthCheck{Name: "clanker-test-core"}}
+		&compute.HealthCheck{Name: "clanker-test-core"},
+		&compute.HealthCheck{Name: "clanker-test-core-idp"}}
+	s.project.Resources["aggregated/instances"] = []any{
+		&compute.Instance{Name: "clanker-test-core-idp"}, &compute.Instance{Name: "other"}}
+	s.project.Resources["aggregated/disks"] = []any{
+		&compute.Disk{Name: "clanker-test-core-idp"},
+		&compute.Disk{Name: "clanker-test-core-idp-data"}}
+	s.project.Resources["aggregated/instanceGroups"] = []any{
+		&compute.InstanceGroup{Name: "clanker-test-core-idp"},
+		&compute.InstanceGroup{Name: "clanker-test2-core-idp"}}
 	s.project.Audit.Accounts["clanker-test-core@fixture-project.iam.gserviceaccount.com"] =
 		&iam.ServiceAccount{Email: "clanker-test-core@fixture-project.iam.gserviceaccount.com"}
 	s.project.Audit.Policy.Bindings = []*crm.Binding{{Role: "roles/secretmanager.viewer",
@@ -132,6 +143,8 @@ func TestTheGCPRemovalProvesThatNothingIsLeft(t *testing.T) {
 		"resources with the label sqladmin.googleapis.com/Instance",
 		"service accounts clanker-test-core@fixture-project.iam.gserviceaccount.com",
 		"firewall rules clanker-test-core-iap-relay", "health checks clanker-test-core",
+		"health checks clanker-test-core-idp", "VMs clanker-test-core-idp",
+		"disks clanker-test-core-idp-data", "instance groups clanker-test-core-idp",
 		"secrets clanker-test-CLANKER_PUBLIC_URL", "Cloud SQL instances clanker-test-core",
 		"members of the IAM policy of the project roles/secretmanager.viewer deleted:"} {
 		if !strings.Contains(err.Error(), want) {
@@ -139,7 +152,7 @@ func TestTheGCPRemovalProvesThatNothingIsLeft(t *testing.T) {
 		}
 	}
 	for _, other := range []string{"default-ssh", "edge", "clanker-test2-", "clanker-test-core2",
-		"other@"} {
+		"other@", "VMs other"} {
 		if strings.Contains(err.Error(), other) {
 			t.Errorf("the proof names %q, which is not of the environment: %v", other, err)
 		}

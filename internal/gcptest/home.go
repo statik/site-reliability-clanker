@@ -17,6 +17,10 @@ import (
 // "global/firewalls". Its methods are "compute.<collection>.list" and
 // "compute.<collection>.get", such as "compute.subnetworks.list".
 //
+// An aggregated list, such as "compute.instanceGroups.aggregatedList", answers the items of
+// Project.Resources["aggregated/instanceGroups"] in the scope "zones/us-central1-a", below
+// the key of their kind.
+//
 // Certificate Manager is below /certificatemanager/. Its method
 // "certificatemanager.certificates.get" answers the certificates of Project.Certificates by
 // their full name, one answer of the list after the other; the last one repeats.
@@ -30,6 +34,7 @@ func (p *Project) homeRoutes(mux *http.ServeMux) {
 		p.computeList("regions"))
 	mux.HandleFunc("GET /compute/v1/projects/{project}/regions/{region}/{kind}/{name}",
 		p.computeGet("regions"))
+	mux.HandleFunc("GET /compute/v1/projects/{project}/aggregated/{kind}", p.aggregatedList)
 	mux.HandleFunc("GET /certificatemanager/v1/projects/{project}/locations/{location}/"+
 		"certificates/{certificate}",
 		p.answer("certificatemanager.certificates.get", p.getCertificate))
@@ -54,6 +59,17 @@ func (p *Project) computeList(scope string) http.HandlerFunc {
 			return map[string]any{"kind": "compute#list", "items": items}, nil
 		})(w, r)
 	}
+}
+
+func (p *Project) aggregatedList(w http.ResponseWriter, r *http.Request) {
+	kind := r.PathValue("kind")
+	p.answer("compute."+kind+".aggregatedList", func(*http.Request, []byte) (any, error) {
+		items := map[string]any{}
+		if found := p.Resources["aggregated/"+kind]; len(found) > 0 {
+			items["zones/us-central1-a"] = map[string]any{kind: found}
+		}
+		return map[string]any{"kind": "compute#aggregatedList", "items": items}, nil
+	})(w, r)
 }
 
 func (p *Project) computeGet(scope string) http.HandlerFunc {
