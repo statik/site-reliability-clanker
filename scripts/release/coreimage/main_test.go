@@ -51,9 +51,16 @@ printf 'last partition' | dd of="$image" bs=1 seek=2999986 conv=notrunc 2>/dev/n
 // arm64Binary writes the header of a 64-bit ELF program for arm64.
 func arm64Binary(t *testing.T, dir string) string {
 	t.Helper()
+	return writeBinary(t, dir, 0xb7)
+}
+
+// writeBinary writes the header of a 64-bit ELF program for the machine with the code
+// machine: 0xb7 is arm64 and 0x3e is x86-64.
+func writeBinary(t *testing.T, dir string, machine byte) string {
+	t.Helper()
 	header := make([]byte, 64)
 	copy(header, "\x7fELF\x02\x01\x01")
-	header[16], header[18], header[20] = 2, 0xb7, 1
+	header[16], header[18], header[20] = 2, machine, 1
 	header[52], header[54], header[56], header[58] = 64, 56, 0, 64
 	path := filepath.Join(dir, release.CoreAsset)
 	if err := os.WriteFile(path, header, 0o755); err != nil {
@@ -279,6 +286,57 @@ func TestTheBuildNeedsEveryPathAndACloud(t *testing.T) {
 			"b", "-out", "o", "-info", "i"})
 		if err == nil || !strings.Contains(err.Error(), "give aws or gcp") {
 			t.Errorf("-cloud %q: error = %v", cloud, err)
+		}
+	}
+}
+
+// With -arch amd64 the build takes a linux/amd64 binary, asks ops for an amd64 image under its
+// own name, and writes a configuration without UEFI. The arm64 build can share the directory.
+func TestTheX86ImageForGoogleCloudIsBuiltFromAnAMD64Binary(t *testing.T) {
+	s := newStage(t, "gcp")
+	s.binary = writeBinary(t, s.dir, 0x3e)
+	args := []string{"-cloud", "gcp", "-arch", "amd64", "-ops", s.ops, "-work", s.work,
+		"-binary", s.binary, "-out", s.out, "-info", s.info}
+	if err := run(context.Background(), args); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.read(t, filepath.Join(s.work, "args")); !strings.Contains(got,
+		"core-gcp-amd64.ops.json -i clanker-core-gcp-amd64 --arch amd64 --nanos-version "+
+			release.Nanos) {
+		t.Errorf("ops got %q", got)
+	}
+	s.checkConfig(t, []string{`"gcp"`, `"169.254.169.254"`, `"Uefi": false`}, nil)
+	s.checkInfo(t, release.GCPDiskUnit)
+	image := s.read(t, filepath.Join(s.work, ".ops", "images", "clanker-core-gcp-amd64"))
+	checkPadded(t, openDiskRaw(t, s.read(t, s.out)), []byte(image))
+}
+
+func TestTheBuildRefusesTheBinaryOfTheOtherArchitecture(t *testing.T) {
+	for _, test := range []struct {
+		arch    string
+		machine byte
+		want    string
+	}{{"amd64", 0xb7, "dist/clanker-linux-amd64"}, {"arm64", 0x3e, "dist/clanker-linux-arm64"}} {
+		s := newStage(t, "gcp")
+		s.binary = writeBinary(t, s.dir, test.machine)
+		err := run(context.Background(), []string{"-cloud", "gcp", "-arch", test.arch, "-ops",
+			s.ops, "-work", s.work, "-binary", s.binary, "-out", s.out, "-info", s.info})
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("-arch %s: error = %v, want a refusal that names %s", test.arch, err,
+				test.want)
+		}
+	}
+}
+
+func TestTheArchitectureIsArm64OrAMD64ForGoogleCloud(t *testing.T) {
+	for _, test := range []struct{ cloud, arch, want string }{
+		{"gcp", "riscv64", "give arm64 or amd64"},
+		{"aws", "amd64", "for -cloud gcp only"},
+	} {
+		err := run(context.Background(), []string{"-cloud", test.cloud, "-arch", test.arch,
+			"-work", "w", "-binary", "b", "-out", "o", "-info", "i"})
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("-cloud %s -arch %s: error = %v", test.cloud, test.arch, err)
 		}
 	}
 }

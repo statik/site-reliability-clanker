@@ -266,9 +266,9 @@ func checkImageConfig(t *testing.T, config opsConfig) {
 
 // releaseImageConfig decodes the configuration of ops of the image of a release on a cloud,
 // which must hold no setting of an installation.
-func releaseImageConfig(t *testing.T, cloud string) opsConfig {
+func releaseImageConfig(t *testing.T, cloud, arch string) opsConfig {
 	t.Helper()
-	data, err := ReleaseImageConfig(cloud)
+	data, err := ReleaseImageConfig(cloud, arch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,13 +287,13 @@ func releaseImageConfig(t *testing.T, cloud string) opsConfig {
 }
 
 func TestTheImageOfAReleaseHoldsNoSettingOfAnInstallation(t *testing.T) {
-	checkImageConfig(t, releaseImageConfig(t, "aws"))
+	checkImageConfig(t, releaseImageConfig(t, "aws", "arm64"))
 }
 
 // The image on Google Cloud boots with UEFI, asks the metadata server for names and reads no
 // settings: it has no --instance-settings, which reads the user data of EC2.
 func TestTheImageOfAReleaseForGoogleCloudStartsTheCoreOnGCP(t *testing.T) {
-	config := releaseImageConfig(t, "gcp")
+	config := releaseImageConfig(t, "gcp", "arm64")
 	wantArgs := []string{"up", "--cloud", "gcp", "--demo=false", "--addr", "0.0.0.0:7070",
 		"--exit-delay=2m"}
 	if !slices.Equal(config.Args, wantArgs) {
@@ -306,9 +306,30 @@ func TestTheImageOfAReleaseForGoogleCloudStartsTheCoreOnGCP(t *testing.T) {
 	if !config.Uefi {
 		t.Error("the image has no UEFI boot, which an Arm instance of Compute Engine needs")
 	}
-	if _, err := ReleaseImageConfig("azure"); err == nil ||
+	if _, err := ReleaseImageConfig("azure", "arm64"); err == nil ||
 		!strings.Contains(err.Error(), "use aws or gcp") {
 		t.Errorf("a cloud without an image: %v", err)
+	}
+}
+
+// The x86-64 image for Google Cloud is the fallback of the boot check: it starts the same core
+// but boots the way ops makes an image for Compute Engine, without UEFI.
+func TestTheX86ImageForGoogleCloudBootsWithoutUEFI(t *testing.T) {
+	arm, x86 := releaseImageConfig(t, "gcp", "arm64"), releaseImageConfig(t, "gcp", "amd64")
+	if x86.Uefi {
+		t.Error("the x86-64 image has UEFI boot")
+	}
+	x86.Uefi = true
+	if !reflect.DeepEqual(arm, x86) {
+		t.Errorf("the configurations differ beyond UEFI: %+v and %+v", arm, x86)
+	}
+}
+
+func TestAReleaseImageIsForGoogleCloudOrArmOnAWS(t *testing.T) {
+	for _, test := range [][2]string{{"aws", "amd64"}, {"gcp", "riscv64"}} {
+		if _, err := ReleaseImageConfig(test[0], test[1]); err == nil {
+			t.Errorf("ReleaseImageConfig(%q, %q) succeeded", test[0], test[1])
+		}
 	}
 }
 

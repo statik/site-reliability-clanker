@@ -12,13 +12,18 @@
 // scripts/release/manifest puts into the release manifest. The image holds no setting of an
 // installation.
 //
+// -arch amd64 builds an x86-64 image for gcp, which the release does not ship. It is the
+// fallback of scripts/verify/gcp-core-boot-check.sh for a machine where the gVNIC driver of
+// Nanos does not bring up the network: it takes a linux/amd64 binary, and the image boots
+// without UEFI, as ops makes it for Compute Engine, and talks to virtio-net.
+//
 // ops keeps its files below WORK/.ops (OPS_HOME=WORK): the kernel that it downloads and the
 // images, so the build does not use ~/.ops. The builds for both clouds can share WORK.
 //
 // Usage:
 //
-//	go run ./scripts/release/coreimage -cloud aws|gcp -ops PROGRAM -work DIR -binary FILE \
-//	    -out FILE -info FILE
+//	go run ./scripts/release/coreimage -cloud aws|gcp [-arch arm64|amd64] -ops PROGRAM \
+//	    -work DIR -binary FILE -out FILE -info FILE
 package main
 
 import (
@@ -36,6 +41,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/release"
@@ -47,7 +53,7 @@ const gcpDiskName = "disk.raw"
 
 // paths are the inputs and the outputs of the command.
 type paths struct {
-	cloud, ops, work, binary, out, info string
+	cloud, arch, ops, work, binary, out, info string
 }
 
 func main() {
@@ -62,7 +68,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := setup.CheckARM64(p.binary); err != nil {
+	if err := setup.CheckBinary(p.binary, p.arch); err != nil {
 		return err
 	}
 	image, err := buildImage(ctx, p)
@@ -95,9 +101,11 @@ func parse(args []string) (paths, error) {
 	var p paths
 	flags := flag.NewFlagSet("coreimage", flag.ContinueOnError)
 	flags.StringVar(&p.cloud, "cloud", "", "the cloud of the image, aws or gcp")
+	flags.StringVar(&p.arch, "arch", "arm64", "the architecture of the image, arm64, or amd64 "+
+		"for gcp only")
 	flags.StringVar(&p.ops, "ops", "ops", "the ops program")
 	flags.StringVar(&p.work, "work", "", "the directory of the build, with the files of ops")
-	flags.StringVar(&p.binary, "binary", "", "the linux/arm64 binary of the core")
+	flags.StringVar(&p.binary, "binary", "", "the linux binary of the core, for -arch")
 	flags.StringVar(&p.out, "out", "", "the asset to write, "+release.CoreImageAsset+" or "+
 		release.CoreImageGCPAsset)
 	flags.StringVar(&p.info, "info", "", "the JSON file to write for scripts/release/manifest")
@@ -111,18 +119,24 @@ func parse(args []string) (paths, error) {
 	if p.cloud != "aws" && p.cloud != "gcp" {
 		return paths{}, fmt.Errorf("-cloud is %q: give aws or gcp", p.cloud)
 	}
+	if p.arch != "arm64" && p.arch != "amd64" {
+		return paths{}, fmt.Errorf("-arch is %q: give arm64 or amd64", p.arch)
+	}
+	if p.arch == "amd64" && p.cloud != "gcp" {
+		return paths{}, errors.New("-arch amd64 is for -cloud gcp only")
+	}
 	return p, nil
 }
 
 // buildImage runs `ops build` with the configuration of the image of a release and returns
 // the path of the raw disk image.
 func buildImage(ctx context.Context, p paths) (string, error) {
-	work, configPath, image, err := prepare(p.work, p.cloud)
+	work, configPath, image, err := prepare(p.work, p.cloud, p.arch)
 	if err != nil {
 		return "", err
 	}
 	cmd := exec.CommandContext(ctx, p.ops, "build", p.binary, "-c", configPath, "-i",
-		imageName(p.cloud), "--arch", "arm64", "--nanos-version", release.Nanos)
+		imageName(p.cloud, p.arch), "--arch", p.arch, "--nanos-version", release.Nanos)
 	cmd.Env = append(os.Environ(), "OPS_HOME="+work)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -135,30 +149,36 @@ func buildImage(ctx context.Context, p paths) (string, error) {
 	return image, nil
 }
 
-// imageName is the name of the image of a cloud that ops writes into WORK/.ops/images.
-func imageName(cloud string) string {
-	return "clanker-core-" + cloud
+// imageName is the name of the image of a cloud that ops writes into WORK/.ops/images. The
+// image of another architecture than arm64 has its own name, so that the builds can share
+// WORK.
+func imageName(cloud, arch string) string {
+	if arch == "arm64" {
+		return "clanker-core-" + cloud
+	}
+	return "clanker-core-" + cloud + "-" + arch
 }
 
 // prepare creates the directory of the build with the configuration of ops for the cloud in
 // it, and removes the image of an earlier build. It returns the directory, the configuration
 // and the path where ops writes the image.
-func prepare(dir, cloud string) (work, configPath, image string, err error) {
+func prepare(dir, cloud, arch string) (work, configPath, image string, err error) {
 	if work, err = filepath.Abs(dir); err != nil {
 		return "", "", "", fmt.Errorf("resolve %s: %w", dir, err)
 	}
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		return "", "", "", fmt.Errorf("create %s: %w", work, err)
 	}
-	config, err := setup.ReleaseImageConfig(cloud)
+	config, err := setup.ReleaseImageConfig(cloud, arch)
 	if err != nil {
 		return "", "", "", err
 	}
-	configPath = filepath.Join(work, "core-"+cloud+".ops.json")
+	name := strings.TrimPrefix(imageName(cloud, arch), "clanker-")
+	configPath = filepath.Join(work, name+".ops.json")
 	if err := os.WriteFile(configPath, config, 0o644); err != nil {
 		return "", "", "", fmt.Errorf("write %s: %w", configPath, err)
 	}
-	image = filepath.Join(work, ".ops", "images", imageName(cloud))
+	image = filepath.Join(work, ".ops", "images", imageName(cloud, arch))
 	if err := os.Remove(image); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", "", fmt.Errorf("remove the image of an earlier build: %w", err)
 	}
