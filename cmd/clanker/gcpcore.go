@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/statik/site-reliability-clanker/internal/gcemetadata"
 )
 
 // The messages of the lines that the core on Google Cloud writes to the serial console of
@@ -22,45 +23,59 @@ const (
 	gcpDNSLine        = "DNS answers"
 	gcpNoDNSLine      = "DNS does not answer"
 	gcpStandbyLine    = "the control plane stands by"
+	gcpSettingsLine   = "settings read from Secret Manager"
+	gcpNoSettingsLine = "the core cannot read its settings"
 )
 
-// gcpStandbyReason is why the core on Google Cloud stands by: it does not read the settings
-// of an installation there yet.
-const gcpStandbyReason = "the core reads no settings on Google Cloud yet"
+// gcpReadingReason is what /healthz says while the core reads its instance and its settings.
+const gcpReadingReason = "the core is reading its instance and its settings"
 
-// gceMetadataURL is the metadata server of Compute Engine at its address, so that a look
-// at it does not need DNS.
-const gceMetadataURL = "http://169.254.169.254/computeMetadata/v1/"
+// gcpEnvAttribute is the attribute of the instance that names the environment of the core.
+// The disk image is the same for each installation, so the home stack sets it on the
+// instance. --env replaces it.
+const gcpEnvAttribute = "clanker-env"
+
+// errGCPPartsMissing ends a start of the core on Google Cloud whose settings were read: the
+// parts that are specific to a cloud are not built for Google Cloud yet. Slice numbers are
+// those of issue #388.
+var errGCPPartsMissing = errors.New("the core on Google Cloud cannot start yet, and its " +
+	"settings were read: it has no runner launcher (Cloud Run jobs, slice 6) and no state " +
+	"backend (Cloud Storage, slice 6)")
 
 // gceNames are the names that the check of DNS resolves: the metadata server, which the DNS
 // of Compute Engine answers itself, and a name of the Google APIs, which it forwards.
 var gceNames = []string{"metadata.google.internal", "www.googleapis.com"}
 
-// gcpStandby is the core on Google Cloud until it reads settings there: it reports what it
-// finds and stands by with the reason on /healthz, while /livez answers 200.
+// gcpStandby is the core on Google Cloud: it reads its instance and its settings and reports
+// what it finds. When a read fails it stands by with the reason on /healthz, while /livez
+// answers 200, so that the console of the instance shows the reason. When the settings are
+// read, it stops with the parts that Google Cloud lacks (errGCPPartsMissing).
 type gcpStandby struct {
-	// metadataURL is the root of the metadata server, gceMetadataURL.
-	metadataURL string
-	client      *http.Client
-	lookup      func(ctx context.Context, host string) ([]string, error)
+	// metadata reads the metadata server of the instance.
+	metadata gcemetadata.Reader
+	// secretsURL is the address of a stand-in for Secret Manager, or "" for Google.
+	secretsURL string
+	lookup     func(ctx context.Context, host string) ([]string, error)
 	// tryFor is how long a check tries again, every tryEvery: the network of a new instance
 	// can come up after the core starts.
 	tryFor, tryEvery time.Duration
+	// settingsFor limits the read of the settings.
+	settingsFor time.Duration
 	// every is the period of the standby line. Each one is a step of the gate, so /livez
 	// keeps answering 200.
 	every time.Duration
 }
 
-// newGCPStandby returns the standby of a core on Compute Engine.
+// newGCPStandby returns the core of an instance of Compute Engine.
 func newGCPStandby() gcpStandby {
-	return gcpStandby{metadataURL: gceMetadataURL,
-		client: &http.Client{Timeout: 5 * time.Second}, lookup: net.DefaultResolver.LookupHost,
-		tryFor: 30 * time.Second, tryEvery: 2 * time.Second, every: time.Minute}
+	return gcpStandby{metadata: gcemetadata.New(), lookup: net.DefaultResolver.LookupHost,
+		tryFor: 30 * time.Second, tryEvery: 2 * time.Second, settingsFor: 30 * time.Second,
+		every: time.Minute}
 }
 
 // run logs the start, serves /livez and /healthz on o.addr, checks the metadata server and
-// DNS and stands by until ctx ends. A failed check is a line in the log and a part of the
-// reason, not an end: the console then shows it.
+// DNS, reads the settings and stands by until ctx ends. A failed check is a line in the log
+// and a part of the reason, not an end: the console then shows it.
 func (s gcpStandby) run(ctx context.Context, o options) error {
 	if o.instanceSettings {
 		return errors.New("--instance-settings reads the user data of an EC2 instance: it " +
@@ -68,23 +83,28 @@ func (s gcpStandby) run(ctx context.Context, o options) error {
 	}
 	slog.Info(gcpStartedLine, "version", version, "cloud", o.cloud)
 	gate := newStartGate()
-	gate.wait(gcpStandbyReason)
+	gate.wait(gcpReadingReason)
 	front, err := listen(o.addr, gate)
 	if err != nil {
 		return err
 	}
 	defer front.stop()
-	reasons := []string{gcpStandbyReason}
-	if err := s.readInstance(ctx); err != nil {
-		slog.Error(gcpNoMetadataLine, "url", s.metadataURL, "error", err)
+	var reasons []string
+	instance, err := s.readInstance(ctx)
+	if err != nil {
+		slog.Error(gcpNoMetadataLine, "url", s.metadata.URL, "error", err)
 		reasons = append(reasons, gcpNoMetadataLine)
 	}
-	gate.wait(gcpStandbyReason)
+	gate.wait(gcpReadingReason)
 	if err := s.resolve(ctx); err != nil {
 		slog.Error(gcpNoDNSLine, "error", err)
 		reasons = append(reasons, gcpNoDNSLine)
 	}
-	return s.standBy(ctx, front, gate, strings.Join(reasons, "; "))
+	if slices.Contains(reasons, gcpNoMetadataLine) {
+		return s.standBy(ctx, front, gate, strings.Join(reasons, "; "))
+	}
+	gate.wait(gcpReadingReason)
+	return s.startWithSettings(ctx, o, instance, front, gate, reasons)
 }
 
 // standBy answers each request with the reason, and logs it every period, until ctx ends or
@@ -106,52 +126,34 @@ func (s gcpStandby) standBy(ctx context.Context, front *httpFront, gate *startGa
 	}
 }
 
-// readInstance reads the project, the zone, the machine type and the ID of the instance
-// from the metadata server and logs them.
-func (s gcpStandby) readInstance(ctx context.Context) error {
+// readInstance reads the project, the zone, the name, the machine type and the ID of the
+// instance from the metadata server and logs them.
+func (s gcpStandby) readInstance(ctx context.Context) (gcemetadata.Instance, error) {
+	var instance gcemetadata.Instance
+	err := s.retry(ctx, func(ctx context.Context) error {
+		var err error
+		instance, err = s.metadata.Instance(ctx)
+		return err
+	})
+	if err != nil {
+		return gcemetadata.Instance{}, err
+	}
 	values := map[string]string{}
-	for _, key := range []string{"project/project-id", "instance/zone",
-		"instance/machine-type", "instance/id"} {
+	for _, key := range []string{"instance/machine-type", "instance/id"} {
 		err := s.retry(ctx, func(ctx context.Context) error {
-			value, err := s.metadata(ctx, key)
-			values[key] = value
+			var err error
+			values[key], err = s.metadata.Get(ctx, key)
 			return err
 		})
 		if err != nil {
-			return err
+			return gcemetadata.Instance{}, err
 		}
 	}
-	// The zone and the machine type are paths such as projects/123/zones/us-central1-a.
-	slog.Info(gcpMetadataLine, "project", values["project/project-id"],
-		"zone", path.Base(values["instance/zone"]),
-		"machine_type", path.Base(values["instance/machine-type"]),
+	// The machine type is a path such as projects/123/machineTypes/c4a-standard-1.
+	slog.Info(gcpMetadataLine, "project", instance.Project, "zone", instance.Zone,
+		"instance", instance.Name, "machine_type", path.Base(values["instance/machine-type"]),
 		"instance_id", values["instance/id"])
-	return nil
-}
-
-// metadata reads one value from the metadata server. The server answers only a request with
-// the header Metadata-Flavor, and names itself with the same header.
-func (s gcpStandby) metadata(ctx context.Context, key string) (string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.metadataURL+key, nil)
-	if err != nil {
-		return "", err
-	}
-	request.Header.Set("Metadata-Flavor", "Google")
-	response, err := s.client.Do(request)
-	if err != nil {
-		return "", err
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
-	if err != nil {
-		return "", fmt.Errorf("read %s: %w", key, err)
-	}
-	if response.StatusCode != http.StatusOK ||
-		response.Header.Get("Metadata-Flavor") != "Google" {
-		return "", fmt.Errorf("%s answered %s without the header Metadata-Flavor: Google: "+
-			"this is not the metadata server of Compute Engine", key, response.Status)
-	}
-	return strings.TrimSpace(string(body)), nil
+	return instance, nil
 }
 
 // resolve resolves each name of gceNames and logs the addresses.

@@ -59,6 +59,9 @@ type Project struct {
 	Survey *Survey
 	// Audit is what the permission audit reads and changes, or nil for nothing.
 	Audit *Audit
+	// Secrets are the latest values of the secrets of Secret Manager by secret ID. A nil
+	// value is a secret with no version.
+	Secrets map[string][]byte
 
 	mu         sync.Mutex
 	server     *httptest.Server
@@ -77,6 +80,8 @@ type Call struct {
 	Token string
 	// Body is the body of the call, or the metadata part of an upload.
 	Body []byte
+	// Path is the path and the query of the request, such as the secret that a call reads.
+	Path string
 }
 
 // Error is an answer of Google that refuses a call: an HTTP status with the error body of
@@ -216,6 +221,7 @@ func (p *Project) routes() http.Handler {
 		p.answer("compute.globalOperations.wait", p.waitOperation))
 	p.surveyRoutes(mux)
 	p.auditRoutes(mux)
+	p.secretRoutes(mux)
 	p.instanceRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, Error{Status: http.StatusNotImplemented, Reason: "notImplemented",
@@ -258,7 +264,8 @@ func (p *Project) answer(method string, h handler) http.HandlerFunc {
 // The project must be locked.
 func (p *Project) admit(method string, r *http.Request, body []byte) *Error {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	p.calls = append(p.calls, Call{Method: method, Token: token, Body: body})
+	p.calls = append(p.calls, Call{Method: method, Token: token, Body: body,
+		Path: r.URL.RequestURI()})
 	if p.Token != "" && token != p.Token {
 		return &Error{Status: http.StatusUnauthorized, Reason: "authError",
 			Message: "Request had invalid authentication credentials."}

@@ -30,6 +30,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/detect"
 	"github.com/statik/site-reliability-clanker/internal/dispatch"
 	"github.com/statik/site-reliability-clanker/internal/forge"
+	"github.com/statik/site-reliability-clanker/internal/gcemetadata"
 	"github.com/statik/site-reliability-clanker/internal/localtarget"
 	"github.com/statik/site-reliability-clanker/internal/monitor"
 	"github.com/statik/site-reliability-clanker/internal/notify"
@@ -621,7 +622,7 @@ func buildWatchers(ctx context.Context, c *components, o options, on target,
 			}
 			return notify.ParseRules([]byte(raw))
 		})
-	llm, models, err := chooseLLM(os.Getenv, bedrockFor(ctx, o), gceToken(newGCPStandby()))
+	llm, models, err := chooseLLM(os.Getenv, bedrockFor(ctx, o), gceToken(gcemetadata.New()))
 	if err != nil {
 		return err
 	}

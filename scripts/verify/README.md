@@ -101,7 +101,7 @@ target and Python 3.
   about x86 or EC2. The core there has no AWS setting, so it proposes no deployment and no
   job runs in it.
 - `gcp-core-boot-check.sh` proves the boot and the network of the core on one instance, Arm or with `--arch amd64` x86-64.
-  The core reads no settings on Google Cloud yet, so it has no database and plans nothing.
+  The instance has no service account and no secret, so the core reads no settings, has no database and plans nothing.
 - `aws-core-check.sh` replaces AWS with stand-ins. It says nothing about IAM, the trust
   policies of the roles, the session tags that a trust policy needs, Fargate start times,
   the network between a task and the core, or KMS. MinIO has no roles: each STS session has

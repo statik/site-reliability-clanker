@@ -67,7 +67,7 @@ ran on the local target.
 | iOS app | `ios/build.sh`: 105 tests passed and the app ran in the simulator with the device flow (2026-11-17). Never run on a real phone |
 | Site and video | https://statik.github.io/site-reliability-clanker/, built from the main branch. The video uses the owner's ElevenLabs voice |
 | Platform code of a new release | A start whose platform code differs from the branch `upstream` of the forge opens the pull request "Update the platform code to release X" and its work item (#258). See "Platform code of a new release" |
-| Core on Google Cloud | Built offline (#388, slice 1a): the disk image `clanker-core-gcp-arm64.tar.gz`, `clanker gcp import-image` and the core with `--cloud gcp`, which stands by. Tested with `internal/gcptest` and under QEMU. Not booted on Compute Engine yet. See "The core on Google Cloud" |
+| Core on Google Cloud | Built offline (#388, slice 1a): the disk image `clanker-core-gcp-arm64.tar.gz`, `clanker gcp import-image` and the core with `--cloud gcp`, which stands by, or (slice 1b) reads its settings from Secret Manager and stops at the missing GCP parts. Tested with `internal/gcptest` and under QEMU. Not booted on Compute Engine yet. See "The core on Google Cloud" |
 | Drift: reconcile, keep or delegate | `scripts/verify/drift_check.py --secret-pack gatehouse` passed on kind with real OpenTofu plans on 2026-12-03 (#394). See "Drift: reconcile, keep or delegate" |
 
 `scripts/verify/README.md` describes each check and its result line.
@@ -1038,7 +1038,8 @@ This ran only against a fake CloudTrail in the tests, never against AWS.
 
 Issue #388 brings the control plane to Google Cloud in slices. Slice 1a is for the
 riskiest part: that the core boots as a Nanos unikernel on an Arm instance of Compute
-Engine. It was built and tested offline. The live boot is the next step.
+Engine. It was built and tested offline. The live boot is the next step. Slice 1b, the
+settings from Secret Manager, is built and tested offline too.
 
 ### The disk image of a release
 
@@ -1080,11 +1081,61 @@ stands in for Cloud Storage and Compute Engine in the tests, through
 The core writes four lines to the serial console: `the core started` with `cloud=gcp`,
 `the metadata server answers` with the project, the zone, the machine type and the ID of
 the instance, `DNS answers` with the addresses of `metadata.google.internal` and
-`www.googleapis.com`, and `the control plane stands by`. It reads no settings and opens no
-database yet: Secret Manager is slice 1b. A check that fails is an error line and a part of
-the reason, not an exit, so the instance stays up and the console keeps the line.
-`/livez` answers 200, and `/healthz` answers 503 with the reason. The standby line comes
-again each minute.
+`www.googleapis.com`, and `the control plane stands by`. A check that fails is an error line
+and a part of the reason, not an exit, so the instance stays up and the console keeps the
+line. `/livez` answers 200, and `/healthz` answers 503 with the reason. The standby line
+comes again each minute. Slice 1b adds the settings, below.
+
+### The identity and the settings of the core
+
+`internal/gcemetadata` reads the metadata server with the header `Metadata-Flavor: Google`:
+the project ID, the zone, the name of the instance, the email of its default service
+account, and an access token from `instance/service-accounts/default/token`. A call has a
+timeout of 5 seconds. It is tried up to 4 times when there is no answer or the answer is 429
+or 5xx, with a wait that starts at 500 ms and doubles. An answer without the header is not
+the metadata server and is not tried again. A value that is not set (404) is `ErrNotFound`.
+
+`internal/gcpsecrets` is the counterpart of `internal/awsparams`. One secret holds one
+setting, and its ID is `clanker-<env>-<NAME>`, such as `clanker-prod-CLANKER_ADMIN_EMAIL`.
+The core lists the secrets with the filter `name:clanker-<env>-`, keeps the ones whose rest
+is a setting name (capital letters, digits, underscores), and reads the latest version of
+each with the REST client of `google.golang.org/api` (secretmanager v1) and the token of the
+metadata server. It reads no other secret: not the database password of the home stack
+(`clanker-<env>-postgres-admin`) and not the secrets of an environment whose name starts with
+the same words (`clanker-prod-2-...`). The checks and the messages are those of AWS with the
+cloud name changed: the environment name must be valid (3 to 13 characters, as for the
+service accounts); no secret is an error (`there is no secret named clanker-prod-<NAME> in
+the project ...`); a setting name must start with `CLANKER_` or `OPENROUTER_`; a name that
+starts with `CLANKER_TEST_` is refused; a read that Google refuses says which permissions
+the service account needs, and a read with no answer says to check the network.
+
+`<env>` is `--env`, or else the attribute `clanker-env` of the instance (the disk image is
+the same for each installation, so the home stack must set the attribute). The core puts the
+settings into its environment, as `loadParameters` does on AWS, and logs `settings read from
+Secret Manager` with the names, never the values. Each failed read is the error line `the
+core cannot read its settings` and the reason on `/healthz`, and the core stands by as before
+(so the check of the boot, which has no service account, still reaches `the control plane
+stands by`). When the settings are read and valid (`startSettings`), the core stops with one
+error that names what Google Cloud lacks: the runner launcher (Cloud Run jobs, slice 6) and
+the state backend (Cloud Storage, slice 6). The model client exists (see below), and the core
+reads the token of its service account with `gcemetadata`, as the check of the settings does. The
+checks of the database and of the signing key are in `up`, which this core does not reach
+yet.
+
+Tests use `internal/gcptest`: `Metadata` is a stand-in for the metadata server (the header,
+a token, 404 for an instance with no service account, 503 for the first calls), and the
+project answers `secrets.list` and `secrets.versions.access` from `Project.Secrets`, with the
+path of each call in `Call.Path`. They cover: success, no secret, access denied, list denied,
+no token, a refused token, a token that Secret Manager does not accept, no environment, a
+setting of the checks, and secrets of another environment that are not read.
+
+Not tried live: that the service account of the instance can list and read the secrets (the
+list is checked on the project, so the role of the core needs `secretmanager.secrets.list`
+there, and `secretmanager.versions.access` on the secrets of its environment only, for
+example with an IAM condition on the name); that Private Google Access gives the instance a
+path to `secretmanager.googleapis.com`; that the filter `name:` and the base64 of the payload
+behave as the REST documentation says. The home stack (slice 3) must make the secrets, the
+attribute `clanker-env` and the service account with the scope `cloud-platform`.
 
 A local build of the image booted under QEMU on this Mac, with the kernel given directly
 to QEMU and a virtio disk and network. There the metadata server and DNS do not answer: the
