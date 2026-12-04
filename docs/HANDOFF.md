@@ -867,7 +867,7 @@ type the entries of the phases of its action (create: create and read; update: u
 read; destroy: delete; replace: all three). Each create and tag call gets the required tags
 of `required_tags` in `CLANKER_AWS_LAYER_VARIABLES`, and each call gets
 `aws:RequestedRegion` with the region of the environment. An entry with `simulate` gets its
-simulated form, so `eks:CreateCluster` and the EKS calls on path ARNs (#300, #398) go to
+simulated form, so `eks:CreateCluster` and the EKS calls on ARNs that it does not take (#300, #398) go to
 the simulator as `*` without the scope policy and give no false refusal. The core then calls
 `iam:SimulatePrincipalPolicy` for the role `applier-<layer>` of the output `identities` of
 `00-bootstrap`, in batches (one role, resource, context and left-out policies each). A call
@@ -879,7 +879,7 @@ for each call whose simulation leaves policies out, the core reads those policie
 (`iam:GetPolicy`, `iam:GetPolicyVersion`), each once, and evaluates the call on its own
 resource with the evaluator of the offline check (`internal/iampolicy`). A Deny there is a
 refusal: "This apply would be refused: eks:UpdateClusterConfig on
-arn:aws:eks:<region>:<account>:/clusters/clanker-<env>/update-config by the statement
+arn:aws:eks:<region>:<account>:cluster/clanker-<env>/* by the statement
 ClusterOfThisEnvironmentOnly of the policy clanker-<env>-scope. The IAM simulator does not
 take this resource, so the core evaluated the policy on it". Before this check, the rehearsal
 of the 20-cluster update of #398 allowed `eks:UpdateClusterConfig` on the cluster ARN, and the
@@ -948,54 +948,60 @@ AWS.
 
 ### The path ARNs of EKS
 
-For some calls EKS checks another resource than the ARN of the Service Authorization
-Reference. The refusal is a 403 "User is not authorized to perform this action", with no
-message and no resource in CloudTrail. The scope statement `ClusterOfThisEnvironmentOnly`
-passes `:/createaddon` and the paths below `:/clusters/clanker-<env>` (#301, #398); the IAM
-simulator takes none of them.
+For some calls EKS checks another resource than the one that the Service Authorization
+Reference names. The refusal is a 403 "User is not authorized to perform this action", with no
+message and no resource in CloudTrail, and the IAM simulator allows the call.
 
-| Calls | ARN in the table | Status |
+What was seen live:
+
+| Calls | ARNs that EKS checks | Status |
 |---|---|---|
-| `CreateAddon` and the tags of the new add-on | `:/createaddon` | Seen live: refused without the path (#300), created with it (#301). Which of the two calls needed it was not seen |
-| `UpdateClusterConfig` | `:/clusters/clanker-<env>/update-config` | Seen live: refused while the scope passed the cluster ARN (#398). The resource that EKS checks was not seen; this path is a guess |
-| `UpdateClusterVersion`, `DeleteCluster`, `UpdateNodegroupConfig`, `UpdateNodegroupVersion`, `DeleteNodegroup`, `DeleteAddon`, `DescribeUpdate` | The REST path of the call | Guessed from the API reference. Not seen live |
-| `CreateCluster`, `CreateNodegroup`, `CreateAccessEntry`, `AssociateAccessPolicy`, the tags of these creates | The ARN of the reference | Seen live: they worked under the scope, which passes no path for them |
+| `CreateAddon` and the tags of the new add-on | `:/createaddon` | Refused without the path (#300), created with it (#301). Which of the two calls needed it was not seen |
+| `UpdateClusterConfig` on a cluster that exists | `cluster/<name>` and `cluster/<name>/<something>` | Probed (#398), below |
+| `UpdateClusterVersion`, `DeleteCluster`, the tags of the cluster | The same two, by the same shape | Not probed |
+| `CreateCluster`, `CreateNodegroup`, `CreateAccessEntry`, `AssociateAccessPolicy` | The ARN of the reference | They worked under the scope |
+
+The first guess for #398 was that EKS checks the REST path of the call, such as
+`:/clusters/<name>/update-config`. It was wrong: the probe below shows that EKS checks no
+path ARN for `UpdateClusterConfig`. The scope statement `ClusterOfThisEnvironmentOnly` passed
+`cluster/clanker-<env>` and refused the second resource, which matches
+`cluster/clanker-<env>/*`. The statement now passes `cluster/clanker-<env>/*` as well. A
+cluster name cannot contain `/`, and the `/` after the name is required, so `clanker-<env>2`
+and `clanker-<env>-core` do not match. The scope still passes `:/createaddon` and
+`:/clusters/<name>/addons/*`, which #300 and #301 saw live. The calls on node groups, add-ons
+and other kinds already have their `<kind>/<name>/*` ARNs in the scope. Whether EKS checks
+them in a nested form too (for example `UpdateNodegroupConfig` on the cluster ARN and the
+node group ARN) is not known; the scope passes the cluster ARN, `cluster/<name>/*` and
+`nodegroup/<name>/*`, which covers that shape.
 
 The scope refuses no `eks:Describe*` or `eks:List*` call, so their form does not matter to it.
 
-In 2020 and 2021 EKS checked the POST calls of add-ons against the name of the operation
-(`:/createaddon`, `:/updateaddon`) and the other calls against their REST path
-(aws/containers-roadmap#1172). By that pattern `UpdateClusterConfig` would be checked against
-`:/updateclusterconfig`, which names no cluster. The scope does not pass such a path: it could
-let an agent role change a cluster of another environment. If the apply of #398 is refused
-again with the scope of this commit, find the resource first.
+How the second resource was found, without a change to a cluster. A temporary role, with the
+tags that the organization requires, had the policies of `applier-20-cluster`. Each call was
+`update-cluster-config` on the existing cluster with its present settings. That call answers
+`InvalidParameterException` when it is authorized, and `AccessDeniedException` when it is
+not. Three steps:
 
-To find the resource that EKS checks for a call, without a change to a cluster (not run
-yet): an operator of the account makes a role `clanker-arn-probe` (it costs nothing) that
-only the operator's own role may assume, with the tags that the organization requires and an
-inline policy that allows `eks:*` on `*`. For each candidate, the operator assumes it with a
-session policy that allows `eks:*` on `*` and denies the call on the candidate only, and
-calls it, with the keys of that session, on a cluster that does not exist:
+1. Remove layers. With the boundary, the inline policy and the three scope policies, the call
+   was refused. Without the boundary, still refused. Without `scope-tags`, still refused.
+   Without `clanker-<env>-scope`, authorized. Then each statement of that policy alone:
+   only `ClusterOfThisEnvironmentOnly` refused.
+2. Deny one ARN. The role assumed a session with a session policy that allowed `eks:*` and
+   denied `eks:UpdateClusterConfig` on one resource. A Deny on `cluster/<name>` refused the
+   call. A Deny on each path form (`:/clusters/<name>`, `:/clusters/<name>/update-config`,
+   `:/updateclusterconfig`, `:/*`, `update/*`, and the node group, add-on and access entry
+   ARNs) did not.
+3. Deny everything but one ARN. A Deny with `NotResource` of `cluster/<name>` alone refused
+   the call, so EKS checks a second resource. Adding `cluster/*` or any EKS ARN to the
+   `NotResource` stopped the refusal, and adding path ARNs did not, so the second resource is
+   an EKS cluster ARN. Adding `cluster/<name>/*`, `cluster/<name>*` or `cluster/clanker-*`
+   stopped the refusal; `cluster/*-test` and `cluster/[a-b]*` did not. So the second
+   resource matches `cluster/<name>/*`.
 
-```
-aws sts assume-role --role-arn arn:aws:iam::<account>:role/clanker-arn-probe \
-  --role-session-name arn-probe --policy file://deny-candidate.json
-aws eks update-cluster-config --region <region> --name clanker-arn-probe-none \
-  --resources-vpc-config endpointPrivateAccess=true
-```
-
-`deny-candidate.json` is `{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-"Action":"eks:*","Resource":"*"},{"Effect":"Deny","Action":"eks:UpdateClusterConfig",
-"Resource":"<candidate>"}]}`. AccessDeniedException means that EKS checks the candidate,
-ResourceNotFoundException that it does not; a call that EKS checks on two resources is
-refused for each of them. Two controls come first: without the Deny the call must give
-ResourceNotFoundException, and with the Deny on `*` AccessDeniedException, which shows that
-EKS checks the rights before it looks for the cluster. If that control gives
-ResourceNotFoundException, the check needs the cluster of the environment and a body with
-its present endpoint settings, which changes nothing. The candidates for a cluster `N`:
-`arn:aws:eks:<region>:<account>:cluster/N`, `...:/clusters/N`,
-`...:/clusters/N/update-config`, `...:/updateclusterconfig` and `...:/*` (any path). The
-same works for the other calls of the table. Then the operator removes the role.
+The same probe works for the other calls: change the action and the candidate ARNs. The
+rehearsal now evaluates the scope policy on `cluster/<name>/*` (`permissions.yaml`, the entry
+of `UpdateClusterConfig`), and refuses an update when the scope would deny it. The change to
+`scope.tf` takes effect only when `00-bootstrap` is applied through the installer.
 
 ### What CloudTrail shows after an apply
 

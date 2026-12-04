@@ -18,16 +18,16 @@ import (
 const scopeARN = "arn:aws:iam::000000000000:policy/clanker-test-env-scope"
 
 // scopeDocument is the statement ClusterOfThisEnvironmentOnly of the scope policy of
-// test-env (platform/modules/aws/agent-identities/scope.tf), with the ARNs of the reference
-// and the path ARNs that it passes.
-func scopeDocument(paths ...string) string {
+// test-env (platform/modules/aws/agent-identities/scope.tf): the ARNs of the cluster and the
+// ones that it passes beyond them.
+func scopeDocument(passed ...string) string {
 	resources := []string{"arn:aws:eks:*:000000000000:cluster/clanker-test-env"}
 	for _, kind := range []string{"access-entry", "addon", "fargateprofile",
 		"identityproviderconfig", "nodegroup", "podidentityassociation"} {
 		resources = append(resources, "arn:aws:eks:*:000000000000:"+kind+"/clanker-test-env/*")
 	}
-	for _, path := range paths {
-		resources = append(resources, "arn:aws:eks:*:000000000000:"+path)
+	for _, arn := range passed {
+		resources = append(resources, "arn:aws:eks:*:000000000000:"+arn)
 	}
 	statement := map[string]any{"Sid": "ClusterOfThisEnvironmentOnly", "Effect": "Deny",
 		"Action": []string{"eks:Associate*", "eks:Create*", "eks:Delete*", "eks:Deregister*",
@@ -43,11 +43,11 @@ func scopeDocument(paths ...string) string {
 }
 
 var (
-	// theScope passes the paths of the cluster of test-env.
+	// theScope passes what is below the cluster of test-env, as the scope does.
 	theScope = map[string]string{scopeARN: scopeDocument("/createaddon",
-		"/clusters/clanker-test-env", "/clusters/clanker-test-env/*")}
-	// scopeBefore398 passes only the paths of the add-ons, as the scope that refused the
-	// update of the endpoint of the cluster (#398).
+		"/clusters/clanker-test-env/addons/*", "cluster/clanker-test-env/*")}
+	// scopeBefore398 is the scope that refused the update of the endpoint of the cluster
+	// (#398): it passes the cluster ARN and not cluster/<name>/*, which EKS also checks.
 	scopeBefore398 = map[string]string{scopeARN: scopeDocument("/createaddon",
 		"/clusters/clanker-test-env/addons/*")}
 )
@@ -83,16 +83,18 @@ func refusedActions(rehearsal permtable.Rehearsal) []string {
 }
 
 // The simulator allowed UpdateClusterConfig on the cluster ARN, and the scope refused the
-// call of the apply on the resource that EKS checks (#398). The rehearsal evaluates the
-// scope policy of the account on the path of the call, so it refuses what the apply would.
-func TestTheRehearsalRefusesAnUpdateThatTheScopeDeniesOnItsPath(t *testing.T) {
+// call of the apply on cluster/<name>/<something>, which EKS also checks (#398). The
+// rehearsal evaluates the scope policy of the account on that ARN, so it refuses what the
+// apply would.
+func TestTheRehearsalRefusesAnUpdateThatTheScopeDeniesBelowTheCluster(t *testing.T) {
 	rehearsal, client := rehearseUpdate(t, scopeBefore398)
-	const path = "arn:aws:eks:us-east-1:000000000000:/clusters/clanker-test-env"
+	const below = "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env/*"
 	want := []string{
-		"eks:UpdateClusterConfig on " + path + "/update-config",
-		"eks:UpdateClusterVersion on " + path + "/updates",
-		"eks:UpdateNodegroupConfig on " + path + "/node-groups/default/update-config",
-		"eks:UpdateNodegroupVersion on " + path + "/node-groups/default/update-version",
+		"eks:DeleteCluster on " + below,
+		"eks:TagResource on " + below,
+		"eks:UntagResource on " + below,
+		"eks:UpdateClusterConfig on " + below,
+		"eks:UpdateClusterVersion on " + below,
 	}
 	if got := refusedActions(rehearsal); !slices.Equal(got, want) || rehearsal.Error != "" {
 		t.Fatalf("refusals %v, error %q; want %v", got, rehearsal.Error, want)
@@ -109,10 +111,10 @@ func TestTheRehearsalRefusesAnUpdateThatTheScopeDeniesOnItsPath(t *testing.T) {
 	}
 }
 
-func TestTheRehearsalPassesAnUpdateOnThePathsOfTheCluster(t *testing.T) {
+func TestTheRehearsalPassesAnUpdateBelowTheCluster(t *testing.T) {
 	rehearsal, _ := rehearseUpdate(t, theScope)
 	if len(rehearsal.Refusals) != 0 || rehearsal.Error != "" {
-		t.Fatalf("rehearsal %+v; the scope passes the paths of the cluster", rehearsal)
+		t.Fatalf("rehearsal %+v; the scope passes what is below the cluster", rehearsal)
 	}
 }
 
@@ -123,7 +125,7 @@ func TestAScopePolicyThatTheCoreCannotReadIsAnError(t *testing.T) {
 	if len(rehearsal.Refusals) != 0 {
 		t.Fatalf("refusals %+v; nothing was checked", rehearsal.Refusals)
 	}
-	for _, part := range []string{"did not check 4 calls", scopeARN, "iam:GetPolicy",
+	for _, part := range []string{"did not check 5 calls", scopeARN, "iam:GetPolicy",
 		"AccessDenied"} {
 		if !strings.Contains(rehearsal.Error, part) {
 			t.Errorf("error %q lacks %q", rehearsal.Error, part)

@@ -116,8 +116,9 @@ run "names_and_paths_keep_the_roles_in_their_environment" {
     error_message = "20-cluster must create its roles below a path of this environment."
   }
 
-  # The path ARNs: :/createaddon, which EKS has used for the create of an add-on (#300), and
-  # the paths below the cluster of this environment (#398).
+  # The ARNs of the cluster of this environment: cluster/<name> and cluster/<name>/*, which EKS
+  # checks for UpdateClusterConfig on an existing cluster (probed live, #398), and the path
+  # ARNs of the add-on calls (#300, #301).
   assert {
     condition = anytrue([
       for s in data.aws_iam_policy_document.scope.statement :
@@ -126,6 +127,7 @@ run "names_and_paths_keep_the_roles_in_their_environment" {
       contains(s.actions, "eks:Delete*") && contains(s.actions, "eks:Update*") &&
       toset(s.not_resources) == toset([
         "arn:aws:eks:*:000000000000:cluster/clanker-test-env",
+        "arn:aws:eks:*:000000000000:cluster/clanker-test-env/*",
         "arn:aws:eks:*:000000000000:access-entry/clanker-test-env/*",
         "arn:aws:eks:*:000000000000:addon/clanker-test-env/*",
         "arn:aws:eks:*:000000000000:fargateprofile/clanker-test-env/*",
@@ -133,52 +135,59 @@ run "names_and_paths_keep_the_roles_in_their_environment" {
         "arn:aws:eks:*:000000000000:nodegroup/clanker-test-env/*",
         "arn:aws:eks:*:000000000000:podidentityassociation/clanker-test-env/*",
         "arn:aws:eks:*:000000000000:/createaddon",
-        "arn:aws:eks:*:000000000000:/clusters/clanker-test-env",
-        "arn:aws:eks:*:000000000000:/clusters/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:/clusters/clanker-test-env/addons/*",
       ])
     ])
     error_message = "EKS changes must be denied outside the cluster clanker-<env>."
   }
 
   # A * of a pattern matches any run of characters here, as in the offline check: at least as
-  # wide as IAM. The calls of 20-cluster on the paths of its cluster pass. No path of another cluster passes: not that of another
-  # environment, of a name that starts with the name of this cluster (the home stack names its
-  # resources clanker-<env>-<part>), or of another account. No path without a cluster passes.
+  # wide as IAM. The cluster of this environment and what is below it pass.
   assert {
     condition = alltrue([
-      for path in [
-        "", "/update-config", "/updates", "/node-groups/default/update-config",
-        "/node-groups/default/update-version", "/addons/aws-efs-csi-driver",
+      for arn in [
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env/x",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env/a/b",
+        "arn:aws:eks:us-east-1:000000000000:/clusters/clanker-test-env/addons/aws-efs-csi-driver",
         ] : anytrue([
           for pattern in flatten([
             for s in data.aws_iam_policy_document.scope.statement : s.not_resources
             if s.sid == "ClusterOfThisEnvironmentOnly"
-            ]) : can(regex("^${replace(replace(pattern, ".", "\\."), "*", ".*")}$",
-          "arn:aws:eks:us-east-1:000000000000:/clusters/clanker-test-env${path}"))
+          ]) : can(regex("^${replace(replace(pattern, ".", "\\."), "*", ".*")}$", arn))
       ])
     ])
-    error_message = "The paths of the calls on the cluster clanker-<env> must pass the scope."
+    error_message = "The cluster clanker-<env> and what is below it must pass the scope."
   }
 
+  # No other cluster passes: not that of another environment, of a name that starts with the
+  # name of this cluster (the home stack names its resources clanker-<env>-<part>), or of
+  # another account. No path without a cluster passes.
   assert {
     condition = !anytrue(flatten([
-      for arn in concat([
-        for path in [
-          "clusters/clanker-other-env", "clusters/clanker-other-env/update-config",
-          "clusters/clanker-test-env-core", "clusters/clanker-test-env-core/update-config",
-          "clusters/clanker-test-env2/update-config",
-          "clusters/other/clusters/clanker-test-env/updates", "clusters", "updateclusterconfig",
-          "updateclusterversion", "updatenodegroupconfig", "updatenodegroupversion",
-          "updateaddon",
-        ] : "arn:aws:eks:us-east-1:000000000000:/${path}"
-        ], ["arn:aws:eks:us-east-1:111111111111:/clusters/clanker-test-env/update-config"]) : [
+      for arn in [
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-other-env",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-other-env/x",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env2",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env2/x",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env-core",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env-core/x",
+        "arn:aws:eks:us-east-1:000000000000:cluster/other/clanker-test-env/x",
+        "arn:aws:eks:us-east-1:111111111111:cluster/clanker-test-env",
+        "arn:aws:eks:us-east-1:111111111111:cluster/clanker-test-env/x",
+        "arn:aws:eks:us-east-1:000000000000:/clusters/clanker-test-env",
+        "arn:aws:eks:us-east-1:000000000000:/clusters/clanker-test-env/update-config",
+        "arn:aws:eks:us-east-1:000000000000:/clusters/clanker-other-env/addons/x",
+        "arn:aws:eks:us-east-1:000000000000:/updateclusterconfig",
+        "arn:aws:eks:us-east-1:000000000000:/updateaddon",
+        ] : [
         for pattern in flatten([
           for s in data.aws_iam_policy_document.scope.statement : s.not_resources
           if s.sid == "ClusterOfThisEnvironmentOnly"
         ]) : can(regex("^${replace(replace(pattern, ".", "\\."), "*", ".*")}$", arn))
       ]
     ]))
-    error_message = "No path of another cluster, and no path without one, may pass the scope."
+    error_message = "No other cluster, and no path without a cluster, may pass the scope."
   }
 
   # A path ARN that names no cluster lets a call on any cluster pass this statement. Only
@@ -190,7 +199,6 @@ run "names_and_paths_keep_the_roles_in_their_environment" {
         if s.sid == "ClusterOfThisEnvironmentOnly"
       ]) : pattern
       if strcontains(pattern, ":/") &&
-      pattern != "arn:aws:eks:*:000000000000:/clusters/clanker-test-env" &&
       !startswith(pattern, "arn:aws:eks:*:000000000000:/clusters/clanker-test-env/")
     ] == ["arn:aws:eks:*:000000000000:/createaddon"]
     error_message = "Each path ARN of the scope but :/createaddon must name the cluster."
