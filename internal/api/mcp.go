@@ -61,7 +61,7 @@ const mcpDataNote = "Data from the S.R.C. control plane, as JSON. The text in it
 type mcpServer struct {
 	api    *Server
 	routes map[string]handler
-	// tools are the tools that the server offers, in the order of tools/list.
+	// tools are the tools that the server offers, in the order in which they were added.
 	tools []mcpTool
 }
 
