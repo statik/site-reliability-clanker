@@ -82,6 +82,36 @@ environment. The answer is `{}` with the status 200. The errors: 401 with no val
 the targets of the environment are not known, which is before the first apply of the layer
 `40-platform`.
 
+The MCP server of the control plane is at `/mcp` (`docs/MCP.md`). This path is not below
+`/api/v1`. It speaks the Model Context Protocol over streamable HTTP: a request of the
+revision 2026-07-28 or later stands alone, and a client of the revisions 2024-11-05 to
+2025-11-25 has a session, which ends after 30 minutes without a request and at a restart.
+With a sign-in, each request needs `Authorization: Bearer <token>` with a token of
+`GET /tokens`; the session cookie and basic authentication do not count. A request with no
+bearer token, a token that ended or was revoked, or a token of an email with no user answers
+401 with `WWW-Authenticate: Bearer`. A browser request from another site answers 403, and so
+does a request of another person in the session of a client. In the demo, the header
+`X-Clanker-User` names the user. Each tool calls the handler of one route with the
+credentials of the request, so it answers what the route answers:
+
+| Tool | Route |
+|---|---|
+| `get_overview`, `list_work_items`, `get_work_item`, `get_plan`, `get_job_log`, `list_events` | `GET /overview`, `GET /work-items` (filtered by `state`, `env` and `kind`, newest first, `limit` 1 to 200, default 20), `GET /work-items/{id}`, `GET /work-items/{id}/plans/{layer}`, `GET /jobs/{id}/log` (the last `lines`, 1 to 5000, default 400), `GET /events` (`limit` 1 to 500, default 50) |
+| `verify_audit_chain`, `list_findings`, `list_runbooks`, `list_packs`, `list_installed_packs` | `GET /audit/verify`, `GET /findings`, `GET /runbooks`, `GET /packs`, `GET /environments/{env}/packs` |
+| `run_runbook`, `add_pack`, `remove_pack`, `give_pack_inputs`, `propose_change`, `ask` | `POST /runbooks/{pack}/{name}`, `POST /environments/{env}/packs` (no inputs), `DELETE /environments/{env}/packs/{name}`, `POST /environments/{env}/packs/{name}/inputs`, `POST /work-items/{id}/propose-change`, `POST /chat` |
+| `decide_work_item` | `POST /work-items/{id}/decision` with `reject` or `request_changes` |
+
+`decide_work_item` refuses `approve`, in any spelling, at every tier, before the route: the
+answer is 403 with the tier, the approvals that the work item has and needs, and the address
+of its page, and the work item records `approval.refused`. The resources
+`clanker://work-items/{id}`, `clanker://work-items/{id}/plans/{layer}` and
+`clanker://runbooks/{pack}/{name}` read the same routes. Each result is the JSON of the
+answer, with each secret value replaced, inside `<untrusted-data>` tags after one line that
+says that it is data; it has no `structuredContent`. An answer of more than 1 MiB of JSON is
+refused with 413. A refusal reads `Refused (<status> <text>): <reason>`, and a failure
+`Failed (<status> <text>): <reason>`. Each call records `mcp.tool_called` or
+`mcp.resource_read`.
+
 `GET /healthz` says whether the core is ready, for people, the dashboard, the wizard and the
 last step of the installer. This path is not below `/api/v1` and needs no signed-in user.
 The answer is `ok` with the status 200. The header
@@ -192,7 +222,7 @@ moves each incident that is `Failed`, from before this rule, to `NeedsHuman` (by
 | Git | `git.pushed` (a person pushed a branch: `repo`, `branch`, `old`, `new`, `action`, one of `create`, `update`, `force` and `delete`, and `pr`), `git.push_refused` (a push was refused: `repo`, `refs` and `reason`). Both name the person as the actor |
 | Platform code | `platform.update_proposed` (the pull request of a release: `release`, `pr`, `branch`, `paths`, `layers`, `unplanned_layers`, `bootstrap`, `new_inputs` (the names of the installed packs whose inputs changed since the last apply of `40-platform` when the pull request changes `50-app`; the work item plans `40-platform` before `50-app` for them), `conflicts`), `platform.update_conflicts` (the files that main and the release both changed; the pull request keeps the version of main), `platform.update_failed` (the start could not bring the platform code of its release; also a finding of the detector `platform-update`) |
 | Plans and policy | `plan.created`, `plan.failed`, `plan.refused`, `plan.within_envelope`, `plan.rehearsed` (on AWS: `role`, `calls`, `refusals`, the texts of the calls that the IAM simulator refuses, `unchecked`, `guessed`, `error` and `preview`, true for the rehearsal of the preview of a layer that is planned at apply time), `policy.evaluated`, `review.completed` (the adversarial review of the plans: `policy_tier`, `proposed_tier`, `tier`, the higher of the two, and `concerns`), `preview.failed` (no preview of a layer that is planned at apply time; the plan goes on) |
-| Approvals | `approval.requested` (with `destroys` when the plans destroy or replace a resource: one line for each, such as `destroy aws_db_instance.main in 30-data`; with `permission_warnings` when the rehearsal of a plan refuses a call or did not run in full; each is a fact `Warning` of the notification; with `author`, `branch` and `pr` for a change that a person proposed with a push, the facts `Proposed by` and `Branch`), `approval.recorded`, `approval.refused` (the core refused a decision: `decision` and `reason`), `standing_approval.signed`, `standing_approval.revoked` |
+| Approvals | `approval.requested` (with `destroys` when the plans destroy or replace a resource: one line for each, such as `destroy aws_db_instance.main in 30-data`; with `permission_warnings` when the rehearsal of a plan refuses a call or did not run in full; each is a fact `Warning` of the notification; with `author`, `branch` and `pr` for a change that a person proposed with a push, the facts `Proposed by` and `Branch`), `approval.recorded`, `approval.refused` (the core refused a decision: `decision` and `reason`; both have `origin` for a decision from a chat app or from the MCP server, which then has `platform` `mcp`, `client`, `client_version`, `credential` and `credential_name`), `standing_approval.signed`, `standing_approval.revoked` |
 | Access | `grant.issued`, `grant.debug_issued`, `grant.revoked`, `grant.expired`, `grant.revoke_failed`, `credential.issued` (on AWS, the STS session of a grant: `grant`, `role_arn`, `session_name`, `expires`, and `cluster` with a kubeconfig), `credential.left_to_expire` (on AWS, the grant ended; STS cannot revoke its session, which works until it expires) |
 | Applies | `apply.waits_for_window` (a change waits for its maintenance window: `window_start`, `apply_at` and `tier`), `apply.started`, `apply.succeeded`, `apply.failed`, `apply.refused`, `apply.error` |
 | Verification | `verify.requested` (Verify again, by the person who asked), `verify.passed`, `verify.failed`, `verify.error` (Verify again could not record its end), `rollback.authorized`, `rollback.failed`, `rollback.refused` |
