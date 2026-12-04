@@ -898,6 +898,19 @@ What it shows:
   `connect-vm`. The plan of the addition of a pack has no instance ID, so the entry of
   `instance/*` is all that the simulator can test for the host. The other commands of the
   core (`clanker host snapshot` and the others) are not rehearsed yet.
+- The simulator takes the form of a call that the table gives, and AWS can test it on
+  another ARN. EKS does so for some calls (path ARNs, #300), and the scope policy refuses an
+  EKS call on any ARN that its `NotResource` list lacks: a live platform update passed the
+  rehearsal and then failed at `eks:UpdateClusterConfig`. So an entry of the table has
+  `form: guessed` when its ARN is only the form of the reference, or a suggested one, and no
+  live call showed it. The rehearsal then lists its actions in `guessed` and the page, the
+  log and `permission_warnings` say that these calls were not rehearsed in full, also when
+  the simulator allows them. A Go test (`TestEachEntryOfACallThatTheScopeRefuses...`) reads
+  the `Deny` statements with `not_resources` in `platform/modules/aws/agent-identities` and
+  fails for each entry with an `eks:` action that they refuse, if the entry has neither the
+  source `seen live #N` nor `form: guessed`. Only EKS is on the list of the test
+  (`formUnreliable`); add a service when a live call shows the same for it. The test cannot
+  know the real ARN of a call: it makes each unverified form visible.
 - The local target, and a plan that changes nothing, have no rehearsal.
 - A layer that is planned at apply time (on a first deployment 20 to 50, where #248 and
   #300 failed) has no plan before the approval, but it has a preview of its resources

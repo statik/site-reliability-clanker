@@ -366,3 +366,46 @@ func TestTheRehearsalStopsWhenItsTimeIsOver(t *testing.T) {
 			rehearsal)
 	}
 }
+
+const guessedTable = `
+entries:
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_cluster
+    phases: [update]
+    actions: [eks:UpdateClusterConfig, eks:UpdateClusterVersion]
+    arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
+    form: guessed
+    source: [test]
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_eks_cluster
+    phases: [read]
+    actions: [eks:DescribeCluster]
+    arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
+    source: [test]
+`
+
+func TestARehearsalNamesTheActionsWhoseFormTheTableGuesses(t *testing.T) {
+	table, err := permtable.Parse([]byte(guessedTable), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &permtabletest.IAM{Decide: func(_, _, _ string) types.EvaluationResult {
+		return permtabletest.Result(types.PolicyEvaluationDecisionTypeAllowed, true)
+	}}
+	var pauses []time.Duration
+	update := []permtable.Change{{Type: "aws_eks_cluster", Action: "update"}}
+	rehearsal := rehearser(client, &pauses).Rehearse(context.Background(), table,
+		"20-cluster", update)
+	want := []string{"eks:UpdateClusterConfig", "eks:UpdateClusterVersion"}
+	if !reflect.DeepEqual(rehearsal.Guessed, want) || len(rehearsal.Refusals) != 0 {
+		t.Fatalf("rehearsal %+v; want the guessed actions %v and no refusal", rehearsal, want)
+	}
+	create := []permtable.Change{{Type: "aws_eks_cluster", Action: "create"}}
+	rehearsal = rehearser(client, &pauses).Rehearse(context.Background(), table,
+		"20-cluster", create)
+	if len(rehearsal.Guessed) != 0 {
+		t.Errorf("guessed %v; a create makes no call of a guessed form", rehearsal.Guessed)
+	}
+}

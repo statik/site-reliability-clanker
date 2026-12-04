@@ -142,6 +142,8 @@ export interface Rehearsal {
   refusals?: PermissionRefusal[];
   /** The AWS resource types of the plan that the permission table has no entry for. */
   unchecked?: string[];
+  /** The actions whose ARN the permission table only guesses, so a pass is not a proof. */
+  guessed?: string[];
   /** Why the rehearsal did not run, or did not finish. */
   error?: string;
 }

@@ -22,6 +22,10 @@ type Rehearsal struct {
 	Refusals []Refusal `json:"refusals,omitempty"`
 	// Unchecked are the AWS resource types of the plan that no entry of the table covers.
 	Unchecked []string `json:"unchecked,omitempty"`
+	// Guessed are the actions of the rehearsal whose ARN the table only guesses: AWS may test
+	// them on another ARN than the simulator got, so a rehearsal without a refusal does not
+	// show that they pass.
+	Guessed []string `json:"guessed,omitempty"`
 	// Error says why the rehearsal did not run or did not finish.
 	Error string `json:"error,omitempty"`
 }
@@ -63,6 +67,7 @@ func (r Rehearser) Rehearse(ctx context.Context, table Table, layer string,
 	requests = slices.DeleteFunc(requests, func(q Request) bool { return q.Role != role })
 	requests = AddContext(requests, r.Context)
 	rehearsal.Calls = len(requests)
+	rehearsal.Guessed = guessedActions(entries, requests)
 	rehearsal.Refusals, rehearsal.Error = refusals(entries,
 		r.Simulator.Run(ctx, entries, requests))
 	return rehearsal
@@ -140,4 +145,18 @@ func matchedStatements(statements []types.Statement) string {
 			aws.ToString(statement.SourcePolicyId), statement.SourcePolicyType))
 	}
 	return strings.Join(names, " and ")
+}
+
+// guessedActions returns the actions of the requests whose entry has a guessed form, sorted
+// and each once.
+func guessedActions(table Table, requests []Request) []string {
+	var actions []string
+	for _, request := range requests {
+		if table.Entries[request.Entry].Form == FormGuessed &&
+			!slices.Contains(actions, request.Action) {
+			actions = append(actions, request.Action)
+		}
+	}
+	slices.Sort(actions)
+	return actions
 }

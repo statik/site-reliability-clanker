@@ -243,6 +243,11 @@ function rehearsalGaps(plans: Plan[], previews: LayerPreview[]):
     }
     const gaps = (rehearsal.unchecked ?? []).map((type) => ({ layer,
       text: `The permission table has no entry for ${type}, so its calls were not rehearsed.` }));
+    if ((rehearsal.guessed ?? []).length > 0) {
+      gaps.push({ layer, text: "The table only guesses the ARN on which AWS tests " +
+        `${(rehearsal.guessed ?? []).join(", ")}, so the simulator can pass a call that the ` +
+        "policies refuse." });
+    }
     if (rehearsal.error !== undefined && rehearsal.error !== "") {
       gaps.push({ layer, text: `Not rehearsed in full: ${rehearsal.error}` });
     }
