@@ -18,6 +18,8 @@ type TokenStore interface {
 	MakeToken(r *http.Request, name string, days int) (signin.Token, string, error)
 	Tokens(ctx context.Context, email string) ([]signin.Token, error)
 	RevokeToken(ctx context.Context, number int64, email string) (signin.Token, error)
+	// TokenOf returns the token of a secret that did not end, or signin.ErrNoSession.
+	TokenOf(ctx context.Context, secret string) (signin.Token, error)
 }
 
 // errNoTokens answers a request for tokens on a control plane with no sign-in.

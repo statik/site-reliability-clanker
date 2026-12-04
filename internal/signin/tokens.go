@@ -160,3 +160,21 @@ func (s *Service) RevokeToken(ctx context.Context, number int64, email string) (
 	}
 	return t, nil
 }
+
+// TokenOf returns the token whose secret a program shows, as a list shows it. It returns
+// ErrNoSession when no token has the secret, and when the token ended or was revoked. The
+// MCP server reads the token of each request with it: it takes a bearer token only, never
+// the cookie of a browser, and its audit events name the token.
+func (s *Service) TokenOf(ctx context.Context, secret string) (Token, error) {
+	var t Token
+	err := s.db.QueryRowContext(ctx, `SELECT `+tokenColumns+` FROM tokens WHERE id = $1
+		AND expires > $2`, hash(secret), store.FormatTime(s.now())).Scan(&t.Number, &t.Name,
+		&t.Kind, &t.Email, &t.Created, &t.Expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Token{}, ErrNoSession
+	}
+	if err != nil {
+		return Token{}, fmt.Errorf("read the token: %w", err)
+	}
+	return t, nil
+}

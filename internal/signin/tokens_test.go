@@ -166,3 +166,33 @@ func TestTheListHasTheTokensOfTheDeviceFlowAndNoTokenThatEnded(t *testing.T) {
 	s.service.now = func() time.Time { return time.Now().Add(48 * time.Hour) }
 	s.expectList(t, "")
 }
+
+// expectNoToken fails the test unless TokenOf finds no token for the secret.
+func (s *site) expectNoToken(t *testing.T, secret, what string) {
+	t.Helper()
+	if got, err := s.service.TokenOf(context.Background(), secret); !errors.Is(err,
+		ErrNoSession) {
+		t.Errorf("%s: %+v, %v; want ErrNoSession", what, got, err)
+	}
+}
+
+func TestTokenOfNamesTheTokenOfASecretUntilItEndsOrIsRevoked(t *testing.T) {
+	s, _ := signedIn(t)
+	token, secret := s.mustMake(t, "assistant", 1)
+	if got, err := s.service.TokenOf(context.Background(), secret); err != nil || got != token {
+		t.Fatalf("TokenOf: %+v, %v; want %+v", got, err, token)
+	}
+	s.expectNoToken(t, secret+"x", "another secret")
+	s.expectNoToken(t, "", "no secret")
+	// The cookie of a browser session is not a token.
+	for _, cookie := range s.browserRequest(t).Cookies() {
+		s.expectNoToken(t, cookie.Value, "the cookie "+cookie.Name)
+	}
+	s.service.now = func() time.Time { return time.Now().Add(25 * time.Hour) }
+	s.expectNoToken(t, secret, "a token that ended")
+	s.service.now = time.Now
+	if _, err := s.service.RevokeToken(context.Background(), token.Number, ""); err != nil {
+		t.Fatal(err)
+	}
+	s.expectNoToken(t, secret, "a revoked token")
+}

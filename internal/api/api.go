@@ -191,10 +191,10 @@ func (s *Server) currentUser(r *http.Request) (orchestrator.User, error) {
 	return user, nil
 }
 
-// Handler returns the routes of the control plane.
-func (s *Server) Handler() (http.Handler, error) {
-	mux := http.NewServeMux()
-	routes := map[string]handler{
+// routeTable returns the routes of the API that answer JSON, by their patterns. The tools
+// of the MCP server call these handlers too.
+func (s *Server) routeTable() map[string]handler {
+	return map[string]handler{
 		"GET /api/v1/auth":                            s.getAuth,
 		"GET /api/v1/me":                              s.getMe,
 		"POST /api/v1/me/seen":                        s.postSeen,
@@ -267,9 +267,16 @@ func (s *Server) Handler() (http.Handler, error) {
 		"POST /api/v1/tokens":        s.postToken,
 		"DELETE /api/v1/tokens/{id}": s.deleteToken,
 	}
+}
+
+// Handler returns the routes of the control plane.
+func (s *Server) Handler() (http.Handler, error) {
+	mux := http.NewServeMux()
+	routes := s.routeTable()
 	for pattern, h := range routes {
 		mux.HandleFunc(pattern, wrap(h))
 	}
+	mux.Handle(MCPPath, s.mcpHandler(routes))
 	mux.HandleFunc("GET /api/v1/events/stream", s.streamEvents)
 	gitHandler, err := s.Forge.HTTPHandler("/git/", s.receiver())
 	if err != nil {
@@ -318,12 +325,13 @@ func (s *Server) getAuth(*http.Request) (any, error) {
 
 // open reports whether a path needs no signed-in user: the health path, the sign-in, the
 // runner path, where each request carries the token of one job, the two endpoints of the
-// chat platforms, where each request carries the signature of the platform, and the path
-// of the collectors, where each request carries the token of one environment.
+// chat platforms, where each request carries the signature of the platform, the path of
+// the collectors, where each request carries the token of one environment, and the MCP
+// path, whose handler checks the bearer token of each request itself.
 func open(path string) bool {
 	return path == "/healthz" || strings.HasPrefix(path, "/auth/") ||
 		strings.HasPrefix(path, "/runner/v1/") || path == chatops.SlackPath ||
-		path == chatops.TeamsPath || path == CollectorPath
+		path == chatops.TeamsPath || path == CollectorPath || path == MCPPath
 }
 
 // gitPush reports whether a request is a part of a push with the git client: the list of
