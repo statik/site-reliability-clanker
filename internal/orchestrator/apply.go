@@ -406,19 +406,45 @@ func (o *Orchestrator) RunDue() error {
 	if err != nil {
 		return err
 	}
+	if o.afterDueList != nil {
+		o.afterDueList()
+	}
 	var failures []error
 	for _, wi := range items {
 		if wi.State != StateScheduled {
 			continue
 		}
-		ready, err := o.ready(&wi)
+		started, err := o.startDue(wi.ID)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("start scheduled %s: %w", wi.ID, err))
-		} else if ready {
-			o.applies.Go(func() { o.applyInBackground(wi) })
+		} else if started != nil {
+			o.applies.Go(func() { o.applyInBackground(*started) })
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// startDue reads a scheduled work item again under the lock of its environment and the lock
+// of its decisions, the order that Apply and the supersede step use. A decision can have
+// moved the work item on since RunDue listed it, and the state Scheduled must not replace
+// that decision. It returns the work item when its apply can start now, and nil otherwise.
+func (o *Orchestrator) startDue(id string) (*WorkItem, error) {
+	wi, err := o.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	unlockEnv := o.lockEnv(wi.Env)
+	defer unlockEnv()
+	unlock := o.lockDecisions(id)
+	defer unlock()
+	if wi, err = o.Get(id); err != nil || wi.State != StateScheduled {
+		return nil, err
+	}
+	ready, err := o.ready(&wi)
+	if err != nil || !ready {
+		return nil, err
+	}
+	return &wi, nil
 }
 
 // ready reports whether the apply of an approved or scheduled work item can start now.
