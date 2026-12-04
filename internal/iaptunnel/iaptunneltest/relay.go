@@ -107,13 +107,17 @@ func (r *Relay) Handshakes() []Handshake {
 }
 
 // Drop closes the WebSocket of each session without a close frame, as a network that
-// fails. The sessions wait for the client to reconnect.
-func (r *Relay) Drop() {
+// fails. The sessions wait for the client to reconnect. It returns how many WebSockets it
+// closed: none while each session waits for its reconnect.
+func (r *Relay) Drop() int {
+	dropped := 0
 	for _, s := range r.live() {
 		if ws := s.detach(nil); ws != nil {
 			ws.CloseNow()
+			dropped++
 		}
 	}
+	return dropped
 }
 
 // Reauth closes the WebSocket of each session with the code 4004, which asks the client to

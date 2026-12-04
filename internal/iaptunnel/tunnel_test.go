@@ -202,8 +202,21 @@ func writeWithDrops(conn *iaptunnel.Conn, data []byte, relay *iaptunneltest.Rela
 		}
 		written += len(chunk)
 		if written%(1<<20) < len(chunk) {
-			relay.Drop()
+			dropAndWait(relay)
 		}
+	}
+}
+
+// dropAndWait drops a live WebSocket of the relay and waits for the reconnect, so that each
+// drop breaks a WebSocket: a drop during a reconnect would find none.
+func dropAndWait(relay *iaptunneltest.Relay) {
+	deadline := time.Now().Add(10 * time.Second)
+	before := len(relay.Handshakes())
+	for relay.Drop() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	for len(relay.Handshakes()) == before && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
 	}
 }
 

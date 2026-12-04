@@ -137,6 +137,16 @@ Usage:
                                     layer. setup --yes-create and teardown --yes-delete make
                                     and remove the agent identities for that check; nothing
                                     else changes the project. See clanker gcp audit
+  clanker tunnel --cloud gcp --project ID --zone ZONE --group NAME --dashboard HOST
+          --keycloak HOST [--relay-port 8443]
+                                    reach a control plane on Google Cloud with no private
+                                    path into its network: find the running instance of the
+                                    core (the instance NAME, or an instance of the managed
+                                    instance group NAME), open an IAP TCP tunnel to its relay
+                                    port, and serve an HTTP CONNECT proxy on a random port of
+                                    127.0.0.1 that tunnels only to the two host names on 443.
+                                    The macOS app starts it and shows the dashboard through
+                                    it. It signs in as import-image does
   clanker eks token --cluster NAME --region NAME
                                     print the token of an EKS cluster as an ExecCredential,
                                     signed with the AWS credentials of the environment: the
@@ -584,6 +594,10 @@ func run() error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return gcpMain(ctx, args[1:])
+	case "tunnel":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runTunnel(ctx, args[1:], defaultTunnelEnv())
 	case "host":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
