@@ -43,6 +43,9 @@ func wizardOnGCP(t *testing.T) (*Server, http.Handler, *gcptest.Project) {
 	t.Setenv("SRC_FIXTURE_IDP_URL", keycloak.URL)
 	name := project.CertificateName("us-central1", "clanker-prod-core")
 	project.Update(func(p *gcptest.Project) {
+		// The fixture of the survey trusts no image of this project. The install needs both.
+		p.Survey.Policies["compute.trustedImageProjects"] = policyAllowing(
+			"projects/beta-project", "projects/cos-cloud")
 		p.Resources = map[string][]any{"regions/us-central1/subnetworks": {
 			&compute.Subnetwork{Name: "apps", IpCidrRange: "10.20.0.0/20",
 				Network:               gcpComputeBase + "projects/beta-project/global/networks/net",
