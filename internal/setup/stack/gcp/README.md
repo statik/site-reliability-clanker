@@ -191,9 +191,14 @@ the core reads neither.
 
 1. Apply with `database_deletion_protection = false` (and `database_final_backup = false`
    for no final backup), only for `google_sql_database_instance.core`.
-2. `tofu destroy`. Cloud SQL takes the final backup when it deletes the instance and keeps
+2. Delete the on-demand backups whose description starts with `clanker upgrade: `, which the
+   installer took before the upgrades. Cloud SQL keeps on-demand backups after the deletion
+   of the instance until someone deletes them.
+3. `tofu destroy`. Cloud SQL takes the final backup when it deletes the instance and keeps
    it for 30 days.
-3. Delete the NS records of `dns_domain` in the parent zone. A delegation to a zone that no
+4. Delete the images of the core: the images with the label `clanker_env = <env>` whose name
+   starts with `clanker-<env>-core-`. The installer made them outside the state.
+5. Delete the NS records of `dns_domain` in the parent zone. A delegation to a zone that no
    longer exists lets someone else serve the names.
 
 ## Cost for one month

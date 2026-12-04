@@ -1234,7 +1234,8 @@ function drawGcpCreate() {
     el("p", { class: "lead" }, failed
       ? "Fix the cause that the log names, then press Create again. It goes on from the step that failed."
       : "This takes a while: the database and the certificate take the longest. When the log shows the 4 NS " +
-        "records, add them in the parent zone of the domain; the installer waits for them."),
+        "records, add them in the parent zone of the domain; the installer waits for them. Then it makes the " +
+        "image of the core, starts the core and shows its serial port."),
     jobSteps(view.job),
     plansBlock(view.job),
     jobBlock(),
@@ -1251,15 +1252,17 @@ function drawGcpDone() {
       buttons(button("Back to the review", "secondary", () => go("review")))];
   }
   return [
-    el("h1", {}, "Phase 1 of your control plane runs."),
-    el("p", { class: "lead" }, "Keycloak runs behind the internal load balancer with its certificate. The core, its " +
-      "runners and 00-bootstrap are not built for Google Cloud yet."),
+    el("h1", {}, "Your control plane runs in Google Cloud."),
+    el("p", { class: "lead" }, "The dashboard and Keycloak answer behind the internal load balancer with its " +
+      "certificate. The core has no runner yet, so it plans no layer: the runners and 00-bootstrap are not built " +
+      "for Google Cloud yet."),
     el("dl", { class: "facts" },
+      el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, result.dashboard_url)),
       el("div", {}, el("dt", {}, "Keycloak"), el("dd", {}, result.keycloak_url)),
-      el("div", {}, el("dt", {}, "Dashboard, with the core"), el("dd", {}, result.dashboard_url)),
       el("div", {}, el("dt", {}, `NS records of ${result.dns_domain}`),
         el("dd", {}, (result.name_servers ?? []).join(", "))),
       el("div", {}, el("dt", {}, "Price of one week, about"), el("dd", {}, `${money(result.weekly_usd)} USD`))),
+    ...gcpOpening(result),
     notice(),
     el("h2", {}, "Remove"),
     el("p", { class: "help" }, "Remove deletes everything that Create made and checks that nothing is left. Cloud " +
@@ -1273,6 +1276,27 @@ function drawGcpDone() {
       el("input", { type: "text", value: form.gcpConfirm, autocomplete: "off", spellcheck: "false",
         oninput: (event) => { form.gcpConfirm = event.target.value; } })),
     buttons(button(`Remove ${view.state.env}`, "danger", startGcpRemove, jobRunning())),
+  ];
+}
+
+// gcpOpening says how to open the dashboard: through the network, or through the tunnel window of the app, with
+// the values that the window asks for.
+function gcpOpening(result) {
+  if (result.access !== "tunnel") {
+    return [el("p", { class: "help" }, `Open ${result.dashboard_url} from a machine with a path into the network.`)];
+  }
+  const host = (url) => { try { return new URL(url).hostname; } catch { return url; } };
+  return [
+    el("h2", {}, "Open the dashboard through the tunnel"),
+    el("p", { class: "help" }, "In the menu of the app, choose Open Dashboard Through Tunnel… and give these " +
+      "values. The window opens the dashboard through an IAP tunnel to the core. You need the role IAP-secured " +
+      "Tunnel User (roles/iap.tunnelResourceAccessor) on the project, for port 8443."),
+    el("dl", { class: "facts" },
+      el("div", {}, el("dt", {}, "Project"), el("dd", {}, result.project)),
+      el("div", {}, el("dt", {}, "Zone"), el("dd", {}, result.zone)),
+      el("div", {}, el("dt", {}, "Instance group of the core"), el("dd", {}, result.group)),
+      el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, host(result.dashboard_url))),
+      el("div", {}, el("dt", {}, "Keycloak"), el("dd", {}, host(result.keycloak_url)))),
   ];
 }
 
