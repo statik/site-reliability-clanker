@@ -187,8 +187,8 @@ func TestPlanFromLeavesOutBucketsAndRefusesWhatItCannotMake(t *testing.T) {
 		t.Error("bindings planned for another project must fail")
 	}
 	custom := rendered()
-	custom.CustomRoles = map[string][]string{"projects/x/roles/y": {"a.b.c"}}
+	custom.CustomRoles = map[string][]string{"projects/other/roles/y": {"a.b.c"}}
 	if _, err := gcpaudit.PlanFrom(custom, project); err == nil {
-		t.Error("custom roles must fail")
+		t.Error("a custom role of another project must fail")
 	}
 }

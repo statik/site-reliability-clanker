@@ -76,8 +76,11 @@ run "no_project_role_reads_or_changes_a_secret_a_bucket_or_a_key" {
     condition = toset([
       for key, binding in google_project_iam_member.project : binding.role
       if startswith(key, "applier-10-network/")
-    ]) == toset(["roles/compute.networkUser", "roles/compute.viewer"])
-    error_message = "applier-10-network may only read and make an internal address in the existing subnet."
+      ]) == toset([
+      "roles/compute.networkUser", "roles/compute.viewer",
+      "projects/test-project/roles/clanker_test_address_labels",
+    ])
+    error_message = "applier-10-network may only read and make an internal address in the existing subnet, and set its labels with the custom role."
   }
 
   assert {

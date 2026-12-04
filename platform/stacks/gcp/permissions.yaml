@@ -111,6 +111,17 @@ entries:
     source: [map iam.projects.serviceAccounts.create]
   - layer: 00-bootstrap
     roles: [person]
+    resource: google_project_iam_custom_role
+    phases: [create, read, update, delete]
+    permissions: [iam.roles.create, iam.roles.get, iam.roles.update, iam.roles.undelete,
+      iam.roles.delete]
+    source: [provider resourcemanager/resource_google_project_iam_custom_role.go,
+      "map iam.projects.roles.create"]
+    note: >-
+      The role that holds only compute.addresses.setLabels, for applier-10-network. The
+      provider undeletes a role of the same ID that was deleted, and then updates it.
+  - layer: 00-bootstrap
+    roles: [person]
     resource: google_service_account_iam_binding
     phases: [create, read, update, delete]
     permissions: [iam.serviceAccounts.getIamPolicy, iam.serviceAccounts.setIamPolicy]
@@ -413,8 +424,9 @@ entries:
     note: >-
       An INTERNAL address in the subnet of the person. The insert cannot set labels, so the
       provider calls setLabels after it with the default labels; the subnetwork field needs
-      compute.subnetworks.use.
-    gap: "#386: no role of applier-10-network holds compute.addresses.setLabels"
+      compute.subnetworks.use. compute.addresses.setLabels is in a custom role of
+      00-bootstrap that holds only it (#388), not in roles/compute.publicIpAdmin, which also
+      allows external addresses.
   - layer: 10-network
     roles: [planner, applier]
     resource: google_compute_address

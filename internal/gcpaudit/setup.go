@@ -21,12 +21,14 @@ const Marker = "Made by clanker gcp audit setup for the permission audit; remove
 	"clanker gcp audit teardown"
 
 // Plan is what the setup makes in a project: the service accounts of the module
-// agent-identities and their bindings on the project and on the service accounts. A binding
+// agent-identities, its custom roles and their bindings on the project and on the service
+// accounts. A binding
 // on a bucket or a secret is left out: 00-bootstrap makes the state bucket and the secret of
 // an environment, and the setup does not.
 type Plan struct {
 	Project  string
 	Accounts []PlanAccount
+	Roles    []PlanRole
 	Bindings []gcppermtable.Binding
 	// Skipped says what the setup leaves out.
 	Skipped []string
@@ -39,13 +41,13 @@ type PlanAccount struct {
 }
 
 // PlanFrom makes the plan of the setup from the bindings that the module plans for the
-// project. It refuses a plan for another project, and custom roles, which it does not make.
+// project. It refuses a plan for another project.
 func PlanFrom(rendered gcppermtable.Rendered, project string) (Plan, error) {
-	if len(rendered.CustomRoles) > 0 {
-		return Plan{}, errors.New("the module makes custom roles, which the setup does not " +
-			"make yet")
+	roles, err := planRoles(rendered.CustomRoles, project)
+	if err != nil {
+		return Plan{}, err
 	}
-	plan := Plan{Project: project}
+	plan := Plan{Project: project, Roles: roles}
 	for _, identity := range sortedKeys(rendered.Accounts) {
 		plan.Accounts = append(plan.Accounts, PlanAccount{Identity: identity,
 			Email: gcppermtable.AccountEmail(rendered.Accounts[identity], project)})
@@ -87,8 +89,12 @@ func (p Plan) email(identity string) string {
 
 // WritePlan writes what the setup makes.
 func WritePlan(w io.Writer, plan Plan) {
-	fmt.Fprintf(w, "The setup makes %d service accounts and %d bindings in the project %s:\n",
-		len(plan.Accounts), len(plan.Bindings), plan.Project)
+	fmt.Fprintf(w, "The setup makes %d service accounts, %d custom roles and %d bindings in "+
+		"the project %s:\n", len(plan.Accounts), len(plan.Roles), len(plan.Bindings),
+		plan.Project)
+	for _, role := range plan.Roles {
+		fmt.Fprintf(w, "  custom role %s: %s\n", role.Name, strings.Join(role.Permissions, ", "))
+	}
 	for _, account := range plan.Accounts {
 		fmt.Fprintf(w, "  %s\n", account.Email)
 		for _, binding := range plan.Bindings {
@@ -116,10 +122,15 @@ func WritePlan(w io.Writer, plan Plan) {
 var ErrNotConfirmed = errors.New("not confirmed")
 
 // Setup makes the service accounts and the bindings of the plan. Without yes it changes
-// nothing and returns ErrNotConfirmed. It refuses an account of the plan that exists without
-// the Marker, before any change: such an account may be a real agent identity.
+// nothing and returns ErrNotConfirmed. It refuses an account or a custom role of the plan
+// that exists without the Marker, before any change: such an account may be a real agent
+// identity. The custom roles come before the bindings that name them.
 func Setup(ctx context.Context, s Services, plan Plan, yes bool) error {
 	existing, err := s.ownAccounts(ctx, plan)
+	if err != nil {
+		return err
+	}
+	existingRoles, err := s.ownRoles(ctx, plan)
 	if err != nil {
 		return err
 	}
@@ -127,6 +138,9 @@ func Setup(ctx context.Context, s Services, plan Plan, yes bool) error {
 		return ErrNotConfirmed
 	}
 	if err := s.createMissing(ctx, plan, existing); err != nil {
+		return err
+	}
+	if err := s.ensureRoles(ctx, plan, existingRoles); err != nil {
 		return err
 	}
 	if err := s.changeProjectPolicy(ctx, plan.Project, func(policy *crm.Policy) {
@@ -272,18 +286,22 @@ func iamCondition(expression string) *iam.Expr {
 }
 
 // Teardown removes what the setup made: the members of the accounts of the plan from the
-// IAM policy of the project, and the accounts, with their own policies. Without yes it
-// changes nothing and returns ErrNotConfirmed. It refuses, before any change, an account of
-// the plan that exists without the Marker.
+// IAM policy of the project, the accounts, with their own policies, and the custom roles.
+// Without yes it changes nothing and returns ErrNotConfirmed. It refuses, before any change,
+// an account or a custom role of the plan that exists without the Marker.
 func Teardown(ctx context.Context, s Services, plan Plan, yes bool) error {
 	own, err := s.ownAccounts(ctx, plan)
+	if err != nil {
+		return err
+	}
+	ownRoles, err := s.ownRoles(ctx, plan)
 	if err != nil {
 		return err
 	}
 	if !yes {
 		return ErrNotConfirmed
 	}
-	if len(own) == 0 {
+	if len(own) == 0 && len(ownRoles) == 0 {
 		return nil
 	}
 	if err := s.changeProjectPolicy(ctx, plan.Project, func(policy *crm.Policy) {
@@ -300,7 +318,7 @@ func Teardown(ctx context.Context, s Services, plan Plan, yes bool) error {
 			return fmt.Errorf("delete the service account %s: %w", account.Email, err)
 		}
 	}
-	return nil
+	return s.deleteRoles(ctx, ownRoles)
 }
 
 // removeMembers takes the accounts out of each binding of a policy, and drops a binding that

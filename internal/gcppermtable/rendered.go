@@ -76,7 +76,8 @@ type Rendered struct {
 	Accounts map[string]string
 	Bindings []Binding
 	// CustomRoles are the permissions of each custom role, by the role name that a binding
-	// names.
+	// names: projects/PROJECT/roles/ROLE_ID, built from the planned project and role_id (a
+	// mock provider makes up the computed name and id).
 	CustomRoles map[string][]string
 	// Denied are the permissions, in the v1 form, that a deny rule refuses to each identity.
 	Denied map[string][]string
@@ -206,6 +207,12 @@ func (r *Rendered) addCustomRole(resource plannedResource) error {
 	permissions := stringList(resource.Values["permissions"])
 	if len(permissions) == 0 {
 		return fmt.Errorf("the custom role %s has no permissions in the plan", resource.Address)
+	}
+	project, _ := resource.Values["project"].(string)
+	roleID, _ := resource.Values["role_id"].(string)
+	if project != "" && roleID != "" {
+		r.CustomRoles["projects/"+project+"/roles/"+roleID] = permissions
+		return nil
 	}
 	for _, attribute := range []string{"name", "id"} {
 		if name, ok := resource.Values[attribute].(string); ok && name != "" {

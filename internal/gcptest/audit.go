@@ -26,6 +26,8 @@ type Audit struct {
 	Roles map[string][]string
 	// Accounts are the service accounts of the project by email.
 	Accounts map[string]*iam.ServiceAccount
+	// CustomRoles are the custom roles of the project by name, projects/ID/roles/ROLE_ID.
+	CustomRoles map[string]*iam.Role
 	// Policy is the IAM policy of the project, and AccountPolicies the policies of the
 	// service accounts by email.
 	Policy          *crm.Policy
@@ -47,6 +49,7 @@ func (p *Project) auditRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /iam/v1/projects/{project}/serviceAccounts/{account}",
 		p.answer("iam.projects.serviceAccounts.delete", p.deleteAccount))
 	mux.HandleFunc("POST /iam/v1/projects/{project}/serviceAccounts/{call}", p.accountPolicy)
+	p.customRoleRoutes(mux)
 	mux.HandleFunc("POST /policytroubleshooter/v3/iam:troubleshoot",
 		p.answer("policytroubleshooter.iam.troubleshoot", p.troubleshoot))
 }
