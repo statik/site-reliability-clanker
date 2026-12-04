@@ -85,6 +85,21 @@ output "core_health_check" {
   value       = google_compute_region_health_check.core.id
 }
 
+output "image_bucket" {
+  description = "The bucket through which the installer imports the image of the core."
+  value       = google_storage_bucket.images.name
+}
+
+output "core_zone" {
+  description = "The zone of the group of the core and of Keycloak."
+  value       = local.zone
+}
+
+output "core_group" {
+  description = "The managed instance group of the core, or empty in phase 1: the --group of clanker tunnel."
+  value       = local.phase_two ? google_compute_instance_group_manager.core[0].name : ""
+}
+
 output "keycloak_instance" {
   description = "The VM of Keycloak."
   value       = google_compute_instance.keycloak.name

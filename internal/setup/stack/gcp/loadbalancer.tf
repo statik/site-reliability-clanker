@@ -48,8 +48,8 @@ resource "google_compute_region_health_check" "core" {
 }
 
 # The backend service of the core has no backend until the group of the core joins it
-# (phase 2). Its timeout is the longest life of a response, so the event stream of the
-# dashboard starts again at most once an hour.
+# (phase 2, core.tf). Its timeout is the longest life of a response, so the event stream of
+# the dashboard starts again at most once an hour.
 resource "google_compute_region_backend_service" "core" {
   name                            = local.name
   region                          = var.region
@@ -59,6 +59,16 @@ resource "google_compute_region_backend_service" "core" {
   timeout_sec                     = 3600
   connection_draining_timeout_sec = 30
   health_checks                   = [google_compute_region_health_check.core.id]
+
+  dynamic "backend" {
+    for_each = google_compute_instance_group_manager.core
+
+    content {
+      group           = backend.value.instance_group
+      balancing_mode  = "UTILIZATION"
+      capacity_scaler = 1
+    }
+  }
 }
 
 # The load balancer asks Keycloak for the discovery document of its realm, as the load

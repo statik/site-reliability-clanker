@@ -852,3 +852,194 @@ run "the_registry_removes_untagged_images" {
     error_message = "image_registry must be the path of the repository."
   }
 }
+
+run "phase_1_has_no_core_and_the_bucket_of_the_images" {
+  command = apply
+
+  assert {
+    condition = (
+      length(google_compute_region_instance_template.core) == 0 &&
+      length(google_compute_instance_group_manager.core) == 0 &&
+      length(google_compute_region_backend_service.core.backend) == 0 &&
+      output.core_group == ""
+    )
+    error_message = "Phase 1 must have no template and no group of the core, and no backend."
+  }
+
+  assert {
+    condition = (
+      google_storage_bucket.images.name == "clanker-test-core-test-project" &&
+      google_storage_bucket.images.location == "us-central1" &&
+      google_storage_bucket.images.uniform_bucket_level_access &&
+      google_storage_bucket.images.public_access_prevention == "enforced" &&
+      google_storage_bucket.images.force_destroy &&
+      one(one(google_storage_bucket.images.lifecycle_rule).condition).age == 1 &&
+      one(one(google_storage_bucket.images.lifecycle_rule).action).type == "Delete" &&
+      google_storage_bucket.images.soft_delete_policy[0].retention_duration_seconds == 0 &&
+      output.image_bucket == google_storage_bucket.images.name
+    )
+    error_message = "The bucket of the images must be private, in the region, and delete an object after a day."
+  }
+
+  assert {
+    condition     = contains(keys(google_project_service.home), "storage.googleapis.com")
+    error_message = "The stack must enable Cloud Storage for the import of the image."
+  }
+}
+
+run "phase_2_runs_the_core_on_one_vm_without_an_external_address" {
+  command = apply
+
+  variables {
+    core_image = "projects/test-project/global/images/clanker-test-core-v0-5-0"
+  }
+
+  assert {
+    condition = (
+      google_compute_region_instance_template.core[0].machine_type == "e2-small" &&
+      google_compute_region_instance_template.core[0].region == "us-central1" &&
+      startswith(google_compute_region_instance_template.core[0].name_prefix, "clanker-test-core-")
+    )
+    error_message = "The core must be an e2-small of a template in the region."
+  }
+
+  assert {
+    condition = alltrue([
+      for disk in google_compute_region_instance_template.core[0].disk :
+      disk.source_image == var.core_image && disk.boot && disk.auto_delete &&
+      disk.disk_type == "pd-balanced" && disk.disk_size_gb == 10 &&
+      disk.labels == tomap({ clanker_env = "test", clanker_layer = "home" })
+    ])
+    error_message = "The boot disk must be a pd-balanced disk of 10 GB of the image, with the labels."
+  }
+
+  assert {
+    condition = alltrue([
+      for nic in google_compute_region_instance_template.core[0].network_interface :
+      nic.nic_type == "VIRTIO_NET" && length(nic.access_config) == 0 &&
+      length(nic.ipv6_access_config) == 0 &&
+      nic.subnetwork == data.google_compute_subnetwork.this.self_link
+    ])
+    error_message = "The core must have virtio-net in the subnet and no external address."
+  }
+
+  assert {
+    condition = (
+      google_compute_region_instance_template.core[0].service_account[0].email == google_service_account.core.email &&
+      contains(google_compute_region_instance_template.core[0].service_account[0].scopes, "cloud-platform")
+    )
+    error_message = "The core must run as its own account with the scope cloud-platform."
+  }
+
+  assert {
+    condition = (
+      google_compute_region_instance_template.core[0].metadata == tomap({ clanker-env = "test" }) &&
+      google_compute_region_instance_template.core[0].labels == tomap({ clanker_env = "test", clanker_layer = "home" })
+    )
+    error_message = "The metadata must name only the environment: the core reads every other setting from Secret Manager."
+  }
+
+  assert {
+    condition = alltrue([
+      for shielded in google_compute_region_instance_template.core[0].shielded_instance_config :
+      !shielded.enable_secure_boot && !shielded.enable_vtpm && !shielded.enable_integrity_monitoring
+    ])
+    error_message = "The x86-64 image boots without UEFI, so the core cannot be a Shielded VM."
+  }
+}
+
+run "the_group_heals_the_core_on_livez_and_replaces_it_without_a_surge" {
+  command = apply
+
+  variables {
+    core_image = "projects/test-project/global/images/clanker-test-core-v0-5-0"
+  }
+
+  assert {
+    condition = (
+      google_compute_instance_group_manager.core[0].name == "clanker-test-core" &&
+      google_compute_instance_group_manager.core[0].zone == "us-central1-a" &&
+      google_compute_instance_group_manager.core[0].target_size == 1 &&
+      google_compute_instance_group_manager.core[0].version[0].instance_template == google_compute_region_instance_template.core[0].self_link &&
+      output.core_group == "clanker-test-core" && output.core_zone == "us-central1-a"
+    )
+    error_message = "The group must hold one core of the template, in the zone of Keycloak."
+  }
+
+  assert {
+    condition = (
+      google_compute_instance_group_manager.core[0].auto_healing_policies[0].health_check == google_compute_region_health_check.core.id &&
+      google_compute_instance_group_manager.core[0].auto_healing_policies[0].initial_delay_sec == 300 &&
+      google_compute_region_health_check.core.http_health_check[0].request_path == "/livez" &&
+      google_compute_region_health_check.core.http_health_check[0].port == 7070
+    )
+    error_message = "The group must recreate a core that fails /livez on 7070, after 5 minutes."
+  }
+
+  assert {
+    condition = (
+      google_compute_instance_group_manager.core[0].update_policy[0].type == "PROACTIVE" &&
+      google_compute_instance_group_manager.core[0].update_policy[0].minimal_action == "REPLACE" &&
+      google_compute_instance_group_manager.core[0].update_policy[0].max_surge_fixed == 0 &&
+      google_compute_instance_group_manager.core[0].update_policy[0].max_unavailable_fixed == 1
+    )
+    error_message = "A new template must replace the core at once, with no second core."
+  }
+
+  assert {
+    condition = (
+      one(google_compute_instance_group_manager.core[0].named_port).name == "http" &&
+      one(google_compute_instance_group_manager.core[0].named_port).port == 7070 &&
+      google_compute_instance_group_manager.core[0].all_instances_config[0].labels == tomap({ clanker_env = "test", clanker_layer = "home" }) &&
+      google_compute_instance_group_manager.core[0].wait_for_instances &&
+      google_compute_instance_group_manager.core[0].wait_for_instances_status == "STABLE"
+    )
+    error_message = "The group must name the port of the backend service, label its VMs and make the apply wait."
+  }
+
+  assert {
+    condition = (
+      length(google_compute_region_backend_service.core.backend) == 1 &&
+      one(google_compute_region_backend_service.core.backend).group == google_compute_instance_group_manager.core[0].instance_group &&
+      one(google_compute_region_backend_service.core.backend).balancing_mode == "UTILIZATION"
+    )
+    error_message = "The group of the core must be the one backend of its backend service."
+  }
+}
+
+run "phase_1_of_a_run_on_an_installation_keeps_the_core_until_phase_2" {
+  command = plan
+
+  variables {
+    core_image       = "projects/test-project/global/images/clanker-test-core-v0-5-0"
+    core_update_type = "OPPORTUNISTIC"
+  }
+
+  assert {
+    condition = (
+      google_compute_instance_group_manager.core[0].update_policy[0].type == "OPPORTUNISTIC" &&
+      google_compute_instance_group_manager.core[0].update_policy[0].max_surge_fixed == 0
+    )
+    error_message = "Phase 1 on an installation must not replace the core."
+  }
+}
+
+run "the_image_of_the_core_is_an_image_of_a_project" {
+  command = plan
+
+  variables {
+    core_image = "https://www.googleapis.com/compute/v1/projects/test-project/global/images/x"
+  }
+
+  expect_failures = [var.core_image]
+}
+
+run "the_group_takes_a_new_template_in_one_of_two_ways" {
+  command = plan
+
+  variables {
+    core_update_type = "NONE"
+  }
+
+  expect_failures = [var.core_update_type]
+}
