@@ -30,8 +30,16 @@ const CoreImageAsset = "clanker-core-arm64.img.gz"
 // CoreImageGCPAsset is the release asset with the raw Nanos disk image of the core on Google
 // Cloud, in the form that Compute Engine imports: a tar file, compressed with gzip, whose
 // only member is disk.raw. The size of disk.raw is a multiple of GCPDiskUnit. The installer
-// uploads the asset to a bucket and makes an image from it with images.insert.
+// uploads the asset to a bucket and makes an image from it with images.insert. It is the Arm
+// image, which boots with UEFI and asks for gVNIC. The installer does not use it yet: the
+// gVNIC driver of Nanos 0.1.55 and 0.1.56 sets up only the queue format GQI-QPL, so an Arm
+// instance gets no network (nanovms/nanos#2209).
 const CoreImageGCPAsset = "clanker-core-gcp-arm64.tar.gz"
+
+// CoreImageGCPAMD64Asset is the x86-64 disk image of the core on Google Cloud, in the form of
+// CoreImageGCPAsset. It boots without UEFI and asks for virtio-net. The installer on Google
+// Cloud makes the image of the core from it.
+const CoreImageGCPAMD64Asset = "clanker-core-gcp-amd64.tar.gz"
 
 // GCPDiskUnit is the unit of the size of a raw disk that Compute Engine imports: 1 GiB.
 const GCPDiskUnit = 1 << 30
@@ -78,10 +86,12 @@ type Manifest struct {
 	CoreImage CoreImage `json:"core_image"`
 	// CoreImageGCP is the asset CoreImageGCPAsset.
 	CoreImageGCP CoreImage `json:"core_image_gcp"`
+	// CoreImageGCPAMD64 is the asset CoreImageGCPAMD64Asset.
+	CoreImageGCPAMD64 CoreImage `json:"core_image_gcp_amd64"`
 }
 
-// CoreImage is a disk image of the core in a release: the asset CoreImageAsset or
-// CoreImageGCPAsset.
+// CoreImage is a disk image of the core in a release: the asset CoreImageAsset,
+// CoreImageGCPAsset or CoreImageGCPAMD64Asset.
 type CoreImage struct {
 	// SHA256 is the SHA-256 of the asset, in hex.
 	SHA256 string `json:"sha256"`
@@ -147,11 +157,15 @@ func (m Manifest) Validate() error {
 	if err := m.CoreImage.validate(m.Version, CoreImageAsset); err != nil {
 		return err
 	}
-	return m.CoreImageGCP.validate(m.Version, CoreImageGCPAsset)
+	if err := m.CoreImageGCP.validate(m.Version, CoreImageGCPAsset); err != nil {
+		return err
+	}
+	return m.CoreImageGCPAMD64.validate(m.Version, CoreImageGCPAMD64Asset)
 }
 
 // validate checks the disk image in an asset of the release version: its checksum, its sizes
-// and its kernel. The raw disk of CoreImageGCPAsset must fill whole units of GCPDiskUnit.
+// and its kernel. The raw disk of an asset for Google Cloud must fill whole units of
+// GCPDiskUnit.
 func (c CoreImage) validate(version, asset string) error {
 	switch {
 	case !sumPattern.MatchString(c.SHA256):
@@ -161,7 +175,7 @@ func (c CoreImage) validate(version, asset string) error {
 		return fmt.Errorf("the release manifest of %s gives %s the size %d and the disk size "+
 			"%d: both must be above 0, and the disk at most %d bytes", version, asset,
 			c.Size, c.DiskSize, int64(maxDiskSize))
-	case asset == CoreImageGCPAsset && c.DiskSize%GCPDiskUnit != 0:
+	case asset != CoreImageAsset && c.DiskSize%GCPDiskUnit != 0:
 		return fmt.Errorf("the release manifest of %s gives %s the disk size %d, which is not "+
 			"a multiple of 1 GiB: Compute Engine imports only such a raw disk", version, asset,
 			c.DiskSize)

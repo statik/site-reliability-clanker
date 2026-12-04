@@ -44,19 +44,24 @@ release-images: release-check bundle
 # dist/clanker-linux-arm64 carries the manifest of the release (internal/release): the
 # runner and application images by digest, the SHA-256 of dist/clanker-linux-arm64, which
 # is the binary of the core and is built first, without a manifest, and the disk images of
-# the core. scripts/release/coreimage builds those disk images from the binary with ops and
-# the Nanos kernel of the release (release.Nanos): dist/clanker-core-arm64.img.gz for AWS
-# and dist/clanker-core-gcp-arm64.tar.gz for Google Cloud. dist/release.json is the manifest
-# with the SHA-256 of every binary. Without RELEASE_IMAGES no binary carries a manifest,
-# nothing reads a registry, ops is not needed, and the installer on AWS builds the images
-# from a checkout.
+# the core. scripts/release/coreimage builds those disk images with ops and the Nanos kernel
+# of the release (release.Nanos): dist/clanker-core-arm64.img.gz for AWS and
+# dist/clanker-core-gcp-arm64.tar.gz for Google Cloud from that binary, and
+# dist/clanker-core-gcp-amd64.tar.gz for Google Cloud from an x86-64 binary of the core,
+# also without a manifest, in build/core-image. The installer on Google Cloud uses the
+# x86-64 image: Nanos has no network on Arm instances there (nanovms/nanos#2209).
+# dist/release.json is the manifest with the SHA-256 of every binary. Without RELEASE_IMAGES
+# no binary carries a manifest, nothing reads a registry, ops is not needed, and the
+# installer on AWS builds the images from a checkout.
 RELEASE_IMAGES ?=
 OPS ?= $(shell command -v ops || echo $(HOME)/.ops/bin/ops)
 CORE_IMAGE_WORK := build/core-image
-CORE_IMAGE_TOOL = go run ./scripts/release/coreimage -ops "$(OPS)" -work $(CORE_IMAGE_WORK) \
-	-binary dist/clanker-linux-arm64
+CORE_IMAGE_TOOL = go run ./scripts/release/coreimage -ops "$(OPS)" -work $(CORE_IMAGE_WORK)
+# The x86-64 binary of the core for the image on Google Cloud. It is not a release asset.
+CORE_AMD64 := $(CORE_IMAGE_WORK)/clanker-linux-amd64-core
 MANIFEST_TOOL = go run ./scripts/release/manifest -images $(RELEASE_IMAGES) \
 	-core-image $(CORE_IMAGE_WORK)/aws.json -core-image-gcp $(CORE_IMAGE_WORK)/gcp.json \
+	-core-image-gcp-amd64 $(CORE_IMAGE_WORK)/gcp-amd64.json \
 	-version $(VERSION) -commit "$$(git rev-parse HEAD)"
 
 # Self-contained binaries for each platform, with checksums, in dist/.
@@ -65,10 +70,15 @@ release: $(if $(RELEASE_IMAGES),release-check) bundle
 	GOOS=linux GOARCH=arm64 $(GO_RELEASE_BUILD) -tags bundle -o dist/clanker-linux-arm64 ./cmd/clanker
 	tags=bundle; \
 	if [ -n "$(RELEASE_IMAGES)" ]; then \
-		$(CORE_IMAGE_TOOL) -cloud aws -out dist/clanker-core-arm64.img.gz \
-			-info $(CORE_IMAGE_WORK)/aws.json || exit 1; \
-		$(CORE_IMAGE_TOOL) -cloud gcp -out dist/clanker-core-gcp-arm64.tar.gz \
-			-info $(CORE_IMAGE_WORK)/gcp.json || exit 1; \
+		$(CORE_IMAGE_TOOL) -cloud aws -binary dist/clanker-linux-arm64 \
+			-out dist/clanker-core-arm64.img.gz -info $(CORE_IMAGE_WORK)/aws.json || exit 1; \
+		$(CORE_IMAGE_TOOL) -cloud gcp -binary dist/clanker-linux-arm64 \
+			-out dist/clanker-core-gcp-arm64.tar.gz -info $(CORE_IMAGE_WORK)/gcp.json || exit 1; \
+		GOOS=linux GOARCH=amd64 $(GO_RELEASE_BUILD) -tags bundle -o $(CORE_AMD64) \
+			./cmd/clanker || exit 1; \
+		$(CORE_IMAGE_TOOL) -cloud gcp -arch amd64 -binary $(CORE_AMD64) \
+			-out dist/clanker-core-gcp-amd64.tar.gz \
+			-info $(CORE_IMAGE_WORK)/gcp-amd64.json || exit 1; \
 		$(MANIFEST_TOOL) -out internal/release/release.json dist/clanker-linux-arm64 || exit 1; \
 		tags=bundle,release; \
 	fi; \
