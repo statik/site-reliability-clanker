@@ -23,8 +23,8 @@ func writeFile(t *testing.T, dir, name, text string) string {
 	return path
 }
 
-// releaseFiles writes the files of the other release steps, with the disk image for Google
-// Cloud of gcp, and returns them with the binary of the core.
+// releaseFiles writes the files of the other release steps, with the Arm disk image for
+// Google Cloud of gcp and an x86-64 one, and returns them with the binary of the core.
 func releaseFiles(t *testing.T, gcp string) (sources, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -34,9 +34,14 @@ func releaseFiles(t *testing.T, gcp string) (sources, string) {
 	coreImage := writeFile(t, dir, "core-image.json", `{"sha256": "`+testSum+`", "size": 40,`+
 		` "disk_size": 120, "nanos": "`+release.Nanos+`"}`)
 	coreImageGCP := writeFile(t, dir, "core-image-gcp.json", gcp)
+	coreImageGCPAMD64 := writeFile(t, dir, "core-image-gcp-amd64.json", gcpAMD64ImageInfo)
 	binary := writeFile(t, dir, release.CoreAsset, "core")
-	return sources{images: images, coreImage: coreImage, coreImageGCP: coreImageGCP}, binary
+	return sources{images: images, coreImage: coreImage, coreImageGCP: coreImageGCP,
+		coreImageGCPAMD64: coreImageGCPAMD64}, binary
 }
+
+const gcpAMD64ImageInfo = `{"sha256": "` + testSum + `", "size": 42, ` +
+	`"disk_size": 1073741824, "nanos": "` + release.Nanos + `"}`
 
 const gcpImageInfo = `{"sha256": "` + testSum + `", "size": 41, "disk_size": 1073741824, ` +
 	`"nanos": "` + release.Nanos + `"}`
@@ -82,6 +87,10 @@ func TestTheManifestHasTheDiskImageForGoogleCloud(t *testing.T) {
 	if err != nil || manifest.CoreImageGCP != want {
 		t.Errorf("manifest = %+v, %v", manifest, err)
 	}
+	want.Size = 42
+	if manifest.CoreImageGCPAMD64 != want {
+		t.Errorf("the x86-64 disk image is %+v, want %+v", manifest.CoreImageGCPAMD64, want)
+	}
 	files, binary = releaseFiles(t, strings.Replace(gcpImageInfo, "1073741824", "120", 1))
 	if _, err := build(files, "v0.5.0", strings.Repeat("a", 40), []string{binary}); err == nil ||
 		!strings.Contains(err.Error(), "not a multiple of 1 GiB") {
@@ -89,7 +98,7 @@ func TestTheManifestHasTheDiskImageForGoogleCloud(t *testing.T) {
 	}
 }
 
-func TestTheManifestNeedsBothDiskImages(t *testing.T) {
+func TestTheManifestNeedsEachDiskImage(t *testing.T) {
 	files, binary := releaseFiles(t, gcpImageInfo)
 	out := filepath.Join(t.TempDir(), "m.json")
 	if err := run([]string{"-images", files.images, "-out", out, binary}); err == nil ||
@@ -99,5 +108,16 @@ func TestTheManifestNeedsBothDiskImages(t *testing.T) {
 	if err := run([]string{"-images", files.images, "-core-image", files.coreImage, "-out", out,
 		binary}); err == nil || !strings.Contains(err.Error(), "-core-image-gcp FILE") {
 		t.Errorf("a run without -core-image-gcp: %v", err)
+	}
+	if err := run([]string{"-images", files.images, "-core-image", files.coreImage,
+		"-core-image-gcp", files.coreImageGCP, "-out", out, binary}); err == nil ||
+		!strings.Contains(err.Error(), "-core-image-gcp-amd64 FILE") {
+		t.Errorf("a run without -core-image-gcp-amd64: %v", err)
+	}
+	writeFile(t, filepath.Dir(files.coreImage), "core-image-gcp-amd64.json",
+		strings.Replace(gcpAMD64ImageInfo, "1073741824", "120", 1))
+	if _, err := build(files, "v0.5.0", strings.Repeat("a", 40), []string{binary}); err == nil ||
+		!strings.Contains(err.Error(), release.CoreImageGCPAMD64Asset) {
+		t.Errorf("an x86-64 disk image that is not whole GiB: %v", err)
 	}
 }

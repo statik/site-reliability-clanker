@@ -25,6 +25,8 @@ func testRelease() *release.Manifest {
 		CoreImage: release.CoreImage{SHA256: releaseCore, Size: 40 << 20, DiskSize: 120 << 20,
 			Nanos: release.Nanos},
 		CoreImageGCP: release.CoreImage{SHA256: releaseCore, Size: 41 << 20,
+			DiskSize: release.GCPDiskUnit, Nanos: release.Nanos},
+		CoreImageGCPAMD64: release.CoreImage{SHA256: releaseCore, Size: 42 << 20,
 			DiskSize: release.GCPDiskUnit, Nanos: release.Nanos}}
 }
 

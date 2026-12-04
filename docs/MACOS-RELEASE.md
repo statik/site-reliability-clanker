@@ -249,7 +249,7 @@ Docker, no `ops` and no checkout on the machine of the person.
    ```
 
    `make release` builds `dist/clanker-linux-arm64` first, without a manifest: it is the
-   binary of the core. `scripts/release/coreimage` then builds the two disk images of the
+   binary of the core. `scripts/release/coreimage` then builds two disk images of the
    core from it with `ops build`, the Nanos kernel that the release pins (`release.Nanos` in
    `internal/release/manifest.go`) and the configuration of `setup.ReleaseImageConfig`. For
    AWS (`-cloud aws`) it has the arguments of the core with `--instance-settings`, the Amazon
@@ -259,12 +259,18 @@ Docker, no `ops` and no checkout on the machine of the person.
    `build/core-image/.ops` (`OPS_HOME`), not in `~/.ops`. The tool compresses the image for
    AWS into `dist/clanker-core-arm64.img.gz`. It puts the image for Google Cloud, padded
    with zeros to whole GiB, as `disk.raw` into the gzip-compressed tar file
-   `dist/clanker-core-gcp-arm64.tar.gz`, the form that Compute Engine imports. For each it
-   writes the SHA-256, the size, the size of the disk and the kernel into
-   `build/core-image/aws.json` and `build/core-image/gcp.json`. `scripts/release/manifest`
+   `dist/clanker-core-gcp-arm64.tar.gz`, the form that Compute Engine imports. `make
+   release` then builds an x86-64 binary of the core without a manifest,
+   `build/core-image/clanker-linux-amd64-core`, and the tool makes a third disk image from
+   it with `-cloud gcp -arch amd64`: `dist/clanker-core-gcp-amd64.tar.gz`, which boots
+   without UEFI and asks for virtio-net. The installer on Google Cloud uses that one: the
+   gVNIC driver of Nanos 0.1.55 has no network on Arm instances (nanovms/nanos#2209). For
+   each image it writes the SHA-256, the size, the size of the disk and the kernel into
+   `build/core-image/aws.json`, `build/core-image/gcp.json` and
+   `build/core-image/gcp-amd64.json`. `scripts/release/manifest`
    then writes `internal/release/release.json` with the version, the commit, each image by
-   its repository, tag and digest, the SHA-256 of `dist/clanker-linux-arm64` and both disk
-   images; it refuses a version that is not a tag, an image without a digest and a disk
+   its repository, tag and digest, the SHA-256 of `dist/clanker-linux-arm64` and the three
+   disk images; it refuses a version that is not a tag, an image without a digest and a disk
    image without its checksum, sizes and kernel. `make release` builds
    `clanker-darwin-arm64`, `clanker-darwin-amd64` and `clanker-linux-amd64` with the build
    tag `release`, which embeds that manifest, and writes
@@ -279,13 +285,14 @@ Docker, no `ops` and no checkout on the machine of the person.
    ```
 
    `scripts/release/publish.sh` checks that `dist/release.json` is the manifest of the tag,
-   that each binary in `dist` has its SHA-256 and that `dist/clanker-core-arm64.img.gz` and
-   `dist/clanker-core-gcp-arm64.tar.gz` have their SHA-256 and their size, so that a later
+   that each binary in `dist` has its SHA-256 and that `dist/clanker-core-arm64.img.gz`,
+   `dist/clanker-core-gcp-arm64.tar.gz` and `dist/clanker-core-gcp-amd64.tar.gz` have their
+   SHA-256 and their size, so that a later
    build without `RELEASE_IMAGES` cannot slip in.
    For a tag vX.Y.Z it runs `scripts/macos/appcast.sh`, which writes `dist/appcast.xml` for
    the update function of the app. It creates the release as a
    draft with `gh`, uploads the four binaries, `clanker-core-arm64.img.gz`,
-   `clanker-core-gcp-arm64.tar.gz`, `checksums.txt`, `release.json`, `SRC.dmg` and
+   `clanker-core-gcp-arm64.tar.gz`, `clanker-core-gcp-amd64.tar.gz`, `checksums.txt`, `release.json`, `SRC.dmg` and
    `appcast.xml`, and then publishes it, so that
    `releases/latest` never names a release without its assets. A tag with a suffix, such as
    v0.5.0-rc.1, becomes a prerelease without an appcast. A second run for the same tag

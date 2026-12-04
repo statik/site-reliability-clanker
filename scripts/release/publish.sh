@@ -28,8 +28,8 @@ for name in gh jq shasum; do
 done
 binaries=(clanker-darwin-arm64 clanker-darwin-amd64 clanker-linux-arm64 clanker-linux-amd64)
 # The disk images of the core, and the keys of their entries in the manifest.
-images=(clanker-core-arm64.img.gz clanker-core-gcp-arm64.tar.gz)
-image_keys=(core_image core_image_gcp)
+images=(clanker-core-arm64.img.gz clanker-core-gcp-arm64.tar.gz clanker-core-gcp-amd64.tar.gz)
+image_keys=(core_image core_image_gcp core_image_gcp_amd64)
 for name in "${binaries[@]}" "${images[@]}" checksums.txt release.json SRC.dmg; do
   [ -f "dist/$name" ] || fail "dist/$name is missing. Run 'make dmg VERSION=$tag" \
     "RELEASE_IMAGES=dist/images.json' first."

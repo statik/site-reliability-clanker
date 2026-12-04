@@ -12,10 +12,10 @@
 // scripts/release/manifest puts into the release manifest. The image holds no setting of an
 // installation.
 //
-// -arch amd64 builds an x86-64 image for gcp, which the release does not ship. It is the
-// fallback of scripts/verify/gcp-core-boot-check.sh for a machine where the gVNIC driver of
-// Nanos does not bring up the network: it takes a linux/amd64 binary, and the image boots
-// without UEFI, as ops makes it for Compute Engine, and talks to virtio-net.
+// -arch amd64 builds an x86-64 image for gcp, release.CoreImageGCPAMD64Asset, which the
+// installer on Google Cloud uses: the gVNIC driver of Nanos does not bring up the network
+// on Arm (nanovms/nanos#2209). It takes a linux/amd64 binary, and the image boots without
+// UEFI, as ops makes it for Compute Engine, and talks to virtio-net.
 //
 // ops keeps its files below WORK/.ops (OPS_HOME=WORK): the kernel that it downloads and the
 // images, so the build does not use ~/.ops. The builds for both clouds can share WORK.
@@ -106,8 +106,8 @@ func parse(args []string) (paths, error) {
 	flags.StringVar(&p.ops, "ops", "ops", "the ops program")
 	flags.StringVar(&p.work, "work", "", "the directory of the build, with the files of ops")
 	flags.StringVar(&p.binary, "binary", "", "the linux binary of the core, for -arch")
-	flags.StringVar(&p.out, "out", "", "the asset to write, "+release.CoreImageAsset+" or "+
-		release.CoreImageGCPAsset)
+	flags.StringVar(&p.out, "out", "", "the asset to write: "+release.CoreImageAsset+", "+
+		release.CoreImageGCPAsset+" or "+release.CoreImageGCPAMD64Asset)
 	flags.StringVar(&p.info, "info", "", "the JSON file to write for scripts/release/manifest")
 	if err := flags.Parse(args); err != nil {
 		return paths{}, err

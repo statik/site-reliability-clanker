@@ -23,6 +23,8 @@ func validManifest() Manifest {
 		CoreImage: CoreImage{SHA256: testSum, Size: 40 << 20, DiskSize: 120 << 20,
 			Nanos: Nanos},
 		CoreImageGCP: CoreImage{SHA256: testSum, Size: 41 << 20, DiskSize: GCPDiskUnit,
+			Nanos: Nanos},
+		CoreImageGCPAMD64: CoreImage{SHA256: testSum, Size: 42 << 20, DiskSize: GCPDiskUnit,
 			Nanos: Nanos}}
 }
 
@@ -41,9 +43,11 @@ func TestAValidManifestRoundTrips(t *testing.T) {
 	if parsed.Applications["paperboat"][0].Tag != "1.2.0-bad" {
 		t.Errorf("applications = %+v", parsed.Applications)
 	}
-	if parsed.CoreImage != validManifest().CoreImage ||
-		parsed.CoreImageGCP != validManifest().CoreImageGCP {
-		t.Errorf("core images = %+v and %+v", parsed.CoreImage, parsed.CoreImageGCP)
+	want := validManifest()
+	if parsed.CoreImage != want.CoreImage || parsed.CoreImageGCP != want.CoreImageGCP ||
+		parsed.CoreImageGCPAMD64 != want.CoreImageGCPAMD64 {
+		t.Errorf("core images = %+v, %+v and %+v", parsed.CoreImage, parsed.CoreImageGCP,
+			parsed.CoreImageGCPAMD64)
 	}
 }
 
@@ -91,6 +95,12 @@ func TestAManifestWithoutAPinnedImageOrChecksumIsRefused(t *testing.T) {
 		"a disk for Google Cloud without a kernel": {func(m *Manifest) {
 			m.CoreImageGCP.Nanos = ""
 		}, "gives clanker-core-gcp-arm64.tar.gz the Nanos release \"\""},
+		"no x86-64 disk image for Google Cloud": {func(m *Manifest) {
+			m.CoreImageGCPAMD64 = CoreImage{}
+		}, "for clanker-core-gcp-amd64.tar.gz, which is not a SHA-256"},
+		"an x86-64 disk for Google Cloud that is not whole GiB": {func(m *Manifest) {
+			m.CoreImageGCPAMD64.DiskSize = GCPDiskUnit - 512
+		}, "gives clanker-core-gcp-amd64.tar.gz the disk size"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
