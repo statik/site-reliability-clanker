@@ -345,6 +345,8 @@ type Orchestrator struct {
 	// update of the platform code superseded (lockDecisions).
 	decideLocks sync.Map
 	idMu        sync.Mutex
+	// afterDueList is a test seam that runs after RunDue lists the work items.
+	afterDueList func()
 	// startMu makes the check for open work and the creation of a work item one step.
 	startMu sync.Mutex
 }
