@@ -11,12 +11,14 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/forge"
 )
 
-// A person proposes a change of the platform code by a push of a branch propose/<name> to
-// the platform repository (docs/GIT.md). The first push opens a pull request against main
-// and a work item of kind change, which takes the path of every change: the plan, the scope
-// guard, the plan guard, the permission rehearsal, the tier rules and the approvals. A new
-// push to the branch plans the same work item again. The person who pushed is the author:
-// at tier T3 the approval of the author does not count, unless one person approves alone.
+// A person proposes a change by a push of a branch propose/<name> (docs/GIT.md). The first
+// push opens a pull request against main and a work item. In the platform repository it is
+// of kind change, which takes the path of every change: the plan, the scope guard, the plan
+// guard, the permission rehearsal, the tier rules and the approvals. In the runbooks
+// repository it is of kind runbooks-change: the check of its files, the tier rules and the
+// approvals (runbookschange.go). A new push to the branch plans the same work item again.
+// The person who pushed is the author: at tier T3 the approval of the author does not
+// count, unless one person approves alone.
 
 // ProposalPrefix starts the name of each branch with which a person proposes a change.
 const ProposalPrefix = "propose/"
@@ -35,6 +37,8 @@ func IsProposal(branch string) bool {
 
 // BranchPush is the push of one branch of a proposal by a person.
 type BranchPush struct {
+	// Repo is the repository of the branch: PlatformRepo or RunbooksRepo.
+	Repo   string
 	Branch string
 	// Deletes is set when the push removes the branch.
 	Deletes bool
@@ -79,7 +83,11 @@ func (o *Orchestrator) onlyEnv() (string, error) {
 // the lock of the decisions on the work item, so that no approval comes between them. A
 // refusal wraps ErrConflict.
 func (o *Orchestrator) ReceiveProposal(p BranchPush, store func() error) (Proposal, error) {
-	pr, open, err := o.Forge.OpenPullFor(PlatformRepo, p.Branch)
+	if _, known := proposalKinds[p.Repo]; !known {
+		return Proposal{}, fmt.Errorf("%w: a person proposes a change only in %s or %s, not "+
+			"in %q", ErrInvalid, PlatformRepo, RunbooksRepo, p.Repo)
+	}
+	pr, open, err := o.Forge.OpenPullFor(p.Repo, p.Branch)
 	if err != nil {
 		return Proposal{}, err
 	}
@@ -124,6 +132,9 @@ func (o *Orchestrator) holdWorkItem(pr forge.PullRequest, open bool, branch stri
 	return current, unlock, nil
 }
 
+// proposalKinds are the kinds of the work item of a proposal in each repository.
+var proposalKinds = map[string]string{PlatformRepo: KindChange, RunbooksRepo: KindRunbooksChange}
+
 // pushedTrigger is the trigger of the work item of a push.
 func pushedTrigger(p BranchPush, commit string) string {
 	return fmt.Sprintf("%s pushed %s (commit %s)", p.Pusher.Display, p.Branch, shortCommit(commit))
@@ -136,7 +147,7 @@ func (o *Orchestrator) openProposal(p BranchPush) (Proposal, error) {
 	if err != nil {
 		return Proposal{}, err
 	}
-	log, err := o.Forge.Log(PlatformRepo, p.Branch, 1)
+	log, err := o.Forge.Log(p.Repo, p.Branch, 1)
 	if err != nil || len(log) == 0 {
 		return Proposal{}, fmt.Errorf("read the newest commit of %s: %w", p.Branch, err)
 	}
@@ -144,19 +155,19 @@ func (o *Orchestrator) openProposal(p BranchPush) (Proposal, error) {
 	if strings.TrimSpace(title) == "" {
 		title = "Change on " + p.Branch
 	}
-	pr, err := o.Forge.OpenPull(forge.PullRequest{Repo: PlatformRepo, Branch: p.Branch,
-		Title: title, Body: fmt.Sprintf("Pushed by %s to %s.", p.Pusher.Display, p.Branch),
-		Author: p.Pusher.Name}, o.now())
+	pr, err := o.Forge.OpenPull(forge.PullRequest{Repo: p.Repo, Branch: p.Branch,
+		Title: title, Body: fmt.Sprintf("Pushed by %s to %s of %s.", p.Pusher.Display, p.Branch,
+			p.Repo), Author: p.Pusher.Name}, o.now())
 	if err != nil {
 		return Proposal{}, err
 	}
-	wi, err := o.Create(NewWorkItem{Title: title, Kind: KindChange, Env: env,
+	wi, err := o.Create(NewWorkItem{Title: title, Kind: proposalKinds[p.Repo], Env: env,
 		Trigger: pushedTrigger(p, pr.HeadCommit), Actor: p.Pusher.Name})
 	if err != nil {
 		return Proposal{}, err
 	}
 	return o.startRound(p, pr, wi, fmt.Sprintf("Proposed as work item %s with pull request "+
-		"#%d. It plans now, then waits for approval.", wi.ID, pr.ID))
+		"#%d. It %s now, then waits for approval.", wi.ID, pr.ID, planVerb(p.Repo)))
 }
 
 // startRound links a new work item to the pull request and plans it in the background.
@@ -165,17 +176,28 @@ func (o *Orchestrator) startRound(p BranchPush, pr forge.PullRequest, wi WorkIte
 	if err := o.Forge.SetPullWorkItem(pr.ID, wi.ID); err != nil {
 		return Proposal{}, err
 	}
-	return Proposal{WorkItem: wi.ID, PR: pr.ID, Messages: o.conflictLines(p.Branch, message),
+	return Proposal{WorkItem: wi.ID, PR: pr.ID, Messages: o.pushLines(p, message),
 		Next: func(ctx context.Context) error {
 			return o.planProposal(ctx, wi.ID, pr.ID, p.Pusher.Name)
 		}}, nil
 }
 
+// planVerb says what the work item of a proposal does first in a repository.
+func planVerb(repo string) string {
+	if repo == RunbooksRepo {
+		return "checks the files"
+	}
+	return "plans"
+}
+
 // replanProposal plans the work item of a branch again for its new commit.
 func (o *Orchestrator) replanProposal(p BranchPush, pr forge.PullRequest, wi WorkItem) Proposal {
-	return Proposal{WorkItem: wi.ID, PR: pr.ID, Messages: o.conflictLines(p.Branch,
-		fmt.Sprintf("%s plans the new commit. Approvals of an earlier commit do not count.",
-			wi.ID)),
+	message := wi.ID + " plans the new commit."
+	if p.Repo == RunbooksRepo {
+		message = wi.ID + " checks the files of the new commit."
+	}
+	return Proposal{WorkItem: wi.ID, PR: pr.ID, Messages: o.pushLines(p,
+		message+" Approvals of an earlier commit do not count."),
 		Next: func(ctx context.Context) error {
 			return o.planProposal(ctx, wi.ID, pr.ID, p.Pusher.Name)
 		}}
@@ -189,7 +211,7 @@ func (o *Orchestrator) nextRound(p BranchPush, pr forge.PullRequest, ended WorkI
 	if err != nil {
 		return Proposal{}, err
 	}
-	head, err := o.Forge.Head(PlatformRepo, p.Branch)
+	head, err := o.Forge.Head(p.Repo, p.Branch)
 	if err != nil {
 		return Proposal{}, err
 	}
@@ -197,7 +219,7 @@ func (o *Orchestrator) nextRound(p BranchPush, pr forge.PullRequest, ended WorkI
 	if ended.State == StateFailed {
 		retry = ended.ID
 	}
-	wi, err := o.Create(NewWorkItem{Title: pr.Title, Kind: KindChange, Env: env,
+	wi, err := o.Create(NewWorkItem{Title: pr.Title, Kind: proposalKinds[p.Repo], Env: env,
 		Trigger: pushedTrigger(p, head), Actor: p.Pusher.Name, RetryOf: retry})
 	if err != nil {
 		return Proposal{}, err
@@ -263,18 +285,31 @@ func rebaseText(branch string, paths []string) string {
 		"HEAD:%s", branch, strings.Join(paths, ", "), branch)
 }
 
-// conflictLines returns the message, and the conflict of the branch with main when it has
-// one. A failure to compare is a line too: the plan of the work item says more.
-func (o *Orchestrator) conflictLines(branch, message string) []string {
-	paths, err := o.Forge.Conflicts(PlatformRepo, branch)
+// pushLines returns the message, and the conflict of the branch with main when it has one.
+// A failure to compare is a line too: the plan of the work item says more. For the runbooks
+// repository it adds the problems of the files of the branch, which the work item finds
+// again when it checks the merge with main.
+func (o *Orchestrator) pushLines(p BranchPush, message string) []string {
+	lines := []string{message}
+	paths, err := o.Forge.Conflicts(p.Repo, p.Branch)
 	switch {
 	case err != nil:
-		return []string{message, "The core could not compare the branch with main: " +
-			err.Error()}
+		lines = append(lines, "The core could not compare the branch with main: "+err.Error())
 	case len(paths) > 0:
-		return []string{message, rebaseText(branch, paths)}
+		lines = append(lines, rebaseText(p.Branch, paths))
 	}
-	return []string{message}
+	if p.Repo != RunbooksRepo {
+		return lines
+	}
+	head, err := o.Forge.Head(p.Repo, p.Branch)
+	if err == nil {
+		err = o.CheckRunbooksFiles(head)
+	}
+	if err != nil {
+		lines = append(lines, "The files of the branch do not pass the checks: "+
+			strings.Join(strings.Fields(err.Error()), " "))
+	}
+	return lines
 }
 
 // ConflictReason returns the reason of a work item whose pull request does not merge with

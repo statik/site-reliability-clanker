@@ -12,7 +12,8 @@ import (
 )
 
 // With a sign-in, a person proposes a change by a push to a branch propose/<name> of the
-// platform repository, and nothing else: every other reference is the core's. The gate
+// platform repository or of the runbooks repository, and nothing else: every other
+// reference is the core's. The gate
 // already let only an approver or an admin through. The first push of a branch makes the
 // person its owner; only the owner pushes to it again, force-pushes or removes it. Each push
 // and each refusal is an audit event with the person.
@@ -33,9 +34,10 @@ func (s *Server) receiver() forge.Receiver {
 
 // pushRule returns the branch that a push of user may change, or why the push is refused.
 func (s *Server) pushRule(user orchestrator.User, push forge.Push) (forge.RefUpdate, string) {
-	if push.Repo != orchestrator.PlatformRepo {
-		return forge.RefUpdate{}, fmt.Sprintf("a push changes only the repository %s, not %s. %s",
-			orchestrator.PlatformRepo, push.Repo, proposeHint)
+	if push.Repo != orchestrator.PlatformRepo && push.Repo != orchestrator.RunbooksRepo {
+		return forge.RefUpdate{}, fmt.Sprintf("a push changes only the repositories %s and %s, "+
+			"not %s. %s", orchestrator.PlatformRepo, orchestrator.RunbooksRepo, push.Repo,
+			proposeHint)
 	}
 	if len(push.Updates) != 1 {
 		return forge.RefUpdate{}, "push one branch at a time. " + proposeHint
@@ -116,8 +118,8 @@ func (s *Server) receivePush(r *http.Request, push forge.Push,
 	}
 	branch, _ := update.Branch()
 	action := ""
-	proposal, err := s.Orch.ReceiveProposal(orchestrator.BranchPush{Branch: branch,
-		Deletes: update.Deletes(), Pusher: user}, func() error {
+	proposal, err := s.Orch.ReceiveProposal(orchestrator.BranchPush{Repo: push.Repo,
+		Branch: branch, Deletes: update.Deletes(), Pusher: user}, func() error {
 		if err := store(); err != nil {
 			return err
 		}

@@ -191,6 +191,9 @@ func (o *Orchestrator) pullLayers(wi *WorkItem, prID int64) (forge.PullRequest, 
 	if err != nil {
 		return forge.PullRequest{}, nil, err
 	}
+	if pr.Repo == RunbooksRepo {
+		return pr, paths, o.pullFiles(wi, pr, paths)
+	}
 	layers, err := o.changeLayers(*wi, pr.HeadCommit, paths)
 	if err != nil {
 		return forge.PullRequest{}, nil, err
@@ -207,6 +210,24 @@ func (o *Orchestrator) pullLayers(wi *WorkItem, prID int64) (forge.PullRequest, 
 		return forge.PullRequest{}, nil, err
 	}
 	return pr, paths, nil
+}
+
+// pullFiles gives a work item of the runbooks repository its pull request and its commits.
+// It changes no layer.
+func (o *Orchestrator) pullFiles(wi *WorkItem, pr forge.PullRequest, paths []string) error {
+	if !RunbooksWork(*wi) {
+		return fmt.Errorf("a work item of kind %s does not take a pull request of %s",
+			wi.Kind, RunbooksRepo)
+	}
+	if len(paths) == 0 {
+		return fmt.Errorf("pull request #%d changes no file of %s", pr.ID, RunbooksRepo)
+	}
+	if err := o.Forge.SetPullWorkItem(pr.ID, wi.ID); err != nil {
+		return err
+	}
+	wi.Layers, wi.Packs = []string{}, []string{}
+	wi.PRID, wi.Commit, wi.BaseCommit = pr.ID, pr.HeadCommit, pr.BaseCommit
+	return nil
 }
 
 // layerJob returns a job for one layer of the work item, with the tree of its commit. The
@@ -295,12 +316,18 @@ func (o *Orchestrator) run(ctx context.Context, job *Job, spec jobspec.Job) (job
 	return result, err
 }
 
-// policyModules reads the policy rules from the runbooks repository.
+// policyModules reads the policy rules at the head of main of the runbooks repository.
 func (o *Orchestrator) policyModules() (map[string]string, error) {
 	head, err := o.Forge.Head(RunbooksRepo, "main")
 	if err != nil {
 		return nil, fmt.Errorf("find policies: %w", err)
 	}
+	return o.policyModulesAt(head)
+}
+
+// policyModulesAt reads the files of the directory policy/ at a commit of the runbooks
+// repository: path to content.
+func (o *Orchestrator) policyModulesAt(head string) (map[string]string, error) {
 	entries, err := o.Forge.Tree(RunbooksRepo, head, "policy")
 	if err != nil {
 		return nil, fmt.Errorf("list policies: %w", err)
@@ -362,7 +389,7 @@ func MaintenanceWindows(f *forge.Forge) (policy.Windows, error) {
 // wait: nothing runs there yet, so no user can see an interruption. It reads the
 // windows file at each call.
 func (o *Orchestrator) windowsFor(wi WorkItem) (policy.Windows, error) {
-	if wi.Tier != "T3" || wi.Kind == KindBlankSlate {
+	if wi.Tier != "T3" || wi.Kind == KindBlankSlate || RunbooksWork(wi) {
 		return policy.Windows{}, nil
 	}
 	return MaintenanceWindows(o.Forge)
@@ -731,6 +758,9 @@ func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, e
 	if wi, err = o.Get(id); err != nil || wi.State == StateSuperseded {
 		return wi, err
 	}
+	if RunbooksWork(wi) {
+		return o.planRunbooks(ctx, wi, false)
+	}
 	if err := o.pinCommit(&wi); err != nil {
 		return wi, o.fail(&wi, "forge", fmt.Errorf("find the commit to plan: %w", err))
 	}
@@ -802,6 +832,13 @@ func (o *Orchestrator) requestApproval(ctx context.Context, wi WorkItem, again b
 		return wi, o.setState(&wi, StateFailed, "orchestrator", err.Error())
 	}
 	o.explain(ctx, &wi, plans)
+	return o.askApproval(wi, plans, need, again)
+}
+
+// askApproval moves a work item with its explanation to AwaitingApproval and records the
+// request for the need approvers, with what the plans destroy.
+func (o *Orchestrator) askApproval(wi WorkItem, plans []Plan, need int, again bool) (WorkItem,
+	error) {
 	reason := fmt.Sprintf("tier %s needs %d approvers", wi.Tier, need)
 	summary := "Approval needed: " + wi.Title
 	if again {

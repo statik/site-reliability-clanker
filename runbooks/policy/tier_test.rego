@@ -230,7 +230,7 @@ test_a_change_that_does_not_widen_mcp_to_t2_or_t3_is_t2 if {
 		[unnamed, mcp(2, [])],
 		[unnamed, mcp(2, ["T1", "T2"])],
 		[unnamed, mcp(2, ["T3", "T2", "T1"])],
-		[mcp(2, ["T2"]), mcp(1, ["T2"])],
+		[mcp(1, ["T2"]), mcp(2, ["T2"])],
 	]
 	every c in cases {
 		d := tier.decision with input as settings_change(c[0], c[1])
@@ -242,4 +242,49 @@ test_a_change_that_does_not_widen_mcp_to_t2_or_t3_is_t2 if {
 test_approval_settings_that_do_not_change_are_t0 if {
 	d := tier.decision with input as settings_change(mcp(2, ["T1"]), mcp(2, ["T1"]))
 	d.tier == "T0"
+}
+
+lowered_text(before, after) := sprintf("the approval settings lower the approvers of tier T3 from %v to %v", [before, after])
+
+test_a_change_that_lowers_the_approvers_of_t3_is_t3 if {
+	cases := [
+		[mcp(2, ["T1"]), mcp(1, ["T1"])],
+		[unnamed, {"t3_approvers": 1}],
+		[{}, {"t3_approvers": 1}],
+	]
+	every c in cases {
+		d := tier.decision with input as settings_change(c[0], c[1])
+		d.tier == "T3"
+		d.rule == "t3-approvers-lowered"
+		d.reasons == [lowered_text(2, 1)]
+	}
+}
+
+test_a_change_that_lowers_the_approvers_and_widens_mcp_names_both if {
+	d := tier.decision with input as settings_change(mcp(2, []), mcp(1, ["T3"]))
+	d.tier == "T3"
+	d.rule == "mcp-approvals-widen"
+	d.reasons == [widen_text("T3"), lowered_text(2, 1)]
+}
+
+test_a_change_that_raises_the_approvers_of_t3_is_t2 if {
+	cases := [
+		[mcp(1, ["T1"]), mcp(2, ["T1"])],
+		[{"t3_approvers": 1}, unnamed],
+		# A repository without the file needs two approvers.
+		[{"t3_approvers": 1}, {}],
+	]
+	every c in cases {
+		d := tier.decision with input as settings_change(c[0], c[1])
+		d.tier == "T2"
+		d.rule == "approval-settings"
+	}
+}
+
+test_a_missing_number_counts_as_two if {
+	d := tier.decision with input as settings_change({"mcp_approve_tiers": ["T1"]}, mcp(2, ["T1"]))
+	d.tier == "T2"
+	l := tier.decision with input as settings_change({"mcp_approve_tiers": ["T1"]}, mcp(1, ["T1"]))
+	l.tier == "T3"
+	l.rule == "t3-approvers-lowered"
 }

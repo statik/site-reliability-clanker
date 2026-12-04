@@ -151,6 +151,22 @@ t3_reasons contains reason if {
 	}
 }
 
+# The number of approvers of tier T3. A repository without the file needs two, as
+# internal/policy/approvals.go says.
+t3_approvers(settings) := object.get(settings, "t3_approvers", 2)
+
+t3_reasons contains reason if {
+	input.kind == "approval-settings"
+	t3_approvers(input.approvals.after) < t3_approvers(input.approvals.before)
+	reason := {
+		"rule": "t3-approvers-lowered",
+		"text": sprintf("the approval settings lower the approvers of tier T3 from %v to %v", [
+			t3_approvers(input.approvals.before),
+			t3_approvers(input.approvals.after),
+		]),
+	}
+}
+
 default decision := {"tier": "T0", "rule": "no-changes", "reasons": ["the plan changes nothing"]}
 
 decision := {"tier": "T3", "rule": rule, "reasons": texts} if {

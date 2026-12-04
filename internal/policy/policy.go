@@ -74,7 +74,7 @@ func Evaluate(ctx context.Context, in Input) (Decision, error) {
 	if len(options) == 0 {
 		return Decision{}, fmt.Errorf("the policy for layer %s has no Rego file", in.Layer)
 	}
-	options = append(options, rego.Query(query),
+	options = append(options, rego.Query(query), rego.Capabilities(ruleCapabilities()),
 		rego.Input(map[string]any{"kind": in.Kind, "layer": in.Layer, "env": in.Env,
 			"plan": plan}))
 

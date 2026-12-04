@@ -197,3 +197,17 @@ func TestTheTierRulesHaveTheDefaultOfMCPApprovals(t *testing.T) {
 		t.Errorf("from no tier to no key: tier %s, want T3", got)
 	}
 }
+
+// The tier rules and Approvals give a repository without the settings file the same number
+// of approvers of tier T3, two: a change to one lowers it, a change to two does not.
+func TestTheTierRulesHaveTheDefaultNumberOfT3Approvers(t *testing.T) {
+	if got := (Approvals{}).Required("T3"); got != 2 {
+		t.Fatalf("a repository without the file needs %d approvers of tier T3, want 2", got)
+	}
+	if got := settingsTier(t, map[string]any{}, map[string]any{"t3_approvers": 1}); got != "T3" {
+		t.Errorf("from no file to one approver: tier %s, want T3", got)
+	}
+	if got := settingsTier(t, map[string]any{}, map[string]any{"t3_approvers": 2}); got != "T2" {
+		t.Errorf("from no file to two approvers: tier %s, want T2", got)
+	}
+}
