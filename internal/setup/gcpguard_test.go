@@ -45,6 +45,44 @@ func TestTheGCPGuardPassesTheRemovalOfTheHome(t *testing.T) {
 	}
 }
 
+// Phase 2 of an upgrade replaces the template of the core, changes its group and adds the
+// group to the backend service; a removal deletes the group, the template and the bucket of
+// the images.
+func TestTheGCPGuardPassesTheCoreOfPhaseTwo(t *testing.T) {
+	upgrade := planOf(
+		changeOf("google_compute_region_instance_template.core[0]", `["create","delete"]`,
+			labeled("projects/p/regions/r/instanceTemplates/clanker-prod-1-core-1")),
+		changeOf("google_compute_instance_group_manager.core[0]", `["update"]`,
+			`{"id":"projects/p/zones/z/instanceGroupManagers/clanker-prod-1-core"}`),
+		changeOf("google_compute_region_backend_service.core", `["update"]`, `{"id":"bs"}`))
+	summary, err := guardGCPPlan(upgrade, "prod-1", "phase 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (PlanSummary{Title: "phase 2", Add: 1, Change: 2, Destroy: 1}); summary != want {
+		t.Errorf("summary = %+v, want %+v", summary, want)
+	}
+	removal := planOf(
+		changeOf("google_compute_instance_group_manager.core[0]", `["delete"]`, `{"id":"g"}`),
+		changeOf("google_compute_region_instance_template.core[0]", `["delete"]`, labeled("t")),
+		changeOf("google_storage_bucket.images", `["delete"]`, labeled("clanker-prod-1-core-p")))
+	if _, err := guardGCPPlan(removal, "prod-1", removalTitle); err != nil {
+		t.Errorf("the removal: %v", err)
+	}
+	other := planOf(changeOf("google_compute_region_instance_template.core[0]", `["delete"]`,
+		`{"id":"t","effective_labels":{"clanker_env":"prod-2"}}`))
+	if _, err := guardGCPPlan(other, "prod-1", "phase 2"); err == nil ||
+		!strings.Contains(err.Error(), "which carries clanker_env=prod-2") {
+		t.Errorf("a template of another environment: %v", err)
+	}
+	bucket := planOf(changeOf("google_storage_bucket.images", `["delete"]`,
+		`{"id":"b","effective_labels":{}}`))
+	if _, err := guardGCPPlan(bucket, "prod-1", removalTitle); err == nil ||
+		!strings.Contains(err.Error(), "which does not carry the label clanker_env") {
+		t.Errorf("a bucket without the label: %v", err)
+	}
+}
+
 func TestTheGCPGuardRefusesWhatTheHomeDidNotCreate(t *testing.T) {
 	cases := []struct {
 		name, change, want string

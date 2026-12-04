@@ -16,6 +16,8 @@ locals {
     "run.googleapis.com",
     "secretmanager.googleapis.com",
     "sqladmin.googleapis.com",
+    # The installer imports the image of the core through a bucket.
+    "storage.googleapis.com",
   ])
 }
 

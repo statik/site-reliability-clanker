@@ -189,6 +189,39 @@ variable "database_final_backup" {
   nullable    = false
 }
 
+variable "core_image" {
+  description = <<-EOT
+    The image of the core that the installer made from the disk image of the release, as
+    projects/<project>/global/images/<name>. null is phase 1: no group of the core.
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.core_image == null || can(regex(
+      "^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/global/images/[a-z]([-a-z0-9]{0,61}[a-z0-9])?$",
+      var.core_image,
+    ))
+    error_message = "core_image must be projects/<project>/global/images/<name>."
+  }
+}
+
+variable "core_update_type" {
+  description = <<-EOT
+    How the group of the core takes a new template. PROACTIVE replaces the core at once: phase
+    2. OPPORTUNISTIC waits until Compute Engine recreates it: phase 1 of a run on an
+    installation, so that a new template of a new release replaces the core once, in phase 2.
+  EOT
+  type        = string
+  default     = "PROACTIVE"
+  nullable    = false
+
+  validation {
+    condition     = contains(["PROACTIVE", "OPPORTUNISTIC"], var.core_update_type)
+    error_message = "core_update_type must be PROACTIVE or OPPORTUNISTIC."
+  }
+}
+
 variable "t3_approvers" {
   description = <<-EOT
     The number of people who must approve a high-risk (T3) change: 1 or 2. It becomes the

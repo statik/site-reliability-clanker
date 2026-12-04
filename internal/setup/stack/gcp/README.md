@@ -6,8 +6,9 @@ It is not a layer of `platform/CONTRACT.md`, and it is not in `platform/`, so th
 the control plane does not get it. The binary carries it (`internal/setup/stack`), and the
 installer applies it from a copy.
 
-This is phase 1. The core and its managed instance group come in slice 4, the runners in
-slice 6.
+Phase 1 is everything but the core. Phase 2 (slice 4) adds the core: its template and its
+managed instance group of one, with the image that the installer imports from the release
+(`core_image`). The runners come in slice 6.
 
 It has one local state. The owner keeps it: it holds the database password, the client
 secret, the passwords of the two Keycloak users and the signing key of the broker. Put it at
@@ -35,14 +36,47 @@ with `clanker-<env>-core`. The agent identities of `00-bootstrap` can touch no s
 | Names | A public Cloud DNS zone `clanker-<env>-core` for `dns_domain`, with the A records of the two names to the address of the load balancer. A regional Google-managed certificate of Certificate Manager for both names, with one regional DNS authorization of the type `PER_PROJECT_RECORD` for each name and its CNAME record in the zone |
 | Keycloak | Keycloak 26.8.2 on one VM `clanker-<env>-core-idp`: an `e2-small` of Container-Optimized OS in the first zone of the region, a Shielded VM with no external address, OS Login and no SSH key of the project, as the service account of Keycloak. `keycloak-vm.sh` starts the container at each boot: the image index of the home stack on AWS by its digest (it has linux/amd64) with the secrets that it reads from Secret Manager. The file database is on the persistent disk `clanker-<env>-core-idp-data` (10 GB). The unmanaged instance group `clanker-<env>-core-idp` holds the VM, and the backend service of Keycloak (HTTP, the named port 8080) has the health check `clanker-<env>-core-idp`, which asks for the discovery document of the realm |
 | Egress | Cloud Router and Cloud NAT `clanker-<env>-core` for the subnet only (unless `nat_exists`), with automatic addresses |
+| Images | The bucket `clanker-<env>-core-<project>` in the region, through which the installer imports the disk image of a release: uniform access, public access prevented, no soft delete, and Cloud Storage deletes an object after a day. The stack grants no role on it |
+| Core (phase 2) | The regional instance template `clanker-<env>-core-*` and the zonal managed instance group `clanker-<env>-core` of one VM in the zone of Keycloak, see below |
 | Firewall | `clanker-<env>-core-iap-relay`: from `35.235.240.0/20` (IAP TCP forwarding) to TCP 8443, the relay port of the core. `clanker-<env>-core-lb`: from the ranges of the health checks (`35.191.0.0/16`, `130.211.0.0/22`) and the proxy-only subnet to TCP 7070. Both target only the service account of the core. `clanker-<env>-core-idp`: the same sources to TCP 8080, the target is only the service account of Keycloak. No rule admits SSH |
 
 The provider puts the labels `clanker_env = <env>` and `clanker_layer = home` on each
 resource that has labels (`default_labels`). The Cloud SQL instance gets them as
 `user_labels`, because the provider gives it no default labels. Service accounts, IAM
 members, secret versions, subnetworks, routers, firewall rules, health checks, backend
-services, instance groups, URL maps, proxies, SSL policies and DNS records have no
-labels. The VM, its boot disk and its data disk carry them; their names start with `clanker-<env>-core`.
+services, instance groups, managed instance groups, URL maps, proxies, SSL policies and DNS
+records have no labels. The VM of Keycloak, its boot disk and its data disk carry them; their
+names start with `clanker-<env>-core`. The template of the core carries them, and puts them on
+its boot disk; the group puts them on its VM (`all_instances_config`). The installer gives the
+image of the core the label `clanker_env`.
+
+### The core
+
+Phase 2, when `core_image` is the image that the installer imported
+(`projects/<project>/global/images/<name>`):
+
+- The regional instance template: `e2-small`, x86-64, the image on a boot disk of 10 GB
+  `pd-balanced`, `nic_type` `VIRTIO_NET` in the subnet, no external address, the service
+  account of the core with the scope `cloud-platform`. The x86-64 image of the release
+  (`clanker-core-gcp-amd64.tar.gz`) asks for virtio-net, because the gVNIC driver of Nanos
+  0.1.55 brings up no network (nanovms/nanos#2209). It boots without UEFI, so the VM is not a
+  Shielded VM: an organization that enforces `compute.requireShieldedVm` refuses it, and step
+  2 of the installer stops before anything is created.
+- The metadata has one attribute: `clanker-env`. The core reads every other setting from
+  Secret Manager, also `CLANKER_RELAY_ADDR` and `CLANKER_RELAY_TARGET`: one place for the
+  settings, which only the account of the core reads, and the image is the same for each
+  installation.
+- The zonal managed instance group `clanker-<env>-core` of one VM in the zone of Keycloak,
+  with the named port `http` on 7070, joins the backend service of the core. Its autohealing
+  asks the health check of the core (`/livez` on 7070) and recreates a VM that fails it three
+  times after an initial delay of 300 seconds, or that stops: Nanos powers the VM off when the
+  core ends. The core answers `/livez` from its boot while it makes progress.
+- A new template, such as a new image, replaces the VM with `max_surge` 0 and
+  `max_unavailable` 1, as the group on AWS does: the writer lock of the database admits one
+  core. `core_update_type` is `PROACTIVE` in phase 2. Phase 1 of a run on an installation
+  gives the image of the last phase 2 that passed and `OPPORTUNISTIC`, so that a new template
+  of a new release replaces the core once, in phase 2.
+- The apply waits until the VM runs and the group is stable (`wait_for_instances`).
 
 The load balancer has no listener on port 80. Google bills a regional internal Application
 Load Balancer for at least three proxies on each forwarding rule, so a redirect on port 80
@@ -134,6 +168,8 @@ the core reads neither.
 | `database_backup_days` | 7 to 35, default 7 |
 | `database_deletion_protection`, `database_final_backup` | Default `true`. The removal sets the first to `false`, and the second to `false` when the person wants no final backup |
 | `t3_approvers` | 1 or 2, or `null` for no setting |
+| `core_image` | The image of the core, `projects/<project>/global/images/<name>`, or `null` (default) for phase 1 |
+| `core_update_type` | `PROACTIVE` (default) or `OPPORTUNISTIC`: how the group of the core takes a new template |
 
 ## Order
 
@@ -174,7 +210,10 @@ free tiers or taxes. Check them with the pricing calculator before a decision.
 | Keycloak | `e2-small` | about 12 |
 | Disks of Keycloak | two of 10 GB, balanced | about 2 |
 | Cloud NAT, the zone, the secrets, the registry, the certificate | small | about 2 |
-| **Total** | | **about 124** |
+| The core (phase 2) | `e2-small` | about 12 |
+| Disk of the core | 10 GB, balanced | about 1 |
+| Images of the core, the bucket, the backups before upgrades | two images of about 40 MB, three on-demand backups of a small database | less than 1 |
+| **Total** | | **about 138** |
 
 `db-custom-1-3840` adds about 25 USD a month.
 
@@ -191,11 +230,20 @@ Validated, with no Google Cloud credentials:
   health check and firewall rule, the image, the variables and the secrets of Keycloak; each secret and its one accessor; the
   values of the settings; the plan failures for a wrong tier, too few backups, a small proxy
   range, a third approver, a long environment name, a subnet of another network, a subnet
-  without Private Google Access and a missing realm variable.
+  without Private Google Access and a missing realm variable. Phase 2: no core in phase 1;
+  the bucket of the images; the template (machine type, disk, virtio-net, no external
+  address, account and scope, metadata, labels, no Shielded VM); the group (zone, size,
+  autohealing on `/livez`, no surge, the update type of phase 1, labels, the wait); the
+  backend of the backend service; the plan failures for an image that is not of a project
+  and an unknown update type. Each of 17 rules of phase 2 was broken once, and a run failed
+  each time.
 - `internal/setup/stack`: the default labels of the provider, and the same Keycloak as on AWS.
 
-Not done: no plan or apply against Google Cloud. Not known yet: that an unmanaged instance
-group takes the balancing mode `UTILIZATION` in a regional internal backend service; that
+Not done: no plan or apply of phase 2 against Google Cloud. Not known yet: that the image
+of the release boots from a regional instance template with `VIRTIO_NET`; that a zonal
+group takes a regional health check for its autohealing as the documentation says; that an
+unmanaged and a managed instance group take the balancing mode `UTILIZATION` in a regional
+internal backend service; that
 Container-Optimized OS runs `keycloak-vm.sh` with `docker-credential-gcr` for the remote
 repository; that Keycloak starts on 2 GB with a heap of half of it; that the management
 port of Keycloak is not needed; that Cloud SQL accepts the flags on `db-g1-small` with
