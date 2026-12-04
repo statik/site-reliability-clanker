@@ -51,7 +51,7 @@ func TestEachConstraintSaysWhetherItBlocksThePlan(t *testing.T) {
 		{"compute.trustedImageProjects", policyOf(deny("projects/cos-cloud")), Yes},
 		{"compute.trustedImageProjects", policyOf(allow("under:organizations/1")), Check},
 		{"compute.trustedImageProjects", policyOf(&rule{DenyAll: true}), Yes},
-		{"compute.requireShieldedVm", policyOf(&rule{Enforce: true}), Check},
+		{"compute.requireShieldedVm", policyOf(&rule{Enforce: true}), Yes},
 		{"compute.requireShieldedVm", policyOf(&rule{Enforce: false}), No},
 		{"gcp.resourceLocations", policyOf(allow("in:us-locations")), Check},
 		{"gcp.resourceLocations", policyOf(allow("in:us-central1-locations")), No},

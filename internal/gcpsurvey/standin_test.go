@@ -91,7 +91,7 @@ func TestASurveyReadsTheGuardAndThePoliciesAndChangesNothing(t *testing.T) {
 		blocks = append(blocks, policy.Blocks)
 	}
 	if len(report.Policies.List) != len(constraints) ||
-		!slices.Equal(blocks, []string{Yes, Check, No}) {
+		!slices.Equal(blocks, []string{Yes, Yes, No}) {
 		t.Errorf("policies %+v", report.Policies)
 	}
 	if report.Model.Answers != "" || len(project.Calls("aiplatform.endpoints.predict")) != 0 {

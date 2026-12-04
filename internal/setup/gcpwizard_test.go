@@ -46,6 +46,9 @@ func wizardOnGCP(t *testing.T) (*Server, http.Handler, *gcptest.Project) {
 		// The fixture of the survey trusts no image of this project. The install needs both.
 		p.Survey.Policies["compute.trustedImageProjects"] = policyAllowing(
 			"projects/beta-project", "projects/cos-cloud")
+		// The image of the core boots without UEFI, so a project that requires Shielded VM
+		// refuses it.
+		delete(p.Survey.Policies, "compute.requireShieldedVm")
 		p.Resources = map[string][]any{"regions/us-central1/subnetworks": {
 			&compute.Subnetwork{Name: "apps", IpCidrRange: "10.20.0.0/20",
 				Network:               gcpComputeBase + "projects/beta-project/global/networks/net",
@@ -58,7 +61,9 @@ func wizardOnGCP(t *testing.T) (*Server, http.Handler, *gcptest.Project) {
 			return []string{"10.20.0.5"}, nil
 		},
 		LookupNS:  func(context.Context, string) ([]string, error) { return zoneServers, nil },
-		proofTime: 20 * time.Millisecond}
+		proofTime: 20 * time.Millisecond, coreGrace: time.Second,
+		reachTime: 50 * time.Millisecond}
+	newCoreFixture(t, project, &server.cfg.GCP, "prod", "gcp.example.com")
 	return server, handler, project
 }
 
@@ -66,8 +71,8 @@ const wizardPlace = `{"network":"projects/beta-project/global/networks/net",` +
 	`"subnet":"projects/beta-project/regions/us-central1/subnetworks/apps",` +
 	`"dns_domain":"gcp.example.com","proxy_subnet_range":"10.129.0.0/23","access":"network"}`
 
-func TestTheWizardCreatesAndRemovesPhaseOneInGoogleCloud(t *testing.T) {
-	server, handler, _ := wizardOnGCP(t)
+func TestTheWizardCreatesAndRemovesTheControlPlaneInGoogleCloud(t *testing.T) {
+	server, handler, project := wizardOnGCP(t)
 	if code, answer := post(t, server, handler, "/api/deploy", ""); code !=
 		http.StatusBadRequest || !strings.Contains(answer["error"].(string), "review") {
 		t.Fatalf("a Create before the review: %d, %v", code, answer)
@@ -89,9 +94,12 @@ func TestTheWizardCreatesAndRemovesPhaseOneInGoogleCloud(t *testing.T) {
 		t.Fatalf("job %s: %s\n%s", job.Status, job.Error, strings.Join(job.Lines, "\n"))
 	}
 	result := server.state.GCPResult
-	if result == nil || len(result.NameServers) != 4 || result.Domain != "gcp.example.com" {
+	if result == nil || len(result.NameServers) != 4 || result.Domain != "gcp.example.com" ||
+		result.Group != "clanker-prod-core" || result.Zone != "us-central1-a" {
 		t.Fatalf("result = %+v", result)
 	}
+	// The destroy of the stand-in of OpenTofu deletes nothing in the project.
+	project.Update(func(p *gcptest.Project) { delete(p.Resources, "global/firewalls") })
 	if code, answer := post(t, server, handler, "/api/gcp/remove", `{"env":"other"}`); code !=
 		http.StatusBadRequest {
 		t.Fatalf("a removal with another name: %d, %v", code, answer)

@@ -16,13 +16,14 @@ import (
 	"google.golang.org/api/option"
 
 	"github.com/statik/site-reliability-clanker/internal/gcpauth"
+	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/setup/stack"
 	"github.com/statik/site-reliability-clanker/internal/tofu"
 )
 
 // GCPInstallSteps are the steps of an installation on Google Cloud, in order: phase 1 of the
-// home stack (#388). The core, its runners and 00-bootstrap are not built for Google Cloud
-// yet.
+// home stack, then the core in phase 2 (#388). The runners and 00-bootstrap are not built
+// for Google Cloud yet.
 var GCPInstallSteps = []string{
 	"Check this machine and the Google Cloud sign-in",
 	"Check the inputs",
@@ -30,6 +31,11 @@ var GCPInstallSteps = []string{
 	"Delegate the zone of the names",
 	"Wait for the certificate of the names",
 	"Reach Keycloak through the load balancer",
+	"Make the image of the core",
+	"Take a backup of the database before the upgrade",
+	"Start the core (phase 2)",
+	"Reach the dashboard through the load balancer",
+	"Remove the old images of the core",
 }
 
 // How people reach the internal load balancer on Google Cloud, a choice of the
@@ -39,9 +45,9 @@ const (
 	AccessTunnel  = "tunnel"
 )
 
-// gcpWeeklyUSD is the price of one week of phase 1 at the list prices of the README of the
-// home stack: about 130 USD a month.
-const gcpWeeklyUSD = 30.0
+// gcpWeeklyUSD is the price of one week of the home with its core at the list prices of the
+// README of the home stack: about 138 USD a month.
+const gcpWeeklyUSD = 32.0
 
 // GCPInstaller creates and removes the home of the control plane on Google Cloud. The wizard
 // and `clanker install --cloud gcp` run the same steps.
@@ -66,9 +72,22 @@ type GCPInstaller struct {
 	Wait time.Duration
 	// Now is the time of a recorded choice. Nil means time.Now.
 	Now func() time.Time
+	// Release is the manifest of this binary, or nil for a development build.
+	Release *release.Manifest
+	// CoreImage and CoreImageInfo are the disk image of the core of a development build and
+	// its description, from scripts/release/coreimage -cloud gcp -arch amd64. A release
+	// brings its own.
+	CoreImage, CoreImageInfo string
+	// Downloads is the address below which each release has its assets. Empty means the
+	// releases of the repository on GitHub.
+	Downloads string
+	// IAP is the address of the TCP forwarding of Identity-Aware Proxy, or "" for Google.
+	IAP string
 	// delegationTime, certificateTime and proofTime are the waits for the delegation, the
-	// certificate and the proof of the removal. Zero means the constants of the package.
-	delegationTime, certificateTime, proofTime time.Duration
+	// certificate and the proof of the removal, coreGrace the time that a new core has to be
+	// healthy, and reachTime the wait for the dashboard. Zero means the constants of the
+	// package.
+	delegationTime, certificateTime, proofTime, coreGrace, reachTime time.Duration
 }
 
 // GCPInstallInput is what the person chooses. An empty field takes the value of
@@ -98,10 +117,16 @@ type GCPInstallInput struct {
 	NoFinalBackup bool
 }
 
-// GCPInstallResult is what the person needs after phase 1. It holds no password.
+// GCPInstallResult is what the person needs after the installation. It holds no password.
+// Project, Zone and Group are what the window of the app that opens the dashboard through
+// the tunnel asks for.
 type GCPInstallResult struct {
 	DashboardURL  string   `json:"dashboard_url"`
 	KeycloakURL   string   `json:"keycloak_url"`
+	Access        string   `json:"access"`
+	Project       string   `json:"project"`
+	Zone          string   `json:"zone"`
+	Group         string   `json:"group"`
 	AdminEmail    string   `json:"admin_email"`
 	ApproverEmail string   `json:"approver_email"`
 	Domain        string   `json:"dns_domain"`
@@ -121,6 +146,9 @@ type gcpRun struct {
 	output *stepOutput
 	redact redactor
 	stack  homeStack
+	// asset is the disk image of the core, and showCore gets what the watch of phase 2 sees.
+	asset    coreAsset
+	showCore func(CoreView)
 }
 
 func (i *GCPInstaller) home(env string) (stackHome, error) {
@@ -172,7 +200,7 @@ func (i *GCPInstaller) begin(in GCPInstallInput, report *Report) (*gcpRun, error
 		return nil, err
 	}
 	r := &gcpRun{GCPInstaller: i, in: in, vars: mergeGCP(in, saved), home: home,
-		record: record, redact: newRedactor(), output: &stepOutput{}}
+		record: record, redact: newRedactor(), output: &stepOutput{}, showCore: report.Core}
 	r.record.Env = in.Env
 	r.out = &lineWriter{redact: r.redact, send: func(line string) {
 		r.output.add(line)
@@ -257,8 +285,9 @@ func (i *GCPInstaller) Install(ctx context.Context, in GCPInstallInput, report R
 	// A new installation makes a new database: the final backup of a removal before it stays
 	// in Cloud SQL, and the record no longer names it.
 	r.record.FinalBackup = ""
-	err = r.steps(ctx, report, GCPInstallSteps, []func(context.Context) error{r.preflight,
-		r.checkInputs, r.phaseOne, r.delegate, r.waitCertificate, r.reachKeycloak})
+	err = r.steps(ctx, report, GCPInstallSteps, []func(context.Context) error{r.installPreflight,
+		r.checkInputs, r.phaseOne, r.delegate, r.waitCertificate, r.reachKeycloak,
+		r.makeImage, r.backupBeforeUpgrade, r.phaseTwo, r.reachDashboard, r.pruneImages})
 	if err != nil {
 		return GCPInstallResult{}, err
 	}
@@ -267,9 +296,18 @@ func (i *GCPInstaller) Install(ctx context.Context, in GCPInstallInput, report R
 		return GCPInstallResult{}, err
 	}
 	result := r.result()
-	r.log("Phase 1 of the control plane is in the project %s: Keycloak runs at %s, and the "+
-		"dashboard will run at %s. The core, its runners and 00-bootstrap are not built for "+
-		"Google Cloud yet (#388).", r.vars.Project, result.KeycloakURL, result.DashboardURL)
+	r.log("The control plane runs in the project %s: the dashboard at %s, Keycloak at %s. "+
+		"It has no runner yet, so it plans no layer (slice 6 of #388).", r.vars.Project,
+		result.DashboardURL, result.KeycloakURL)
+	if result.Access == AccessTunnel {
+		r.log("Open the dashboard through the tunnel: in the desktop app, choose Open "+
+			"Dashboard Through Tunnel… with the project %s, the zone %s, the group %s and the "+
+			"names %s and %s. Or run clanker tunnel --cloud gcp --project %s --zone %s "+
+			"--group %s --dashboard %s --keycloak %s.", result.Project, result.Zone,
+			result.Group, hostOf(result.DashboardURL), hostOf(result.KeycloakURL),
+			result.Project, result.Zone, result.Group, hostOf(result.DashboardURL),
+			hostOf(result.KeycloakURL))
+	}
 	r.log("It costs about %.0f USD each week until you remove it: clanker uninstall --cloud "+
 		"gcp --env %s.", result.WeeklyUSD, r.in.Env)
 	r.out.Flush()
@@ -279,6 +317,8 @@ func (i *GCPInstaller) Install(ctx context.Context, in GCPInstallInput, report R
 func (r *gcpRun) result() GCPInstallResult {
 	outputs := r.record.Outputs
 	return GCPInstallResult{DashboardURL: outputs.CoreURL, KeycloakURL: outputs.IDPURL,
+		Access: r.record.Access, Project: r.vars.Project, Zone: outputs.CoreZone,
+		Group:      outputs.CoreGroup,
 		AdminEmail: outputs.AdminEmail, ApproverEmail: outputs.ApproverEmail,
 		Domain: outputs.Domain, NameServers: outputs.NameServers, Directory: r.home.dir,
 		WeeklyUSD: gcpWeeklyUSD}
@@ -314,6 +354,15 @@ func (r *gcpRun) preflight(ctx context.Context) error {
 	}
 	r.stack.opentofu = program
 	return nil
+}
+
+// installPreflight is the preflight of an installation, which chooses the disk image of the
+// core too. The removal needs none.
+func (r *gcpRun) installPreflight(ctx context.Context) error {
+	if err := r.preflight(ctx); err != nil {
+		return err
+	}
+	return r.chooseAsset()
 }
 
 // options are the options of a client of a Google API: the sign-in, the project as the
