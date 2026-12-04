@@ -69,6 +69,7 @@ ran on the local target.
 | Platform code of a new release | A start whose platform code differs from the branch `upstream` of the forge opens the pull request "Update the platform code to release X" and its work item (#258). See "Platform code of a new release" |
 | Core on Google Cloud | Built offline (#388, slice 1a): the disk image `clanker-core-gcp-arm64.tar.gz`, `clanker gcp import-image` and the core with `--cloud gcp`, which stands by, or (slice 1b) reads its settings from Secret Manager and stops at the missing GCP parts. Tested with `internal/gcptest` and under QEMU. Not booted on Compute Engine yet. See "The core on Google Cloud" |
 | Drift: reconcile, keep or delegate | `scripts/verify/drift_check.py --secret-pack gatehouse` passed on kind with real OpenTofu plans on 2026-12-03 (#394). See "Drift: reconcile, keep or delegate" |
+| MCP server | `/mcp` on the core (#427, `docs/MCP.md`): eleven tools that read, six that start work as the routes of the dashboard do, and `decide_work_item`, which rejects or requests changes and refuses each approval with the page where a person approves. Each tool calls one route with the token of the person; each call records `mcp.tool_called`. `scripts/verify/mcp_check.py` passed twice on 2026-12-04 on its own local environment with the sign-in (the fake identity provider): the refused approval of the T3 blank slate, its deployment after two approvals in the dashboard, the T1 run of `restart-component` to `Done`, the refused run of a viewer, a revoked token, and the addition of nginx through MCP, refused for approval and rejected. Claude Code 2.1.336 (revision 2026-07-28), Codex 0.160.1 (2025-06-18), opencode 1.16.2 and pi 1.3.0 (2025-11-25) each connected with a token, listed the tools and called a tool; Claude Code ran against a local stand-in for the model. Claude Desktop is not supported: its connectors reach only a public address. Not run behind the load balancer on AWS |
 
 `scripts/verify/README.md` describes each check and its result line.
 
@@ -2055,5 +2056,8 @@ unikernel.
 - A "defer" decision, and a way to change the maintenance windows after the first start.
 - Quiet hours, escalation and threading for notifications.
 - A test of the approval in chat against the real Slack and the real Teams (issue #49).
+- OAuth for MCP clients (the core as the OAuth server of `/mcp`), which Claude Desktop needs,
+  and a token that only `/mcp` takes: a client that can read its token can also call the API
+  (#427, `docs/MCP.md`).
 - The broker paths for Google Cloud and Azure.
 - Several packs in one environment.
