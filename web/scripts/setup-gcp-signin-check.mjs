@@ -131,17 +131,17 @@ await page.goto(address);
 await heading("Where do you want S.R.C. to run?");
 await page.getByRole("radio", { name: /Your Google Cloud project/ }).check({ force: true });
 if (await page.getByRole("radiogroup", { name: "People who must approve a high-risk (T3) change" }).count() > 0) {
-  problems.push("the target step asks for the approvers of Google Cloud, which the wizard does not create yet");
+  problems.push("the target step asks for the approvers of Google Cloud, which phase 1 does not need");
 }
 await shoot("target");
 await press("Continue");
 
 await heading("This machine needs a few things first.");
 const steps = await page.locator("#steps li").allTextContents();
-for (const absent of ["Language model", "Review", "Create", "Network"]) {
+for (const absent of ["Language model"]) {
   if (steps.includes(absent)) problems.push(`the steps for Google Cloud include "${absent}"`);
 }
-for (const want of ["Sign in", "Project"]) {
+for (const want of ["Sign in", "Project", "Survey", "Network", "Review", "Create", "Done"]) {
   if (!steps.includes(want)) problems.push(`the steps for Google Cloud lack "${want}"`);
 }
 const mainText = async () => page.locator("main").textContent();
@@ -237,7 +237,8 @@ if (problems.length > 0) {
   console.error(`FAILED:\n${problems.join("\n")}`);
   process.exit(1);
 }
-console.log("RESULT: the wizard offered Google Cloud with the steps Sign in and Project and no Create, found the " +
+console.log("RESULT: the wizard offered Google Cloud with the steps Sign in, Project, Survey, Network, Review, " +
+  "Create and Done, found the " +
   "missing OAuth client and found it after Check again, signed in with Google through the page of the stand-in and " +
   "the loopback address, showed the email and the 3 projects, kept the chosen project, surveyed it with the call " +
   "of the model and showed the APIs, permissions, deny guard, policies, Arm zones and quota, kept the sign-in and the " +

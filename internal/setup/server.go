@@ -88,6 +88,9 @@ type Config struct {
 	// Google is the Google Cloud sign-in of this machine. Nil means the one of the home
 	// directory of this user.
 	Google *gcpauth.Google
+	// GCP is the installer on Google Cloud, without its sign-in, which the wizard adds: the
+	// sign-in of Google, its stand-in and Tofu come from this configuration.
+	GCP GCPInstaller
 }
 
 // State is what the wizard remembers between starts. It holds no secret.
@@ -167,6 +170,10 @@ type State struct {
 	// GCPRegion the region of its last survey.
 	GCPProject string `json:"gcp_project,omitempty"`
 	GCPRegion  string `json:"gcp_region,omitempty"`
+	// GCPPlace is the choice of the step Network of Google Cloud, and GCPResult the result of
+	// the last installation there, until a removal.
+	GCPPlace  *GCPPlace         `json:"gcp_place,omitempty"`
+	GCPResult *GCPInstallResult `json:"gcp_result,omitempty"`
 }
 
 // Server is the wizard. One person uses it, on the loopback address.
@@ -342,6 +349,8 @@ func (s *Server) Handler(listenHost string) (http.Handler, error) {
 	api("GET /api/gcp/projects", s.getGCPProjects)
 	api("POST /api/gcp/project", s.postGCPProject)
 	api("POST /api/gcp/survey", s.postGCPSurvey)
+	api("POST /api/gcp/place", s.postGCPPlace)
+	api("POST /api/gcp/remove", s.postGCPRemove)
 	api("POST /api/review", s.postReview)
 	api("POST /api/deploy", s.postDeploy)
 	_, port, err := net.SplitHostPort(listenHost)

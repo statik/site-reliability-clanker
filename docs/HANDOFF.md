@@ -1419,6 +1419,17 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
   the project policy that are its accounts. It asks again for up to 10 minutes while the
   inventory catches up, then lists each part that is left and fails. Each of 11 rules of
   the removal was broken once, and a test failed each time.
+- **Wizard.** After Survey, Google Cloud has the steps Network, Review, Create and Done
+  (`internal/setup/gcpwizard.go`, `internal/setup/ui/app.js`). Network takes the network,
+  the subnet of the surveyed region, the range of the proxy-only subnet, the delegated
+  domain and the access mode, and shows the box to run without the deny guard when the
+  survey found no right to create it (`POST /api/gcp/place`). Review lists what phase 1
+  creates. Create runs the steps of `clanker install --cloud gcp` with the Google sign-in
+  of the wizard, and Done shows Keycloak, the NS records and Remove (`POST
+  /api/gcp/remove`, the name of the environment to confirm, and the box of the final
+  backup). The Go tests walk the routes against the stand-ins; the browser walk
+  `web/scripts/setup-gcp-signin-check.mjs` expects the new steps and did not run in this
+  change.
 - **Guards.** `guardGCPPlan` guards each plan of the home stack as `guardPlan` does on AWS,
   with the label `clanker_env` in `effective_labels` (Cloud SQL: `settings.user_labels`);
   the types without labels pass, because only the person writes that state. Only the
@@ -1783,8 +1794,8 @@ command line: in the wizard (Google Cloud on the step Where to run) or with
   hand.
 - In the wizard, Google Cloud has the steps Sign in and Project, with the routes
   `/api/gcp/signin`, `/api/gcp/projects` (projects.search of Cloud Resource Manager v3)
-  and `/api/gcp/project`. The saved state keeps the project, not the email. The wizard
-  does not create the control plane in Google Cloud yet: Review and Create refuse. While
+  and `/api/gcp/project`. The saved state keeps the project, not the email. Phase 1 of
+  the home stack follows in the wizard (see "The home stack on Google Cloud"). While
   the wizard holds an installation on AWS, it refuses Google Cloud: use `clanker gcp login`,
   or `clanker setup --data DIR` with another data directory.
 - The checks:

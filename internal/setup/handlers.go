@@ -406,7 +406,7 @@ func (s *Server) postReview(r *http.Request) (any, error) {
 		return s.reviewAWS(r.Context(), state)
 	}
 	if state.Target == TargetGCP {
-		return nil, errNoGCPInstall
+		return s.reviewGCP(state)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -436,7 +436,8 @@ func (s *Server) postDeploy(r *http.Request) (any, error) {
 		return map[string]bool{"started": err == nil}, err
 	}
 	if state.Target == TargetGCP {
-		return nil, errNoGCPInstall
+		err := s.deployGCP(state, reviewed)
+		return map[string]bool{"started": err == nil}, err
 	}
 	// A control plane that was set up before is only started again: nothing new is
 	// created, so there is nothing to review.

@@ -124,17 +124,6 @@ func TestTheWizardKeepsTheProjectAndNoPrivateValue(t *testing.T) {
 	}
 }
 
-func TestTheWizardDoesNotCreateInGoogleCloud(t *testing.T) {
-	server, handler, _, _ := gcpServer(t)
-	for _, path := range []string{"/api/review", "/api/deploy"} {
-		code, refused := post(t, server, handler, path, "")
-		if code != http.StatusBadRequest || !strings.Contains(refused["error"].(string),
-			"Google Cloud") {
-			t.Fatalf("%s: status %d, %v", path, code, refused)
-		}
-	}
-}
-
 func TestTheWizardChoosesOnlyAProjectThatThePersonCanSee(t *testing.T) {
 	server, handler, _, _ := gcpServer(t)
 	signInWithGoogle(t, server, handler)
