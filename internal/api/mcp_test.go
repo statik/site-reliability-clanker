@@ -55,6 +55,10 @@ var readTools = []string{"get_job_log", "get_overview", "get_plan", "get_work_it
 	"list_events", "list_findings", "list_installed_packs", "list_packs", "list_runbooks",
 	"list_work_items", "verify_audit_chain"}
 
+// actionTools are the tools that start work, and whether each can remove something.
+var actionTools = map[string]bool{"run_runbook": false, "add_pack": false,
+	"remove_pack": true, "give_pack_inputs": false, "propose_change": false, "ask": false}
+
 // listedTools returns the names of the tools that the server lists, sorted, and fails the
 // test for a tool with no description or schema.
 func listedTools(t *testing.T, session *mcp.ClientSession) map[string]*mcp.Tool {
@@ -74,7 +78,8 @@ func listedTools(t *testing.T, session *mcp.ClientSession) map[string]*mcp.Tool 
 }
 
 // expectReadServer fails the test unless the server lists the read tools, marked
-// read-only, the resource templates, and instructions that say how to read a result.
+// read-only, the action tools, the resource templates, and instructions that say how to
+// read a result.
 func expectReadServer(t *testing.T, session *mcp.ClientSession) {
 	t.Helper()
 	tools := listedTools(t, session)
@@ -83,10 +88,23 @@ func expectReadServer(t *testing.T, session *mcp.ClientSession) {
 			t.Errorf("the read tool %s is missing or not marked read-only", name)
 		}
 	}
-	if len(tools) != len(readTools) {
-		t.Errorf("%d tools, want %d", len(tools), len(readTools))
+	for name, destructive := range actionTools {
+		expectAction(t, tools[name], name, destructive)
+	}
+	if len(tools) != len(readTools)+len(actionTools) {
+		t.Errorf("%d tools, want %d", len(tools), len(readTools)+len(actionTools))
 	}
 	expectResources(t, session)
+}
+
+// expectAction fails the test unless the tool is an action that is not read-only, marked
+// destructive or not.
+func expectAction(t *testing.T, tool *mcp.Tool, name string, destructive bool) {
+	t.Helper()
+	if tool == nil || tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint == nil ||
+		*tool.Annotations.DestructiveHint != destructive {
+		t.Errorf("the action tool %s is missing or marked wrong: %+v", name, tool)
+	}
 }
 
 // expectResources fails the test unless the server lists the resource templates and gives
@@ -103,7 +121,7 @@ func expectResources(t *testing.T, session *mcp.ClientSession) {
 	}
 }
 
-func TestAClientListsTheReadToolsAndTheResources(t *testing.T) {
+func TestAClientListsTheToolsAndTheResources(t *testing.T) {
 	site := newMCPSite(t)
 	_, secret := site.tokens.give("dave@example.com", "assistant")
 	for _, version := range mcpVersions {

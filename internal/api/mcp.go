@@ -127,6 +127,7 @@ func (m *mcpServer) server() *mcp.Server {
 			c.TTLMs, c.CacheScope = 0, "private"
 		}})
 	m.addReadTools(server)
+	m.addActionTools(server)
 	m.addResources(server)
 	return server
 }

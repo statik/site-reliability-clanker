@@ -11,12 +11,15 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/statik/site-reliability-clanker/internal/agent"
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/broker"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
 	"github.com/statik/site-reliability-clanker/internal/signin"
+	"github.com/statik/site-reliability-clanker/internal/store"
 	"github.com/statik/site-reliability-clanker/internal/store/storetest"
 )
 
@@ -77,7 +80,8 @@ func (f *fakeTokens) give(email, name string) (signin.Token, string) {
 }
 
 // mcpSite is a control plane with a sign-in, served over HTTP, whose users are carol
-// (admin), alice and bob (approvers) and dave (viewer).
+// (admin), alice and bob (approvers) and dave (viewer). The local environment has its
+// targets, the agent replays, and each job fails on the runner of the test.
 type mcpSite struct {
 	url    string
 	orch   *orchestrator.Orchestrator
@@ -104,16 +108,23 @@ func newMCPSite(t *testing.T) *mcpSite {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := broker.New(db, clock, key, nil, nil)
+	b, err := broker.New(db, clock, key, emptyIssuer{}, nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetLayerOutputs(db, "local", pack.TargetsLayer,
+		map[string]any{pack.TargetsOutput: map[string]any{"application": "shop",
+			"data": "shop-data"}}, store.FormatTime(runbooksNow)); err != nil {
 		t.Fatal(err)
 	}
 	log := audit.New(db, clock)
 	orch := &orchestrator.Orchestrator{DB: db, Audit: log, Forge: f, Broker: b, Clock: clock,
-		App:  packtest.Example(t),
+		App: packtest.Example(t), Runners: failingRunner{},
 		Envs: map[string]orchestrator.EnvConfig{"local": {Name: "local", Cloud: "local"}}}
 	site := &mcpSite{orch: orch, tokens: &fakeTokens{bySecret: map[string]signin.Token{}}}
-	server := &Server{Forge: f, Orch: orch, Audit: log, Broker: b, Version: "v9.9.9",
+	a := &agent.Agent{DB: db, Audit: log, Orch: orch, Forge: f, Clock: clock,
+		LLM: agent.Replay{}, App: orch.App}
+	server := &Server{Forge: f, Orch: orch, Audit: log, Broker: b, Agent: a, Version: "v9.9.9",
 		PublicURL: "https://clanker.example", Tokens: site.tokens,
 		SignIn: http.NotFoundHandler(), Identify: site.identify}
 	t.Cleanup(server.WaitForBackground)
