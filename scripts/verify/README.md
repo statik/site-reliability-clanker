@@ -4,6 +4,8 @@ These scripts drive a real control plane on `http://127.0.0.1:7070`. They are ho
 to the control plane is verified before it merges. They need Docker, the tools of the local
 target and Python 3.
 
+`aws-core-check.sh`, `aws-emulator-check.sh` and `keycloak-signin-check.sh` choose free ports with `free_ports.py` each time they start, so that two of them can run at the same time. `fresh-run.sh` stops only the control plane that runs in its own checkout.
+
 | Script | What it does | Time |
 |---|---|---|
 | `fresh-run.sh` | Destroys the local environment, empties the data directory, starts the control plane and runs `month.py` with all ten scenes | About 10 minutes |

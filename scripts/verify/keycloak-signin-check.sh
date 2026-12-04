@@ -23,9 +23,13 @@ image="quay.io/keycloak/keycloak:${version}@sha256:7e66a96e4739239070aeaf72e4c5d
 keycloak="clanker-keycloak-check-$$"
 probe="clanker-keycloak-probe-$$"
 database="clanker-keycloak-check-db-$$"
-port=7270
-idp_port=7280
-probe_port=7281
+# Free ports, so that two runs on one machine do not meet. The script fails when it finds none.
+ports="$(python3 -I "${repo}/scripts/verify/free_ports.py" 3)"
+{
+  read -r port
+  read -r idp_port
+  read -r probe_port
+} <<<"${ports}"
 core=""
 login=""
 failures=0

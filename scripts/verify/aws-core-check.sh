@@ -38,13 +38,17 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
-port=7270
+# Free ports, so that two runs on one machine do not meet. The script fails when it finds none.
+ports="$(python3 -I "${repo}/scripts/verify/free_ports.py" 4)"
+{
+  read -r port
+  read -r idp_port
+  read -r aws_port
+  read -r kube_port
+} <<<"${ports}"
 base="http://localhost:${port}"
-idp_port=7271
 idp="http://127.0.0.1:${idp_port}"
-aws_port=7272
 aws="http://127.0.0.1:${aws_port}"
-kube_port=7273
 network="clanker-aws-check-$$"
 minio="clanker-aws-check-minio-$$"
 database="clanker-aws-check-db-$$"
