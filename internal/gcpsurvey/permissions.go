@@ -189,6 +189,19 @@ func checkDenyGuard(ctx context.Context, crmService *crm.Service, v1 *crmv1.Serv
 	return guard
 }
 
+// CheckDenyGuard says whether the person of the sign-in of services can create the deny
+// policy of the guard, as the survey says it. The installer asks it before it lets a person
+// choose to run without the guard.
+func CheckDenyGuard(ctx context.Context, services Services, project string) DenyGuard {
+	return checkDenyGuard(ctx, services.ResourceManager, services.Ancestry, project)
+}
+
+// Allowed says whether the person can create the deny policy on the project or on its
+// organization.
+func (g DenyGuard) Allowed() bool {
+	return g.OnProject == Yes || g.OnOrganization == Yes
+}
+
 func yesNo(value bool) string {
 	if value {
 		return Yes

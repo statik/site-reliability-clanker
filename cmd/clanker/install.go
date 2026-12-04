@@ -45,6 +45,8 @@ type installFlags struct {
 	// allowDowngrade confirms that the run may replace the core that runs with the core of
 	// an older release.
 	allowDowngrade bool
+	// gcp are the inputs of an installation on Google Cloud.
+	gcp gcpInstallFlags
 }
 
 // roleModels collects --bedrock-model ROLE=ID.
@@ -144,8 +146,8 @@ func checkoutSource(o options) string {
 // installInput turns the flags into the input of the installer.
 func installInput(o options) (setup.InstallInput, error) {
 	if o.cloud != setup.TargetAWS {
-		return setup.InstallInput{}, fmt.Errorf("the installer sets up AWS only: give "+
-			"--cloud aws, not %q", o.cloud)
+		return setup.InstallInput{}, fmt.Errorf("the installer sets up AWS and Google Cloud: "+
+			"give --cloud aws or --cloud gcp, not %q", o.cloud)
 	}
 	if o.env == "local" {
 		return setup.InstallInput{}, errors.New("name the environment: --env NAME")
@@ -304,6 +306,9 @@ func profileAgain(in *bufio.Reader, out io.Writer, profile string) func(context.
 }
 
 func runInstall(ctx context.Context, o options) error {
+	if o.cloud == setup.TargetGCP {
+		return runGCPInstall(ctx, o)
+	}
 	in, report, err := signedInInput(ctx, o)
 	if err != nil {
 		return err

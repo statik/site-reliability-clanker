@@ -37,7 +37,7 @@ func databaseRun(t *testing.T, database awstest.DBInstance) (*installRun, *awste
 	lines := []string{}
 	run := &installRun{Installer: &Installer{Wait: time.Millisecond},
 		in:   InstallInput{Env: "test-env"},
-		home: awsHome{dir: t.TempDir()},
+		home: stackHome{dir: t.TempDir()},
 		aws: AWS{Profile: "fixture-operator", Region: "us-west-2", Env: "test-env",
 			SDK: NewSDK(&fakeClients{})},
 		out: &lineWriter{send: func(line string) { lines = append(lines, line) }}}

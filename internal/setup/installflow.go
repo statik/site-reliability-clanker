@@ -15,6 +15,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/release"
+	"github.com/statik/site-reliability-clanker/internal/setup/stack"
 )
 
 var (
@@ -28,7 +29,7 @@ type installRun struct {
 	*Installer
 	in      InstallInput
 	vars    HomeVars
-	home    awsHome
+	home    stackHome
 	aws     AWS
 	record  installRecord
 	out     *lineWriter
@@ -100,7 +101,8 @@ func (i *Installer) begin(in InstallInput, report *Report) (*installRun, error) 
 	if in.Keys != nil {
 		r.aws.Keys = watchedKeys{Keys: in.Keys, live: r.redact.live}
 	}
-	r.stack = homeStack{home: home, env: in.Env, session: r.aws, out: r.out, redact: r.redact,
+	r.stack = homeStack{home: home, env: in.Env, session: r.aws, files: stack.AWS,
+		varsFile: home.vars(), guard: guardPlan, out: r.out, redact: r.redact,
 		planned: report.Plan}
 	r.program = program{out: r.out, redact: r.redact}
 	return r, nil

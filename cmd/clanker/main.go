@@ -53,6 +53,21 @@ Usage:
                                     check. A run after a failure goes on from the step that
                                     failed. The inputs that are not given come from
                                     ~/.clanker/aws/NAME/home.tfvars
+  clanker install --cloud gcp --env NAME --project ID --region NAME --network PATH
+          --subnet PATH --dns-domain DOMAIN [--proxy-subnet-range RANGE]
+          [--access network|tunnel] [--deny-guard=false] [--database-tier TIER]
+                                    create phase 1 of the control plane on Google Cloud: the
+                                    home stack (service accounts, Secret Manager, Cloud SQL
+                                    through Private Service Connect, Artifact Registry, the
+                                    internal load balancer with its certificate and the zone
+                                    of DOMAIN, Cloud NAT, the firewall rules and Keycloak),
+                                    then the 4 NS records to add in the parent zone of
+                                    DOMAIN, a wait for the certificate and a request to
+                                    Keycloak through the load balancer. Without the right to
+                                    create the IAM deny policy of the guard it stops, unless
+                                    --deny-guard=false. It signs in as clanker gcp survey
+                                    does. The inputs that are not given come from
+                                    ~/.clanker/gcp/NAME/home.tfvars.json
   clanker uninstall --cloud aws --env NAME [--profile NAME] [--final-snapshot=false]
                                     remove all that install created, in the order of the
                                     teardown, and check that nothing is left. It first takes
@@ -380,6 +395,7 @@ func parse(command string, args []string) (options, error) {
 		"database in a second zone, false for one zone")
 	flags.BoolVar(&o.install.finalSnapshot, "final-snapshot", true, "uninstall: keep a "+
 		"final snapshot of the database")
+	gcpInstallFlagSet(flags, &o.install.gcp)
 	flags.StringVar(&o.install.snapshot, "snapshot", "", "restore-drill: the snapshot of "+
 		"the database to restore (default: the newest)")
 	flags.StringVar(&o.install.portal.startURL, "sso-start-url", "", "install without "+

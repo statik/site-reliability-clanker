@@ -513,8 +513,7 @@ func approversOf(vars HomeVars) string {
 // runFacts reads what the review compares for an installation that exists: the release
 // that the run deploys and its pack, home.tfvars and the inputs of this run. It reads only
 // this machine.
-func (s *Server) runFacts(ctx context.Context, state State, home awsHome,
-	record installRecord) (runFacts, error) {
+func (s *Server) runFacts(ctx context.Context, state State, home stackHome, record installRecord) (runFacts, error) {
 	facts, app, err := s.deployed(ctx, state)
 	if err != nil {
 		return runFacts{}, err

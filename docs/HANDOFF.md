@@ -1375,6 +1375,34 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
   the secrets, the root redirect, TLS 1.2, the address of the forwarding rule, the
   authorization type, the zone visibility, the API removal, the role of the list, Private
   Google Access), and a run failed each time.
+- **Installer.** `clanker install --cloud gcp --env NAME --project ID --region NAME
+  --network PATH --subnet PATH --dns-domain DOMAIN [--proxy-subnet-range RANGE] [--access
+  network|tunnel] [--deny-guard=false]` (`internal/setup/gcpinstall.go`) runs six steps. The
+  inputs and the state are in `~/.clanker/gcp/<env>/` (`home.tfvars.json`, `home.tfstate`,
+  `install.json`). It signs in as `clanker gcp survey` does (`gcpTokens`), and each OpenTofu
+  process gets an access token in `GOOGLE_OAUTH_ACCESS_TOKEN`; the provider names the
+  project as its quota project.
+  1. The sign-in and OpenTofu.
+  2. The inputs, against Compute Engine: the subnet is in the network and the region and has
+     Private Google Access. An active proxy-only subnet of the network in the region is
+     used, else the range of `--proxy-subnet-range` must be free in the region. A NAT gateway
+     of another router that covers the subnet means the stack makes none. The access mode:
+     `network` (default) or `tunnel`. The deny guard: `testIamPermissions` of
+     `iam.denypolicies.create` on the project and on its organization, as the survey asks.
+     Without it the step stops until the person gives `--deny-guard=false`; `install.json`
+     keeps the choice, why and when, and a later run keeps it.
+  3. Phase 1 through a saved plan and `guardGCPPlan`.
+  4. It prints the four NS records of the zone for the parent zone, and waits up to 15
+     minutes until public DNS names them; else it stops, and a run again goes on from here.
+  5. It waits up to an hour for the certificate to be `ACTIVE` (Certificate Manager), and
+     logs each state and each failed authorization of a name; `FAILED` stops it.
+  6. With `network`, this machine asks Keycloak for its discovery document through the load
+     balancer and checks the issuer, as on AWS. With `tunnel`, a machine without a path
+     checks that both names resolve to the address of the load balancer; the request through
+     the tunnel needs the relay of the core (slice 4).
+  The Go tests run it against `internal/gcptest` (Compute Engine lists and gets, Certificate
+  Manager, the deny check) and `internal/setup/testdata/gcp-tofu`, a stand-in for OpenTofu.
+  Each of 13 rules of the steps was broken once, and a test failed each time.
 - **Guards.** `guardGCPPlan` guards each plan of the home stack as `guardPlan` does on AWS,
   with the label `clanker_env` in `effective_labels` (Cloud SQL: `settings.user_labels`);
   the types without labels pass, because only the person writes that state. Only the
