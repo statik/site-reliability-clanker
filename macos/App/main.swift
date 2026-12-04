@@ -13,6 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var quitting = false
     private var resetting = false
     private var signals: [DispatchSourceSignal] = []
+    /// The program `clanker tunnel` and the window that shows the dashboard through it.
+    private var tunnel: Backend?
+    private var tunnelWindow: WebWindow?
 
     func applicationDidFinishLaunching(_: Notification) {
         NSApp.mainMenu = Menus.build()
@@ -64,15 +67,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    /// Opens a window. `hosts` are the names that stay in it and in the windows that it
+    /// opens.
     @discardableResult
-    private func open(configuration: WKWebViewConfiguration) -> WebWindow {
+    private func open(
+        configuration: WKWebViewConfiguration, hosts: Set<String> = []
+    ) -> WebWindow {
         let window = WebWindow(configuration: configuration, cascadeFrom: windows.last?.window)
+        window.inAppHosts = hosts
         window.onNewWindow = { [weak self] configuration in
-            self?.open(configuration: configuration).webView ?? WKWebView()
+            self?.open(configuration: configuration, hosts: hosts).webView ?? WKWebView()
         }
         window.onClose = { [weak self] closed in
             guard let self, closed !== self.main else { return }
             self.windows.removeAll { $0 === closed }
+            if closed === self.tunnelWindow {
+                self.closeTunnel()
+            }
         }
         windows.append(window)
         window.show()
@@ -153,6 +164,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         alert.messageText = title
         alert.informativeText = body
         alert.runModal()
+    }
+
+    /// The menu item Open Dashboard Through Tunnel…. It asks where the control plane on
+    /// Google Cloud is, starts `clanker tunnel` from the bundle and shows the dashboard in a
+    /// window whose data store uses the proxy of the tunnel. A close of the window stops the
+    /// tunnel.
+    @objc func openTunnel(_: Any?) {
+        guard #available(macOS 14.0, *) else {
+            explain(
+                title: "The tunnel needs macOS 14",
+                body: "The window of the tunnel uses a proxy of its own, which WebKit offers "
+                    + "from macOS 14 on."
+            )
+            return
+        }
+        guard let settings = TunnelForm.ask(TunnelSettings.saved()) else { return }
+        settings.save()
+        if let problem = settings.problem {
+            explain(title: "The tunnel did not open", body: problem)
+            return
+        }
+        closeTunnel()
+        startTunnel(settings)
+    }
+
+    @available(macOS 14.0, *)
+    private func startTunnel(_ settings: TunnelSettings) {
+        let store = TunnelStore.dataStore()
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = store
+        let window = open(configuration: configuration, hosts: settings.hosts)
+        tunnelWindow = window
+        window.showMessage(
+            title: "The tunnel opens",
+            body: "S.R.C. looks for the core in \(settings.zone) of \(settings.project) and "
+                + "opens an IAP tunnel to it. The dashboard shows here in a moment."
+        )
+        let program = Backend(
+            arguments: settings.arguments, logName: "tunnel.log",
+            announcement: TunnelSettings.proxyAddress(in:)
+        )
+        program.onEvent = { [weak self, weak window, weak program] event in
+            guard let self, let window, let program, self.tunnel === program else { return }
+            self.tunnelEvent(event, window: window, store: store, settings: settings,
+                             log: program.logURL)
+        }
+        tunnel = program
+        do {
+            try program.start()
+        } catch {
+            window.showMessage(title: "The tunnel did not open", body: error.localizedDescription)
+        }
+    }
+
+    @available(macOS 14.0, *)
+    private func tunnelEvent(
+        _ event: Backend.Event, window: WebWindow, store: WKWebsiteDataStore,
+        settings: TunnelSettings, log: URL
+    ) {
+        switch event {
+        case let .ready(proxy):
+            guard let configuration = TunnelStore.proxy(proxy), let url = settings.dashboardURL
+            else { return }
+            store.proxyConfigurations = [configuration]
+            window.load(url)
+        case let .exited(status, output):
+            window.showMessage(
+                title: "The tunnel closed",
+                body: "clanker tunnel ended with status \(status). Its last lines are below. "
+                    + "The full log is in \(log.path). Close this window and open the tunnel "
+                    + "again.",
+                detail: output
+            )
+        }
+    }
+
+    /// Stops `clanker tunnel` and closes its window.
+    private func closeTunnel() {
+        let program = tunnel
+        tunnel = nil
+        program?.stop {}
+        let window = tunnelWindow
+        tunnelWindow = nil
+        window?.window.close()
     }
 
     /// The menu item Reset Demo Environment. After a confirmation it stops the program,
@@ -246,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
         // A quit in the middle of a reset would leave the environment half removed.
         if resetting { return .terminateCancel }
+        closeTunnel()
         guard backend.isRunning else { return .terminateNow }
         quitting = true
         backend.stop { NSApp.reply(toApplicationShouldTerminate: true) }

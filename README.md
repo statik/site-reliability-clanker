@@ -100,7 +100,9 @@ the IAM condition `destination.port == 8443`, and `compute.instances.list` (for 
 ```
 
 The command prints the address of a proxy on 127.0.0.1. The proxy tunnels only to those two
-names on port 443. `docs/HANDOFF.md`, "The tunnel of the desktop app on Google Cloud", has
+names on port 443. In the macOS app (macOS 14 or later), Open Dashboard Through Tunnel… asks
+for the same values, runs the command and shows the dashboard in a window that uses the proxy.
+A close of the window stops the tunnel. `docs/HANDOFF.md`, "The tunnel of the desktop app on Google Cloud", has
 the details and what is not verified yet.
 
 ## Run the local demo
