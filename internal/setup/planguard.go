@@ -131,18 +131,25 @@ type plannedChange struct {
 }
 
 // priorResource is what the guard reads of the state of a resource before the change.
-// Settings is read only for a type of userLabeled: another type can have an attribute of
-// that name with another form.
+// Tags, Tag and Settings are read only for the types that keep the mark there: the same
+// attribute has another form on another type. Tags is a map on AWS and a list of network
+// tags on Google Cloud.
 type priorResource struct {
-	ID      string            `json:"id"`
-	TagsAll map[string]string `json:"tags_all"`
-	Tags    map[string]string `json:"tags"`
-	Tag     []struct {
-		Key   string `json:"key"`
-		Value string `json:"value"`
-	} `json:"tag"`
+	ID              string            `json:"id"`
+	TagsAll         map[string]string `json:"tags_all"`
+	Tags            json.RawMessage   `json:"tags"`
+	Tag             json.RawMessage   `json:"tag"`
 	EffectiveLabels map[string]string `json:"effective_labels"`
 	Settings        json.RawMessage   `json:"settings"`
+}
+
+// tagsMap returns the tags of a resource whose tags are a map, or nil when they are not.
+func (prior priorResource) tagsMap() map[string]string {
+	var tags map[string]string
+	if err := json.Unmarshal(prior.Tags, &tags); err != nil {
+		return nil
+	}
+	return tags
 }
 
 // removalTitle names the plan of the removal, the only plan that may delete the database.
@@ -312,11 +319,18 @@ func (prior priorResource) tag(kind string, rules planRules) (value string, foun
 	case slices.Contains(rules.tagged, kind):
 		value, found = prior.TagsAll[planTagKey]
 		if !found {
-			value, found = prior.Tags[planTagKey]
+			value, found = prior.tagsMap()[planTagKey]
 		}
 		return value, found, true
 	case slices.Contains(rules.tagBlocks, kind):
-		for _, tag := range prior.Tag {
+		var blocks []struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		}
+		if err := json.Unmarshal(prior.Tag, &blocks); err != nil {
+			return "", false, true
+		}
+		for _, tag := range blocks {
 			if tag.Key == planTagKey {
 				return tag.Value, true, true
 			}

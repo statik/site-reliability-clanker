@@ -193,7 +193,7 @@ func (owners planOwners) check(change plannedChange, part partOf, env, verb, mar
 // envMark returns the tag or the label of the environment of an owner of parts, and
 // whether it has one.
 func (prior priorResource) envMark() (string, bool) {
-	for _, marks := range []map[string]string{prior.TagsAll, prior.Tags, prior.EffectiveLabels} {
+	for _, marks := range []map[string]string{prior.TagsAll, prior.tagsMap(), prior.EffectiveLabels} {
 		if value, found := marks[planTagKey]; found {
 			return value, true
 		}
