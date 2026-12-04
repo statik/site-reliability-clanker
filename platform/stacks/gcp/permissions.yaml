@@ -1,0 +1,1018 @@
+# The Google Cloud IAM permissions that the layers of platform/stacks/gcp need, and the
+# permissions that the person needs to install the planned home stack. It is the counterpart
+# of platform/stacks/aws/permissions.yaml.
+#
+# scripts/verify/gcp-permissions-check.sh checks offline, in CI, that the role bindings of
+# platform/modules/gcp/agent-identities grant each entry of the planner and the appliers, and
+# no sensitive permission more (`permaudit gcp-check`). The permissions of the predefined roles
+# are in role-permissions.yaml. `clanker gcp audit names` checks each permission name with the
+# IAM API, and `clanker gcp audit troubleshoot` asks Policy Troubleshooter whether a principal
+# has the permissions of its layer (docs/HANDOFF.md, "The Google Cloud permission audit").
+#
+# Each entry is a group of permissions on one resource:
+#
+# layer        The layer whose plan or apply needs the permissions: 00-bootstrap to 50-app,
+#              or home, the home stack of the control plane.
+# roles        planner (the plan of the layer), applier (applier-<layer>, its apply), or
+#              person (the person who installs: 00-bootstrap and the home stack). A plan
+#              refreshes each resource and reads the data sources; an apply makes the changes
+#              and reads each resource back.
+# resource     The OpenTofu resource or data source type, "gcs backend" for the state of the
+#              layer, "kubernetes provider" and "helm provider" for the sign-in to the GKE
+#              cluster, `clanker claim release` for the destroy step of the claim of a pack,
+#              or a part of the home stack.
+# phases       When the calls happen: state, data, create, read, update or delete.
+# permissions  IAM permissions in the v1 form, service.resource.verb.
+# on           The full resource name of the resource that IAM tests. Empty: the project.
+#              A name that ends with * stands for each name with that prefix, such as an
+#              instance with a random suffix. Placeholders: {project}, {env}, {state_bucket}
+#              and {node_account} (the email of the node service account). The offline check
+#              counts a binding on the project for every resource of the project, a binding
+#              on a bucket for its objects, and a binding on a service account or a secret for
+#              that one, and evaluates the condition of the binding on the name.
+# planned      true for a part of the home stack that is not built yet.
+# gap          A refusal that is known and not fixed yet, with its issue. The check passes
+#              while the bindings refuse the entry, and fails when they grant it: then remove
+#              the gap.
+# source       Where the entry comes from: "provider FILE" (terraform-provider-google v8.11.0,
+#              google/services/FILE), "doc URL" (a method page of the API reference, where a
+#              field can need a permission of its own), "map METHOD" (the API method to
+#              permission map of iam-dataset, gcp/map.json), "tofu gcs backend" (OpenTofu,
+#              internal/backend/remote-state/gcs), "survey" (internal/gcpsurvey), "design #N".
+#
+# overgrants lists each binding of an agent identity that grants a sensitive permission that
+# its entries do not need, or a sensitive permission on more resources than its entries name.
+# Sensitive: Secret Manager, the objects and buckets of Cloud Storage, Cloud KMS, service
+# accounts and their keys, Kubernetes secrets, and each setIamPolicy. For a custom role, any
+# permission that the entries do not need counts. The check fails on such a binding that is
+# not listed, and on a listed one that grants nothing more.
+#
+# Not in the table: data.google_client_config (it returns the token of the provider and calls
+# nothing), the random and terraform_data resources (no Google Cloud call; the destroy step of
+# the claim has its own entry), and what a Google service does with its own service agent
+# (GKE makes the node VMs, Service Networking makes the peering, Cloud SQL and Filestore take
+# their addresses). The objects that a Helm chart makes are not listed one by one: the entries
+# of helm_release cover the Secrets in which Helm keeps each release.
+
+entries:
+  # ---------------------------------------------------------------------------------------
+  # 00-bootstrap: applied by the person, with the person's credentials.
+  # ---------------------------------------------------------------------------------------
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.list, storage.objects.get, storage.objects.create,
+      storage.objects.delete]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}"
+    source: ["tofu gcs backend", "map storage.objects.insert"]
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_project_service
+    phases: [create, read]
+    permissions: [serviceusage.services.enable, serviceusage.services.get,
+      serviceusage.services.list]
+    source: [provider serviceusage/resource_google_project_service.go]
+    note: disable_on_destroy is false, so a destroy calls nothing.
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_storage_bucket
+    phases: [create, read, update, delete]
+    permissions: [storage.buckets.create, storage.buckets.get, storage.buckets.update,
+      storage.buckets.delete]
+    source: [provider storage/resource_storage_bucket.go, map storage.buckets.insert]
+    note: The state, evidence and backup buckets. With force_destroy, a delete lists and deletes each object first.
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_storage_bucket
+    phases: [delete]
+    permissions: [storage.objects.list, storage.objects.delete]
+    source: [provider storage/resource_storage_bucket.go]
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_secret_manager_secret
+    phases: [create, read, update, delete]
+    permissions: [secretmanager.secrets.create, secretmanager.secrets.get,
+      secretmanager.secrets.update, secretmanager.secrets.delete]
+    source: [provider secretmanager/resource_secret_manager_secret.go]
+    note: The secret of the admin password of the database of 30-data.
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_secret_manager_secret_iam_member
+    phases: [create, read, update, delete]
+    permissions: [secretmanager.secrets.getIamPolicy, secretmanager.secrets.setIamPolicy]
+    source: [map secretmanager.projects.secrets.setIamPolicy]
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_service_account
+    phases: [create, read, update, delete]
+    permissions: [iam.serviceAccounts.create, iam.serviceAccounts.get,
+      iam.serviceAccounts.update, iam.serviceAccounts.delete]
+    source: [map iam.projects.serviceAccounts.create]
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_service_account_iam_binding
+    phases: [create, read, update, delete]
+    permissions: [iam.serviceAccounts.getIamPolicy, iam.serviceAccounts.setIamPolicy]
+    source: [map iam.projects.serviceAccounts.setIamPolicy]
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_service_account_iam_member
+    phases: [create, read, update, delete]
+    permissions: [iam.serviceAccounts.getIamPolicy, iam.serviceAccounts.setIamPolicy]
+    source: [map iam.projects.serviceAccounts.setIamPolicy]
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_project_iam_member
+    phases: [create, read, update, delete]
+    permissions: [resourcemanager.projects.getIamPolicy, resourcemanager.projects.setIamPolicy]
+    source: [map cloudresourcemanager.projects.setIamPolicy]
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_storage_bucket_iam_member
+    phases: [create, read, update, delete]
+    permissions: [storage.buckets.getIamPolicy, storage.buckets.setIamPolicy]
+    source: [map storage.buckets.setIamPolicy]
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: google_iam_deny_policy
+    phases: [create, read, update, delete]
+    permissions: [iam.denypolicies.create, iam.denypolicies.get, iam.denypolicies.update,
+      iam.denypolicies.delete]
+    source: ["doc https://cloud.google.com/iam/docs/deny-access", "design #388"]
+    note: >-
+      Only with deny_guard. Google grants roles/iam.denyAdmin, which holds these, only on the
+      organization.
+
+  # ---------------------------------------------------------------------------------------
+  # State of the layers 10 to 50: the gcs backend (prefix <env>/<layer>, workspace default)
+  # and terraform_remote_state. A plan takes the lock too (internal/runner: -lock-timeout).
+  # Overwriting an object needs storage.objects.delete as well as create.
+  # ---------------------------------------------------------------------------------------
+  - layer: 10-network
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.list]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}"
+    source: ["tofu gcs backend"]
+  - layer: 10-network
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/10-network/default.tfstate"
+    source: ["tofu gcs backend"]
+  - layer: 10-network
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.create, storage.objects.delete]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/10-network/default.tflock"
+    source: ["tofu gcs backend", "map storage.objects.insert"]
+  - layer: 10-network
+    roles: [applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.create, storage.objects.delete]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/10-network/default.tfstate"
+    source: ["tofu gcs backend", "map storage.objects.insert"]
+  - layer: 10-network
+    roles: [planner, applier]
+    resource: terraform_remote_state
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/00-bootstrap/default.tfstate"
+    source: ["tofu gcs backend"]
+
+  - layer: 20-cluster
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.list]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}"
+    source: ["tofu gcs backend"]
+  - layer: 20-cluster
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/20-cluster/default.tfstate"
+    source: ["tofu gcs backend"]
+  - layer: 20-cluster
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.create, storage.objects.delete]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/20-cluster/default.tflock"
+    source: ["tofu gcs backend", "map storage.objects.insert"]
+  - layer: 20-cluster
+    roles: [applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.create, storage.objects.delete]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/20-cluster/default.tfstate"
+    source: ["tofu gcs backend", "map storage.objects.insert"]
+  - layer: 20-cluster
+    roles: [planner, applier]
+    resource: terraform_remote_state
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/00-bootstrap/default.tfstate"
+    source: ["tofu gcs backend"]
+  - layer: 20-cluster
+    roles: [planner, applier]
+    resource: terraform_remote_state
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/10-network/default.tfstate"
+    source: ["tofu gcs backend"]
+
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.list]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}"
+    source: ["tofu gcs backend"]
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/30-data/default.tfstate"
+    source: ["tofu gcs backend"]
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.create, storage.objects.delete]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/30-data/default.tflock"
+    source: ["tofu gcs backend", "map storage.objects.insert"]
+  - layer: 30-data
+    roles: [applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.create, storage.objects.delete]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/30-data/default.tfstate"
+    source: ["tofu gcs backend", "map storage.objects.insert"]
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: terraform_remote_state
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/00-bootstrap/default.tfstate"
+    source: ["tofu gcs backend"]
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: terraform_remote_state
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/10-network/default.tfstate"
+    source: ["tofu gcs backend"]
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: terraform_remote_state
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/20-cluster/default.tfstate"
+    source: ["tofu gcs backend"]
+
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.list]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}"
+    source: ["tofu gcs backend"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/40-platform/default.tfstate"
+    source: ["tofu gcs backend"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.create, storage.objects.delete]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/40-platform/default.tflock"
+    source: ["tofu gcs backend", "map storage.objects.insert"]
+  - layer: 40-platform
+    roles: [applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.create, storage.objects.delete]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/40-platform/default.tfstate"
+    source: ["tofu gcs backend", "map storage.objects.insert"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: terraform_remote_state
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/10-network/default.tfstate"
+    source: ["tofu gcs backend"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: terraform_remote_state
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/20-cluster/default.tfstate"
+    source: ["tofu gcs backend"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: terraform_remote_state
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/30-data/default.tfstate"
+    source: ["tofu gcs backend"]
+
+  - layer: 50-app
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.list]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}"
+    source: ["tofu gcs backend"]
+  - layer: 50-app
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/50-app/default.tfstate"
+    source: ["tofu gcs backend"]
+  - layer: 50-app
+    roles: [planner, applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.create, storage.objects.delete]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/50-app/default.tflock"
+    source: ["tofu gcs backend", "map storage.objects.insert"]
+  - layer: 50-app
+    roles: [applier]
+    resource: gcs backend
+    phases: [state]
+    permissions: [storage.objects.create, storage.objects.delete]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/50-app/default.tfstate"
+    source: ["tofu gcs backend", "map storage.objects.insert"]
+  - layer: 50-app
+    roles: [planner, applier]
+    resource: terraform_remote_state
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/10-network/default.tfstate"
+    source: ["tofu gcs backend"]
+  - layer: 50-app
+    roles: [planner, applier]
+    resource: terraform_remote_state
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/20-cluster/default.tfstate"
+    source: ["tofu gcs backend"]
+  - layer: 50-app
+    roles: [planner, applier]
+    resource: terraform_remote_state
+    phases: [state]
+    permissions: [storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/40-platform/default.tfstate"
+    source: ["tofu gcs backend"]
+
+  # ---------------------------------------------------------------------------------------
+  # 10-network: it reads the network, the subnet and the private services range of the
+  # person and makes only the internal address of the gateway. Compute Engine answers a
+  # change with an operation, which the provider waits for.
+  # ---------------------------------------------------------------------------------------
+  - layer: 10-network
+    roles: [planner, applier]
+    resource: data.google_compute_zones
+    phases: [data]
+    permissions: [compute.zones.list]
+    source: [provider compute/data_source_google_compute_zones.go, map compute.zones.list]
+  - layer: 10-network
+    roles: [planner, applier]
+    resource: data.google_compute_subnetwork
+    phases: [data]
+    permissions: [compute.subnetworks.get]
+    source: [map compute.subnetworks.get]
+  - layer: 10-network
+    roles: [planner, applier]
+    resource: data.google_compute_global_address
+    phases: [data]
+    permissions: [compute.globalAddresses.get]
+    source: [map compute.globalAddresses.get]
+  - layer: 10-network
+    roles: [applier]
+    resource: google_compute_address
+    phases: [create, update, delete]
+    permissions: [compute.addresses.createInternal, compute.addresses.get,
+      compute.addresses.setLabels, compute.addresses.deleteInternal, compute.subnetworks.use,
+      compute.regionOperations.get]
+    source: [provider compute/resource_compute_address.go,
+      "doc https://cloud.google.com/compute/docs/reference/rest/v1/addresses/insert"]
+    note: >-
+      An INTERNAL address in the subnet of the person. The insert cannot set labels, so the
+      provider calls setLabels after it with the default labels; the subnetwork field needs
+      compute.subnetworks.use.
+    gap: "#386: no role of applier-10-network holds compute.addresses.setLabels"
+  - layer: 10-network
+    roles: [planner, applier]
+    resource: google_compute_address
+    phases: [read]
+    permissions: [compute.addresses.get]
+    source: [provider compute/resource_compute_address.go]
+
+  # ---------------------------------------------------------------------------------------
+  # 20-cluster: modules/gcp/kubernetes. GKE answers a change with an operation.
+  # ---------------------------------------------------------------------------------------
+  - layer: 20-cluster
+    roles: [applier]
+    resource: google_container_cluster
+    phases: [create, update, delete]
+    permissions: [container.clusters.create, container.clusters.get,
+      container.clusters.update, container.clusters.delete, container.operations.get]
+    source: [provider container/resource_container_cluster.go,
+      map container.projects.locations.clusters.setResourceLabels]
+  - layer: 20-cluster
+    roles: [planner, applier]
+    resource: google_container_cluster
+    phases: [read]
+    permissions: [container.clusters.get]
+    source: [provider container/resource_container_cluster.go]
+  - layer: 20-cluster
+    roles: [applier]
+    resource: google_container_node_pool
+    phases: [create, update, delete]
+    permissions: [container.clusters.get, container.clusters.update, container.operations.get]
+    source: [provider container/resource_container_node_pool.go,
+      map container.projects.locations.clusters.nodePools.create]
+  - layer: 20-cluster
+    roles: [applier]
+    resource: google_container_node_pool
+    phases: [create, update]
+    permissions: [iam.serviceAccounts.actAs]
+    on: "//iam.googleapis.com/projects/{project}/serviceAccounts/{node_account}"
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/how-to/hardening-your-cluster"]
+    note: The nodes run as the node service account, so GKE tests actAs on it.
+  - layer: 20-cluster
+    roles: [planner, applier]
+    resource: google_container_node_pool
+    phases: [read]
+    permissions: [container.clusters.get, compute.instanceGroupManagers.list]
+    source: [provider container/resource_container_node_pool.go]
+    note: The provider reads the node count from the managed instance groups of the pool.
+
+  # ---------------------------------------------------------------------------------------
+  # 30-data: modules/gcp/postgres and modules/gcp/shared-file-system. The secret of the
+  # database and the backup bucket are made by 00-bootstrap.
+  # ---------------------------------------------------------------------------------------
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: kubernetes provider
+    phases: [data]
+    permissions: [container.clusters.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/how-to/iam"]
+    note: GKE lets a principal call the Kubernetes API only with container.clusters.get.
+  - layer: 30-data
+    roles: [applier]
+    resource: google_sql_database_instance
+    phases: [create, update, delete]
+    permissions: [cloudsql.instances.create, cloudsql.instances.get,
+      cloudsql.instances.update, cloudsql.instances.delete]
+    on: "//cloudsql.googleapis.com/projects/{project}/instances/clanker-{env}-30-postgres-*"
+    source: [provider sql/resource_sql_database_instance.go]
+    note: >-
+      The name ends with a random suffix. root_password sets the password of postgres in the
+      create. An operation of Cloud SQL is read with cloudsql.instances.get.
+  - layer: 30-data
+    roles: [applier]
+    resource: google_sql_database_instance
+    phases: [create]
+    permissions: [cloudsql.users.list, compute.networks.list]
+    source: [provider sql/resource_sql_database_instance.go,
+      "doc https://cloud.google.com/sql/docs/postgres/configure-private-ip"]
+    note: >-
+      After the create, the provider lists the users to remove a default user. A private IP
+      needs compute.networks.list.
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: google_sql_database_instance
+    phases: [read]
+    permissions: [cloudsql.instances.get]
+    on: "//cloudsql.googleapis.com/projects/{project}/instances/clanker-{env}-30-postgres-*"
+    source: [provider sql/resource_sql_database_instance.go]
+  - layer: 30-data
+    roles: [applier]
+    resource: google_secret_manager_secret_version
+    phases: [create, update, delete]
+    permissions: [secretmanager.versions.add, secretmanager.versions.enable,
+      secretmanager.versions.disable, secretmanager.versions.destroy]
+    on: "//secretmanager.googleapis.com/projects/{project}/secrets/clanker-{env}-postgres-admin"
+    source: [provider secretmanager/resource_secret_manager_secret_version.go]
+    note: Every change but enabled replaces the version; enabled calls enable or disable.
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: google_secret_manager_secret_version
+    phases: [read]
+    permissions: [secretmanager.versions.get, secretmanager.versions.access]
+    on: "//secretmanager.googleapis.com/projects/{project}/secrets/clanker-{env}-postgres-admin"
+    source: [provider secretmanager/resource_secret_manager_secret_version.go]
+    note: The read accesses the payload, so a refresh reads the password.
+  - layer: 30-data
+    roles: [applier]
+    resource: google_filestore_instance
+    phases: [create, update, delete]
+    permissions: [file.instances.create, file.instances.get, file.instances.update,
+      file.instances.delete, file.operations.get]
+    source: [provider filestore/resource_filestore_instance.go,
+      map file.projects.locations.instances.patch]
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: google_filestore_instance
+    phases: [read]
+    permissions: [file.instances.get]
+    source: [provider filestore/resource_filestore_instance.go]
+  - layer: 30-data
+    roles: [applier]
+    resource: kubernetes_storage_class_v1
+    phases: [create, update, delete]
+    permissions: [container.storageClasses.create, container.storageClasses.get,
+      container.storageClasses.update, container.storageClasses.delete]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: kubernetes_storage_class_v1
+    phases: [read]
+    permissions: [container.storageClasses.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 30-data
+    roles: [applier]
+    resource: kubernetes_persistent_volume_v1
+    phases: [create, update, delete]
+    permissions: [container.persistentVolumes.create, container.persistentVolumes.get,
+      container.persistentVolumes.update, container.persistentVolumes.delete]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 30-data
+    roles: [planner, applier]
+    resource: kubernetes_persistent_volume_v1
+    phases: [read]
+    permissions: [container.persistentVolumes.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+
+  # ---------------------------------------------------------------------------------------
+  # 40-platform: modules/shared/platform and its modules pack and claim, in the GKE cluster.
+  # On GKE, IAM authorizes a Kubernetes call with container.<kind>.<verb> when no RBAC rule
+  # does; the agent identities have no RBAC binding.
+  # ---------------------------------------------------------------------------------------
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: kubernetes provider
+    phases: [data]
+    permissions: [container.clusters.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/how-to/iam"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: helm provider
+    phases: [data]
+    permissions: [container.clusters.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/how-to/iam"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: data.google_secret_manager_secret_version
+    phases: [data]
+    permissions: [secretmanager.versions.get, secretmanager.versions.access]
+    on: "//secretmanager.googleapis.com/projects/{project}/secrets/clanker-{env}-postgres-admin"
+    source: [provider secretmanager/data_source_secret_manager_secret_version.go]
+    note: With no version, the data source gets the version latest and then accesses it.
+  - layer: 40-platform
+    roles: [applier]
+    resource: kubernetes_namespace_v1
+    phases: [create, update, delete]
+    permissions: [container.namespaces.create, container.namespaces.get,
+      container.namespaces.update, container.namespaces.delete]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+    note: A delete waits until the namespace is gone.
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: kubernetes_namespace_v1
+    phases: [read]
+    permissions: [container.namespaces.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [applier]
+    resource: kubernetes_secret_v1
+    phases: [create, update, delete]
+    permissions: [container.secrets.create, container.secrets.get, container.secrets.update,
+      container.secrets.delete]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: kubernetes_secret_v1
+    phases: [read]
+    permissions: [container.secrets.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+    gap: "#386: roles/container.viewer of the planner cannot read a Secret"
+  - layer: 40-platform
+    roles: [applier]
+    resource: kubernetes_config_map_v1
+    phases: [create, update, delete]
+    permissions: [container.configMaps.create, container.configMaps.get,
+      container.configMaps.update, container.configMaps.delete]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: kubernetes_config_map_v1
+    phases: [read]
+    permissions: [container.configMaps.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [applier]
+    resource: kubernetes_config_map_v1_data
+    phases: [create, update, delete]
+    permissions: [container.configMaps.get, container.configMaps.update]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+    note: It patches the data of a ConfigMap that exists.
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: kubernetes_config_map_v1_data
+    phases: [read]
+    permissions: [container.configMaps.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [applier]
+    resource: kubernetes_job_v1
+    phases: [create, update, delete]
+    permissions: [container.jobs.create, container.jobs.get, container.jobs.update,
+      container.jobs.delete]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+    note: The create waits for the Job to complete by reading it.
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: kubernetes_job_v1
+    phases: [read]
+    permissions: [container.jobs.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [applier]
+    resource: kubernetes_role_binding_v1
+    phases: [create, update, delete]
+    permissions: [container.roleBindings.create, container.roleBindings.get,
+      container.roleBindings.update, container.roleBindings.delete,
+      container.clusterRoles.bind]
+    source: ["doc https://kubernetes.io/docs/reference/access-authn-authz/rbac/#restrictions-on-role-binding-creation-or-update"]
+    note: The binding refers to a ClusterRole, so Kubernetes asks for bind on it.
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: kubernetes_role_binding_v1
+    phases: [read]
+    permissions: [container.roleBindings.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [applier]
+    resource: kubernetes_cluster_role_v1
+    phases: [create, update, delete]
+    permissions: [container.clusterRoles.create, container.clusterRoles.get,
+      container.clusterRoles.update, container.clusterRoles.delete,
+      container.clusterRoles.escalate]
+    source: ["doc https://kubernetes.io/docs/reference/access-authn-authz/rbac/#restrictions-on-role-creation-or-update"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: kubernetes_cluster_role_v1
+    phases: [read]
+    permissions: [container.clusterRoles.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [applier]
+    resource: kubernetes_service_account_v1
+    phases: [create, update, delete]
+    permissions: [container.serviceAccounts.create, container.serviceAccounts.get,
+      container.serviceAccounts.update, container.serviceAccounts.delete]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: kubernetes_service_account_v1
+    phases: [read]
+    permissions: [container.serviceAccounts.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [applier]
+    resource: kubernetes_deployment_v1
+    phases: [create, update, delete]
+    permissions: [container.deployments.create, container.deployments.get,
+      container.deployments.update, container.deployments.delete]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+    note: The create and the update wait for the rollout by reading the Deployment.
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: kubernetes_deployment_v1
+    phases: [read]
+    permissions: [container.deployments.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [applier]
+    resource: kubernetes_persistent_volume_claim_v1
+    phases: [create, update, delete]
+    permissions: [container.persistentVolumeClaims.create,
+      container.persistentVolumeClaims.get, container.persistentVolumeClaims.update,
+      container.persistentVolumeClaims.delete]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: kubernetes_persistent_volume_claim_v1
+    phases: [read]
+    permissions: [container.persistentVolumeClaims.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: data.kubernetes_service_v1
+    phases: [data]
+    permissions: [container.services.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/reference/api-permissions"]
+  - layer: 40-platform
+    roles: [applier]
+    resource: helm_release
+    phases: [create, update, delete]
+    permissions: [container.secrets.create, container.secrets.get, container.secrets.list,
+      container.secrets.update, container.secrets.delete]
+    source: ["doc https://helm.sh/docs/topics/advanced/#storage-backends"]
+    note: >-
+      Helm keeps each release in a Secret of its namespace. The objects of the chart need
+      the permissions of their kinds, which this table does not list.
+  - layer: 40-platform
+    roles: [planner, applier]
+    resource: helm_release
+    phases: [read]
+    permissions: [container.secrets.get, container.secrets.list]
+    source: ["doc https://helm.sh/docs/topics/advanced/#storage-backends"]
+    gap: "#386: roles/container.viewer of the planner cannot read the Secret of a release"
+  - layer: 40-platform
+    roles: [applier]
+    resource: clanker claim release
+    phases: [delete]
+    permissions: [container.persistentVolumeClaims.list, container.pods.list,
+      container.pods.delete, container.replicaSets.get, container.replicaSets.delete,
+      container.deployments.delete, container.statefulSets.delete,
+      container.daemonSets.delete, container.jobs.delete, container.cronJobs.delete]
+    source: [internal/teardown/claim.go]
+    note: >-
+      The destroy step of the claim of a pack (modules/shared/platform/pack/claim) deletes
+      each pod that mounts the claim, with its controller.
+
+  # ---------------------------------------------------------------------------------------
+  # 50-app: modules/shared/app, Helm releases in the GKE cluster.
+  # ---------------------------------------------------------------------------------------
+  - layer: 50-app
+    roles: [planner, applier]
+    resource: helm provider
+    phases: [data]
+    permissions: [container.clusters.get]
+    source: ["doc https://cloud.google.com/kubernetes-engine/docs/how-to/iam"]
+  - layer: 50-app
+    roles: [applier]
+    resource: helm_release
+    phases: [create, update, delete]
+    permissions: [container.secrets.create, container.secrets.get, container.secrets.list,
+      container.secrets.update, container.secrets.delete]
+    source: ["doc https://helm.sh/docs/topics/advanced/#storage-backends"]
+    note: The objects of the chart need the permissions of their kinds, which this table does not list.
+  - layer: 50-app
+    roles: [planner, applier]
+    resource: helm_release
+    phases: [read]
+    permissions: [container.secrets.get, container.secrets.list]
+    source: ["doc https://helm.sh/docs/topics/advanced/#storage-backends"]
+    gap: "#386: roles/container.viewer of the planner cannot read the Secret of a release"
+
+  # ---------------------------------------------------------------------------------------
+  # home: what the person needs to survey the project, import the core image and install
+  # the home stack of the control plane (#388). The stack is not built yet, so its parts
+  # are planned; the survey and the import exist.
+  # ---------------------------------------------------------------------------------------
+  - layer: home
+    roles: [person]
+    resource: survey
+    phases: [data]
+    permissions: [resourcemanager.projects.get, orgpolicy.policy.get,
+      serviceusage.services.list, compute.regions.get, compute.machineTypes.list,
+      cloudasset.assets.searchAllResources, logging.logEntries.list, iam.denypolicies.create]
+    source: [survey]
+    note: >-
+      `clanker gcp survey` tests these with testIamPermissions as well as reading with them;
+      iam.denypolicies.create is the check of the deny guard of 00-bootstrap.
+  - layer: home
+    roles: [person]
+    resource: survey
+    phases: [data]
+    permissions: [aiplatform.endpoints.predict]
+    source: [survey]
+    note: Only `clanker gcp survey --check-model` calls the model.
+  - layer: home
+    roles: [person]
+    resource: core image import
+    phases: [create]
+    permissions: [storage.objects.create, storage.objects.get, storage.objects.delete,
+      compute.images.create, compute.images.get, compute.globalOperations.get]
+    source: [internal/gcpimage, map compute.images.insert]
+    note: >-
+      `clanker gcp import-image` uploads the disk to a bucket, makes the image from the
+      object and deletes the object.
+  - layer: home
+    roles: [person]
+    resource: services
+    phases: [create]
+    permissions: [serviceusage.services.enable, serviceusage.services.get]
+    planned: true
+    source: ["design #388"]
+  - layer: home
+    roles: [person]
+    resource: service accounts and grants
+    phases: [create]
+    permissions: [iam.serviceAccounts.create, iam.serviceAccounts.get,
+      iam.serviceAccounts.actAs, iam.serviceAccounts.getAccessToken,
+      iam.serviceAccounts.getIamPolicy, iam.serviceAccounts.setIamPolicy,
+      resourcemanager.projects.getIamPolicy, resourcemanager.projects.setIamPolicy]
+    planned: true
+    source: [survey, "design #388"]
+    note: >-
+      The core, the runner and the applier accounts; the core gets the right to mint a
+      token for each applier account (generateAccessToken).
+  - layer: home
+    roles: [person]
+    resource: state bucket
+    phases: [create]
+    permissions: [storage.buckets.create, storage.buckets.get, storage.buckets.getIamPolicy,
+      storage.buckets.setIamPolicy]
+    planned: true
+    source: [survey, "design #388"]
+  - layer: home
+    roles: [person]
+    resource: core group
+    phases: [create]
+    permissions: [compute.instanceTemplates.create, compute.instanceTemplates.get,
+      compute.instanceTemplates.useReadOnly, compute.instanceGroupManagers.create,
+      compute.instanceGroupManagers.get, compute.instances.create, compute.images.useReadOnly,
+      compute.subnetworks.use, compute.healthChecks.create, compute.healthChecks.useReadOnly,
+      compute.firewalls.create, compute.networks.updatePolicy, compute.zoneOperations.get,
+      compute.globalOperations.get]
+    planned: true
+    source: [survey, "design #388", map compute.instanceGroupManagers.insert]
+    note: >-
+      A managed instance group of one, autohealing on /livez, with no external address. The
+      firewall admits the health checks and the IAP range to the relay port.
+  - layer: home
+    roles: [person]
+    resource: core group
+    phases: [create]
+    permissions: [iam.serviceAccounts.actAs]
+    planned: true
+    source: ["design #388"]
+    note: The VMs run as the core service account; the target is that account.
+  - layer: home
+    roles: [person]
+    resource: front door
+    phases: [create]
+    permissions: [compute.addresses.createInternal, compute.addresses.get,
+      compute.regionHealthChecks.create, compute.regionHealthChecks.useReadOnly,
+      compute.regionBackendServices.create, compute.regionBackendServices.get,
+      compute.instanceGroups.use, compute.regionUrlMaps.create, compute.regionUrlMaps.use,
+      compute.regionTargetHttpsProxies.create, compute.regionTargetHttpsProxies.use,
+      compute.forwardingRules.create, compute.forwardingRules.get, compute.networks.use,
+      compute.subnetworks.use, compute.regionOperations.get]
+    planned: true
+    source: [survey, "design #388"]
+    note: A regional internal Application Load Balancer on the person's network.
+  - layer: home
+    roles: [person]
+    resource: certificate
+    phases: [create]
+    permissions: [certificatemanager.certs.create, certificatemanager.certs.get,
+      certificatemanager.certs.use, certificatemanager.dnsauthorizations.create,
+      certificatemanager.dnsauthorizations.get, certificatemanager.dnsauthorizations.use,
+      certificatemanager.operations.get]
+    planned: true
+    source: [survey, "design #388"]
+    note: A regional Google-managed certificate with a regional DNS authorization.
+  - layer: home
+    roles: [person]
+    resource: dns
+    phases: [create]
+    permissions: [dns.managedZones.create, dns.managedZones.get, dns.changes.create,
+      dns.changes.get, dns.resourceRecordSets.create, dns.resourceRecordSets.list]
+    planned: true
+    source: [survey, "design #388"]
+  - layer: home
+    roles: [person]
+    resource: database
+    phases: [create]
+    permissions: [cloudsql.instances.create, cloudsql.instances.get,
+      cloudsql.databases.create, cloudsql.users.create, compute.addresses.createInternal,
+      compute.forwardingRules.create, compute.forwardingRules.pscCreate,
+      compute.subnetworks.use, compute.networks.use, compute.regionOperations.get]
+    planned: true
+    source: [survey, "design #388"]
+    note: Cloud SQL for PostgreSQL 18 through a Private Service Connect endpoint.
+  - layer: home
+    roles: [person]
+    resource: settings
+    phases: [create]
+    permissions: [secretmanager.secrets.create, secretmanager.versions.add,
+      secretmanager.secrets.getIamPolicy, secretmanager.secrets.setIamPolicy]
+    planned: true
+    source: [survey, "design #388"]
+    note: One secret per setting, and a binding on each that lets only the core read it.
+  - layer: home
+    roles: [person]
+    resource: registry
+    phases: [create]
+    permissions: [artifactregistry.repositories.create, artifactregistry.repositories.get,
+      artifactregistry.repositories.getIamPolicy, artifactregistry.repositories.setIamPolicy]
+    planned: true
+    source: [survey, "design #388"]
+  - layer: home
+    roles: [person]
+    resource: runners
+    phases: [create]
+    permissions: [run.jobs.create, run.jobs.get, run.jobs.getIamPolicy, run.jobs.setIamPolicy,
+      run.operations.get, iam.serviceAccounts.actAs]
+    planned: true
+    source: [survey, "design #388"]
+    note: Cloud Run jobs that run as the runner account.
+  - layer: home
+    roles: [person]
+    resource: tunnel
+    phases: [read]
+    permissions: [iap.tunnelInstances.accessViaIAP, compute.instances.list]
+    planned: true
+    source: ["design #388"]
+    note: Each time the desktop app opens the IAP tunnel to the relay port of the core.
+  - layer: home
+    roles: [person]
+    resource: removal
+    phases: [delete]
+    permissions: [compute.instanceGroupManagers.delete, compute.instanceTemplates.delete,
+      compute.healthChecks.delete, compute.firewalls.delete, compute.images.delete,
+      compute.forwardingRules.delete, compute.regionTargetHttpsProxies.delete,
+      compute.regionUrlMaps.delete, compute.regionBackendServices.delete,
+      compute.regionHealthChecks.delete, compute.addresses.deleteInternal,
+      cloudsql.instances.delete, secretmanager.secrets.delete,
+      artifactregistry.repositories.delete, run.jobs.delete, certificatemanager.certs.delete,
+      certificatemanager.dnsauthorizations.delete, dns.managedZones.delete,
+      dns.resourceRecordSets.delete, iam.serviceAccounts.delete, storage.buckets.delete,
+      storage.objects.list, storage.objects.delete, cloudasset.assets.searchAllResources]
+    planned: true
+    source: ["design #388"]
+    note: The uninstall, and the proof that nothing of the installation is left.
+
+overgrants:
+  - identity: planner
+    role: roles/iam.securityReviewer
+    issue: "#386"
+    note: Reads every IAM policy of the project; no layer from 10 to 50 has an IAM resource.
+  - identity: planner
+    role: roles/storage.objectViewer
+    issue: "#386"
+    note: Reads every object below <env>/ in the state bucket, not only the states of 10 to 50.
+  - identity: planner
+    role: roles/storage.objectUser
+    issue: "#386"
+    note: >-
+      Can create, change and delete each .tflock below <env>/, and holds the other rights of
+      objectUser on them.
+  - identity: applier-10-network
+    role: roles/storage.objectUser
+    issue: "#386"
+    note: Can write the state of every layer of the environment, not only its own.
+  - identity: applier-20-cluster
+    role: roles/container.admin
+    issue: "#386"
+    note: Can read and change the Kubernetes Secrets of the cluster, which 20-cluster does not need.
+  - identity: applier-20-cluster
+    role: roles/storage.objectUser
+    issue: "#386"
+  - identity: applier-30-data
+    role: roles/cloudsql.admin
+    issue: "#386"
+    note: Can make Cloud KMS keys with Autokey.
+  - identity: applier-30-data
+    role: roles/container.admin
+    issue: "#386"
+  - identity: applier-30-data
+    role: roles/file.editor
+    issue: "#386"
+    note: Can make Cloud KMS keys with Autokey.
+  - identity: applier-30-data
+    role: roles/secretmanager.secretVersionManager
+    issue: "#386"
+    note: Can rotate the secret of the database, which 30-data does not do.
+  - identity: applier-30-data
+    role: roles/storage.objectUser
+    issue: "#386"
+  - identity: applier-40-platform
+    role: roles/container.admin
+    issue: "#386"
+  - identity: applier-40-platform
+    role: roles/storage.objectUser
+    issue: "#386"
+  - identity: applier-50-app
+    role: roles/storage.objectUser
+    issue: "#386"

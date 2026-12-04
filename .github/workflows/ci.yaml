@@ -130,12 +130,15 @@ jobs:
             echo "::endgroup::"
           done
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: matrix.cloud == 'aws'
+        if: matrix.cloud == 'aws' || matrix.cloud == 'gcp'
         with:
           go-version-file: go.mod
       - name: Check that the policies of the agent roles allow what the layers need
         if: matrix.cloud == 'aws'
         run: scripts/verify/aws-permissions-check.sh
+      - name: Check that the bindings of the agent identities grant what the layers need
+        if: matrix.cloud == 'gcp'
+        run: scripts/verify/gcp-permissions-check.sh
       - name: Check that a plan that adds or removes a pack keeps the load balancer address
         if: matrix.cloud == 'aws'
         run: scripts/verify/aws-pack-plan-check.sh

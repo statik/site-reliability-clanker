@@ -1496,6 +1496,91 @@ nothing. The region is us-central1 when the person names none.
   accept shows as "unknown"), `iam.denypolicies.create` on a project, a project with no
   organization, the quota project of each API, and Claude on Vertex AI.
 
+### The Google Cloud permission audit
+
+`platform/stacks/gcp/permissions.yaml` (#388) is the counterpart of the AWS table. It lists
+the IAM permissions of each resource type of `platform/stacks/gcp` and of the modules that
+they call, by phase, for the planner and `applier-<layer>` of the layers 10 to 50, and for
+the person who applies `00-bootstrap`. It also lists what the person needs for the home
+stack: the survey and the core image import, which exist, and the parts of the design table
+of #388 that are not built yet (`planned: true`). The sources are the request URLs of
+terraform-provider-google v8.11.0, the method pages of the API reference (a field can need
+a permission of its own, such as `compute.networks.updatePolicy` for the network of a
+router, and the provider calls `setLabels` after the insert of an address), and the method
+map of iam-dataset. `platform/stacks/gcp/role-permissions.yaml` holds the permissions of
+each predefined role that `agent-identities` binds.
+
+- **The CI check** (job `platform`, `gcp`): `scripts/verify/gcp-permissions-check.sh`.
+  OpenTofu plans `agent-identities` with a mock google provider
+  (`00-bootstrap/tests/permissions.tftest.hcl`); no call goes to Google. `permaudit
+  gcp-check` ties each planned binding to its account (the for_each key, or a literal key of
+  `google_service_account`; a binding it cannot tie fails the check), and evaluates each
+  entry: the roles of the bindings on the project, on a bucket, on a service account and on a
+  secret, their conditions on `resource.name` (`==`, `startsWith`, `endsWith`, `&&`, `||`,
+  `!`; a `request.time` clause counts as true; another expression is listed as "granted
+  only if a condition holds"), and the deny rules of the guard. An entry with `gap` must stay
+  refused. A binding that grants a sensitive permission (Secret Manager, Cloud KMS, objects
+  and buckets, service accounts and their keys, Kubernetes Secrets, any `setIamPolicy`) that
+  its entries do not need, or on more resources than they name, must be listed under
+  `overgrants` with its issue; a listed one that no longer over-grants fails the check. Any
+  surplus of a custom role counts. Go tests fail when a layer uses a type that the table
+  lacks, when an entry names a type that its layer no longer uses, and when a permission
+  that `clanker gcp survey` tests is not an entry of the person.
+- **The live audit** (`clanker gcp audit`, never in CI). It uses IAM, Policy Troubleshooter
+  and Cloud Resource Manager, which work without billing, with the credentials of
+  `gcpTokens` and the project as quota project. It enables no API: a disabled one stops it
+  with what to do. Run it from the root of the repository:
+
+  ```
+  clanker gcp audit names --project <project>
+  clanker gcp audit roles --project <project> [--out platform/stacks/gcp/role-permissions.yaml]
+  clanker gcp audit troubleshoot --project <project> --identity applier-30-data \
+    --principal clanker-<env>-apply-30@<project>.iam.gserviceaccount.com \
+    --env <env> --state-bucket <bucket> --node-account clanker-<env>-node@<project>.iam.gserviceaccount.com
+  clanker gcp audit troubleshoot --project <project> --identity person --principal <you>
+  ```
+
+  `names` checks each permission of the table with `permissions.queryTestablePermissions`
+  on the project, and on its organization for a name that the project does not know: it
+  reports unknown names, names testable only on the organization, names whose API is
+  disabled, names that a custom role cannot hold, deprecated names and aliases. `roles` reads
+  each role of the snapshot with `roles.get`, prints what changed, and with `--out` writes a
+  new snapshot. `troubleshoot` first reads the service account with
+  `serviceAccounts.get` and stops when it does not exist, then calls
+  `policytroubleshooter.iam.v3.troubleshoot` (allow and deny) for each distinct permission
+  and resource of the identity, with the time of the request in the condition context
+  (`--at`), and explains each refusal: a role that lacks the permission, a condition that
+  is false, a deny rule, or policies that the caller cannot read. A resource that Google
+  cannot resolve (it does not exist yet) and a placeholder without a value are "not
+  checked". The caller needs to read the allow and deny policies, for example
+  `roles/iam.securityReviewer` and `roles/iam.denyReviewer`.
+- **The setup for the troubleshooter** (a change; run it only after the owner approves). It
+  makes the agent service accounts of an environment and their bindings, free of charge, and
+  nothing else: no API, bucket, secret or deny policy. It refuses an account that exists and
+  that it did not make (the description is its marker), before any change, and changes the
+  policy of the project by read-modify-write at version 3 with the etag. The bindings on the
+  state bucket and on the secret are left out, so their entries show as not checked.
+
+  ```
+  scripts/verify/gcp-permissions-check.sh --render "${TMPDIR}/bindings.json" \
+    --project <project> --env <env>
+  clanker gcp audit setup --project <project> --render "${TMPDIR}/bindings.json"
+  clanker gcp audit setup --project <project> --render "${TMPDIR}/bindings.json" --yes-create
+  clanker gcp audit teardown --project <project> --render "${TMPDIR}/bindings.json" --yes-delete
+  ```
+
+  Without `--yes-create` the setup prints what it would make and changes nothing. The
+  person needs `iam.serviceAccounts.create`, `iam.serviceAccounts.delete`, the IAM policy of
+  the project and of the node account. The teardown removes only the accounts with the
+  marker and their members of the project policy.
+- Not tested against Google: the role snapshot comes from iam-dataset (2026-11-14), not
+  from `roles.get`; every name of the table is in that dataset. No answer of Policy
+  Troubleshooter was seen: the stand-in of `internal/gcptest` answers with the generated
+  types of the API. Not known: whether Policy Troubleshooter resolves the full resource name
+  of a resource that does not exist yet, and the permissions that GKE and Filestore check
+  on the network of the person. The address of 10-network needs `compute.addresses.setLabels`
+  after its insert, which no role of `applier-10-network` holds (a gap on #386).
+
 ## Decisions of the owner
 
 These are from 2026-11-25 to 2026-12-02. The earlier decisions are in section 12 of

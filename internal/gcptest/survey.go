@@ -46,8 +46,7 @@ type Region struct {
 
 // surveyRoutes adds the methods of the survey to mux.
 func (p *Project) surveyRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /cloudresourcemanager/v3/projects/{call}",
-		p.answer("cloudresourcemanager.projects.testIamPermissions", p.testProject))
+	mux.HandleFunc("POST /cloudresourcemanager/v3/projects/{call}", p.projectCall)
 	mux.HandleFunc("POST /cloudresourcemanager/v3/organizations/{call}",
 		p.answer("cloudresourcemanager.organizations.testIamPermissions",
 			p.testOrganization))
