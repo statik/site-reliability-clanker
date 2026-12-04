@@ -62,7 +62,7 @@ func addTool[In any](m *mcpServer, server *mcp.Server, t mcpTool,
 				return answer(in, value)
 			})
 		}
-		m.record(c, mcpRecord{eventType: "mcp.tool_called", field: "tool", name: t.name,
+		m.record(c, "mcp.tool_called", mcpRecord{field: "tool", name: t.name,
 			arguments: mcpArguments(in, t.secret), err: err})
 		return mcpText(text, err), nil, nil
 	})
@@ -339,7 +339,7 @@ func (m *mcpServer) readResource(ctx context.Context, req *mcp.ReadResourceReque
 			return pickRunbook(route, values, value)
 		})
 	}
-	m.record(c, mcpRecord{eventType: "mcp.resource_read", field: "uri", name: uri, err: err})
+	m.record(c, "mcp.resource_read", mcpRecord{field: "uri", name: uri, err: err})
 	if err != nil && errorStatus(err) == http.StatusNotFound {
 		return nil, mcp.ResourceNotFoundError(uri)
 	}

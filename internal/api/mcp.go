@@ -282,15 +282,21 @@ func jsonRoundTrip(value any) (any, error) {
 }
 
 // mcpRefusal says why a call has no answer, with the HTTP status that the API gives the
-// dashboard for the same request.
+// dashboard for the same request. The name of the class of an error of the orchestrator,
+// such as "not permitted: ", is left out: the status says it.
 func mcpRefusal(err error) string {
 	status := errorStatus(err)
 	verb := "Refused"
 	if status >= http.StatusInternalServerError {
 		verb = "Failed"
 	}
+	text := err.Error()
+	for _, class := range []error{orchestrator.ErrForbidden, orchestrator.ErrConflict,
+		orchestrator.ErrInvalid} {
+		text = strings.TrimPrefix(text, class.Error()+": ")
+	}
 	return fmt.Sprintf("%s (%d %s): %s", verb, status, http.StatusText(status),
-		scrub.Text(err.Error()))
+		scrub.Text(text))
 }
 
 // mcpText returns the result of a tool: the data of an answer, or why there is none.
@@ -331,17 +337,16 @@ func cleanName(name string) string {
 // mcpRecord is the record of one call: what was called, with which arguments, and how it
 // ended.
 type mcpRecord struct {
-	// eventType is mcp.tool_called or mcp.resource_read.
-	eventType string
 	// field names what was called in the data of the event: "tool" or "uri".
 	field, name string
 	arguments   map[string]any
 	err         error
 }
 
-// record appends the audit event of one call: the person, the token, the client, what was
-// called, the arguments and the outcome.
-func (m *mcpServer) record(c mcpCaller, rec mcpRecord) {
+// record appends the audit event of one call, of the type mcp.tool_called or
+// mcp.resource_read: the person, the token, the client, what was called, the arguments and
+// the outcome.
+func (m *mcpServer) record(c mcpCaller, eventType string, rec mcpRecord) {
 	client, version := "unknown", ""
 	if c.client != nil {
 		client, version = cleanName(c.client.Name), cleanName(c.client.Version)
@@ -362,10 +367,10 @@ func (m *mcpServer) record(c mcpCaller, rec mcpRecord) {
 	if who == "" {
 		who = c.user.Name
 	}
-	if rec.eventType == "mcp.resource_read" {
+	if eventType == "mcp.resource_read" {
 		verb = "read"
 	}
-	m.api.Audit.MustAppend(audit.Event{Type: rec.eventType, Actor: c.user.Name,
+	m.api.Audit.MustAppend(audit.Event{Type: eventType, Actor: c.user.Name,
 		Summary: fmt.Sprintf("%s %s %s through MCP with %s", who, verb, rec.name, client),
 		Data:    data})
 }
