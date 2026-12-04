@@ -171,6 +171,15 @@ run "the_vm_of_keycloak_is_a_shielded_vm_with_os_login_and_its_own_account" {
 
   assert {
     condition = (
+      google_compute_instance.keycloak.metadata["google-logging-enabled"] == "true" &&
+      google_project_iam_member.keycloak_writes_logs.role == "roles/logging.logWriter" &&
+      google_project_iam_member.keycloak_writes_logs.member == "serviceAccount:clanker-test-core-idp@test-project.iam.gserviceaccount.com"
+    )
+    error_message = "The VM of Keycloak must ship the logs of its container to Cloud Logging, as its own account with roles/logging.logWriter."
+  }
+
+  assert {
+    condition = (
       google_compute_instance.keycloak.service_account[0].email == "clanker-test-core-idp@test-project.iam.gserviceaccount.com" &&
       google_compute_instance.keycloak.machine_type == "e2-small" &&
       google_compute_instance.keycloak.zone == "us-central1-a" &&

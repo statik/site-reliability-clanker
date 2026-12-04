@@ -68,6 +68,27 @@ check is on. The VM needs Container-Optimized OS (`compute.trustedImageProjects`
 `projects/cos-cloud`), a Shielded VM if `compute.requireShieldedVm` is enforced, and OS Login
 (`compute.requireOsLogin`), which the VM sets. Step 2 of the installer reads these.
 
+#### Read the logs of Keycloak
+
+The stack opens no SSH port, so the logs come from two places.
+
+- Cloud Logging. The VM has `google-logging-enabled = "true"`, and its service account has
+  `roles/logging.logWriter` on the project (not `roles/monitoring.metricWriter`: Container-Optimized OS
+  does not need it). The output of the container is in the log of the VM:
+  `gcloud logging read 'resource.type="gce_instance" AND resource.labels.instance_id="<ID>"'
+  --project <project> --freshness 1h`. The ID is `gcloud compute instances describe
+  clanker-<env>-core-idp --zone <zone> --format 'value(id)'`.
+- The serial console, `gcloud compute instances get-serial-port-output clanker-<env>-core-idp
+  --zone <zone>`. After `docker run`, `keycloak-vm.sh` watches the container for 3 minutes. It
+  prints the lines `keycloak-vm: Keycloak is ready after N seconds.`, or, when the container
+  exits or restarts, `keycloak-vm: the container is not stable: ...` with the exit code and
+  the last 60 lines of its log, in lines that start with `keycloak-vm:`. The values of the
+  three secrets are replaced by `***`. The container restarts at most 10 times after a failure
+  (`--restart=on-failure:10`).
+
+The new metadata and the new script reach the VM when it boots: reset it after an apply that
+changes them.
+
 ### The settings of the core
 
 | Secret `clanker-<env>-<NAME>` | Value |
@@ -162,7 +183,7 @@ Validated, with no Google Cloud credentials:
   Private Service Connect endpoint and TLS of the database; its protection, backups, final
   backup and flags; the inputs of the removal; the firewall rules; the proxy-only subnet
   and the NAT, made or not; the certificate, its authorizations and the records; the URL map;
-  the VM of Keycloak (no external address, Shielded VM, OS Login, labels, its disk), its group,
+  the VM of Keycloak (no external address, Shielded VM, OS Login, Cloud Logging and its log writer role, labels, its disk), its group,
   health check and firewall rule, the image, the variables and the secrets of Keycloak; each secret and its one accessor; the
   values of the settings; the plan failures for a wrong tier, too few backups, a small proxy
   range, a third approver, a long environment name, a subnet of another network, a subnet

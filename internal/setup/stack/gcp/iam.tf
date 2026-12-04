@@ -26,3 +26,13 @@ resource "google_project_iam_member" "core_lists_secrets" {
   role    = "roles/secretmanager.viewer"
   member  = google_service_account.core.member
 }
+
+# Container-Optimized OS ships the output of the containers to Cloud Logging as the account of the
+# VM (google-logging-enabled in keycloak.tf). The role writes entries and nothing else. COS
+# starts its logging agent without a metric writer, so roles/monitoring.metricWriter is not
+# granted.
+resource "google_project_iam_member" "keycloak_writes_logs" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = google_service_account.keycloak.member
+}
