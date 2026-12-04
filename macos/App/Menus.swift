@@ -36,6 +36,9 @@ enum Menus {
         menu.addItem(item("Check for Updates…", #selector(AppDelegate.checkForUpdates(_:))))
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(AppDelegate.showSettings(_:)), ","))
+        menu.addItem(item(
+            "Open Dashboard Through Tunnel…", #selector(AppDelegate.openTunnel(_:))
+        ))
         menu.addItem(.separator())
         menu.addItem(item("Hide S.R.C.", #selector(NSApplication.hide(_:)), "h"))
         menu.addItem(item(

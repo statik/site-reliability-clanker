@@ -1629,6 +1629,23 @@ raw TCP. TLS goes end to end, with the real certificate.
   - When IAP refuses a stream with a close code (such as 4047 for an instance that is
     gone), the command looks the core up again. If the core has a new name, the stream goes
     to the new instance.
+- In the macOS app, the menu item Open Dashboard Through Tunnel… (macOS 14 or later):
+  - It asks for the project, the zone, the instance group of the core and the two names,
+    and keeps them in the app's defaults.
+  - It starts `clanker tunnel` from the bundle with `Backend`, as it starts `clanker setup`:
+    in its own process group, with the log in `~/Library/Logs/Site Reliability
+    Clanker/tunnel.log`.
+  - It shows the dashboard in a window whose `WKWebsiteDataStore` (its own identifier, so
+    the sign-in stays between tunnels) has the CONNECT proxy in `proxyConfigurations`.
+  - The two names stay in that window and in the windows that it opens. Other addresses
+    open in the browser.
+  - A close of the window, or a quit, stops the tunnel.
+  - The form and the output line are tested in `macos/Tests/TunnelSettingsTests.swift`.
+  - A throwaway check on this Mac (not committed) proved the step that the tests do not
+    cover. A `WKWebView` got the proxy on its data store after the view existed, as the
+    window does, and loaded `https://src-test.example.test/`, a name with no DNS record.
+    WebKit sent `CONNECT src-test.example.test:443` to `internal/tunnelproxy`, and TLS
+    used that name. Another host was refused.
 
 What the home stack will need (slice 3):
 

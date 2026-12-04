@@ -17,6 +17,11 @@ let package = Package(
         .target(
             name: "Wizard", path: "App/Wizard", swiftSettings: [.swiftLanguageMode(.v5)]
         ),
-        .testTarget(name: "AppTests", dependencies: ["Updates", "Wizard"], path: "Tests"),
+        .target(
+            name: "Tunnel", path: "App/Tunnel", swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "AppTests", dependencies: ["Updates", "Wizard", "Tunnel"], path: "Tests"
+        ),
     ]
 )
