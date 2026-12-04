@@ -960,7 +960,8 @@ simulator takes none of them.
 | `UpdateClusterConfig` | `:/clusters/clanker-<env>/update-config` | Seen live: refused while the scope passed the cluster ARN (#398). The resource that EKS checks was not seen; this path is a guess |
 | `UpdateClusterVersion`, `DeleteCluster`, `UpdateNodegroupConfig`, `UpdateNodegroupVersion`, `DeleteNodegroup`, `DeleteAddon`, `DescribeUpdate` | The REST path of the call | Guessed from the API reference. Not seen live |
 | `CreateCluster`, `CreateNodegroup`, `CreateAccessEntry`, `AssociateAccessPolicy`, the tags of these creates | The ARN of the reference | Seen live: they worked under the scope, which passes no path for them |
-| `DescribeCluster` | `cluster/clanker-<env>` | Seen live: the debugger and `applier-50-app` may read only that ARN, and they did |
+
+The scope refuses no `eks:Describe*` or `eks:List*` call, so their form does not matter to it.
 
 In 2020 and 2021 EKS checked the POST calls of add-ons against the name of the operation
 (`:/createaddon`, `:/updateaddon`) and the other calls against their REST path
@@ -972,9 +973,9 @@ again with the scope of this commit, find the resource first.
 To find the resource that EKS checks for a call, without a change to a cluster (not run
 yet): an operator of the account makes a role `clanker-arn-probe` (it costs nothing) that
 only the operator's own role may assume, with the tags that the organization requires and an
-inline policy that allows `eks:*` on `*`. For each candidate, the operator
-assumes it with a session policy that allows `eks:*` on `*` and denies the call on the
-candidate only, and calls it, with the keys of that session, on a cluster that does not exist:
+inline policy that allows `eks:*` on `*`. For each candidate, the operator assumes it with a
+session policy that allows `eks:*` on `*` and denies the call on the candidate only, and
+calls it, with the keys of that session, on a cluster that does not exist:
 
 ```
 aws sts assume-role --role-arn arn:aws:iam::<account>:role/clanker-arn-probe \
@@ -986,14 +987,15 @@ aws eks update-cluster-config --region <region> --name clanker-arn-probe-none \
 `deny-candidate.json` is `{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
 "Action":"eks:*","Resource":"*"},{"Effect":"Deny","Action":"eks:UpdateClusterConfig",
 "Resource":"<candidate>"}]}`. AccessDeniedException means that EKS checks the candidate,
-ResourceNotFoundException that it does not. Two controls come first: without the Deny the
-call must give ResourceNotFoundException, and with the Deny on `*` AccessDeniedException,
-which shows that EKS checks the rights before it looks for the cluster. If that control
-gives ResourceNotFoundException, the check needs the cluster of the environment and a body
-with its present endpoint settings, which EKS refuses as already at the desired
-configuration. The candidates for a cluster `N`: `arn:aws:eks:<region>:<account>:cluster/N`,
-`...:/clusters/N`, `...:/clusters/N/update-config`, `...:/updateclusterconfig` and `...:/*`.
-The same works for the other calls of the table. Then the operator removes the role.
+ResourceNotFoundException that it does not; a call that EKS checks on two resources is
+refused for each of them. Two controls come first: without the Deny the call must give
+ResourceNotFoundException, and with the Deny on `*` AccessDeniedException, which shows that
+EKS checks the rights before it looks for the cluster. If that control gives
+ResourceNotFoundException, the check needs the cluster of the environment and a body with
+its present endpoint settings, which changes nothing. The candidates for a cluster `N`:
+`arn:aws:eks:<region>:<account>:cluster/N`, `...:/clusters/N`,
+`...:/clusters/N/update-config`, `...:/updateclusterconfig` and `...:/*` (any path). The
+same works for the other calls of the table. Then the operator removes the role.
 
 ### What CloudTrail shows after an apply
 
