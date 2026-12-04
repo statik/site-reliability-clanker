@@ -57,16 +57,17 @@ var (
 	// provider and any other label of the resource in Google Cloud.
 	gcpHomeLabeledTypes = []string{"google_artifact_registry_repository",
 		"google_certificate_manager_certificate", "google_certificate_manager_dns_authorization",
-		"google_cloud_run_v2_service", "google_compute_address", "google_compute_forwarding_rule",
-		"google_dns_managed_zone", "google_secret_manager_secret"}
+		"google_compute_address", "google_compute_disk", "google_compute_forwarding_rule",
+		"google_compute_instance", "google_dns_managed_zone", "google_secret_manager_secret"}
 	// gcpHomeUserLabeledTypes carry the label in settings.user_labels.
 	gcpHomeUserLabeledTypes = []string{"google_sql_database_instance"}
 	// gcpHomeUnlabeledTypes have no labels. A resource of one of them is in the state only
 	// because this environment created it: the guard refuses every import.
-	gcpHomeUnlabeledTypes = []string{"google_compute_firewall",
+	gcpHomeUnlabeledTypes = []string{"google_artifact_registry_repository_iam_member",
+		"google_compute_firewall", "google_compute_instance_group",
 		"google_compute_region_backend_service", "google_compute_region_health_check",
-		"google_compute_region_network_endpoint_group", "google_compute_region_ssl_policy",
-		"google_compute_region_target_https_proxy", "google_compute_region_url_map",
+		"google_compute_region_ssl_policy", "google_compute_region_target_https_proxy",
+		"google_compute_region_url_map",
 		"google_compute_router", "google_compute_router_nat", "google_compute_subnetwork",
 		"google_dns_record_set", "google_project_iam_member", "google_project_service",
 		"google_secret_manager_secret_iam_member", "google_secret_manager_secret_version",

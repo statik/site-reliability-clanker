@@ -85,7 +85,7 @@ output "core_health_check" {
   value       = google_compute_region_health_check.core.id
 }
 
-output "keycloak_service" {
-  description = "The Cloud Run service of Keycloak."
-  value       = google_cloud_run_v2_service.keycloak.name
+output "keycloak_instance" {
+  description = "The VM of Keycloak."
+  value       = google_compute_instance.keycloak.name
 }

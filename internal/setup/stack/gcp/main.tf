@@ -35,7 +35,15 @@ data "google_compute_subnetwork" "this" {
   }
 }
 
+# The VM of Keycloak and its disk are in the first zone of the region, in the order of the
+# names.
+data "google_compute_zones" "this" {
+  region = var.region
+}
+
 locals {
+  zone = sort(data.google_compute_zones.this.names)[0]
+
   # Every name of the home starts with clanker-<env>-core. No agent identity of 00-bootstrap
   # can read or change a resource with such a name (platform/stacks/gcp/README.md, Scope).
   name = "clanker-${var.env_name}-core"

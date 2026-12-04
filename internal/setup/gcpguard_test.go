@@ -32,13 +32,15 @@ func TestTheGCPGuardPassesTheRemovalOfTheHome(t *testing.T) {
 			labeled("projects/p/secrets/clanker-prod-1-CLANKER_PUBLIC_URL")),
 		changeOf("google_secret_manager_secret_version.core", `["delete"]`, `{"id":"v1"}`),
 		changeOf("google_compute_firewall.relay", `["delete"]`, `{"id":"fw"}`),
-		changeOf("google_cloud_run_v2_service.keycloak", `["delete"]`, labeled("run")),
+		changeOf("google_compute_instance.keycloak", `["delete"]`, labeled("vm")),
+		changeOf("google_compute_disk.keycloak_data", `["delete"]`, labeled("disk")),
+		changeOf("google_compute_instance_group.keycloak", `["delete"]`, `{"id":"group"}`),
 		changeOf("google_service_account.core", `["delete"]`, `{"id":"sa"}`))
 	summary, err := guardGCPPlan(plan, "prod-1", removalTitle)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (PlanSummary{Title: removalTitle, Destroy: 7}); summary != want {
+	if want := (PlanSummary{Title: removalTitle, Destroy: 9}); summary != want {
 		t.Errorf("summary = %+v, want %+v", summary, want)
 	}
 }
@@ -68,7 +70,15 @@ func TestTheGCPGuardRefusesWhatTheHomeDidNotCreate(t *testing.T) {
 			`"type":"google_service_account","change":{"actions":["no-op"],"before":null,` +
 			`"importing":{"id":"projects/p/serviceAccounts/other"}}}`,
 			"it imports google_service_account.core (projects/p/serviceAccounts/other)"},
-		{"an unknown type", changeOf("google_compute_instance.other", `["delete"]`,
+		{"a VM of another environment", changeOf("google_compute_instance.keycloak",
+			`["delete"]`, `{"id":"vm","effective_labels":{"clanker_env":"prod-2"}}`),
+			"it would delete google_compute_instance.keycloak (vm), which carries " +
+				"clanker_env=prod-2"},
+		{"a disk without the label", changeOf("google_compute_disk.keycloak_data",
+			`["update"]`, `{"id":"disk","effective_labels":{}}`),
+			"it would update google_compute_disk.keycloak_data (disk), which does not carry " +
+				"the label clanker_env"},
+		{"an unknown type", changeOf("google_cloud_run_v2_service.other", `["delete"]`,
 			labeled("i")), "for which the guard does not know where the label is"},
 	}
 	for _, c := range cases {

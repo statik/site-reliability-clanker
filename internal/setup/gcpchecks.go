@@ -32,6 +32,9 @@ func (r *gcpRun) checkInputs(ctx context.Context) error {
 	if err := r.checkNAT(ctx, service); err != nil {
 		return err
 	}
+	if err := r.checkPolicies(ctx); err != nil {
+		return err
+	}
 	if err := r.checkDenyGuard(ctx); err != nil {
 		return err
 	}
@@ -232,6 +235,32 @@ func natCovers(nat *compute.RouterNat, subnet string) bool {
 		}
 	}
 	return false
+}
+
+// checkPolicies reads the organization policies that the home depends on, such as
+// compute.requireOsLogin, run.managed.requireInvokerIam and the trusted image projects, and
+// stops before anything is created when one of them refuses the home. A policy that the
+// installer cannot read, or cannot judge, is in the log.
+func (r *gcpRun) checkPolicies(ctx context.Context) error {
+	services, err := gcpsurvey.NewServices(ctx, r.Tokens, nil, r.vars.Project, r.APIs)
+	if err != nil {
+		return err
+	}
+	refused := []string{}
+	for _, policy := range gcpsurvey.HomePolicies(ctx, services.OrgPolicy, r.vars.Project,
+		r.vars.Region) {
+		r.log("Organization policy %s: %s. Blocks the home: %s (%s).", policy.Constraint,
+			policy.Effect, policy.Blocks, policy.Why)
+		if policy.Blocks == gcpsurvey.Yes {
+			refused = append(refused, policy.Constraint+": "+policy.Why)
+		}
+	}
+	if len(refused) > 0 {
+		return fmt.Errorf("an organization policy refuses the home of the control plane: %s. "+
+			"Ask the owner of the organization to change it for this project, or give another "+
+			"project", strings.Join(refused, "; "))
+	}
+	return nil
 }
 
 // checkDenyGuard asks Google whether the person can create the IAM deny policy of the guard

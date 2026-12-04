@@ -12,6 +12,7 @@ locals {
     "iam.googleapis.com",
     # The tunnel of the desktop app.
     "iap.googleapis.com",
+    # The runners of slice 6 are Cloud Run jobs.
     "run.googleapis.com",
     "secretmanager.googleapis.com",
     "sqladmin.googleapis.com",

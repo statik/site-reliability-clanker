@@ -161,13 +161,22 @@ func (r *gcpRun) accountsLeft(service *iam.Service) func(context.Context) ([]str
 	}
 }
 
-// computeLists are the lists of the resources of Compute Engine without labels: the
-// firewall rules, and the regional parts of the network and of the load balancer.
+// computeLists are the lists of the resources of Compute Engine: the firewall rules, the
+// regional parts of the network and of the load balancer, and the VM of Keycloak with its
+// disks and its group, in whatever zone they are. The VM and the disks carry the label too,
+// so Asset Inventory finds them first; the lists name them again by the names of the home.
 func (r *gcpRun) computeLists(service *compute.Service) []gcpLeftoverList {
 	project, region := r.vars.Project, r.vars.Region
 	named := func(kind string, call func(ctx context.Context) (any, error)) gcpLeftoverList {
 		return gcpLeftoverList{kind: kind, list: func(ctx context.Context) ([]string, error) {
 			names, err := itemNames(call(ctx))
+			return r.homeNames(names), err
+		}}
+	}
+	zoned := func(kind, key string, call func(ctx context.Context) (any, error)) gcpLeftoverList {
+		return gcpLeftoverList{kind: kind, list: func(ctx context.Context) ([]string, error) {
+			list, err := call(ctx)
+			names, err := zonedNames(list, err, key)
 			return r.homeNames(names), err
 		}}
 	}
@@ -196,10 +205,44 @@ func (r *gcpRun) computeLists(service *compute.Service) []gcpLeftoverList {
 		named("SSL policies", func(ctx context.Context) (any, error) {
 			return service.RegionSslPolicies.List(project, region).Context(ctx).Do()
 		}),
-		named("network endpoint groups", func(ctx context.Context) (any, error) {
-			return service.RegionNetworkEndpointGroups.List(project, region).Context(ctx).Do()
+		zoned("VMs", "instances", func(ctx context.Context) (any, error) {
+			return service.Instances.AggregatedList(project).Context(ctx).Do()
+		}),
+		zoned("disks", "disks", func(ctx context.Context) (any, error) {
+			return service.Disks.AggregatedList(project).Context(ctx).Do()
+		}),
+		zoned("instance groups", "instanceGroups", func(ctx context.Context) (any, error) {
+			return service.InstanceGroups.AggregatedList(project).Context(ctx).Do()
 		}),
 	}
+}
+
+// zonedNames returns the names of the items of an aggregated list of Compute Engine, or the
+// error of its call. Such a list has its items by scope, and each scope holds its resources
+// below the key of their kind, such as instanceGroups.
+func zonedNames(list any, err error, key string) ([]string, error) {
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(list)
+	if err != nil {
+		return nil, fmt.Errorf("read a list of Compute Engine: %w", err)
+	}
+	var parsed struct {
+		Items map[string]map[string][]struct {
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return nil, fmt.Errorf("read a list of Compute Engine: %w", err)
+	}
+	names := []string{}
+	for _, scope := range parsed.Items {
+		for _, item := range scope[key] {
+			names = append(names, item.Name)
+		}
+	}
+	return names, nil
 }
 
 // itemNames returns the names of the items of a list of Compute Engine, or the error of its

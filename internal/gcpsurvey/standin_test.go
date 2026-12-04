@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"golang.org/x/oauth2"
+	"google.golang.org/api/orgpolicy/v2"
 
 	"github.com/statik/site-reliability-clanker/internal/gcptest"
 )
@@ -245,4 +246,34 @@ func TestARequestThatGoogleRefusesIsNotAListOfUnknownNames(t *testing.T) {
 		len(report.Permissions.List) != 0 || report.DenyGuard.OnProject != Unknown {
 		t.Fatalf("report %+v %+v", report.Permissions, report.DenyGuard)
 	}
+}
+
+func TestTheHomePoliciesAreTheConstraintsThatTheHomeDependsOn(t *testing.T) {
+	project, services := standIn(t, func(s *gcptest.Survey) {
+		s.Policies["run.managed.requireInvokerIam"] = &orgpolicy.GoogleCloudOrgpolicyV2Policy{
+			Spec: &orgpolicy.GoogleCloudOrgpolicyV2PolicySpec{
+				Rules: []*orgpolicy.GoogleCloudOrgpolicyV2PolicySpecPolicyRule{{Enforce: true}}}}
+	})
+	policies := HomePolicies(context.Background(), services.OrgPolicy, "alpha-project",
+		"us-central1")
+	names := []string{}
+	for _, policy := range policies {
+		names = append(names, policy.Constraint)
+	}
+	for _, want := range []string{"run.managed.requireInvokerIam", "compute.requireOsLogin",
+		"compute.trustedImageProjects"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("the home policies %v lack %s", names, want)
+		}
+	}
+	if slices.Contains(names, "run.allowedVPCEgress") {
+		t.Errorf("the home policies %v hold a constraint of the runners", names)
+	}
+	for _, policy := range policies {
+		if policy.Constraint == "run.managed.requireInvokerIam" &&
+			(policy.Effect != "enforced" || policy.Blocks != No) {
+			t.Errorf("requireInvokerIam = %+v", policy)
+		}
+	}
+	onlyRead(t, project)
 }

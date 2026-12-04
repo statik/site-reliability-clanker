@@ -12,7 +12,7 @@ import (
 // stay out. A directory pattern would leave out the lock file, whose name starts with a dot.
 //
 //go:embed aws/*.tf aws/.terraform.lock.hcl aws/keycloak-start.sh
-//go:embed gcp/*.tf gcp/.terraform.lock.hcl gcp/keycloak-start.sh
+//go:embed gcp/*.tf gcp/.terraform.lock.hcl gcp/keycloak-start.sh gcp/keycloak-vm.sh
 var files embed.FS
 
 // keycloakRealm is the realm that Keycloak imports, the input keycloak_realm of the home

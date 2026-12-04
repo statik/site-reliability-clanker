@@ -87,28 +87,34 @@ type plan struct {
 	region  string
 }
 
-// constraint is a constraint that can touch the plan, and the check of its rules.
+// constraint is a constraint that can touch the plan, and the check of its rules. home says
+// that the home stack depends on it, so the installer reads it before it creates anything.
 type constraint struct {
 	name  string
 	check func(r rules, p plan) (string, string)
+	home  bool
 }
 
 // constraints are the constraints that the survey reads, in the order of the report.
 var constraints = []constraint{
-	{"compute.trustedImageProjects", trustedImages},
-	{"compute.requireShieldedVm", shieldedVM},
-	{"gcp.resourceLocations", locations},
-	{"compute.vmExternalIpAccess", always(No, "the core and the runners have no external IP")},
+	{"compute.trustedImageProjects", trustedImages, true},
+	{"compute.requireShieldedVm", shieldedVM, true},
+	{"compute.requireOsLogin", always(No, "the VM of Keycloak sets enable-oslogin to TRUE, "+
+		"and the plan opens no SSH port"), true},
+	{"gcp.resourceLocations", locations, true},
+	{"compute.vmExternalIpAccess", always(No, "the core, Keycloak and the runners have no "+
+		"external IP"), true},
 	{"compute.restrictVpcPeering", always(No, "Cloud SQL is reached through Private Service "+
-		"Connect, not through VPC peering")},
-	{"compute.restrictLoadBalancerCreationForTypes", loadBalancers},
-	{"gcp.restrictNonCmekServices", cmek},
+		"Connect, not through VPC peering"), true},
+	{"compute.restrictLoadBalancerCreationForTypes", loadBalancers, true},
+	{"gcp.restrictNonCmekServices", cmek, true},
 	{"iam.allowedPolicyMemberDomains", always(No, "the plan grants roles to service "+
-		"accounts of the project only")},
+		"accounts of the project only"), true},
 	{"iam.disableServiceAccountKeyCreation", always(No, "the plan makes no service account "+
-		"key")},
-	{"run.allowedIngress", runIngress},
-	{"run.allowedVPCEgress", runEgress},
+		"key"), true},
+	{"run.managed.requireInvokerIam", always(No, "Keycloak runs on a VM, not on Cloud Run, so "+
+		"no service needs the invoker check off; the runners are Cloud Run jobs"), true},
+	{"run.allowedVPCEgress", runEgress, false},
 }
 
 // evaluate returns the line of the report for the effective rules of a constraint.
@@ -130,32 +136,47 @@ func always(answer, why string) func(rules, plan) (string, string) {
 	return func(rules, plan) (string, string) { return answer, why }
 }
 
-// trustedImages checks that the project may use its own images: the installer imports the
-// image of the core into the project.
+// imageProjects are the projects whose images the home uses: the project itself, where the
+// installer imports the image of the core, and cos-cloud, whose Container-Optimized OS is the
+// boot image of the VM of Keycloak.
+func imageProjects(p plan) []string {
+	return []string{"projects/" + p.project, "projects/cos-cloud"}
+}
+
+// trustedImages checks that the project may use its own images and the images of
+// Container-Optimized OS.
 func trustedImages(r rules, p plan) (string, string) {
-	self := "projects/" + p.project
+	needed := imageProjects(p)
+	missing := []string{}
+	for _, project := range needed {
+		if !contains(r.allowed, project) {
+			missing = append(missing, project)
+		}
+	}
 	switch {
-	case r.denyAll || contains(r.denied, self):
-		return Yes, "the project may not use its own images, and the installer imports the " +
-			"image of the core into it"
-	case r.allowAll || len(r.allowed) == 0 || contains(r.allowed, self):
-		return No, "the project may use its own images"
+	case r.denyAll || containsAny(r.denied, needed):
+		return Yes, "the project may not use " + strings.Join(needed, " and ") + ", where " +
+			"the installer imports the image of the core and Keycloak boots"
+	case r.allowAll || len(r.allowed) == 0 || len(missing) == 0:
+		return No, "the project may use " + strings.Join(needed, " and ")
 	case slices.ContainsFunc(r.allowed, func(v string) bool {
 		return strings.HasPrefix(v, "under:")
 	}):
-		return Check, "the list trusts folders or organizations: check that it covers " + self
+		return Check, "the list trusts folders or organizations: check that it covers " +
+			strings.Join(missing, " and ")
 	}
-	return Yes, "the list does not trust " + self + ", where the installer imports the " +
-		"image of the core"
+	return Yes, "the list does not trust " + strings.Join(missing, " and ") + ", where the " +
+		"installer imports the image of the core and Keycloak boots"
 }
 
-// shieldedVM: the image of the core has not booted as a Shielded VM yet.
+// shieldedVM: the VM of Keycloak is a Shielded VM. The image of the core has not booted as one
+// yet.
 func shieldedVM(r rules, _ plan) (string, string) {
 	if !r.enforced {
 		return No, "not enforced"
 	}
-	return Check, "every VM must be a Shielded VM, so the image of the core must boot with " +
-		"UEFI and Secure Boot, which is not tested yet"
+	return Check, "every VM must be a Shielded VM: Keycloak is, and the image of the core " +
+		"must boot with UEFI and Secure Boot, which is not tested yet"
 }
 
 // locations checks that the region of the plan is an allowed location.
@@ -191,7 +212,7 @@ func loadBalancers(r rules, _ plan) (string, string) {
 // planServices are the services in which the plan keeps data with Google-managed keys.
 var planServices = []string{"compute.googleapis.com", "sqladmin.googleapis.com",
 	"storage.googleapis.com", "secretmanager.googleapis.com",
-	"artifactregistry.googleapis.com", "run.googleapis.com"}
+	"artifactregistry.googleapis.com"}
 
 // cmek checks that no service of the plan must use a customer-managed key. The values of
 // the constraint are the services that must.
@@ -211,23 +232,6 @@ func cmek(r rules, _ plan) (string, string) {
 			"Google-managed keys", strings.Join(needs, ", "))
 	}
 	return No, "no service of the plan needs a customer-managed key"
-}
-
-// keycloakIngress is the ingress of the Cloud Run service of Keycloak in the home stack: the
-// internal load balancer only. The runners are Cloud Run jobs, which take no requests.
-const keycloakIngress = "internal-and-cloud-load-balancing"
-
-// runIngress checks that Keycloak, a Cloud Run service, may take the requests of the
-// internal load balancer.
-func runIngress(r rules, _ plan) (string, string) {
-	switch {
-	case r.denyAll || contains(r.denied, keycloakIngress):
-		return Yes, "Keycloak is a Cloud Run service with the ingress " + keycloakIngress
-	case r.allowAll || len(r.allowed) == 0 || contains(r.allowed, keycloakIngress):
-		return No, "Keycloak may take the requests of the internal load balancer"
-	}
-	return Yes, "Keycloak is a Cloud Run service with the ingress " + keycloakIngress +
-		", which the policy does not allow"
 }
 
 // runEgress checks that the runner jobs may send the traffic for private ranges through

@@ -16,6 +16,7 @@ import (
 	"golang.org/x/oauth2"
 	"google.golang.org/api/certificatemanager/v1"
 	compute "google.golang.org/api/compute/v1"
+	"google.golang.org/api/orgpolicy/v2"
 
 	"github.com/statik/site-reliability-clanker/internal/gcptest"
 )
@@ -210,6 +211,44 @@ func TestTheGCPInstallerUsesTheProxySubnetAndTheNATOfTheNetwork(t *testing.T) {
 	}
 }
 
+// policyAllowing is an effective policy that allows the values.
+func policyAllowing(values ...string) *orgpolicy.GoogleCloudOrgpolicyV2Policy {
+	return &orgpolicy.GoogleCloudOrgpolicyV2Policy{
+		Spec: &orgpolicy.GoogleCloudOrgpolicyV2PolicySpec{
+			Rules: []*orgpolicy.GoogleCloudOrgpolicyV2PolicySpecPolicyRule{{
+				Values: &orgpolicy.GoogleCloudOrgpolicyV2PolicySpecPolicyRuleStringValues{
+					AllowedValues: values}}}}}
+}
+
+// Step 2 reports the organization policies that the home depends on, also the ones that
+// do not stop it: the VM of Keycloak needs OS Login, and a Cloud Run service with the
+// invoker check off is the thing that an organization may refuse.
+func TestTheGCPInstallerReportsTheOrganizationPoliciesOfTheHome(t *testing.T) {
+	s := newGCPStage(t)
+	enforced := &orgpolicy.GoogleCloudOrgpolicyV2Policy{
+		Spec: &orgpolicy.GoogleCloudOrgpolicyV2PolicySpec{
+			Rules: []*orgpolicy.GoogleCloudOrgpolicyV2PolicySpecPolicyRule{{Enforce: true}}}}
+	s.project.Survey.Policies = map[string]*orgpolicy.GoogleCloudOrgpolicyV2Policy{
+		"run.managed.requireInvokerIam": enforced, "compute.requireOsLogin": enforced,
+		"compute.trustedImageProjects": policyAllowing("projects/fixture-project",
+			"projects/cos-cloud")}
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatalf("%v\n%s", err, s.log())
+	}
+	for _, want := range []string{
+		"Organization policy run.managed.requireInvokerIam: enforced. Blocks the home: no",
+		"Organization policy compute.requireOsLogin: enforced. Blocks the home: no",
+		"Organization policy compute.trustedImageProjects: allows projects/fixture-project, " +
+			"projects/cos-cloud. Blocks the home: no"} {
+		if !strings.Contains(s.log(), want) {
+			t.Errorf("the log lacks %q:\n%s", want, s.log())
+		}
+	}
+	if strings.Contains(s.log(), "run.allowedVPCEgress") {
+		t.Error("the log shows a policy of the runners")
+	}
+}
+
 func TestTheGCPInstallerChecksTheNetworkBeforeAnything(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -239,6 +278,11 @@ func TestTheGCPInstallerChecksTheNetworkBeforeAnything(t *testing.T) {
 		}, "is in the region europe-west1, and the environment is in us-central1"},
 		{"no domain", func(_ *gcpStage, in *GCPInstallInput) { in.Domain = "" },
 			"give the delegated domain of the names as --dns-domain"},
+		{"trusted image projects without Container-Optimized OS", func(s *gcpStage,
+			_ *GCPInstallInput) {
+			s.project.Survey.Policies = map[string]*orgpolicy.GoogleCloudOrgpolicyV2Policy{
+				"compute.trustedImageProjects": policyAllowing("projects/fixture-project")}
+		}, "compute.trustedImageProjects: the list does not trust projects/cos-cloud"},
 		{"an unknown access", func(_ *gcpStage, in *GCPInstallInput) { in.Access = "vpn" },
 			`--access "vpn" is not valid`},
 	}

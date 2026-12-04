@@ -49,9 +49,12 @@ var stacks = []struct {
 	dir       string
 	files     func() (fs.FS, error)
 	providers []string
+	// scripts are the files besides the lock file and keycloak-start.sh that the stack carries.
+	scripts []string
 }{
-	{"aws", AWS, []string{"hashicorp/aws", "hashicorp/random", "hashicorp/tls"}},
-	{"gcp", GCP, []string{"hashicorp/google", "hashicorp/random", "hashicorp/tls"}},
+	{"aws", AWS, []string{"hashicorp/aws", "hashicorp/random", "hashicorp/tls"}, nil},
+	{"gcp", GCP, []string{"hashicorp/google", "hashicorp/random", "hashicorp/tls"},
+		[]string{"keycloak-vm.sh"}},
 }
 
 // TestEachStackCarriesEveryFileThatTofuNeeds compares the embedded files with the
@@ -76,7 +79,7 @@ func TestEachStackCarriesEveryFileThatTofuNeeds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []string{".terraform.lock.hcl", "keycloak-start.sh"}
+		want := append([]string{".terraform.lock.hcl", "keycloak-start.sh"}, home.scripts...)
 		for _, path := range tfFiles {
 			want = append(want, filepath.Base(path))
 		}

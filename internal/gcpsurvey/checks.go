@@ -53,8 +53,26 @@ func checkAPIs(ctx context.Context, service *serviceusage.Service, project strin
 
 // checkPolicies reads the effective policy of each constraint on the project.
 func checkPolicies(ctx context.Context, service *orgpolicy.Service, p plan) Policies {
-	list := []Policy{}
+	return Policies{List: readPolicies(ctx, service, p, constraints)}
+}
+
+// HomePolicies reads the effective policies of the constraints that the home stack depends
+// on, for the checks of the installer before it creates anything.
+func HomePolicies(ctx context.Context, service *orgpolicy.Service, project,
+	region string) []Policy {
+	needed := []constraint{}
 	for _, c := range constraints {
+		if c.home {
+			needed = append(needed, c)
+		}
+	}
+	return readPolicies(ctx, service, plan{project: project, region: region}, needed)
+}
+
+func readPolicies(ctx context.Context, service *orgpolicy.Service, p plan,
+	read []constraint) []Policy {
+	list := []Policy{}
+	for _, c := range read {
 		name := "projects/" + p.project + "/policies/" + c.name
 		effective, err := service.Projects.Policies.GetEffectivePolicy(name).Context(ctx).Do()
 		if err != nil {
@@ -64,7 +82,7 @@ func checkPolicies(ctx context.Context, service *orgpolicy.Service, p plan) Poli
 		}
 		list = append(list, evaluate(c, rulesOf(effective), p))
 	}
-	return Policies{List: list}
+	return list
 }
 
 // cpuQuotas are the regional quotas of the report.

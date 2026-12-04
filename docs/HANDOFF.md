@@ -1343,9 +1343,10 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
 
 - **Network.** The existing network and subnet of the person (#409). The stack adds only
   the proxy-only subnet of the region (unless one is active), Cloud Router with Cloud NAT
-  for the subnet (unless a NAT covers it) and two firewall rules for the core's service
-  account: `35.235.240.0/20` to 8443 (the relay of the tunnel), and the health checks and
-  the proxy-only subnet to 7070. Nothing has an external address.
+  for the subnet (unless a NAT covers it) and three firewall rules: for the core's service
+  account, `35.235.240.0/20` to 8443 (the relay of the tunnel), and the health checks and
+  the proxy-only subnet to 7070; for Keycloak's service account, the same health checks and
+  proxy-only subnet to 8080. No SSH rule. Nothing has an external address.
 - **Database.** Cloud SQL for PostgreSQL 18, edition `ENTERPRISE` (Cloud SQL makes
   `ENTERPRISE_PLUS` for 16 and later when none is named), `db-g1-small`, no IPv4, reached
   through a Private Service Connect endpoint in the subnet. No private services access:
@@ -1357,21 +1358,34 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
   authorizations) and a public Cloud DNS zone for a delegated subdomain, an input. Its
   four NS records go into the parent zone. Google bills such a load balancer for at least
   three proxies per forwarding rule, so there is no listener on port 80.
-- **Keycloak** on Cloud Run: the digest and the realm of AWS, `dev-file`, one instance,
-  ingress from the load balancer only through a serverless NEG, the invoker check off. Cloud
-  Run pulls only from Artifact Registry, Docker Hub and the GitHub registry, so the image
-  comes through a remote repository of quay.io. The digest is an OCI index with
-  linux/amd64 (read from quay.io on 2026-12-04).
+- **Keycloak** on one Compute Engine VM, not on Cloud Run (#444). The first live apply
+  stopped at the Cloud Run service: the organization enforces
+  `run.managed.requireInvokerIam`, which refuses `invoker_iam_disabled`, and with the check
+  on a browser behind the internal load balancer carries no identity token. The VM is an
+  `e2-small` of Container-Optimized OS in the first zone of the region: Shielded VM, no
+  external address, OS Login, no project SSH key, the Keycloak service account. The digest
+  and the realm of AWS, `dev-file` on a 10 GB persistent disk (a restart keeps the users;
+  the realm is imported again at each start, as on AWS). `keycloak-vm.sh` is the startup
+  script: it mounts the disk, reads the three secrets with the token of the VM, and runs the
+  container with `keycloak-start.sh` as its entry point. The image comes through the quay.io
+  remote repository, which the Keycloak account may read, and Cloud NAT. The VM is in an
+  unmanaged instance group, behind the existing URL map through a backend service (HTTP,
+  named port 8080) with a health check of the discovery document of the realm. Memory is
+  2 GB with a heap of half of it, from Keycloak's documented minimum of about 1.25 GB; it is
+  not measured. The digest is an OCI index with linux/amd64 (read from quay.io on
+  2026-12-04). Cost: an `e2-small` about 12 USD a month and two 10 GB disks about 2 USD, in
+  place of about 20 USD for Cloud Run; the stack costs about 124 USD a month.
 - **Settings.** The secrets `clanker-<env>-<NAME>` that #422 reads, each with the core as
   its one accessor, and `roles/secretmanager.viewer` for the list. Keycloak's secrets are
   `clanker-<env>-core-idp-<NAME>`.
 - **Labels.** `default_labels` give `clanker_env` and `clanker_layer = home`; Cloud SQL has
   them as `user_labels`. `internal/setup/stack` reads the provider block, because a mock
   provider does not compute default labels.
-- **Tests.** `tests/home.tftest.hcl`: 25 runs with mock providers. Each of 27 rules was
+- **Tests.** `tests/home.tftest.hcl`: 26 runs with mock providers. Each of 27 rules was
   broken once (an external address of the database, the consumer project of PSC, TLS, the
   protections, the final backup, the labels, the firewall sources, ports and target, the
-  NAT, the ingress, the digest and the scale of Keycloak, the accessor and the location of
+  NAT, the digest and the variables of Keycloak, the external address, Shielded VM, OS Login,
+  the labels and the firewall rule of its VM, the accessor and the location of
   the secrets, the root redirect, TLS 1.2, the address of the forwarding rule, the
   authorization type, the zone visibility, the API removal, the role of the list, Private
   Google Access), and a run failed each time.
@@ -1384,7 +1398,12 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
   project as its quota project.
   1. The sign-in and OpenTofu.
   2. The inputs, against Compute Engine: the subnet is in the network and the region and has
-     Private Google Access. An active proxy-only subnet of the network in the region is
+     Private Google Access. The organization policies that the home depends on, from Org
+     Policy: `compute.trustedImageProjects` (the project and `projects/cos-cloud`),
+     `compute.requireShieldedVm`, `compute.requireOsLogin`, `run.managed.requireInvokerIam`,
+     the locations, the load balancer types and the others of the survey. A policy that
+     refuses the home stops the step before anything is created; each one is in the log. An
+     active proxy-only subnet of the network in the region is
      used, else the range of `--proxy-subnet-range` must be free in the region. A NAT gateway
      of another router that covers the subnet means the stack makes none. The access mode:
      `network` (default) or `tunnel`. The deny guard: `testIamPermissions` of
@@ -1414,7 +1433,7 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
   Cloud Asset Inventory for `labels.clanker_env:<env>` and keeps the exact matches, without
   the backups of Cloud SQL, and lists the service accounts, the firewall rules, the
   subnets, the routers, the health checks, the backend services, the URL maps, the HTTPS
-  proxies, the SSL policies and the network endpoint groups named `clanker-<env>-core*`,
+  proxies, the SSL policies, and the VMs, disks and instance groups (of every zone) named `clanker-<env>-core*`,
   the secrets `clanker-<env>-*`, the Cloud SQL instances of the home and the members of
   the project policy that are its accounts. It asks again for up to 10 minutes while the
   inventory catches up, then lists each part that is left and fails. Each of 11 rules of
@@ -1432,12 +1451,25 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
   `TestEveryTypeOfTheGCPHomeStackIsKnownToTheGuard` and
   `TestEveryTypeOfTheGCPLayersIsKnownToTheGuard` keep the lists complete. Each of 12 rules
   of the guards was broken once, and a test failed each time.
-- **Survey.** `run.allowedIngress` now checks the ingress of Keycloak,
-  `internal-and-cloud-load-balancing`.
-- Not known before a live apply: the protocol and the balancing mode of the serverless
-  backend, the flags of Cloud SQL on `db-g1-small`, the acceptance of the endpoint, the start
-  of Keycloak within its probe, the organization policies on Private Service Connect, Cloud
-  NAT and remote repositories, and the prices.
+- **Survey.** `clanker gcp survey` and step 2 read `run.managed.requireInvokerIam` and
+  `compute.requireOsLogin`, and `compute.trustedImageProjects` must now allow
+  `projects/cos-cloud` too. `run.allowedIngress` is gone: nothing of the home is a Cloud
+  Run service. `run.allowedVPCEgress` stays in the survey for the runners (slice 6).
+- **The live state after #444.** The state holds the 84 resources that the first apply made.
+  The Cloud Run service failed at its creation, and the serverless NEG, the Keycloak backend
+  service, the URL map, the HTTPS proxy and the forwarding rule of the load balancer
+  depended on it, so none of them is in the state. The run from step 3 plans 10 to add, 0 to
+  change and 0 to destroy: the disk, the VM, the instance group, the health check, the
+  firewall rule and the reader binding on the quay repository of Keycloak, and the Keycloak
+  backend service, the URL map, the HTTPS proxy and the forwarding rule, which are created
+  and not changed. If the state held a tainted Cloud Run service or the NEG, the plan
+  would destroy them too, and the guard accepts that: it deletes nothing of another
+  environment.
+- Not known before a live apply: that a regional internal backend service takes an
+  unmanaged instance group with `UTILIZATION`, that COS runs `keycloak-vm.sh` with its
+  credential helper for the remote repository, the start of Keycloak on 2 GB, the flags of
+  Cloud SQL on `db-g1-small`, the acceptance of the endpoint, the organization policies on
+  Private Service Connect, Cloud NAT and remote repositories, and the prices.
 
 ## Application packs
 
