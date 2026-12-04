@@ -7,7 +7,8 @@
 // below /storage/v1/ and its uploads below /upload/storage/v1/. A service whose real base
 // path is the root of its host gets a prefix of its own: the survey of a project reads Cloud
 // Resource Manager below /cloudresourcemanager/, Org Policy below /orgpolicy/, Service Usage
-// below /serviceusage/ and Vertex AI below /aiplatform/.
+// below /serviceusage/ and Vertex AI below /aiplatform/, and the permission audit reads IAM
+// below /iam/ and Policy Troubleshooter below /policytroubleshooter/.
 //
 // A Project answers from its fields: Cloud Storage keeps the objects of its buckets, and
 // Compute Engine makes images from those objects in operations that end after Pending
@@ -56,6 +57,8 @@ type Project struct {
 	OperationError Error
 	// Survey is what the read-only survey of the project reads, or nil for nothing.
 	Survey *Survey
+	// Audit is what the permission audit reads and changes, or nil for nothing.
+	Audit *Audit
 
 	mu         sync.Mutex
 	server     *httptest.Server
@@ -212,6 +215,7 @@ func (p *Project) routes() http.Handler {
 	mux.HandleFunc("POST /compute/v1/projects/{project}/global/operations/{operation}/wait",
 		p.answer("compute.globalOperations.wait", p.waitOperation))
 	p.surveyRoutes(mux)
+	p.auditRoutes(mux)
 	p.instanceRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, Error{Status: http.StatusNotImplemented, Reason: "notImplemented",

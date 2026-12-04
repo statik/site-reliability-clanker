@@ -129,6 +129,14 @@ Usage:
                                     GOOGLE_OAUTH_ACCESS_TOKEN, else the sign-in of clanker
                                     gcp login, else the application-default credentials of
                                     gcloud, which need no OAuth client of S.R.C.
+  clanker gcp audit names|roles|troubleshoot|setup|teardown --project ID ...
+                                    check platform/stacks/gcp/permissions.yaml against a
+                                    project with IAM and Policy Troubleshooter, which need
+                                    no billing: the permission names, the predefined roles,
+                                    and whether a principal has the permissions of its
+                                    layer. setup --yes-create and teardown --yes-delete make
+                                    and remove the agent identities for that check; nothing
+                                    else changes the project. See clanker gcp audit
   clanker tunnel --cloud gcp --project ID --zone ZONE --group NAME --dashboard HOST
           --keycloak HOST [--relay-port 8443]
                                     reach a control plane on Google Cloud with no private

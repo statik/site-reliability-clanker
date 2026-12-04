@@ -20,7 +20,9 @@ const gcpUsage = `usage:
   clanker gcp logout                 revoke the sign-in at Google and remove it
   clanker gcp survey --project ID [--region NAME] [--check-model] [--json]
                                      read the project and report what the home stack needs
-  clanker gcp import-image ...       make an image of the core on Compute Engine (see clanker help)`
+  clanker gcp import-image ...       make an image of the core on Compute Engine (see clanker help)
+  clanker gcp audit ...              check the permission table against a project (see
+                                     clanker gcp audit)`
 
 // gcpCommand is `clanker gcp`: the sign-in to Google Cloud of this machine, with no gcloud,
 // and the survey of a project. open shows a page in the browser.
@@ -36,7 +38,8 @@ func runGCP(ctx context.Context, args []string, c gcpCommand) error {
 		return errors.New(gcpUsage)
 	}
 	commands := map[string]func(context.Context, []string) error{"login": c.login,
-		"whoami": noArguments(c.whoami), "logout": noArguments(c.logout), "survey": c.survey}
+		"whoami": noArguments(c.whoami), "logout": noArguments(c.logout), "survey": c.survey,
+		"audit": c.audit}
 	command, found := commands[args[0]]
 	if !found {
 		return fmt.Errorf("command %q of clanker gcp does not exist\n%s", args[0], gcpUsage)

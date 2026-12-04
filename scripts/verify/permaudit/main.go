@@ -1,6 +1,13 @@
 // Command permaudit checks the AWS permissions that the layers 10 to 50 need against the
 // policies of the agent roles. The needs are in platform/stacks/aws/permissions.yaml.
 //
+//	permaudit gcp-check -plan FILE
+//
+// does the same offline for Google Cloud: it checks platform/stacks/gcp/permissions.yaml
+// against the bindings that platform/modules/gcp/agent-identities plans, in the output of
+// `tofu test -json -verbose` of platform/stacks/gcp/00-bootstrap/tests/permissions.tftest.hcl.
+// scripts/verify/gcp-permissions-check.sh makes it and runs the check, in CI too.
+//
 //	permaudit check -plan FILE [-required-tag K=V]...
 //
 // evaluates each entry of the table offline against the policies that 00-bootstrap renders.
@@ -46,15 +53,17 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: permaudit check|simulate [flags]; see -h of each")
+		return errors.New("usage: permaudit check|simulate|gcp-check [flags]; see -h of each")
 	}
 	switch args[0] {
 	case "check":
 		return runCheck(args[1:], stdout)
 	case "simulate":
 		return runSimulate(ctx, args[1:], stdout)
+	case "gcp-check":
+		return runGCPCheck(args[1:], stdout)
 	}
-	return fmt.Errorf("unknown command %q: use check or simulate", args[0])
+	return fmt.Errorf("unknown command %q: use check, simulate or gcp-check", args[0])
 }
 
 func runCheck(args []string, stdout io.Writer) error {
