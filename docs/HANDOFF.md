@@ -1375,6 +1375,19 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
   the secrets, the root redirect, TLS 1.2, the address of the forwarding rule, the
   authorization type, the zone visibility, the API removal, the role of the list, Private
   Google Access), and a run failed each time.
+- **Guards.** `guardGCPPlan` guards each plan of the home stack as `guardPlan` does on AWS,
+  with the label `clanker_env` in `effective_labels` (Cloud SQL: `settings.user_labels`);
+  the types without labels pass, because only the person writes that state. Only the
+  removal may replace or delete the Cloud SQL instance or its database.
+  `GuardGCPLayerPlan` is the guard of the layers on Google Cloud, for `00-bootstrap` and the
+  destroy of the layers (slice 6): labeled types; parts by the ID or the last part of the ID
+  of their owner (node pools, secret versions and IAM, bucket IAM); names of the
+  environment (service accounts, the IAM members and bindings of them, custom roles
+  `clanker_<env>_*`, the deny policy), never a name `clanker-<env>-core*` of the home; an
+  API only when its destroy does not disable it; Kubernetes, Helm and random pass.
+  `TestEveryTypeOfTheGCPHomeStackIsKnownToTheGuard` and
+  `TestEveryTypeOfTheGCPLayersIsKnownToTheGuard` keep the lists complete. Each of 12 rules
+  of the guards was broken once, and a test failed each time.
 - **Survey.** `run.allowedIngress` now checks the ingress of Keycloak,
   `internal-and-cloud-load-balancing`.
 - Not known before a live apply: the protocol and the balancing mode of the serverless
