@@ -47,16 +47,52 @@ var (
 )
 
 // homeRules guard the home stack. Only the person applies it, from a state on this machine.
-var homeRules = planRules{tagged: taggedTypes, tagBlocks: tagBlockTypes,
-	trusted: untaggedTypes, keepsTheCore: true}
+var homeRules = planRules{mark: "tag", tagged: taggedTypes, tagBlocks: tagBlockTypes,
+	trusted: untaggedTypes, database: []string{"aws_db_instance"}}
+
+// The resource types of the home stack on Google Cloud, by where they keep the label of the
+// environment. TestEveryTypeOfTheGCPHomeStackIsKnownToTheGuard keeps the lists complete.
+var (
+	// gcpHomeLabeledTypes carry the label in effective_labels: the default labels of the
+	// provider and any other label of the resource in Google Cloud.
+	gcpHomeLabeledTypes = []string{"google_artifact_registry_repository",
+		"google_certificate_manager_certificate", "google_certificate_manager_dns_authorization",
+		"google_cloud_run_v2_service", "google_compute_address", "google_compute_forwarding_rule",
+		"google_dns_managed_zone", "google_secret_manager_secret"}
+	// gcpHomeUserLabeledTypes carry the label in settings.user_labels.
+	gcpHomeUserLabeledTypes = []string{"google_sql_database_instance"}
+	// gcpHomeUnlabeledTypes have no labels. A resource of one of them is in the state only
+	// because this environment created it: the guard refuses every import.
+	gcpHomeUnlabeledTypes = []string{"google_compute_firewall",
+		"google_compute_region_backend_service", "google_compute_region_health_check",
+		"google_compute_region_network_endpoint_group", "google_compute_region_ssl_policy",
+		"google_compute_region_target_https_proxy", "google_compute_region_url_map",
+		"google_compute_router", "google_compute_router_nat", "google_compute_subnetwork",
+		"google_dns_record_set", "google_project_iam_member", "google_project_service",
+		"google_secret_manager_secret_iam_member", "google_secret_manager_secret_version",
+		"google_service_account", "google_sql_database", "google_sql_user", "random_password",
+		"tls_private_key"}
+)
+
+// gcpHomeRules guard the home stack on Google Cloud. The instance of Cloud SQL and its
+// database hold the state of the control plane: a new one would be empty.
+var gcpHomeRules = planRules{mark: "label", labeled: gcpHomeLabeledTypes,
+	userLabeled: gcpHomeUserLabeledTypes, trusted: gcpHomeUnlabeledTypes,
+	database: []string{"google_sql_database_instance", "google_sql_database"}}
 
 // planRules say how the guard of a stack knows that a resource of a plan belongs to the
 // environment. The guard refuses to change a resource of a type that is in no list.
 type planRules struct {
+	// mark names what carries the environment in the messages: a tag on AWS, a label on
+	// Google Cloud.
+	mark string
 	// tagged carry the tag in tags_all, which holds the default tags of the provider.
 	tagged []string
 	// tagBlocks carry the tag in tag blocks: the provider gives them no default tags.
 	tagBlocks []string
+	// labeled carry the label in effective_labels, which holds the default labels of the
+	// provider. userLabeled carry it in settings.user_labels, as Cloud SQL does.
+	labeled, userLabeled []string
 	// trusted carry no tag. A resource of one of them is in the state only because this
 	// environment created it: only the person writes the state, and the guard refuses
 	// every import.
@@ -65,12 +101,14 @@ type planRules struct {
 	parts map[string]partOf
 	// named carry no tag and are of the environment by their name.
 	named map[string]namedBy
+	// kept carry no tag, and their state alone says whether the guard may change them.
+	kept map[string]func(change plannedChange, verb string) (string, error)
 	// outside have no object in the account, or are objects in the cluster of the
 	// environment, which the layer reaches by the name of that cluster.
 	outside func(kind string) bool
-	// keepsTheCore says that the stack holds the database of the control plane, which only
-	// the removal may replace or delete.
-	keepsTheCore bool
+	// database are the types that hold the state of the control plane, which only the
+	// removal may replace or delete.
+	database []string
 }
 
 // partOf names the resource that a resource without a tag belongs to: the attribute of
@@ -92,6 +130,8 @@ type plannedChange struct {
 }
 
 // priorResource is what the guard reads of the state of a resource before the change.
+// Settings is read only for a type of userLabeled: another type can have an attribute of
+// that name with another form.
 type priorResource struct {
 	ID      string            `json:"id"`
 	TagsAll map[string]string `json:"tags_all"`
@@ -100,6 +140,8 @@ type priorResource struct {
 		Key   string `json:"key"`
 		Value string `json:"value"`
 	} `json:"tag"`
+	EffectiveLabels map[string]string `json:"effective_labels"`
+	Settings        json.RawMessage   `json:"settings"`
 }
 
 // removalTitle names the plan of the removal, the only plan that may delete the database.
@@ -148,8 +190,8 @@ func checkPlan(data []byte, env, stack, title string, rules planRules) (PlanSumm
 	if len(refused) > 0 {
 		return summary, fmt.Errorf("the installer refused the plan of %s (%s), and nothing "+
 			"of it was applied: %s. The installer changes only resources that this "+
-			"environment created, which carry the tag %s=%s or belong to one that does",
-			stack, title, strings.Join(refused, "; "), planTagKey, env)
+			"environment created, which carry the %s %s=%s or belong to one that does",
+			stack, title, strings.Join(refused, "; "), rules.mark, planTagKey, env)
 	}
 	return summary, nil
 }
@@ -157,7 +199,7 @@ func checkPlan(data []byte, env, stack, title string, rules planRules) (PlanSumm
 // databaseLoss returns why the guard refuses a change of the database outside the removal,
 // or "": a replacement or a deletion would lose all state of the control plane.
 func databaseLoss(change plannedChange, title string, rules planRules) string {
-	if !rules.keepsTheCore || title == removalTitle || change.Type != "aws_db_instance" {
+	if title == removalTitle || !slices.Contains(rules.database, change.Type) {
 		return ""
 	}
 	verb := actionEffects[strings.Join(change.Change.Actions, ",")].verb
@@ -219,8 +261,11 @@ func ownership(change plannedChange, env, verb string, rules planRules,
 	if rules.passes(change.Type) {
 		return "", nil
 	}
+	if keep, isKept := rules.kept[change.Type]; isKept {
+		return keep(change, verb)
+	}
 	if part, isPart := rules.parts[change.Type]; isPart {
-		return owners.check(change, part, env, verb)
+		return owners.check(change, part, env, verb, rules.mark)
 	}
 	if by, isNamed := rules.named[change.Type]; isNamed {
 		return namedOwnership(change, by, env, verb)
@@ -248,10 +293,10 @@ func tagOwnership(change plannedChange, env, verb string, rules planRules) (stri
 	switch {
 	case !known:
 		return fmt.Sprintf("it would %s %s, a resource of the type %s, for which the guard "+
-			"does not know where the tag is", verb, name, change.Type), nil
+			"does not know where the %s is", verb, name, change.Type, rules.mark), nil
 	case !found:
-		return fmt.Sprintf("it would %s %s, which does not carry the tag %s", verb, name,
-			planTagKey), nil
+		return fmt.Sprintf("it would %s %s, which does not carry the %s %s", verb, name,
+			rules.mark, planTagKey), nil
 	case value != env:
 		return fmt.Sprintf("it would %s %s, which carries %s=%s", verb, name, planTagKey,
 			value), nil
@@ -276,6 +321,31 @@ func (prior priorResource) tag(kind string, rules planRules) (value string, foun
 			}
 		}
 		return "", false, true
+	case slices.Contains(rules.labeled, kind):
+		value, found = prior.EffectiveLabels[planTagKey]
+		return value, found, true
+	case slices.Contains(rules.userLabeled, kind):
+		value, found = prior.userLabel()
+		return value, found, true
 	}
 	return "", false, false
+}
+
+// userLabel returns the label of the environment in settings.user_labels, where Cloud SQL
+// keeps the labels of an instance, and whether the state has it.
+func (prior priorResource) userLabel() (string, bool) {
+	var settings []struct {
+		UserLabels map[string]string `json:"user_labels"`
+	}
+	if err := json.Unmarshal(prior.Settings, &settings); err != nil || len(settings) != 1 {
+		return "", false
+	}
+	value, found := settings[0].UserLabels[planTagKey]
+	return value, found
+}
+
+// guardGCPPlan reads a plan of the home stack on Google Cloud as guardPlan reads one on
+// AWS, with the labels of Google Cloud.
+func guardGCPPlan(data []byte, env, title string) (PlanSummary, error) {
+	return checkPlan(data, env, "the home stack", title, gcpHomeRules)
 }

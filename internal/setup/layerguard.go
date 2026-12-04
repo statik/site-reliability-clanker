@@ -3,6 +3,7 @@ package setup
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 )
@@ -53,7 +54,7 @@ var (
 )
 
 // layerRules guard the plans of the layers on AWS.
-var layerRules = planRules{tagged: layerTaggedTypes, parts: layerParts,
+var layerRules = planRules{mark: "tag", tagged: layerTaggedTypes, parts: layerParts,
 	named: layerNamedTypes,
 	outside: func(kind string) bool {
 		return strings.HasPrefix(kind, "kubernetes_") || slices.Contains(layerOutsideTypes, kind)
@@ -63,6 +64,14 @@ var layerRules = planRules{tagged: layerTaggedTypes, parts: layerParts,
 // of a resource of the environment, with %s for the environment.
 type namedBy struct {
 	field, prefix string
+	// base compares the last part of a path, such as the email in
+	// projects/<project>/serviceAccounts/<email>.
+	base bool
+	// underscores writes the environment with underscores, as the ID of a custom role has it.
+	underscores bool
+	// home is the start of the names of the home of the control plane, with %s for the
+	// environment. A layer never changes the home, although its names start with prefix.
+	home string
 }
 
 // namedOwnership returns why the guard refuses to change a resource whose name is not of
@@ -72,8 +81,20 @@ func namedOwnership(change plannedChange, by namedBy, env, verb string) (string,
 	if err != nil {
 		return "", err
 	}
-	want := fmt.Sprintf(by.prefix, strings.ToLower(env))
-	if strings.HasPrefix(strings.ToLower(strings.Replace(name, `\052`, "*", 1)), want) {
+	compared := strings.ToLower(strings.Replace(name, `\052`, "*", 1))
+	if by.base {
+		compared = path.Base(compared)
+	}
+	form := strings.ToLower(env)
+	if by.underscores {
+		form = strings.ReplaceAll(form, "-", "_")
+	}
+	want := fmt.Sprintf(by.prefix, form)
+	if by.home != "" && strings.HasPrefix(compared, fmt.Sprintf(by.home, form)) {
+		return fmt.Sprintf("it would %s %s (%s), which is a part of the home of the control "+
+			"plane, not of a layer", verb, change.Address, name), nil
+	}
+	if strings.HasPrefix(compared, want) {
 		return "", nil
 	}
 	return fmt.Sprintf("it would %s %s (%s), whose %s does not start with %s", verb,
@@ -111,7 +132,9 @@ func GuardLayerPlan(data []byte, env, layer, title string) (PlanSummary, error) 
 // and ID.
 type planOwners map[string]map[string]priorResource
 
-// ownersOf reads the state of each resource of a plan whose type owns a part of rules.
+// ownersOf reads the state of each resource of a plan whose type owns a part of rules, by
+// its ID and by the last part of its ID: a part of a resource of Google Cloud can name it
+// by its name or by its path, such as a node pool its cluster.
 func ownersOf(changes []plannedChange, rules planRules) (planOwners, error) {
 	kinds := map[string]bool{}
 	for _, part := range rules.parts {
@@ -130,6 +153,7 @@ func ownersOf(changes []plannedChange, rules planRules) (planOwners, error) {
 			owners[change.Type] = map[string]priorResource{}
 		}
 		owners[change.Type][prior.ID] = prior
+		owners[change.Type][path.Base(prior.ID)] = prior
 	}
 	return owners, nil
 }
@@ -139,29 +163,40 @@ func isNull(raw json.RawMessage) bool {
 }
 
 // check returns why the guard refuses to change a part, or "" when the resource that it
-// belongs to is in the plan and carries the tag of the environment.
-func (owners planOwners) check(change plannedChange, part partOf, env, verb string) (
+// belongs to is in the plan and carries the tag or the label (mark) of the environment.
+func (owners planOwners) check(change plannedChange, part partOf, env, verb, mark string) (
 	string, error) {
 	id, err := stringAttribute(change, part.field)
 	if err != nil {
 		return "", err
 	}
 	owner, found := owners[part.owner][id]
+	if !found {
+		owner, found = owners[part.owner][path.Base(id)]
+	}
 	if id == "" || !found {
 		return fmt.Sprintf("it would %s %s, which belongs to the %s %q, and the plan holds no "+
 			"%s with that ID", verb, change.Address, part.owner, id, part.owner), nil
 	}
-	value, tagged := owner.TagsAll[planTagKey]
-	if !tagged {
-		value, tagged = owner.Tags[planTagKey]
-	}
+	value, tagged := owner.envMark()
 	switch {
 	case !tagged:
 		return fmt.Sprintf("it would %s %s, which belongs to the %s %s, which does not "+
-			"carry the tag %s", verb, change.Address, part.owner, id, planTagKey), nil
+			"carry the %s %s", verb, change.Address, part.owner, id, mark, planTagKey), nil
 	case value != env:
 		return fmt.Sprintf("it would %s %s, which belongs to the %s %s, which carries %s=%s",
 			verb, change.Address, part.owner, id, planTagKey, value), nil
 	}
 	return "", nil
+}
+
+// envMark returns the tag or the label of the environment of an owner of parts, and
+// whether it has one.
+func (prior priorResource) envMark() (string, bool) {
+	for _, marks := range []map[string]string{prior.TagsAll, prior.Tags, prior.EffectiveLabels} {
+		if value, found := marks[planTagKey]; found {
+			return value, true
+		}
+	}
+	return "", false
 }
