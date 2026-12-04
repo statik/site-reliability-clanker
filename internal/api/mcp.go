@@ -41,6 +41,8 @@ const (
 	mcpNameLimit = 100
 	// mcpWhoKey names the person and the token in the token information of a request.
 	mcpWhoKey = "clanker"
+	// mcpStatelessRevision is the first protocol revision without sessions.
+	mcpStatelessRevision = "2026-07-28"
 )
 
 // mcpInstructions tell the client what the server is and how to read its results.
@@ -67,12 +69,26 @@ type mcpServer struct {
 // a person as a bearer token. The cookie of a browser does not count, so a page on another
 // site cannot act with the session of a person. In the demo the header X-Clanker-User names
 // the user, as for the rest of the API. A request of a browser from another site is refused.
+//
+// A request of the revision 2026-07-28 or later stands alone: it names its revision in the
+// header MCP-Protocol-Version and its client in the request. A client of an older revision
+// starts a session with initialize, which names the client for each later request.
 func (s *Server) mcpHandler(routes map[string]handler) http.Handler {
 	m := &mcpServer{api: s, routes: routes}
 	server := m.server()
-	var h http.Handler = mcp.NewStreamableHTTPHandler(
-		func(*http.Request) *mcp.Server { return server },
+	getServer := func(*http.Request) *mcp.Server { return server }
+	stateless := mcp.NewStreamableHTTPHandler(getServer,
+		&mcp.StreamableHTTPOptions{Stateless: true})
+	sessions := mcp.NewStreamableHTTPHandler(getServer,
 		&mcp.StreamableHTTPOptions{SessionTimeout: mcpSessionTimeout})
+	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The revisions are dates, so the text compares as the dates do.
+		if r.Header.Get("MCP-Protocol-Version") >= mcpStatelessRevision {
+			stateless.ServeHTTP(w, r)
+			return
+		}
+		sessions.ServeHTTP(w, r)
+	})
 	if s.Identify != nil {
 		h = requireBearer(auth.RequireBearerToken(m.verify, nil)(h))
 	}

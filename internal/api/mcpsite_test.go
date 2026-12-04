@@ -165,6 +165,9 @@ func connect(t *testing.T, url string, header http.Header, version string) *mcp.
 		t.Fatalf("connect to %s with protocol %s: %v", url, version, err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
+	if got := session.InitializeResult(); got == nil || got.ProtocolVersion != version {
+		t.Fatalf("the client speaks %+v with the server, want the revision %s", got, version)
+	}
 	return session
 }
 
