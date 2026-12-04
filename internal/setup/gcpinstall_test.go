@@ -47,6 +47,7 @@ type gcpStage struct {
 	keycloak  *httptest.Server
 	issuer    string
 	installer *GCPInstaller
+	core      *coreFixture
 }
 
 func newGCPStage(t *testing.T) *gcpStage {
@@ -87,7 +88,9 @@ func newGCPStage(t *testing.T) *gcpStage {
 		},
 		LookupNS:       func(context.Context, string) ([]string, error) { return s.servers, nil },
 		Now:            func() time.Time { return time.Date(2026, 12, 4, 9, 30, 0, 0, time.UTC) },
-		delegationTime: 20 * time.Millisecond, certificateTime: 20 * time.Millisecond}
+		delegationTime: 20 * time.Millisecond, certificateTime: 20 * time.Millisecond,
+		coreGrace: time.Second, reachTime: 50 * time.Millisecond}
+	s.addCore()
 	return s
 }
 
@@ -293,7 +296,7 @@ func TestTheGCPInstallerChecksTheNetworkBeforeAnything(t *testing.T) {
 			c.change(s, &in)
 			_, err := s.install(in)
 			if err == nil || !strings.Contains(err.Error(), c.want) ||
-				!strings.Contains(err.Error(), "step 2 of 6 (Check the inputs)") {
+				!strings.Contains(err.Error(), "step 2 of 11 (Check the inputs)") {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 			if _, statErr := os.Stat(filepath.Join(s.state, "calls")); statErr == nil &&
@@ -339,7 +342,7 @@ func TestTheGCPInstallerWaitsForTheDelegation(t *testing.T) {
 	s := newGCPStage(t)
 	s.servers = []string{"ns-1.example.net."}
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 4 of 6 (Delegate the zone of the "+
+	if err == nil || !strings.Contains(err.Error(), "step 4 of 11 (Delegate the zone of the "+
 		"names)") || !strings.Contains(err.Error(), "it answers ns-1.example.net.") {
 		t.Fatalf("err = %v", err)
 	}
@@ -379,22 +382,51 @@ func TestTheGCPInstallerChecksTheIssuerOfKeycloak(t *testing.T) {
 	}
 }
 
+// noRoute is this machine without a path into the network.
+func noRoute(string) (string, error) {
+	return "", errors.New("dial tcp 10.20.0.5:443: connect: no route to host")
+}
+
 // With the tunnel, this machine often has no path into the network: the run checks that
-// the names resolve to the load balancer.
+// the names resolve to the load balancer, and after phase 2 reaches the dashboard through
+// the IAP tunnel to the relay port of the core, with the name and the certificate of the
+// load balancer.
 func TestTheGCPInstallerWithTheTunnelNeedsNoPathIntoTheNetwork(t *testing.T) {
 	s := newGCPStage(t)
-	s.installer.HTTP = &http.Client{Transport: roundTripFunc(func(*http.Request) (
-		*http.Response, error) {
-		return nil, errors.New("dial tcp 10.20.0.5:443: connect: no route to host")
-	})}
+	s.installer.HTTP = s.networkClient(noRoute)
+	relay := s.tunnel()
 	in := s.input()
 	in.Access = AccessTunnel
-	if _, err := s.install(in); err != nil {
+	result, err := s.install(in)
+	if err != nil {
 		t.Fatalf("%v\n%s", err, s.log())
 	}
 	if !strings.Contains(s.log(), "Both names resolve to the load balancer at 10.20.0.5") ||
 		s.record().Access != AccessTunnel {
 		t.Errorf("log:\n%s", s.log())
+	}
+	want := "This machine reached the dashboard through the IAP tunnel to port 8443 of " +
+		stageCore + ": https://src-test.gcp.example.com/healthz answers 200."
+	if !strings.Contains(s.log(), want) {
+		t.Errorf("the log lacks %q:\n%s", want, s.log())
+	}
+	handshakes := relay.Handshakes()
+	if len(handshakes) == 0 || handshakes[0].Query.Get("instance") != stageCore ||
+		handshakes[0].Query.Get("port") != "8443" ||
+		handshakes[0].Header.Get("Authorization") != "Bearer fixture-token" {
+		t.Errorf("handshakes = %+v", handshakes)
+	}
+	if result.Access != AccessTunnel || result.Zone != "us-central1-a" ||
+		result.Group != stageGroup || result.Project != "fixture-project" {
+		t.Errorf("result = %+v", result)
+	}
+	for _, line := range []string{"Open Dashboard Through Tunnel… with the project " +
+		"fixture-project, the zone us-central1-a, the group clanker-test-core",
+		"clanker tunnel --cloud gcp --project fixture-project --zone us-central1-a --group " +
+			"clanker-test-core --dashboard src-test.gcp.example.com --keycloak 127.0.0.1"} {
+		if !strings.Contains(s.log(), line) {
+			t.Errorf("the log lacks %q", line)
+		}
 	}
 	s.addresses = []string{"10.99.0.1"}
 	if _, err := s.install(s.input()); err == nil ||

@@ -7,9 +7,10 @@
 # file. `show -json` prints SRC_FIXTURE_STATE/plan.json when it exists, else a plan that
 # creates the database (apply) or deletes it (destroy). An apply of an apply plan writes
 # SRC_FIXTURE_STATE/applied, and of a destroy plan removes it; each apply writes the local
-# state file of the path that init got, as OpenTofu does. The outputs name the
-# environment and the domain of home.tfvars.json, SRC_FIXTURE_IDP_URL and
-# SRC_FIXTURE_CORE_URL.
+# state file of the path that init got, as OpenTofu does. A plan with -var=core_image=IMAGE
+# is phase 2: its apply writes SRC_FIXTURE_STATE/core_image, and a destroy removes it. The
+# outputs name the environment and the domain of home.tfvars.json, SRC_FIXTURE_IDP_URL and
+# SRC_FIXTURE_CORE_URL, and the group of the core after a phase 2.
 set -euo pipefail
 
 state="${SRC_FIXTURE_STATE:?the tofu stand-in needs SRC_FIXTURE_STATE}"
@@ -20,19 +21,20 @@ input() {
 }
 
 plan() {
-  local option out="" kind=apply
+  local option out="" kind=apply image=""
   for option in "$@"; do
     case "${option}" in
     -out=*) out="${option#-out=}" ;;
     -destroy) kind=destroy ;;
     -var-file=*) cp "${option#-var-file=}" "${state}/vars.json" ;;
+    -var=core_image=*) image="${option#-var=core_image=}" ;;
     esac
   done
   if [ -z "${GOOGLE_OAUTH_ACCESS_TOKEN:-}" ] || [ -z "${TF_VAR_keycloak_realm:-}" ]; then
     echo "Error: the plan has no access token or no realm" >&2
     exit 1
   fi
-  echo "${kind}" >"${out}"
+  printf '%s\n%s\n' "${kind}" "${image}" >"${out}"
 }
 
 show() {
@@ -42,7 +44,7 @@ show() {
     return
   fi
   env="$(input env_name)"
-  if [ "$(cat "${file}")" = destroy ]; then
+  if [ "$(head -n 1 "${file}")" = destroy ]; then
     printf '{"resource_changes":[{"address":"google_sql_database_instance.core",'
     printf '"mode":"managed","type":"google_sql_database_instance","change":{"actions":'
     printf '["delete"],"before":{"id":"clanker-%s-core","settings":[{"user_labels":' "${env}"
@@ -55,8 +57,9 @@ show() {
 }
 
 outputs() {
-  local env domain core idp project
+  local env domain core idp project group=""
   env="$(input env_name)"
+  if [ -f "${state}/core_image" ]; then group="clanker-${env}-core"; fi
   project="$(input project_id)"
   domain="$(input dns_domain)"
   core="${SRC_FIXTURE_CORE_URL:-https://src-${env}.${domain}}"
@@ -67,11 +70,14 @@ outputs() {
   "admin_password": {"sensitive": true, "type": "string", "value": "fixture-admin-password"},
   "approver_email": {"sensitive": false, "type": "string", "value": "approver@src-${env}-idp.${domain}"},
   "certificate": {"sensitive": false, "type": "string", "value": "projects/${project}/locations/us-central1/certificates/clanker-${env}-core"},
+  "core_group": {"sensitive": false, "type": "string", "value": "${group}"},
+  "core_zone": {"sensitive": false, "type": "string", "value": "us-central1-a"},
   "core_service_account": {"sensitive": false, "type": "string", "value": "clanker-${env}-core@${project}.iam.gserviceaccount.com"},
   "core_url": {"sensitive": false, "type": "string", "value": "${core}"},
   "database_instance": {"sensitive": false, "type": "string", "value": "clanker-${env}-core"},
   "dns_domain": {"sensitive": false, "type": "string", "value": "${domain}"},
   "idp_url": {"sensitive": false, "type": "string", "value": "${idp}"},
+  "image_bucket": {"sensitive": false, "type": "string", "value": "clanker-${env}-core-${project}"},
   "image_registry": {"sensitive": false, "type": "string", "value": "us-central1-docker.pkg.dev/${project}/clanker-${env}-core"},
   "keycloak_instance": {"sensitive": false, "type": "string", "value": "clanker-${env}-core-idp"},
   "load_balancer_address": {"sensitive": false, "type": "string", "value": "10.20.0.5"},
@@ -91,7 +97,14 @@ init() {
 }
 
 apply() {
-  if [ "$(cat "${!#}")" = destroy ]; then rm -f "${state}/applied"; else touch "${state}/applied"; fi
+  local image
+  image="$(sed -n 2p "${!#}")"
+  if [ "$(head -n 1 "${!#}")" = destroy ]; then
+    rm -f "${state}/applied" "${state}/core_image"
+  else
+    touch "${state}/applied"
+    if [ -n "${image}" ]; then echo "${image}" >"${state}/core_image"; else rm -f "${state}/core_image"; fi
+  fi
   echo '{"version": 4}' >"$(cat "${state}/backend")"
 }
 

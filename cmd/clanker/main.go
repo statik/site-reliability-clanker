@@ -56,18 +56,26 @@ Usage:
   clanker install --cloud gcp --env NAME --project ID --region NAME --network PATH
           --subnet PATH --dns-domain DOMAIN [--proxy-subnet-range RANGE]
           [--access network|tunnel] [--deny-guard=false] [--database-tier TIER]
-                                    create phase 1 of the control plane on Google Cloud: the
+          [--core-image FILE --core-image-info FILE]
+                                    create the control plane on Google Cloud. Phase 1 is the
                                     home stack (service accounts, Secret Manager, Cloud SQL
                                     through Private Service Connect, Artifact Registry, the
                                     internal load balancer with its certificate and the zone
                                     of DOMAIN, Cloud NAT, the firewall rules and Keycloak),
                                     then the 4 NS records to add in the parent zone of
                                     DOMAIN, a wait for the certificate and a request to
-                                    Keycloak through the load balancer. Without the right to
-                                    create the IAM deny policy of the guard it stops, unless
-                                    --deny-guard=false. It signs in as clanker gcp survey
-                                    does. The inputs that are not given come from
-                                    ~/.clanker/gcp/NAME/home.tfvars.json
+                                    Keycloak through the load balancer. Then the image of the
+                                    core from the x86-64 disk image of the release (a
+                                    development build gives it with --core-image and
+                                    --core-image-info), a backup of the database before an
+                                    upgrade, phase 2 (the core in a managed instance group of
+                                    one, whose serial port the run shows), a request to the
+                                    dashboard through the load balancer (with --access
+                                    tunnel through the IAP tunnel) and the removal of old
+                                    images. Without the right to create the IAM deny policy
+                                    of the guard it stops, unless --deny-guard=false. It
+                                    signs in as clanker gcp survey does. The inputs that are
+                                    not given come from ~/.clanker/gcp/NAME/home.tfvars.json
   clanker uninstall --cloud aws --env NAME [--profile NAME] [--final-snapshot=false]
                                     remove all that install created, in the order of the
                                     teardown, and check that nothing is left. It first takes

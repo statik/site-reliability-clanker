@@ -23,6 +23,10 @@ type gcpInstallFlags struct {
 	// denyGuard is --deny-guard as text: false is the choice to run without the IAM deny
 	// policy of the guard, and empty or true keeps it.
 	denyGuard string
+	// coreImage and coreImageInfo are the disk image of the core of a development build and
+	// its description, from scripts/release/coreimage -cloud gcp -arch amd64.
+	coreImage     string
+	coreImageInfo string
 }
 
 // gcpInstallInput turns the flags into the input of the installer on Google Cloud.
@@ -75,8 +79,17 @@ func gcpInstaller(ctx context.Context, o options) (*setup.GCPInstaller, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &setup.GCPInstaller{Tokens: tokens, APIs: google.Endpoints.APIs,
-		Tofu: opentofu(o)}, nil
+	installer := gcpWizardInstaller(o)
+	installer.Tokens, installer.APIs, installer.Tofu = tokens, google.Endpoints.APIs, opentofu(o)
+	return &installer, nil
+}
+
+// gcpWizardInstaller is the installer on Google Cloud without its sign-in: the release of
+// this binary, or the disk image of the core of a development build. The wizard gives it the
+// sign-in of the person.
+func gcpWizardInstaller(o options) setup.GCPInstaller {
+	return setup.GCPInstaller{Release: o.release, CoreImage: o.install.gcp.coreImage,
+		CoreImageInfo: o.install.gcp.coreImageInfo}
 }
 
 // runGCPInstall runs `clanker install --cloud gcp`.
@@ -123,4 +136,9 @@ func gcpInstallFlagSet(flags *flag.FlagSet, f *gcpInstallFlags) {
 		setup.DefaultDatabaseTier+" (test) or "+setup.ProductionDatabaseTier+" (production)")
 	flags.StringVar(&f.denyGuard, "deny-guard", "", "install --cloud gcp: false to run "+
 		"without the IAM deny policy of the guard")
+	flags.StringVar(&f.coreImage, "core-image", "", "install --cloud gcp and setup, a "+
+		"development build: the disk image of the core, from scripts/release/coreimage "+
+		"-cloud gcp -arch amd64")
+	flags.StringVar(&f.coreImageInfo, "core-image-info", "", "install --cloud gcp and "+
+		"setup, a development build: the -info file of that disk image")
 }

@@ -68,7 +68,7 @@ ran on the local target.
 | Site and video | https://statik.github.io/site-reliability-clanker/, built from the main branch. The video uses the owner's ElevenLabs voice |
 | Platform code of a new release | A start whose platform code differs from the branch `upstream` of the forge opens the pull request "Update the platform code to release X" and its work item (#258). See "Platform code of a new release" |
 | Core on Google Cloud | Built offline (#388, slice 1a): the disk image `clanker-core-gcp-arm64.tar.gz`, `clanker gcp import-image` and the core with `--cloud gcp`, which stands by, or (slice 1b) reads its settings from Secret Manager and stops at the missing GCP parts. Tested with `internal/gcptest` and under QEMU. Not booted on Compute Engine yet. See "The core on Google Cloud" |
-| Home stack on Google Cloud | Built offline (#388, slice 3): phase 1 in `internal/setup/stack/gcp`, `clanker install --cloud gcp`, `clanker uninstall --cloud gcp` with its proof, the guards and the wizard's path. Tested with mock providers, `internal/gcptest` and a stand-in for OpenTofu; nothing was applied to Google Cloud. See "The home stack on Google Cloud" |
+| Home stack on Google Cloud | Phase 1 (#388, slice 3) was applied live on 2026-12-04. Phase 2 (slice 4) is built offline: the core in a managed instance group of one from the x86-64 image of the release, the upgrade backup of the database, the watch of the serial port, the request to the dashboard through the IAP tunnel and the pruning of the images. Tested with mock providers, `internal/gcptest`, the fake IAP relay and a stand-in for OpenTofu; phase 2 was not applied. See "The home stack on Google Cloud" and "Phase 2: the core" |
 | Drift: reconcile, keep or delegate | `scripts/verify/drift_check.py --secret-pack gatehouse` passed on kind with real OpenTofu plans on 2026-12-03 (#394). See "Drift: reconcile, keep or delegate" |
 | MCP server | `/mcp` on the core (#427, `docs/MCP.md`): eleven tools that read, six that start work as the routes of the dashboard do, and `decide_work_item`, which approves, rejects or requests changes. Each tool calls one route with the token of the person; each call records `mcp.tool_called`. Since #432 an approval through MCP counts for the tiers of `mcp_approve_tiers` in `policy/approvals.json` (by default T1, T2 and T3; `[]` for none), under the rules of the dashboard, and is refused for work that the same person asked for through MCP (`requested_via` of `workitem.created`), with the page where the person approves. Settings and `GET /settings/approvals` show the list. The tier rules give a change of the file that widens the list to T2 or T3 tier T3, and since #378 a person proposes such a change with git (`docs/GIT.md`, "Change a policy"). #432 was tested with the Go tests of `internal/policy`, `internal/orchestrator`, `internal/agent` and `internal/api` (an MCP client over HTTP), `opa test` and the dashboard tests on 2026-12-04. Before #432, `scripts/verify/mcp_check.py` passed twice on 2026-12-04 on its own local environment with the sign-in (the fake identity provider): the refused approval of the T3 blank slate, its deployment after two approvals in the dashboard, the T1 run of `restart-component` to `Done`, the refused run of a viewer, a revoked token, and the addition of nginx through MCP, refused for approval and rejected. The check now expects the rule of #432 and did not run again. Claude Code 2.1.336 (revision 2026-07-28), Codex 0.160.1 (2025-06-18), opencode 1.16.2 and pi 1.3.0 (2025-11-25) each connected with a token, listed the tools and called a tool; Claude Code ran against a local stand-in for the model. Claude Desktop is not supported: its connectors reach only a public address. Not run behind the load balancer on AWS |
 | Token scopes | Each token has the scope `api` (the API and git) or `mcp` (only `/mcp`), chosen when it is made and never changed (#433, `docs/MCP.md`). The gate checks the scope of each request before its route, on every path but `/mcp`, and records `token.refused`; the tokens of a database from before the scope get `api`. On 2026-12-04 a token made by the core of the main branch kept working after the new core started on the same database, with the scope `api`; with the new core on a local PostgreSQL and the fake identity provider, a token of scope `mcp` listed the tools and called one through MCP, and got 403 with its scope on `GET /api/v1/me`, the decision route, the stream of events, `git ls-remote` and `git push --dry-run`; the revoked tokens got 401 on both. The form in Settings made a token of scope `mcp` by default, and the list showed where each token works. `scripts/verify/mcp_check.py` with the new check of the scope did not run yet. Not run behind the load balancer on AWS |
@@ -1506,6 +1506,77 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
   credential helper for the remote repository, the start of Keycloak on 2 GB, the flags of
   Cloud SQL on `db-g1-small`, the acceptance of the endpoint, the organization policies on
   Private Service Connect, Cloud NAT and remote repositories, and the prices.
+
+### Phase 2: the core
+
+Slice 4 of #388. The stack is in `internal/setup/stack/gcp/core.tf` (its README, "The core").
+`clanker install --cloud gcp` now runs eleven steps; the first six are those of phase 1.
+
+1. The sign-in and OpenTofu, and the disk image of the core: the x86-64 asset
+   `clanker-core-gcp-amd64.tar.gz` of the release of this binary (`core_image_gcp_amd64` of
+   the manifest). A development build gives the file and its description with
+   `--core-image FILE --core-image-info FILE` (also `clanker setup`), from `go run
+   ./scripts/release/coreimage -cloud gcp -arch amd64 -ops OPS -work DIR -binary
+   LINUX-AMD64-BINARY -out FILE -info FILE`. The Arm image stays in the release, unused.
+2. The inputs. An enforced `compute.requireShieldedVm` now stops the run: the x86-64 image
+   boots without UEFI, so the core cannot be a Shielded VM.
+3. Phase 1. On an installation it keeps the core: `-var=core_image=<the image of the last
+   phase 2 that passed> -var=core_update_type=OPPORTUNISTIC`, so that a new template of a new
+   release replaces the core once, in phase 2, as `keepCore` does on AWS. Phase 1 makes the
+   bucket `clanker-<env>-core-<project>` of the import.
+4. to 6. As before.
+7. The image `clanker-<env>-core-<release>-<12 hex of the SHA-256>`: the importer of #393
+   checks the asset against the manifest, uploads it to the bucket, has Compute Engine make
+   an x86-64 image that asks for virtio-net with the label `clanker_env`, and deletes the
+   object. A release downloads its asset once into `~/.clanker/gcp/<env>/build`. An image
+   that is there already is not made again; a failed one is deleted and made again.
+8. Before an upgrade (the record names a core of another image), an on-demand backup of
+   Cloud SQL with the description `clanker upgrade: <old image> to <new image>`. The newest
+   three such backups stay; another backup is never deleted. Cloud SQL keeps on-demand backups
+   after the deletion of an instance, until someone deletes them, so the removal must delete
+   them (slice 4, removal).
+9. Phase 2 with `-var=core_image=projects/<project>/global/images/<name>`, while a watch
+   (`internal/setup/gcpwatch.go`) lists the VMs of the group (`listManagedInstances`) and reads
+   the serial port of each new VM (`getSerialPortOutput` from its last byte), whose lines the
+   step shows as `serial port <VM>: <line>`. It ends when the group reports a new VM
+   `HEALTHY` on `/livez`, or, after an apply that launched no VM, when each VM is healthy. It
+   interrupts the apply, which saves its state, and fails with an excerpt of the serial port
+   when a new VM shows a fault of the kernel, a crash, a failed start (`clanker: ... waits
+   ... before it stops`) or a standby line (`the core cannot read its settings`, `the metadata
+   server does not answer`), stops (Nanos powers the VM off), is recreated or deleted by the
+   group, or is not healthy 6 minutes after the watch saw it. The record keeps the image only
+   then, so the next phase 1 returns a group of a core that did not start to the image that
+   passed.
+10. `https://src-<env>.<domain>/healthz` through the load balancer, with the real name and
+    certificate, until it answers 200, for up to 10 minutes. With `--access network` this
+    machine asks it. With `--access tunnel` the step first checks that `iap.googleapis.com` is
+    enabled, that the firewall rule `clanker-<env>-core-iap-relay` admits `35.235.240.0/20` to
+    TCP 8443, and that the group has a running VM; then each connection to the name on 443 is
+    a stream of `internal/iaptunnel` to port 8443 of that VM, whose relay forwards it to the
+    load balancer. A refusal of IAP (HTTP 401 or 403, or close code 4033) names the role
+    `roles/iap.tunnelResourceAccessor` with the condition `destination.port == 8443`; 4003
+    names the firewall rule and the relay.
+11. The images of the environment (label and name) except the current one and the one before
+    it are deleted.
+
+The result and the last lines give the dashboard, the project, the zone and the group; with
+the tunnel, the run prints how to open the dashboard: Open Dashboard Through Tunnel… in the
+app, or `clanker tunnel --cloud gcp --project P --zone Z --group clanker-<env>-core
+--dashboard src-<env>.<domain> --keycloak src-<env>-idp.<domain>`.
+
+Tests: `internal/setup/gcpcore_test.go` runs the steps against `internal/gcptest` (the group,
+the serial port, the images, the backup runs of Cloud SQL), the fake IAP relay of
+`internal/iaptunnel/iaptunneltest` and a load balancer on a loopback port with a certificate
+of the name of the dashboard: a first installation; an upgrade with its backup, the newest
+three backups and the pruning of the images; the faults of the watch; a dashboard that answers
+503; the tunnel without the role, the API or the firewall rule; the asset of a release and of a
+development build. Each of 18 rules of the steps was broken once, and a test failed each time.
+
+Not verified against Google: that the image of the release boots from the template with
+`VIRTIO_NET`; that the group reports the health of its autohealing in `listManagedInstances`
+as the documentation says; the serial port of a VM of a group; the on-demand backup of Cloud
+SQL on `db-g1-small`; the relay of the core to the load balancer inside the network; IAP to
+the VM of a group.
 
 ## Application packs
 

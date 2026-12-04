@@ -175,8 +175,9 @@ func shieldedVM(r rules, _ plan) (string, string) {
 	if !r.enforced {
 		return No, "not enforced"
 	}
-	return Check, "every VM must be a Shielded VM: Keycloak is, and the image of the core " +
-		"must boot with UEFI and Secure Boot, which is not tested yet"
+	return Yes, "every VM must be a Shielded VM: Keycloak is, but the image of the core is " +
+		"x86-64 and boots without UEFI, because Nanos has no network on Arm instances of " +
+		"Compute Engine yet (nanovms/nanos#2209)"
 }
 
 // locations checks that the region of the plan is an allowed location.

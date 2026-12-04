@@ -12,7 +12,8 @@
 //
 // A Project answers from its fields: Cloud Storage keeps the objects of its buckets, and
 // Compute Engine makes images from those objects in operations that end after Pending
-// looks.
+// looks. core.go has the parts of the core: its group, its serial port, its images and the
+// backups of its database.
 package gcptest
 
 import (
@@ -77,6 +78,13 @@ type Project struct {
 	// SQLInstances are the instances of Cloud SQL, and Backups their backups.
 	SQLInstances []*sqladmin.DatabaseInstance
 	Backups      []*sqladmin.Backup
+	// BackupRuns are the backup runs of the instances of Cloud SQL (core.go).
+	BackupRuns []*sqladmin.BackupRun
+	// ManagedInstances are the answers of the list of the VMs of each managed instance group
+	// by its name, in order; the last one repeats (core.go).
+	ManagedInstances map[string][][]*compute.ManagedInstance
+	// Serial is the output of the serial port of each instance by its name.
+	Serial map[string]string
 
 	mu         sync.Mutex
 	server     *httptest.Server
@@ -240,6 +248,7 @@ func (p *Project) routes() http.Handler {
 	p.instanceRoutes(mux)
 	p.homeRoutes(mux)
 	p.removalRoutes(mux)
+	p.coreRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, Error{Status: http.StatusNotImplemented, Reason: "notImplemented",
 			Message: "gcptest does not answer " + r.Method + " " + r.URL.Path})

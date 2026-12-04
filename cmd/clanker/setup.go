@@ -49,7 +49,7 @@ func runSetup(ctx context.Context, o options) error {
 		DataDir: o.dataDir, Version: version, DashboardURL: "http://" + o.addr,
 		InApp: o.inApp, Packs: packChoices(o), Region: o.region,
 		Layers: awsLayers{o: o}, Checkout: checkout, Release: o.release,
-		Tofu: opentofu(o),
+		Tofu: opentofu(o), GCP: gcpWizardInstaller(o),
 		StartLocal: func(ctx context.Context, env, operator string, t3Approvers int,
 			packs []string) error {
 			local := o

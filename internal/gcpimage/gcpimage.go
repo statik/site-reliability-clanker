@@ -76,8 +76,14 @@ func New(ctx context.Context, ts oauth2.TokenSource) (*Importer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("make the client of Cloud Storage: %w", err)
 	}
+	return FromClients(images, objects), nil
+}
+
+// FromClients returns an Importer that calls Google through these clients, such as the
+// clients of the installer, with the sign-in, the quota project and the endpoints of its run.
+func FromClients(images *compute.Service, objects *storage.Service) *Importer {
 	return &Importer{compute: images, storage: objects, pause: waitPause,
-		chunkSize: googleapi.DefaultUploadChunkSize}, nil
+		chunkSize: googleapi.DefaultUploadChunkSize}
 }
 
 // Asset is the disk image of a release on this machine.
@@ -268,8 +274,8 @@ func (i *Importer) makeImage(ctx context.Context, want release.CoreImage, target
 func (i *Importer) wait(ctx context.Context, project string, op *compute.Operation) error {
 	ctx, cancel := context.WithTimeout(ctx, importTimeout)
 	defer cancel()
-	for op.Status != "DONE" {
-		next, err := i.waitOnce(ctx, project, op.Name)
+	for first := true; op.Status != "DONE"; first = false {
+		next, err := i.waitOnce(ctx, project, op.Name, first)
 		if ctx.Err() != nil {
 			return fmt.Errorf("the operation %s did not end: %w. Compute Engine gives an "+
 				"import up to %s", op.Name, ctx.Err(), importTimeout)
@@ -289,12 +295,14 @@ func (i *Importer) wait(ctx context.Context, project string, op *compute.Operati
 	return fmt.Errorf("the operation %s failed: %s", op.Name, strings.Join(reasons, "; "))
 }
 
-// waitOnce pauses, then waits for the operation on the side of Google, which answers when the
-// operation is done or after up to 2 minutes.
-func (i *Importer) waitOnce(ctx context.Context, project, name string) (*compute.Operation,
-	error) {
-	if err := sleep(ctx, i.pause); err != nil {
-		return nil, err
+// waitOnce waits for the operation on the side of Google, which answers when the operation is
+// done or after up to 2 minutes. A wait after the first pauses before it.
+func (i *Importer) waitOnce(ctx context.Context, project, name string, first bool) (
+	*compute.Operation, error) {
+	if !first {
+		if err := sleep(ctx, i.pause); err != nil {
+			return nil, err
+		}
 	}
 	return i.compute.GlobalOperations.Wait(project, name).Context(ctx).Do()
 }

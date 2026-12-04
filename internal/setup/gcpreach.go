@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -13,24 +14,19 @@ import (
 )
 
 // phaseOne applies the home stack on Google Cloud through a guarded plan and records its
-// outputs.
+// outputs. On an installation it keeps the core as it runs (phaseOneArgs).
 func (r *gcpRun) phaseOne(ctx context.Context) error {
 	if err := r.stack.prepare(ctx); err != nil {
 		return err
 	}
-	if err := r.stack.apply(ctx, "phase 1", phaseVars{}); err != nil {
+	if r.record.CoreImage != "" {
+		r.log("Phase 1 keeps the core on the image %s of the last phase 2 that passed. Phase "+
+			"2 replaces it.", path.Base(r.record.CoreImage))
+	}
+	if err := r.stack.guarded(ctx, "phase 1", r.phaseOneArgs()); err != nil {
 		return err
 	}
-	var outputs GCPHomeOutputs
-	if err := r.stack.publicOutputs(ctx, &outputs); err != nil {
-		return err
-	}
-	if outputs.OIDCIssuer == "" || outputs.Certificate == "" || len(outputs.NameServers) == 0 {
-		return errors.New("the home stack has no oidc_issuer, certificate or name_servers in " +
-			"its outputs")
-	}
-	r.record.Outputs = outputs
-	return r.save()
+	return r.readOutputs(ctx)
 }
 
 // delegationTime is how long the step of the delegation waits for public DNS: the person
@@ -196,8 +192,9 @@ func certificateReport(managed *certificatemanager.ManagedCertificate) string {
 
 // gcpIdentityAdvice says what a person checks on Google Cloud when this machine does not
 // reach Keycloak through the load balancer.
-var gcpIdentityAdvice = identityAdvice{logs: "The log of Keycloak is in Cloud Logging, as " +
-	"the logs of its Cloud Run service",
+var gcpIdentityAdvice = identityAdvice{logs: "The log of Keycloak is in Cloud Logging and " +
+	"on the serial port of its VM (\"Read the logs of Keycloak\" in the README of the home " +
+	"stack)",
 	path: "The load balancer is internal: it has an address of the subnet. Check the path from " +
 		"this machine into the network (a VPN, an interconnect or a peering), or choose the " +
 		"tunnel of the desktop app with --access tunnel"}
@@ -260,8 +257,8 @@ func (r *gcpRun) reachWithoutPath(ctx context.Context, path identityPath,
 		}
 	}
 	r.log("This machine has no path into the network (%v), as the tunnel expects. Both names "+
-		"resolve to the load balancer at %s, its certificate is active, and Keycloak answered "+
-		"its startup probe during the apply. The request through the tunnel needs the relay "+
-		"of the core, which phase 2 starts.", attempt.err, outputs.LoadBalancer)
+		"resolve to the load balancer at %s and its certificate is active. The request "+
+		"through the tunnel needs the relay of the core: the step that reaches the dashboard "+
+		"makes it after phase 2.", attempt.err, outputs.LoadBalancer)
 	return nil
 }

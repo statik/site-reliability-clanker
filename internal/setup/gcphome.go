@@ -78,6 +78,11 @@ type GCPHomeOutputs struct {
 	Database      string   `json:"database_instance"`
 	ImageRegistry string   `json:"image_registry"`
 	Keycloak      string   `json:"keycloak_instance"`
+	// ImageBucket is the bucket of the import of the image of the core. CoreZone is the zone
+	// of the group of the core, and CoreGroup its name, or empty before phase 2.
+	ImageBucket string `json:"image_bucket"`
+	CoreZone    string `json:"core_zone"`
+	CoreGroup   string `json:"core_group"`
 }
 
 // denyGuardChoice is the choice of the person about the IAM deny policy of the guard of
@@ -102,6 +107,25 @@ type gcpRecord struct {
 	// The record keeps it after the removal, until a new installation starts.
 	FinalBackup string `json:"final_backup,omitempty"`
 	Installed   bool   `json:"installed"`
+	// Images are the images of the core that the installer made, in order.
+	Images []gcpImage `json:"images,omitempty"`
+	// CoreImage is the image of the core that the last phase 2 that passed applied, as
+	// projects/<project>/global/images/<name>: phase 1 of the next run keeps it.
+	CoreImage string `json:"core_image,omitempty"`
+	// CheckedImages are the images whose core was healthy behind the load balancer, the
+	// newest last. The pruning keeps the last two.
+	CheckedImages []string `json:"checked_images,omitempty"`
+	// UpgradeBackup is the description of the backup of the database that the run took
+	// before its phase 2 replaced the core of an older image.
+	UpgradeBackup string `json:"upgrade_backup,omitempty"`
+}
+
+// gcpImage is an image of the core that the installer made from a disk image: its name, the
+// release and the SHA-256 of the disk image.
+type gcpImage struct {
+	Name    string `json:"name"`
+	Release string `json:"release"`
+	SHA256  string `json:"sha256"`
 }
 
 func readGCPRecord(path string) (gcpRecord, error) {
