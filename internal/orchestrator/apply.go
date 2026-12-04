@@ -662,6 +662,9 @@ func (o *Orchestrator) applyPlan(ctx context.Context, wi WorkItem, plan Plan,
 	if err := refusal(plan); err != nil {
 		return err
 	}
+	if err := o.needsRunner(wi.Env); err != nil {
+		return err
+	}
 	layer := plan.Layer
 	author, err := o.grantRequester(wi)
 	if err != nil {

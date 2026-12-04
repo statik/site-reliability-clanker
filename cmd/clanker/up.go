@@ -554,9 +554,14 @@ func (c *components) releaseOnError(err *error) {
 }
 
 // envConfig returns the environment of the control plane. On AWS it reads the outputs of
-// layer 00-bootstrap, which give the broker its issuer, and the variables of the layers.
+// layer 00-bootstrap, which give the broker its issuer, and the variables of the layers. On
+// Google Cloud the environment has no runner yet, so each step that needs one fails with
+// the reason.
 func envConfig(c *components, o options, on *target) (orchestrator.EnvConfig, error) {
 	env := orchestrator.EnvConfig{Name: o.env, Cloud: o.cloud}
+	if o.cloud == "gcp" {
+		env.NoRunner = gcpNoRunner
+	}
 	if o.cloud != "aws" {
 		return env, nil
 	}
@@ -850,7 +855,7 @@ func firstRun(ctx context.Context, c *components, o options) error {
 // standbyReason says why the control plane cannot plan the layers of its environment, or
 // is empty when it can: on the local target, and on AWS when the broker has an issuer of
 // STS sessions, the dispatcher has a launcher of runner tasks, and the environment has a
-// state backend.
+// state backend. An environment without a runner gives its reason.
 func standbyReason(cloud string, env orchestrator.EnvConfig, hasIssuer bool,
 	launcher dispatch.Launcher) string {
 	switch cloud {
@@ -869,6 +874,9 @@ func standbyReason(cloud string, env orchestrator.EnvConfig, hasIssuer bool,
 		}
 		return "set " + strings.Join(missing, " and ")
 	default:
+		if env.NoRunner != "" {
+			return env.NoRunner
+		}
 		return "the control plane cannot plan a layer on " + cloud + " yet"
 	}
 }
@@ -1010,6 +1018,14 @@ func up(ctx context.Context, o options) error {
 	if err != nil {
 		return err
 	}
+	return runControlPlane(ctx, o, front, gate)
+}
+
+// runControlPlane starts the control plane behind front, whose gate answers each request
+// with the reason until the control plane is ready, and serves it until ctx ends, as up
+// describes. It stops front. The core on Google Cloud listens before it reads its settings,
+// so it gives its own front.
+func runControlPlane(ctx context.Context, o options, front *httpFront, gate *startGate) error {
 	model := machineModel(o)
 	defer stopModelServer(model)
 	if o.demo {

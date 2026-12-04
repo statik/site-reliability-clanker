@@ -1242,12 +1242,29 @@ settings into its environment, as `loadParameters` does on AWS, and logs `settin
 Secret Manager` with the names, never the values. Each failed read is the error line `the
 core cannot read its settings` and the reason on `/healthz`, and the core stands by as before
 (so the check of the boot, which has no service account, still reaches `the control plane
-stands by`). When the settings are read and valid (`startSettings`), the core stops with one
-error that names what Google Cloud lacks: the runner launcher (Cloud Run jobs, slice 6) and
-the state backend (Cloud Storage, slice 6). The model client exists (see below), and the core
-reads the token of its service account with `gcemetadata`, as the check of the settings does. The
-checks of the database and of the signing key are in `up`, which this core does not reach
-yet.
+stands by`). When the settings are read, the core starts the relay of the tunnel from its
+two secrets and logs `the control plane starts`. Then it runs the control plane of `clanker
+up` behind the same listener: the database, the writer lock, the forge, the dashboard, the
+API, the MCP server and the sign-in through Keycloak. The model client exists (see below),
+and the core reads the token of its service account with `gcemetadata`, as the check of the
+settings does.
+
+**No runner yet (slice 4).** The runners are Cloud Run jobs and the state backend is Cloud
+Storage, both slice 6. Until then the environment has `NoRunner` set to `Google Cloud has no
+runner yet: slice 6 of #388` (`orchestrator.EnvConfig`). The orchestrator checks it at the
+start of each step that needs a runner: the plans of a work item (also a layer that would
+wait for the layers below it), an apply, a run of a runbook and a debug session. Such a step
+fails at once with that reason, by the orchestrator: no grant is issued, no job is recorded,
+and no plan or apply pretends to run. The dispatcher of the core has no launcher on Google
+Cloud, and a job that reaches it fails with the same reason. The core stands by as on AWS
+without its settings: it proposes no first deployment and starts no monitor or detector. The
+overview shows the environment with the tag No runner and the reason (`no_runner` in
+`GET /api/v1/overview`), and it offers no deployment (`start_blocker`).
+`TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep` starts the core against
+the stand-ins with a test database: it answers `/healthz` 200, serves the forge and the relay
+of its secrets, and a first deployment by the API fails with the reason and no grant or
+plan event. With `NoRunner` removed, that work item waited for an approval with deferred
+layers instead.
 
 Tests use `internal/gcptest`: `Metadata` is a stand-in for the metadata server (the header,
 a token, 404 for an instance with no service account, 503 for the first calls), and the
@@ -2019,11 +2036,10 @@ raw TCP. TLS goes end to end, with the real certificate.
   only one, it logs which one is missing and stays off. Limits: 64 connections at once (one
   beyond that is closed and logged), 10 seconds to reach the target, and 5 minutes without a
   byte either way. The event stream of the dashboard sends a heartbeat every 20 seconds. It
-  logs one line per connection, with the bytes each way. It starts before the cloud branch
-  of `clanker up`, so the core on Google Cloud serves it while it stands by. The core reads
-  the two settings from its environment or from `secrets.env`. The core on Google Cloud reads
-  no other settings yet, so slice 3 must put the two settings in the environment of the
-  core, or start the relay after the core reads its settings.
+  logs one line per connection, with the bytes each way. On AWS and on the local target it
+  starts before the cloud branch of `clanker up`, with the two settings of the environment or
+  of `secrets.env`. The core on Google Cloud starts it after it read its settings from Secret
+  Manager, or with the settings of its environment while it stands by.
 - `clanker tunnel --cloud gcp --project ID --zone ZONE --group NAME --dashboard HOST
   --keycloak HOST [--relay-port 8443]`:
   - It signs in as `clanker gcp survey` does: `GOOGLE_OAUTH_ACCESS_TOKEN`, else the sign-in
@@ -2064,8 +2080,8 @@ What the home stack makes (slice 3, `internal/setup/stack/gcp`):
   range of IAP TCP forwarding) to TCP 8443, with the core's service account as the only
   target (`target_service_accounts`). No other source and no other port.
 - The secrets `clanker-<env>-CLANKER_RELAY_ADDR` (`0.0.0.0:8443`) and
-  `clanker-<env>-CLANKER_RELAY_TARGET` (`<load balancer address>:443`). The relay starts
-  before the core reads its settings, so the core of slice 4 must start it after the read.
+  `clanker-<env>-CLANKER_RELAY_TARGET` (`<load balancer address>:443`). The core starts the
+  relay after it read them.
 
 What a person needs:
 

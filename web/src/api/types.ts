@@ -469,6 +469,11 @@ export interface EnvironmentSummary {
   snapshot_ts: string;
   /** Why a first deployment cannot start now, or "" when it can. */
   start_blocker: string;
+  /**
+   * Why the control plane cannot start a runner for the environment, or "" when it can.
+   * Each plan, apply and run of a runbook of the environment fails with this reason.
+   */
+  no_runner: string;
   /** The installed packs, in the order of their installation. */
   packs: InstalledPack[];
 }

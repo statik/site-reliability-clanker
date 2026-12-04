@@ -187,8 +187,9 @@ func catchUpNarrative(day string, counts map[string]int, waiting int) string {
 }
 
 // environmentSummary is the tile of one environment on the overview: its layers, versions
-// and health as of the snapshot, its open work items, and why a first deployment cannot
-// start now (`start_blocker`, empty when it can).
+// and health as of the snapshot, its open work items, why a first deployment cannot start
+// now (`start_blocker`, empty when it can), and why it has no runner (`no_runner`, empty when
+// it has one).
 func (s *Server) environmentSummary(name, asOf string, items []orchestrator.WorkItem) (
 	map[string]any, error) {
 	snap, err := s.snapshotFor(name, asOf)
@@ -215,7 +216,7 @@ func (s *Server) environmentSummary(name, asOf string, items []orchestrator.Work
 		"versions": versions(snap, packs), "health": snap.Health, "packs": installed,
 		"app_url": str(snap.Layers[s.App.Layer], s.App.URLOutput), "snapshot_ts": snap.TS,
 		"open_work_items": openIn(name, items), "deployed": layers[s.App.Layer],
-		"start_blocker": blocker}, nil
+		"start_blocker": blocker, "no_runner": s.Orch.Envs[name].NoRunner}, nil
 }
 
 func (s *Server) getOverview(r *http.Request) (any, error) {

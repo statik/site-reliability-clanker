@@ -52,9 +52,13 @@ func OpenWorkIn(items []WorkItem, env string, layers []string) (other WorkItem, 
 }
 
 // StartBlocker says why a first deployment of the environment cannot start now, or is
-// empty when it can: an active work item changes one of its layers, as StartWork refuses,
-// or the layer of the application is applied already, so a new plan would change nothing.
+// empty when it can: the environment has no runner, so its plans would fail; an active work
+// item changes one of its layers, as StartWork refuses; or the layer of the application is
+// applied already, so a new plan would change nothing.
 func (o *Orchestrator) StartBlocker(env string, items []WorkItem) (string, error) {
+	if reason := o.Envs[env].NoRunner; reason != "" {
+		return reason, nil
+	}
 	deployed, err := o.deployed(env)
 	if err != nil || deployed != "" {
 		return deployed, err

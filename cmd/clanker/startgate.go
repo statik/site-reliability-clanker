@@ -184,6 +184,8 @@ type httpFront struct {
 	server *http.Server
 	// served gets the error of the server when it stops.
 	served chan error
+	// stopped makes a second stop do nothing.
+	stopped sync.Once
 }
 
 // listen serves handler on addr.
@@ -220,9 +222,11 @@ func (f *httpFront) serve(ctx context.Context, lost <-chan struct{}) (bool, erro
 
 // stop lets the requests that run end, for up to 5 seconds, and stops the server.
 func (f *httpFront) stop() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := f.server.Shutdown(ctx); err != nil {
-		slog.Error("stop control plane", "error", err)
-	}
+	f.stopped.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := f.server.Shutdown(ctx); err != nil {
+			slog.Error("stop control plane", "error", err)
+		}
+	})
 }

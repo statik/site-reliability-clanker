@@ -157,6 +157,7 @@ describe("the catch-up", () => {
 function environment(open: number): EnvironmentSummary {
   return { name: "test-env", cloud: "aws", layers: {}, versions: {}, health: null, app_url: "",
     open_work_items: open, deployed: true, snapshot_ts: "", start_blocker: "deployed",
+    no_runner: "",
     packs: [] };
 }
 
