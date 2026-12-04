@@ -155,7 +155,7 @@ func TestGCPSurveyPrintsTheReport(t *testing.T) {
 	text := out.String()
 	for _, want := range []string{"Survey of the project beta-project in us-central1",
 		"run.googleapis.com", "Cloud Run: run.jobs.create (missing)",
-		"Model claude-opus-5-5 on Vertex AI answers: yes"} {
+		"Model gemini-3.1-pro-preview on Vertex AI answers: yes"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the output has no %q:\n%s", want, text)
 		}

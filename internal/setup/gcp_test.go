@@ -256,7 +256,7 @@ func TestTheWizardSurveysTheChosenProject(t *testing.T) {
 	if server.state.GCPRegion != "us-central1" {
 		t.Fatalf("region %q", server.state.GCPRegion)
 	}
-	if calls := project.Calls("aiplatform.endpoints.rawPredict"); len(calls) != 1 {
+	if calls := project.Calls("aiplatform.endpoints.predict"); len(calls) != 1 {
 		t.Fatalf("%d calls of the model", len(calls))
 	}
 	for _, call := range project.Calls("") {

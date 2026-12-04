@@ -124,8 +124,8 @@ Usage:
                                     organization policies that block a part of the plan, the
                                     APIs that are not enabled, the Arm machines and the CPU
                                     quota of the region (default us-central1). It changes
-                                    nothing. --check-model calls Claude on Vertex AI once,
-                                    with one token. It signs in as import-image does:
+                                    nothing. --check-model calls Gemini on Vertex AI once,
+                                    with a short answer. It signs in as import-image does:
                                     GOOGLE_OAUTH_ACCESS_TOKEN, else the sign-in of clanker
                                     gcp login, else the application-default credentials of
                                     gcloud, which need no OAuth client of S.R.C.

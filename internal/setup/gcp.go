@@ -188,7 +188,7 @@ func (s *Server) gcpClientCheck() Check {
 }
 
 // postGCPSurvey reads the chosen project in a region and returns the report of the survey.
-// It changes nothing in the project. With check_model it calls a Claude model on Vertex AI
+// It changes nothing in the project. With check_model it calls a Gemini model on Vertex AI
 // once, with one token.
 func (s *Server) postGCPSurvey(r *http.Request) (any, error) {
 	var body struct {

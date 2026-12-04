@@ -50,6 +50,8 @@ type modelAnswer struct {
 	Provider string            `json:"provider"`
 	Models   map[string]string `json:"models"`
 	BaseURL  string            `json:"base_url"`
+	Region   string            `json:"region"`
+	Project  string            `json:"project"`
 	KeySet   bool              `json:"key_set"`
 	Local    ollama.State      `json:"local"`
 	Done     string            `json:"done"`
@@ -187,6 +189,12 @@ func modelFacts(answer modelAnswer) []string {
 	}
 	if answer.BaseURL != "" {
 		lines = append(lines, "endpoint: "+answer.BaseURL)
+	}
+	if answer.Project != "" {
+		lines = append(lines, "project: "+answer.Project)
+	}
+	if answer.Region != "" {
+		lines = append(lines, "region: "+answer.Region)
 	}
 	key := "not set"
 	if answer.KeySet {

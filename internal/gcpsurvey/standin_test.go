@@ -18,7 +18,7 @@ var readMethods = []string{"serviceusage.services.list",
 	"cloudresourcemanager.organizations.testIamPermissions",
 	"cloudresourcemanager.projects.getAncestry",
 	"orgpolicy.projects.policies.getEffectivePolicy", "compute.regions.get",
-	"compute.machineTypes.list", "aiplatform.endpoints.rawPredict"}
+	"compute.machineTypes.list", "aiplatform.endpoints.predict"}
 
 // standIn serves a project with the survey of change, or with the fixture when change is
 // nil, and returns the clients of the survey for it.
@@ -93,7 +93,7 @@ func TestASurveyReadsTheGuardAndThePoliciesAndChangesNothing(t *testing.T) {
 		!slices.Equal(blocks, []string{Yes, Check, No}) {
 		t.Errorf("policies %+v", report.Policies)
 	}
-	if report.Model.Answers != "" || len(project.Calls("aiplatform.endpoints.rawPredict")) != 0 {
+	if report.Model.Answers != "" || len(project.Calls("aiplatform.endpoints.predict")) != 0 {
 		t.Errorf("the model was called without --check-model: %+v", report.Model)
 	}
 	onlyRead(t, project)
@@ -151,7 +151,7 @@ func TestASectionWhoseAPIIsNotEnabledIsNotCalled(t *testing.T) {
 		}
 	}
 	for _, method := range []string{"orgpolicy.projects.policies.getEffectivePolicy",
-		"compute.regions.get", "aiplatform.endpoints.rawPredict"} {
+		"compute.regions.get", "aiplatform.endpoints.predict"} {
 		if calls := project.Calls(method); len(calls) != 0 {
 			t.Errorf("%s was called %d times", method, len(calls))
 		}
@@ -177,26 +177,30 @@ func TestAListOfAPIsThatFailsLeavesTheOtherSections(t *testing.T) {
 	}
 }
 
-func TestTheModelGetsOneCallOfOneToken(t *testing.T) {
+func TestTheModelGetsOneShortChatCall(t *testing.T) {
 	project, services := standIn(t, nil)
 	model := survey(t, services, DefaultModel).Model
 	if model.Answers != Yes {
 		t.Fatalf("model %+v", model)
 	}
-	calls := project.Calls("aiplatform.endpoints.rawPredict")
+	calls := project.Calls("aiplatform.endpoints.predict")
 	if len(calls) != 1 {
 		t.Fatalf("%d calls of the model", len(calls))
 	}
 	var body struct {
-		Version   string `json:"anthropic_version"`
-		MaxTokens int    `json:"max_tokens"`
+		Model          string            `json:"model"`
+		MaxTokens      int               `json:"max_tokens"`
+		ResponseFormat map[string]string `json:"response_format"`
 	}
-	if err := json.Unmarshal(calls[0].Body, &body); err != nil || body.MaxTokens != 1 ||
-		body.Version != "vertex-2023-10-16" {
+	if err := json.Unmarshal(calls[0].Body, &body); err != nil || body.MaxTokens != 8 ||
+		body.Model != "google/gemini-3.1-pro-preview" ||
+		body.ResponseFormat["type"] != "json_object" {
 		t.Fatalf("body %s, %v", calls[0].Body, err)
 	}
-	other := survey(t, services, "claude-other-model").Model
-	if other.Answers != No || !strings.Contains(other.Detail, "Model Garden") {
+	other := survey(t, services, "gemini-9-unknown").Model
+	if other.Answers != No || !strings.Contains(other.Detail, "HTTP 404") ||
+		!strings.Contains(other.Detail, "this model is not available in this project; "+
+			"set another") {
 		t.Fatalf("a model that is not there gave %+v", other)
 	}
 }

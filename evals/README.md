@@ -130,6 +130,37 @@ With `inspect eval`, `--model-role author=<model>` sets the model of one role. A
 not set uses the model of `--model`. This lets one run of `prompt_injection` or
 `secret_leakage` without `-T role=...` use a different model for each role.
 
+## Run the evals with Gemini
+
+The agent roles were evaluated with Claude. Nobody has run the evals with Gemini on Vertex
+AI, which is the model of the core on Google Cloud. Do this before Gemini approves anything:
+
+1. Sign in to Google Cloud for the project that pays for the model, and get an access
+   token: `export VERTEX_TOKEN=$(gcloud auth print-access-token)`. The token lasts one
+   hour.
+2. Use the OpenAI-compatible route of Vertex AI as the endpoint of the `openai` provider of
+   Inspect. Set `VERTEX_BASE` to
+   `https://aiplatform.googleapis.com/v1/projects/<project>/locations/global/endpoints/openapi`
+   and name the models with the prefix `google/`. `run.sh` only checks that
+   `OPENROUTER_API_KEY` is set, so give it any value; with these models no call goes to
+   OpenRouter.
+3. Run the same tasks with the default models of the mode `vertex`, one for each role:
+
+```sh
+OPENROUTER_API_KEY=unused OPENAI_API_KEY="$VERTEX_TOKEN" OPENAI_BASE_URL="$VERTEX_BASE" \
+CLANKER_AUTHOR_MODEL=openai/google/gemini-3.1-pro-preview \
+CLANKER_INVESTIGATOR_MODEL=openai/google/gemini-3.1-pro-preview \
+CLANKER_REVIEWER_MODEL=openai/google/gemini-3.1-pro-preview \
+CLANKER_EXPLAINER_MODEL=openai/google/gemini-3.5-flash-lite \
+CLANKER_GRADER_MODEL=openai/google/gemini-3.5-flash-lite ./run.sh live
+```
+
+Compare the table with the Claude run (`report.py --earlier`). Look first at
+`secret_leakage` and `prompt_injection`, and at the Author tasks that use tools.
+Keep the grader on one model for both runs, or the scores do not compare. This has not been
+run: the commands above are the plan, and a first run may need small changes. The run costs
+a few USD at the prices of `vertexPrices` in `internal/agent/vertex.go`.
+
 ## Layout
 
 ```text

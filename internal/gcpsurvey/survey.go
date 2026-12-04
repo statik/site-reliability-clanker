@@ -90,7 +90,7 @@ func NewServices(ctx context.Context, source oauth2.TokenSource, vertex *http.Cl
 	return s, nil
 }
 
-// Request is what to survey. Model is the Claude model to call on Vertex AI, or "" to call
+// Request is what to survey. Model is the Gemini model to call on Vertex AI, or "" to call
 // none.
 type Request struct {
 	Project string

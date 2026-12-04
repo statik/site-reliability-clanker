@@ -1092,6 +1092,49 @@ core stood by, logged both failures, and answered `/livez` with 200 for more tha
 minutes. That proves the program path and the standby. It proves nothing about the UEFI
 boot with `bootaa64.efi`, NVMe, gVNIC or the SPCR console.
 
+### The model: Gemini on Vertex AI
+
+Claude on Vertex AI needs a request in the Console, so the core on Google Cloud uses
+Gemini (owner decision, #388). The mode is `vertex`. It is the OpenAI-compatible client
+`agent.Chat` with another base URL and a token source, not a new client
+(`internal/agent/vertex.go`).
+
+- **Settings.** `CLANKER_LLM_PROVIDER=vertex`. `CLANKER_LLM_PROJECT` (else
+  `GOOGLE_CLOUD_PROJECT`) is the project that Google bills. `CLANKER_LLM_REGION` is the
+  location, default `global`. `CLANKER_LLM_MODEL_<ROLE>` and `CLANKER_LLM_MODEL` set the
+  models, as on AWS. A model ID is a setting because preview IDs move: `gemini-3.6-flash`
+  gives 404 in the test project today.
+- **Defaults.** Author, Investigator and Reviewer: `gemini-3.1-pro-preview`. Triage and
+  Explainer: `gemini-3.5-flash-lite`. Other models that answered on 2026-12-03:
+  `gemini-3.5-flash`, `gemini-3.7-flash`, `gemini-3.8-flash`.
+- **Call.** `POST https://aiplatform.googleapis.com/v1/projects/<project>/locations/<location>/endpoints/openapi/chat/completions`
+  with the model named `google/<id>` (a location other than `global` uses the host
+  `<location>-aiplatform.googleapis.com`). A request with no tools that asks for JSON (the
+  Reviewer and the Explainer) sends `response_format` `json_object`.
+- **Token.** `cmd/clanker/vertex.go` reads the access token of the service account of the
+  instance from the metadata server. The client keeps it for 30 minutes and reads it
+  again after a 401, once. The service account needs the role Vertex AI User. The modes
+  `openrouter` and `local` do not retry a call. The mode `vertex` tries again twice, after 2 and 4 seconds, after a 429 or a
+  503. The timeout of a call is 5 minutes and the answer limit is 16000 tokens.
+- **Cost.** The table `vertexPrices` has the list prices per million tokens (input and
+  output): `gemini-3.1-pro-preview` 2.00 and 12.00 (4.00 and 18.00 for a prompt over 200000
+  tokens), `gemini-3.5-flash` 1.50 and 9.00, `gemini-3.5-flash-lite` 0.30 and 2.50,
+  `gemini-3.7-flash` and `gemini-3.8-flash` 1.50 and 7.50. All are from the pricing page of
+  Vertex AI on 2026-12-03. The two last models cost half of that until 2026-12-31, so the
+  table holds the price of 2027-01-01 and the cap never counts too little. A location
+  other than `global` costs 10% more, which the code adds. The prices are list prices,
+  not the bill: credits and discounts are not counted. A model that is not in the table
+  records no cost, and the daily token limit stops it. The daily cap in USD is 5, as on AWS.
+- **Settings page and API.** `GET /settings/model` shows `mode` `vertex`, the provider
+  "Gemini on Vertex AI", the model of each role, `region` (the location) and `project`. It
+  never shows a token.
+- **Open risk.** The agent roles were evaluated with Claude (`evals/`, #23). No eval has run
+  with Gemini, so it is not trusted for approvals yet. To run it, see "Run the evals with
+  Gemini" in `evals/README.md`.
+- **Not tested against Google:** the metadata token in the core, the 404 text of a real
+  project, the roles of the service account, thinking tokens against the answer limit, and
+  the quality of the answers.
+
 ### The live check
 
 `scripts/verify/gcp-core-boot-check.sh --project ID --zone ZONE --bucket NAME --yes-create`
@@ -1507,8 +1550,11 @@ nothing. The region is us-central1 when the person names none.
   says yes, no or check for "blocks a part of the plan", with the reason.
 - Arm capacity: the C4A and T2A machine types of each zone of the region, and the quotas
   `CPUS`, `T2A_CPUS` and `C4A_CPUS`.
-- With `--check-model` only: one Messages call of one token to `claude-opus-5-5` through
-  the global endpoint of Vertex AI (`rawPredict`), a fraction of a cent.
+- With `--check-model` only: one chat call with a short answer (`max_tokens` 8 and the JSON
+  object format) to `gemini-3.1-pro-preview`, through the OpenAI-compatible route of the
+  global endpoint of Vertex AI, a fraction of a cent. It is the route that the core uses.
+  A 404 says "this model is not available in this project; set another model for the
+  role". The wizard shows the same check in its survey step.
 - Each call names the chosen project as its quota project, so the person needs
   `serviceusage.services.use` there (the role Service Usage Consumer; an owner or an editor
   has it). A sign-in that Google refused ends the survey before its first call, and the
@@ -1518,7 +1564,7 @@ nothing. The region is us-central1 when the person names none.
   behind the sign-in stand-in.
 - Not tested against Google: the names of the 30 permissions (a name that Google does not
   accept shows as "unknown"), `iam.denypolicies.create` on a project, a project with no
-  organization, the quota project of each API, and Claude on Vertex AI.
+  organization, the quota project of each API, and Gemini on Vertex AI.
 
 ### The Google Cloud permission audit
 

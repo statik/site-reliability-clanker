@@ -19,6 +19,8 @@ const MODE_MEANING: Record<string, string> = {
   replay: "Answers are recorded, and no model is called.",
   bedrock: "Each role calls an inference profile of Amazon Bedrock in the AWS account of " +
     "this control plane. Bedrock bills each token.",
+  vertex: "Each role calls a Gemini model on Vertex AI in the Google Cloud project of this " +
+    "control plane. Google bills each token to that project.",
 };
 
 interface RoleModel {
@@ -126,6 +128,10 @@ function keyText(data: ModelSettings): string {
     return "No key. The AWS credentials of the control plane sign each call: on AWS, the " +
       "role of its instance.";
   }
+  if (data.mode === "vertex") {
+    return "No key. The service account of the instance gets a short-lived access token for " +
+      "each call.";
+  }
   return data.key_set ? "A key is set. The dashboard never shows it." : "No key is set.";
 }
 
@@ -157,6 +163,12 @@ export function ModelSection({ data, user, reload }: {
             <p>
               <span className="app-label">Region</span>{" "}
               <span className="app-mono">{data.region}</span>
+            </p>
+          )}
+          {data.project !== undefined && data.project !== "" && (
+            <p>
+              <span className="app-label">Project</span>{" "}
+              <span className="app-mono">{data.project}</span>
             </p>
           )}
           <p>

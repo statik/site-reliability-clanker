@@ -1096,7 +1096,10 @@ function capacitySection(region, capacity) {
 
 function modelSection(model) {
   return [
-    el("h2", {}, "Claude on Vertex AI"),
+    el("h2", {}, "Gemini on Vertex AI"),
+    el("p", { class: "help" }, "The control plane on Google Cloud calls Gemini on Vertex AI with the service " +
+      "account of its instance. It uses gemini-3.1-pro-preview as the Author, the Investigator and the Reviewer, " +
+      "and gemini-3.5-flash-lite for the triage and the explanations. Google bills each token to the project."),
     el("p", { class: model.answers === "yes" ? "ok" : model.answers === "no" ? "bad" : "" },
       model.answers ? `${model.model} answers: ${model.answers}. ${model.detail}` : `${model.model}: ${model.detail}`),
   ];
@@ -1125,7 +1128,7 @@ function drawSurvey() {
     el("label", { class: "check" },
       el("input", { type: "checkbox", checked: form.gcpCheckModel,
         onchange: (event) => { form.gcpCheckModel = event.target.checked; } }),
-      " Also call Claude on Vertex AI once, with one token. It costs a fraction of a cent."),
+      " Also call Gemini on Vertex AI once, with a short answer. It costs a fraction of a cent."),
     form.gcpSurveying ? el("p", {}, el("span", { class: "spinner" }), "Reading the project…") : null,
     notice(),
     form.gcpReport ? reportBlock(form.gcpReport) : null,

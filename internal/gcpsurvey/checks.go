@@ -113,20 +113,20 @@ func armZone(ctx context.Context, service *compute.Service, project, name string
 	return zone, err
 }
 
-// DefaultModel is the Claude model that the survey calls on Vertex AI.
-const DefaultModel = "claude-opus-5-5"
+// DefaultModel is the Gemini model that the survey calls on Vertex AI: the model of the
+// roles Author, Investigator and Reviewer.
+const DefaultModel = "gemini-3.1-pro-preview"
 
-// vertexVersion is the version of the Messages API on Vertex AI, in the body.
-const vertexVersion = "vertex-2023-10-16"
-
-// checkModel makes one Messages call of one token to the model through the global endpoint
-// of Vertex AI.
+// checkModel makes one chat call with a very short answer to the model, through the
+// OpenAI-compatible route on the global endpoint of Vertex AI. It is the route that the core
+// uses.
 func checkModel(ctx context.Context, client *http.Client, base string, p plan,
 	model string) Model {
-	address := fmt.Sprintf("%s/v1/projects/%s/locations/global/publishers/anthropic/models/"+
-		"%s:rawPredict", strings.TrimSuffix(base, "/"), p.project, model)
-	body, err := json.Marshal(map[string]any{"anthropic_version": vertexVersion,
-		"max_tokens": 1, "messages": []map[string]string{{"role": "user", "content": "Hi"}}})
+	address := fmt.Sprintf("%s/v1/projects/%s/locations/global/endpoints/openapi/"+
+		"chat/completions", strings.TrimSuffix(base, "/"), p.project)
+	body, err := json.Marshal(map[string]any{"model": "google/" + model, "max_tokens": 8,
+		"messages":        []map[string]string{{"role": "user", "content": "Hi"}},
+		"response_format": map[string]string{"type": "json_object"}})
 	if err != nil {
 		return Model{Model: model, Answers: No, Detail: err.Error()}
 	}
@@ -145,8 +145,7 @@ func checkModel(ctx context.Context, client *http.Client, base string, p plan,
 	if response.StatusCode != http.StatusOK {
 		return Model{Model: model, Answers: No, Detail: modelError(response.StatusCode, answer)}
 	}
-	return Model{Model: model, Answers: Yes, Detail: "It answered one token on the global " +
-		"endpoint."}
+	return Model{Model: model, Answers: Yes, Detail: "It answered on the global endpoint."}
 }
 
 // modelError says why a call of the model failed.
@@ -159,7 +158,7 @@ func modelError(status int, body []byte) string {
 	_ = json.Unmarshal(body, &answer)
 	text := fmt.Sprintf("HTTP %d %s", status, answer.Error.Message)
 	if status == http.StatusNotFound {
-		text += ": enable the model for the project in Model Garden"
+		text += ": this model is not available in this project; set another model for the role"
 	}
 	return strings.TrimSpace(text)
 }

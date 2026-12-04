@@ -13,7 +13,7 @@ import (
 
 // Survey is what the read-only survey of a project reads: the permissions of the person,
 // the organization, the effective policies, the enabled APIs, the regions with their
-// zones, machine types and quotas, and the Claude models that answer on Vertex AI.
+// zones, machine types and quotas, and the Gemini models that answer on Vertex AI.
 type Survey struct {
 	// Lacking are the permissions that the person lacks on the project. The person has
 	// every other one.
@@ -34,7 +34,7 @@ type Survey struct {
 	Regions map[string]Region
 	// MachineTypes are the names of the machine types of each zone.
 	MachineTypes map[string][]string
-	// Models are the Claude models that answer on Vertex AI.
+	// Models are the Gemini models that answer on Vertex AI.
 	Models []string
 }
 
@@ -60,8 +60,8 @@ func (p *Project) surveyRoutes(mux *http.ServeMux) {
 		p.answer("compute.regions.get", p.region))
 	mux.HandleFunc("GET /compute/v1/projects/{project}/zones/{zone}/machineTypes",
 		p.answer("compute.machineTypes.list", p.machineTypes))
-	mux.HandleFunc("POST /aiplatform/v1/projects/{project}/locations/global/publishers/"+
-		"anthropic/models/{call}", p.answer("aiplatform.endpoints.rawPredict", p.rawPredict))
+	mux.HandleFunc("POST /aiplatform/v1/projects/{project}/locations/global/endpoints/"+
+		"openapi/chat/completions", p.answer("aiplatform.endpoints.predict", p.chat))
 }
 
 // verb splits a path segment such as "fixture-project:testIamPermissions" and checks its
@@ -191,27 +191,25 @@ func (p *Project) machineTypes(r *http.Request, _ []byte) (any, error) {
 	return map[string]any{"items": items}, nil
 }
 
-// rawPredict answers a Messages call on Vertex AI for a model of Models.
-func (p *Project) rawPredict(r *http.Request, body []byte) (any, error) {
-	model, err := verb(r, "rawPredict")
-	if err != nil {
-		return nil, err
-	}
+// chat answers a chat call of the OpenAI-compatible route of Vertex AI for a model of
+// Models. The model is named google/<id>.
+func (p *Project) chat(_ *http.Request, body []byte) (any, error) {
 	var asked struct {
-		Version   string `json:"anthropic_version"`
+		Model     string `json:"model"`
 		MaxTokens int    `json:"max_tokens"`
 	}
-	if err := json.Unmarshal(body, &asked); err != nil || asked.Version == "" {
-		return nil, Error{Reason: "badRequest", Message: "the body is not a Messages call " +
-			"with anthropic_version"}
+	if err := json.Unmarshal(body, &asked); err != nil || asked.Model == "" {
+		return nil, Error{Reason: "badRequest", Message: "the body is not a chat call " +
+			"with a model"}
 	}
-	if !slices.Contains(p.survey().Models, model) {
+	id, prefixed := strings.CutPrefix(asked.Model, "google/")
+	if !prefixed || !slices.Contains(p.survey().Models, id) {
 		return nil, Error{Status: http.StatusNotFound, Reason: "notFound",
-			Message: "Publisher Model " + model + " was not found"}
+			Message: "Publisher Model " + asked.Model + " was not found"}
 	}
-	return map[string]any{"type": "message", "role": "assistant", "model": model,
-		"stop_reason": "max_tokens", "content": []map[string]string{{"type": "text",
-			"text": "Hi"}}, "usage": map[string]int{"output_tokens": asked.MaxTokens}}, nil
+	return map[string]any{"model": asked.Model, "choices": []map[string]any{{"message": map[string]string{
+		"role": "assistant", "content": "{}"}, "finish_reason": "length"}},
+		"usage": map[string]int{"prompt_tokens": 1, "completion_tokens": asked.MaxTokens}}, nil
 }
 
 func notFound(resource string) Error {
@@ -251,6 +249,6 @@ func FixtureSurvey() *Survey {
 			"us-central1-a": {"c4a-standard-1", "t2a-standard-1", "e2-small"},
 			"us-central1-b": {"c4a-standard-1", "e2-small"},
 			"us-central1-c": {"e2-small"}},
-		Models: []string{"claude-opus-5-5"},
+		Models: []string{"gemini-3.1-pro-preview"},
 	}
 }
