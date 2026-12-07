@@ -63,6 +63,28 @@ func (s AWSSession) GoString() string { return s.String() }
 // LogValue is what a structured log prints.
 func (s AWSSession) LogValue() slog.Value { return slog.StringValue(s.String()) }
 
+// GCPToken is the OAuth access token of one agent account on Google Cloud: the Google
+// credential of one job, from the access broker. The JSON form carries the token, because
+// that is how a runner gets it. The text and log forms carry only the account and the
+// expiry, so that a log line or an error message with a token in it holds no secret.
+type GCPToken struct {
+	AccessToken    string    `json:"access_token"`
+	ServiceAccount string    `json:"service_account"`
+	Expires        time.Time `json:"expires"`
+}
+
+// String returns the account and the expiry.
+func (t GCPToken) String() string {
+	return "Google token of " + t.ServiceAccount + ", expires " +
+		t.Expires.UTC().Format(time.RFC3339)
+}
+
+// GoString is what the verb %#v prints.
+func (t GCPToken) GoString() string { return t.String() }
+
+// LogValue is what a structured log prints.
+func (t GCPToken) LogValue() slog.Value { return slog.StringValue(t.String()) }
+
 // Spec is the part of a job that travels as JSON.
 type Spec struct {
 	Kind  string `json:"kind"`
@@ -78,6 +100,9 @@ type Spec struct {
 	// AWS is the AWS credential of this job, from the access broker. It is nil when the
 	// job has none. It is in the specification of this job only.
 	AWS *AWSSession `json:"aws,omitempty"`
+	// GCP is the Google Cloud credential of this job, from the access broker. It is nil when
+	// the job has none. It is in the specification of this job only.
+	GCP *GCPToken `json:"gcp,omitempty"`
 	// PlanSHA256 is the approved hash of the plan of an apply job.
 	PlanSHA256 string `json:"plan_sha256,omitempty"`
 	// Runbook is the name of the script of a runbook job, and Params are its parameters.
@@ -144,7 +169,7 @@ func (s Spec) LogValue() slog.Value {
 	// The type without methods stops the log from asking for the value again.
 	type withoutCredentials Spec
 	printed := withoutCredentials(s)
-	printed.KubeConfig, printed.AWS = "", nil
+	printed.KubeConfig, printed.AWS, printed.GCP = "", nil, nil
 	// A variable can hold a secret, such as a token or the licence of a pack: only its name
 	// is printed.
 	printed.Variables = nil

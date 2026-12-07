@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,6 +132,9 @@ type Job struct {
 	KubeConfig string
 	// AWS is the AWS credential from the access broker. It is nil when the job has none.
 	AWS *jobspec.AWSSession
+	// GCP is the Google Cloud access token from the access broker. It is nil when the job
+	// has none. It is only in the environment of OpenTofu.
+	GCP *jobspec.GCPToken
 	// Backend holds the settings of a remote state backend, as `tofu init -backend-config`
 	// takes them. When it is empty the state is a file in the state directory.
 	Backend map[string]string
@@ -294,6 +298,16 @@ func (r *Runner) prepare(j Job) (run, func(), error) {
 	return run{job: j, stack: stack, environ: env, backend: backend}, remove, nil
 }
 
+// LogValue is what a structured log prints: the job without its credentials. A log handler
+// would otherwise print the fields of the credentials, which hold the keys.
+func (j Job) LogValue() slog.Value {
+	// The type without methods stops the log from asking for the value again.
+	type withoutCredentials Job
+	printed := withoutCredentials(j)
+	printed.KubeConfig, printed.AWS, printed.GCP = "", nil, nil
+	return slog.AnyValue(printed)
+}
+
 // environ returns the environment of the OpenTofu of a job.
 func (r *Runner) environ(j Job, stateLocation, kubeconfig string) ([]string, error) {
 	env := append(os.Environ(),
@@ -333,7 +347,37 @@ func (r *Runner) environ(j Job, stateLocation, kubeconfig string) ([]string, err
 	} else {
 		env = append(env, "KUBE_CONFIG_PATH=", "KUBECONFIG=/dev/null")
 	}
-	return append(env, awsEnv(j.AWS)...), nil
+	env = append(env, awsEnv(j.AWS)...)
+	return gcpEnv(env, j.GCP), nil
+}
+
+// googleSignIn reports whether a variable gives OpenTofu or the Google SDKs a sign-in,
+// which would win over the token of the job or change who acts. It is the list of
+// gcpauth.Environment.
+func googleSignIn(name string) bool {
+	switch name {
+	case "GOOGLE_OAUTH_ACCESS_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CREDENTIALS",
+		"GOOGLE_CLOUD_KEYFILE_JSON", "GCLOUD_KEYFILE_JSON",
+		"GOOGLE_IMPERSONATE_SERVICE_ACCOUNT", "GOOGLE_BACKEND_CREDENTIALS":
+		return true
+	}
+	return strings.HasPrefix(name, "CLOUDSDK_")
+}
+
+// gcpEnv returns env for a job with a Google token: without any Google sign-in, and with
+// the token as GOOGLE_OAUTH_ACCESS_TOKEN. A job without a token keeps env as it is.
+func gcpEnv(env []string, token *jobspec.GCPToken) []string {
+	if token == nil {
+		return env
+	}
+	signedOut := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if !googleSignIn(name) {
+			signedOut = append(signedOut, entry)
+		}
+	}
+	return append(signedOut, "GOOGLE_OAUTH_ACCESS_TOKEN="+token.AccessToken)
 }
 
 // awsEnv returns the keys of the AWS session of a job as environment variables, or none
@@ -428,7 +472,8 @@ func (r *Runner) tofu(ctx context.Context, p run, log, capture io.Writer, args .
 // backendConfig returns the arguments of `tofu init` that say where the state of the job is.
 // The stacks of the local target, and a stack with LocalState, have the local backend,
 // which takes a path. A job on another target must bring the settings of its backend. On
-// AWS they are checked, so that an s3 backend gets complete settings and no local one.
+// AWS and Google Cloud they are checked, so that a backend gets complete settings and no
+// local one.
 func (r *Runner) backendConfig(j Job) ([]string, error) {
 	if j.LocalState && len(j.Backend) > 0 {
 		return nil, fmt.Errorf("the job for %s/%s has backend settings and keeps its state in "+
@@ -442,8 +487,10 @@ func (r *Runner) backendConfig(j Job) ([]string, error) {
 		}
 		return []string{"-backend-config=path=" + r.StatePath(j.Env, j.Layer)}, nil
 	}
-	if j.Cloud == "aws" {
-		if err := checkS3Backend(j.Backend); err != nil {
+	check := map[string]func(map[string]string) error{"aws": checkS3Backend,
+		"gcp": checkGCSBackend}[j.Cloud]
+	if check != nil {
+		if err := check(j.Backend); err != nil {
 			return nil, fmt.Errorf("the job for %s/%s: %w", j.Env, j.Layer, err)
 		}
 	}

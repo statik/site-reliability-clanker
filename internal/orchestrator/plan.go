@@ -261,8 +261,13 @@ func (o *Orchestrator) layerJob(wi WorkItem, kind, layer string) (jobspec.Job, e
 // cloudBackend returns the backend settings of a job for a layer of an environment on a
 // cloud. The state key is that of the platform contract: the layers above read layer
 // 00-bootstrap at <env>/00-bootstrap.tfstate in the bucket state_location of the region.
+// On Google Cloud the backend takes a prefix, <env>/<layer>, and no key.
 func cloudBackend(env EnvConfig, layer string) map[string]string {
 	backend := maps.Clone(env.Backend)
+	if env.Cloud == gcpCloud {
+		backend["prefix"] = env.Name + "/" + layer
+		return backend
+	}
 	backend["key"] = env.Name + "/" + layer + ".tfstate"
 	return backend
 }
@@ -300,6 +305,9 @@ func cloudVariables(env EnvConfig, shared map[string]string) map[string]string {
 	variables["TF_VAR_env_name"] = env.Name
 	variables["TF_VAR_state_location"] = env.Backend["bucket"]
 	variables["TF_VAR_region"] = env.Region
+	if env.Cloud == gcpCloud {
+		variables["TF_VAR_project_id"] = env.Project
+	}
 	return variables
 }
 
@@ -529,7 +537,8 @@ func (o *Orchestrator) planLayer(ctx context.Context, wi WorkItem, layer string)
 	if err != nil {
 		return Plan{}, err
 	}
-	spec.KubeConfig, spec.AWS, spec.Log = cred.KubeConfig, cred.AWS, logFile
+	cred.Into(&spec.Spec)
+	spec.Log = logFile
 	plan, err := o.runPlan(ctx, wi, layer, spec, &job, logFile)
 	denials := o.denials(ctx, job, logFile, err)
 	o.endJob(job, logFile, err)
