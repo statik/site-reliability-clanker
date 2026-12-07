@@ -34,7 +34,8 @@ release-check:
 	@test -z "$$(git status --porcelain)" || \
 		{ echo "the checkout has changes that are not committed" >&2; exit 1; }
 
-# The runner image and the application images of a release, built for linux/arm64 with the
+# The runner image (linux/arm64 and linux/amd64) and the application images of a release
+# (linux/arm64), built with the
 # local Docker buildx and pushed to RELEASE_REGISTRY: run `docker login ghcr.io` first.
 # dist/images.json gets the digest of each image as the registry reports it.
 release-images: release-check bundle
@@ -112,10 +113,13 @@ publish: release-check
 
 RUNNER_IMAGE ?= clanker-runner:$(VERSION)
 
-# The image of the runner for a Fargate task on ARM64, loaded into the local Docker. The
+# The image of the runner, loaded into the local Docker for one platform: linux/arm64 for a
+# Fargate task, linux/amd64 for a Cloud Run job. A release builds both (push-images.sh). The
 # binary in it has the flags of a release, from the same commit as the core.
+RUNNER_PLATFORM ?= linux/arm64
+
 runner-image: bundle
-	docker buildx build --platform linux/arm64 --build-arg VERSION=$(VERSION) \
+	docker buildx build --platform $(RUNNER_PLATFORM) --build-arg VERSION=$(VERSION) \
 		--file build/runner/Dockerfile --tag $(RUNNER_IMAGE) --load .
 
 test:

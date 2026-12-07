@@ -1,5 +1,5 @@
 # The runner image: `clanker runner` and the tools that execute one job. On AWS each job
-# runs in a Fargate task (ARM64) from this image. Build it with `make runner-image`, which
+# runs in a Fargate task (ARM64) or a Cloud Run job (AMD64) from this image. Build it with `make runner-image`, which
 # makes the bundle first: the runner protocol has no version, so the runner must come from
 # the same commit as the core.
 #
