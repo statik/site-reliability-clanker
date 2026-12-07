@@ -16,10 +16,10 @@ import (
 // startWithSettings reads the settings of the environment from Secret Manager into the
 // environment of the core, as loadParameters does from Parameter Store on AWS. When a read
 // fails it stands by with the reason. With the settings read, it starts the relay of the
-// tunnel, whose two settings are secrets too, and the control plane behind front. The
-// control plane has no runner on Google Cloud yet (gcpNoRunner): it serves the dashboard,
-// the API, the forge and the sign-in, and each step that needs a runner fails with the
-// reason.
+// tunnel, whose two settings are secrets too, and the control plane behind front, which
+// starts its runners on Cloud Run with the metadata server of the instance. Without the
+// settings of the runners (gcpNoRunner) the control plane serves the dashboard, the API, the
+// forge and the sign-in, and each step that needs a runner fails with the reason.
 func (s gcpStandby) startWithSettings(ctx context.Context, o options,
 	instance gcemetadata.Instance, front *httpFront, gate *startGate,
 	reasons []string) error {
@@ -34,7 +34,8 @@ func (s gcpStandby) startWithSettings(ctx context.Context, o options,
 	}
 	defer stopRelay()
 	o.env = env
-	slog.Info(gcpStartsLine, "env", env, "runner", gcpNoRunner)
+	o.gcp = gcpAPIs{metadata: s.metadata, endpoints: s.endpoints}
+	slog.Info(gcpStartsLine, "env", env)
 	return runControlPlane(ctx, o, front, gate)
 }
 

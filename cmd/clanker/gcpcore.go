@@ -44,13 +44,15 @@ var gceNames = []string{"metadata.google.internal", "www.googleapis.com"}
 // gcpStandby is the core on Google Cloud: it reads its instance and its settings and reports
 // what it finds. When a read fails it stands by with the reason on /healthz, while /livez
 // answers 200, so that the console of the instance shows the reason. When the settings are
-// read, it starts the control plane, which has no runner yet (gcpNoRunner).
+// read, it starts the control plane, which starts its runners on Cloud Run.
 type gcpStandby struct {
 	// metadata reads the metadata server of the instance.
 	metadata gcemetadata.Reader
 	// secretsURL is the address of a stand-in for Secret Manager, or "" for Google.
 	secretsURL string
-	lookup     func(ctx context.Context, host string) ([]string, error)
+	// endpoints are the Google APIs of the runners: Google's, or stand-ins in tests.
+	endpoints googleEndpoints
+	lookup    func(ctx context.Context, host string) ([]string, error)
 	// tryFor is how long a check tries again, every tryEvery: the network of a new instance
 	// can come up after the core starts.
 	tryFor, tryEvery time.Duration

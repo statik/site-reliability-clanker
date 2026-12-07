@@ -106,6 +106,8 @@ func runGCPCore(t *testing.T, addr string, secrets map[string][]byte) {
 // any grant or job.
 func TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep(t *testing.T) {
 	captureLog(t)
+	t.Setenv(gcpBootstrapEnv, "")
+	t.Setenv(gcpRunnerEnv, "")
 	database := storetest.Database(t)
 	addr, relay := freeAddr(t), freeAddr(t)
 	secrets := gcpCoreSettings(t, database, "http://"+addr, relay, echoServer(t))
@@ -117,8 +119,9 @@ func TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep(t *testin
 	checkRequest(t, base, http.MethodGet, "/api/v1/forge/repos", "the forge", http.StatusOK,
 		orchestrator.PlatformRepo)
 	environment := overviewEnvironment(t, base, "prod")
-	if environment["cloud"] != "gcp" || environment["no_runner"] != gcpNoRunner ||
-		environment["start_blocker"] != gcpNoRunner {
+	reason := gcpNoRunner(os.Getenv)
+	if environment["cloud"] != "gcp" || environment["no_runner"] != reason ||
+		environment["start_blocker"] != reason {
 		t.Errorf("the overview shows %v, want the environment prod without a runner", environment)
 	}
 	status, body := request(t, base, http.MethodPost, "/api/v1/environments/prod/blank-slate")
@@ -130,9 +133,9 @@ func TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep(t *testin
 		t.Fatal(err)
 	}
 	failed := waitForFailure(t, base, created.ID)
-	if failed.Actor != "orchestrator" || failed.Data["reason"] != gcpNoRunner {
+	if failed.Actor != "orchestrator" || failed.Data["reason"] != reason {
 		t.Errorf("the work item failed by %s with %v, want the orchestrator and %q", failed.Actor,
-			failed.Data["reason"], gcpNoRunner)
+			failed.Data["reason"], reason)
 	}
 	_, events := request(t, base, http.MethodGet, "/api/v1/events?work_item="+created.ID)
 	for _, kind := range []string{"grant.issued", "plan.created", "plan.failed"} {

@@ -367,6 +367,9 @@ type options struct {
 	// CLANKER_TEST_AWS_ENDPOINT. aws makes the clients of AWS for `up`.
 	fakeAWS bool
 	aws     awsAPIs
+	// gcp is the metadata server and the Google APIs of the core on Google Cloud. The core
+	// sets it when it starts the control plane there (gcpStandby).
+	gcp gcpAPIs
 }
 
 func parse(command string, args []string) (options, error) {

@@ -117,23 +117,20 @@ func recordRefusal(log *audit.Log) func(dispatch.Refusal) {
 // request.
 const fargateStartGrace = 5 * time.Minute
 
-// gcpNoRunner is why the core on Google Cloud starts no runner: the runners are Cloud Run
-// jobs, which slice 6 of #388 builds. Each step that needs a runner fails with it.
-const gcpNoRunner = "Google Cloud has no runner yet: slice 6 of #388"
-
-// noLauncher is the launcher of a cloud that has none yet, and of AWS without the setting
-// of the runners.
-type noLauncher struct{ cloud string }
+// noLauncher is the launcher of a cloud that has none yet, and of AWS and Google Cloud
+// without the setting of the runners. reason, when it is set, is why it has none.
+type noLauncher struct{ cloud, reason string }
 
 func (n noLauncher) Launch(context.Context, string, jobspec.Spec) error {
-	if n.cloud == "gcp" {
-		return errors.New(gcpNoRunner)
+	if n.reason != "" {
+		return errors.New(n.reason)
 	}
 	return errors.New("the control plane cannot start a runner on " + n.cloud + " yet")
 }
 
 // newDispatcher returns the dispatcher of the jobs. On the local target each runner is a
-// process on this machine. On AWS each runner is a task on Fargate.
+// process on this machine. On AWS each runner is a task on Fargate, and on Google Cloud an
+// execution of a Cloud Run job.
 func newDispatcher(ctx context.Context, o options) (*dispatch.Dispatcher, error) {
 	switch o.cloud {
 	case "local":
@@ -154,6 +151,8 @@ func newDispatcher(ctx context.Context, o options) (*dispatch.Dispatcher, error)
 			d.StartGrace = fargateStartGrace
 			return d, nil
 		}
+	case "gcp":
+		return gcpDispatcher(ctx, o)
 	}
 	return dispatch.New(noLauncher{cloud: o.cloud}), nil
 }
