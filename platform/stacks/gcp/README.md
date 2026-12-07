@@ -31,6 +31,7 @@ in the same way. Layer `20-cluster` makes no Kubernetes object and has no `kuber
 | `00-bootstrap` | `broker_principal` must be `serviceAccount:<email>` | Only the service account of the control plane mints tokens. See "How an applier gets access" |
 | `00-bootstrap` | Input `deny_guard`, output `deny_guard`. `permission_guard` is empty when `deny_guard` is `false` | See "Guard" |
 | `00-bootstrap` | Outputs `clanker_ttl`, `node_service_account`, `backup_bucket`, `postgres_admin_secret` | Layers 10 to 30 read the label value. Layer 20 reads the node account. Layer 30 reads the bucket and the secret |
+| `00-bootstrap` | Outputs `project_id`, `region`. `state_backend` is `{ bucket }`, and a layer adds `prefix = <env_name>/<layer>` | The values of the inputs `project_id` and `region` of layers 10 to 50, which `terraform.tfvars` does not set |
 | `10-network` | Inputs `existing_network_id`, `existing_subnet_id`, `pods_range_name`, `services_range_name`, `private_services_range_name`, `image_registry`. `network_cidr` is not used | The layer uses the existing network of the person, as AWS does with `existing_network_id`. The installer makes the registry, as on AWS |
 | `10-network` | Outputs `zones`, `pods_range_name`, `services_range_name`, `private_services_range_name`, `gateway_address`, `gateway_address_name` | Layers 20, 30 and 40 read them |
 | `20-cluster` | Input `deletion_protection`, output `cluster_location` | An environment with a TTL must be destroyable |

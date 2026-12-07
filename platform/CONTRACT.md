@@ -104,6 +104,12 @@ own state starts local and `clanker bootstrap` migrates it.
   (the bucket of `state_backend`) and `TF_VAR_region` (its region). The control plane reads
   `state_backend` from the setting `CLANKER_AWS_BOOTSTRAP`. On a cloud the first deployment
   starts at `10-network`, and the control plane refuses a change to `00-bootstrap`.
+- On gcp the output `state_backend` of `00-bootstrap` is `{ bucket }`. The backend
+  settings of a layer are that bucket with `prefix = <env_name>/<layer>`, so the state of
+  the layer is `<env_name>/<layer>/default.tfstate` and its lock
+  `<env_name>/<layer>/default.tflock`. The outputs `project_id` and `region` of
+  `00-bootstrap` are the values of the inputs `project_id` and `region` of layers
+  `10-network` to `50-app`.
 - On AWS and gcp each `applier-<layer>` reads the state of every layer of its environment,
   for `terraform_remote_state`, and writes only the state and the lock of its own layer: on
   AWS `<env_name>/<layer>.tfstate` and `<env_name>/<layer>.tfstate.tflock`, on gcp the

@@ -53,6 +53,20 @@ run "the_layer_makes_the_secret_and_the_backup_bucket_of_30_data" {
   }
 }
 
+run "the_outputs_name_the_bucket_the_project_and_the_region_of_the_other_layers" {
+  command = plan
+
+  assert {
+    condition     = output.state_backend == { bucket = "test-state" }
+    error_message = "The output state_backend must hold only the bucket: the job adds prefix = <env>/<layer>."
+  }
+
+  assert {
+    condition     = output.project_id == "test-project" && output.region == "us-central1"
+    error_message = "The outputs project_id and region must be the project and the region of the layer."
+  }
+}
+
 # Cloud Storage counts the live version among the newer versions of a noncurrent one, so a
 # rule on 21 newer versions keeps the live state and its 20 newest noncurrent versions.
 run "the_state_bucket_keeps_the_20_newest_noncurrent_versions" {
