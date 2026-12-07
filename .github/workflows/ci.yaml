@@ -192,3 +192,26 @@ jobs:
           pnpm exec tsc --noEmit
           pnpm test
           pnpm build
+
+  evals:
+    name: Evals lint, types and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version-file: evals/pyproject.toml
+          working-directory: evals
+          enable-cache: true
+          cache-dependency-glob: evals/uv.lock
+      - name: Check, type-check and test the evals offline
+        working-directory: evals
+        run: |
+          set -euo pipefail
+          uv sync --locked
+          uv run ruff check
+          uv run ruff format --check
+          uv run ty check
+          uv run pytest -q
