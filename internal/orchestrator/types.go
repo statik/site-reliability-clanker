@@ -258,6 +258,16 @@ const awsCloud = "aws"
 // gcpCloud is the cloud of an environment on Google Cloud.
 const gcpCloud = "gcp"
 
+// OnlyPushedChanges reports whether only the changes that people push run plans in the
+// environment. Then the control plane proposes no work of its own: no blank-slate deployment
+// at its first start and no nightly drift check.
+//
+// It is true on Google Cloud only, by the decision of the owner of 2026-12-07 in #388: until
+// slice 8 builds the layers above 10-network there, the core on Google Cloud makes no
+// blank-slate deployment proposal and runs no nightly drift check. Slice 8 removes this
+// switch and the checks of it.
+func (e EnvConfig) OnlyPushedChanges() bool { return e.Cloud == gcpCloud }
+
 // awsApplyWindow is the apply window of a layer on AWS. It is the longest session that STS
 // gives when the role of the control plane assumes an agent role (role chaining), and
 // creating a cluster with its add-ons can take close to 30 minutes.

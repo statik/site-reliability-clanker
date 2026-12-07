@@ -824,24 +824,11 @@ func signDemoApprovals(orch *orchestrator.Orchestrator) error {
 	return nil
 }
 
-// firstRun signs the demo standing approvals and opens the blank-slate work item when the
-// control plane has no work item yet.
+// firstRun signs the demo standing approvals and opens and plans the blank-slate work item
+// when the control plane has no work item yet.
 func firstRun(ctx context.Context, c *components, o options) error {
-	items, err := c.orch.List()
-	if err != nil || len(items) > 0 {
-		return err
-	}
-	if o.demo {
-		if err := signDemoApprovals(c.orch); err != nil {
-			return err
-		}
-	}
-	wi, err := c.orch.Create(orchestrator.NewWorkItem{
-		Title: "Blank-slate deployment of " + o.env, Kind: orchestrator.KindBlankSlate, Env: o.env,
-		Layers:  c.orch.Envs[o.env].BlankSlateLayers(),
-		Trigger: "First run: no layer of this environment exists",
-		Actor:   "orchestrator"})
-	if err != nil {
+	wi, proposed, err := proposeFirstDeployment(c, o)
+	if err != nil || !proposed {
 		return err
 	}
 	go func() {
@@ -850,6 +837,34 @@ func firstRun(ctx context.Context, c *components, o options) error {
 		}
 	}()
 	return nil
+}
+
+// proposeFirstDeployment signs the demo standing approvals and opens the blank-slate work
+// item when the control plane has no work item yet. It reports whether it opened one. In an
+// environment where only the changes that people push run plans, it opens none.
+func proposeFirstDeployment(c *components, o options) (orchestrator.WorkItem, bool, error) {
+	items, err := c.orch.List()
+	if err != nil || len(items) > 0 {
+		return orchestrator.WorkItem{}, false, err
+	}
+	if o.demo {
+		if err := signDemoApprovals(c.orch); err != nil {
+			return orchestrator.WorkItem{}, false, err
+		}
+	}
+	env := c.orch.Envs[o.env]
+	if env.OnlyPushedChanges() {
+		slog.Info("the control plane proposes no blank-slate deployment: only the changes "+
+			"that people push run plans on this cloud for now (#388)", "cloud", env.Cloud,
+			"env", o.env)
+		return orchestrator.WorkItem{}, false, nil
+	}
+	wi, err := c.orch.Create(orchestrator.NewWorkItem{
+		Title: "Blank-slate deployment of " + o.env, Kind: orchestrator.KindBlankSlate, Env: o.env,
+		Layers:  env.BlankSlateLayers(),
+		Trigger: "First run: no layer of this environment exists",
+		Actor:   "orchestrator"})
+	return wi, err == nil, err
 }
 
 // standbyReason says why the control plane cannot plan the layers of its environment, or
