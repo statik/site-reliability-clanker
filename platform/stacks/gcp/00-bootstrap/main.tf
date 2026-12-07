@@ -38,6 +38,8 @@ resource "google_project_service" "required" {
   disable_on_destroy = false
 }
 
+# Each write of a state makes a noncurrent version. The bucket keeps the 20 newest of each
+# object, the default of the module. The evidence and backup buckets keep every version.
 module "state_bucket" {
   source = "../../../modules/gcp/object-storage"
 
@@ -50,8 +52,9 @@ module "state_bucket" {
 module "evidence_bucket" {
   source = "../../../modules/gcp/object-storage"
 
-  name     = "${var.project_id}-${var.env_name}-evidence"
-  location = var.region
+  name                = "${var.project_id}-${var.env_name}-evidence"
+  location            = var.region
+  noncurrent_versions = null
 
   depends_on = [google_project_service.required]
 }
@@ -64,9 +67,10 @@ module "evidence_bucket" {
 module "backup_bucket" {
   source = "../../../modules/gcp/object-storage"
 
-  name          = "${var.project_id}-${var.env_name}-backup"
-  location      = var.region
-  force_destroy = var.ttl_hours > 0
+  name                = "${var.project_id}-${var.env_name}-backup"
+  location            = var.region
+  force_destroy       = var.ttl_hours > 0
+  noncurrent_versions = null
 
   depends_on = [google_project_service.required]
 }

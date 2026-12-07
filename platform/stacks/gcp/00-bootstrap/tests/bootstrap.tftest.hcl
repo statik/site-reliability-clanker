@@ -1,5 +1,5 @@
-# The root of 00-bootstrap: the inputs, the secret and the backup bucket of 30-data, and the
-# outputs. All names and IDs are fakes.
+# The root of 00-bootstrap: the inputs, the secret and the backup bucket of 30-data, the
+# versions that the buckets keep, and the outputs. All names and IDs are fakes.
 
 # The mock gives every service account the same fake email. A plan of a mock provider fills
 # the computed attributes, and the IAM resources check their format.
@@ -51,6 +51,92 @@ run "the_layer_makes_the_secret_and_the_backup_bucket_of_30_data" {
     condition     = output.deny_guard == true && output.permission_guard != ""
     error_message = "deny_guard must be on by default, and permission_guard the ID of the deny policy."
   }
+}
+
+# Cloud Storage counts the live version among the newer versions of a noncurrent one, so a
+# rule on 21 newer versions keeps the live state and its 20 newest noncurrent versions.
+run "the_state_bucket_keeps_the_20_newest_noncurrent_versions" {
+  command = plan
+
+  assert {
+    condition = (
+      length(module.state_bucket.lifecycle_rule) == 1 &&
+      one(module.state_bucket.lifecycle_rule[0].condition).with_state == "ARCHIVED" &&
+      one(module.state_bucket.lifecycle_rule[0].condition).num_newer_versions == 21 &&
+      one(module.state_bucket.lifecycle_rule[0].action).type == "Delete"
+    )
+    error_message = "The state bucket must delete a noncurrent version that has 21 newer versions, and nothing else."
+  }
+
+  assert {
+    condition = (
+      length(module.evidence_bucket.lifecycle_rule) == 0 &&
+      length(module.backup_bucket.lifecycle_rule) == 0
+    )
+    error_message = "The evidence and backup buckets must keep every version: only the state bucket has a lifecycle rule."
+  }
+}
+
+run "the_bucket_module_keeps_20_noncurrent_versions_by_default" {
+  command = plan
+
+  module {
+    source = "../../../modules/gcp/object-storage"
+  }
+
+  variables {
+    name     = "test-state"
+    location = "us-central1"
+  }
+
+  assert {
+    condition = (
+      length(google_storage_bucket.this.lifecycle_rule) == 1 &&
+      one(google_storage_bucket.this.lifecycle_rule[0].condition).num_newer_versions == 21 &&
+      one(google_storage_bucket.this.lifecycle_rule[0].condition).with_state == "ARCHIVED" &&
+      one(google_storage_bucket.this.lifecycle_rule[0].action).type == "Delete" &&
+      one(google_storage_bucket.this.versioning).enabled
+    )
+    error_message = "By default the bucket must keep versions, and delete a noncurrent version that has 21 newer versions."
+  }
+}
+
+run "the_bucket_module_keeps_every_version_without_a_number" {
+  command = plan
+
+  module {
+    source = "../../../modules/gcp/object-storage"
+  }
+
+  variables {
+    name                = "test-evidence"
+    location            = "us-central1"
+    noncurrent_versions = null
+  }
+
+  assert {
+    condition = (
+      length(google_storage_bucket.this.lifecycle_rule) == 0 &&
+      one(google_storage_bucket.this.versioning).enabled
+    )
+    error_message = "With noncurrent_versions = null the bucket must keep versions and have no lifecycle rule."
+  }
+}
+
+run "a_bucket_that_keeps_no_noncurrent_version_is_refused" {
+  command = plan
+
+  module {
+    source = "../../../modules/gcp/object-storage"
+  }
+
+  variables {
+    name                = "test-state"
+    location            = "us-central1"
+    noncurrent_versions = 0
+  }
+
+  expect_failures = [var.noncurrent_versions]
 }
 
 run "without_the_deny_guard_permission_guard_is_empty" {
