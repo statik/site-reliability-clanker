@@ -96,9 +96,10 @@ locals {
     }
   }
 
-  # The state of this environment is below <env_name>/ in the state bucket (the prefix
-  # <env_name>/<layer> of each layer). Objects are listed on the bucket, so the read
-  # condition also matches the bucket.
+  # The state of this environment is below <env_name>/ in the state bucket. The gcs backend
+  # with the prefix <env_name>/<layer> keeps the state of a layer in
+  # <env_name>/<layer>/default.tfstate and its lock in <env_name>/<layer>/default.tflock.
+  # Objects are listed on the bucket, so the read condition also matches the bucket.
   state_bucket_resource = "projects/_/buckets/${var.state_bucket}"
   state_objects         = "${local.state_bucket_resource}/objects/${var.env_name}/"
 
@@ -113,27 +114,41 @@ locals {
     "resource.name.endsWith(\".tflock\")",
   ])
 
+  # The bucket policy keeps the members of one role with one condition (title, description
+  # and expression) in one binding. The reads of the planner and of the appliers have the
+  # same condition, so they are one binding. Each write has its own condition and title.
+  state_read_binding = {
+    role        = "roles/storage.objectViewer"
+    title       = "clanker-state-of-${var.env_name}"
+    description = "Only the state of the environment ${var.env_name}."
+    expression  = local.state_read
+  }
+
+  # As on AWS, an applier reads the state of every layer (terraform_remote_state) and writes
+  # only the state and the lock of its own layer. The slash at the end of the prefix keeps
+  # out a name that only starts with the name of the layer.
   state_bindings = merge(
     {
-      "planner/read" = {
-        identity   = "planner"
-        role       = "roles/storage.objectViewer"
-        title      = "clanker-state-of-${var.env_name}"
-        expression = local.state_read
-      }
+      "planner/read" = merge(local.state_read_binding, { identity = "planner" })
       "planner/lock" = {
-        identity   = "planner"
-        role       = "roles/storage.objectUser"
-        title      = "clanker-state-locks-of-${var.env_name}"
-        expression = local.state_lock
+        identity    = "planner"
+        role        = "roles/storage.objectUser"
+        title       = "clanker-state-locks-of-${var.env_name}"
+        description = "Only the state of the environment ${var.env_name}."
+        expression  = local.state_lock
       }
     },
     {
+      for layer in local.layers :
+      "applier-${layer}/read" => merge(local.state_read_binding, { identity = "applier-${layer}" })
+    },
+    {
       for layer in local.layers : "applier-${layer}/write" => {
-        identity   = "applier-${layer}"
-        role       = "roles/storage.objectUser"
-        title      = "clanker-state-of-${var.env_name}"
-        expression = local.state_read
+        identity    = "applier-${layer}"
+        role        = "roles/storage.objectUser"
+        title       = "clanker-state-of-${var.env_name}-${layer}"
+        description = "Only the state of the layer ${layer} of the environment ${var.env_name}."
+        expression  = "resource.name.startsWith(\"${local.state_objects}${layer}/\")"
       }
     },
   )
@@ -247,7 +262,7 @@ resource "google_storage_bucket_iam_member" "state" {
 
   condition {
     title       = each.value.title
-    description = "Only the state of the environment ${var.env_name}."
+    description = each.value.description
     expression  = each.value.expression
   }
 

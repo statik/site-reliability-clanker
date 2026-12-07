@@ -1070,7 +1070,15 @@ overgrants:
   - identity: applier-10-network
     role: roles/storage.objectUser
     issue: "#386"
-    note: Can write the state of every layer of the environment, not only its own.
+    note: >-
+      Writes only below <env>/10-network/, and holds the other rights of objectUser there, such
+      as update, move and restore.
+  - identity: applier-10-network
+    role: roles/storage.objectViewer
+    issue: "#388"
+    note: >-
+      Reads every object below <env>/ in the state bucket, as on AWS, not only the states that
+      its terraform_remote_state reads.
   - identity: applier-20-cluster
     role: roles/container.admin
     issue: "#386"
@@ -1078,6 +1086,9 @@ overgrants:
   - identity: applier-20-cluster
     role: roles/storage.objectUser
     issue: "#386"
+  - identity: applier-20-cluster
+    role: roles/storage.objectViewer
+    issue: "#388"
   - identity: applier-30-data
     role: roles/cloudsql.admin
     issue: "#386"
@@ -1096,12 +1107,21 @@ overgrants:
   - identity: applier-30-data
     role: roles/storage.objectUser
     issue: "#386"
+  - identity: applier-30-data
+    role: roles/storage.objectViewer
+    issue: "#388"
   - identity: applier-40-platform
     role: roles/container.admin
     issue: "#386"
   - identity: applier-40-platform
     role: roles/storage.objectUser
     issue: "#386"
+  - identity: applier-40-platform
+    role: roles/storage.objectViewer
+    issue: "#388"
   - identity: applier-50-app
     role: roles/storage.objectUser
     issue: "#386"
+  - identity: applier-50-app
+    role: roles/storage.objectViewer
+    issue: "#388"

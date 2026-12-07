@@ -62,7 +62,7 @@ labels. A label value cannot hold a timestamp, so
 |---|---|
 | `observer` | Standing viewer roles for Compute Engine, GKE, Cloud SQL, Filestore, Artifact Registry, Logging and Monitoring. No role that reads a secret value or the state |
 | `planner` | The `observer` roles and `roles/iam.securityReviewer` on the project. On the state bucket it reads the objects below `<env>/` and writes only the lock files `<env>/*.tflock`. It reads the database secret of this environment |
-| `applier-<layer>` | Admin roles for the services of its layer, and the objects below `<env>/` in the state bucket. `applier-30-data` adds versions to the database secret and changes only the Cloud SQL instances `clanker-<env>-30-*`. `applier-40-platform` reads the database secret |
+| `applier-<layer>` | Admin roles for the services of its layer. On the state bucket it reads the objects below `<env>/` (the states that `terraform_remote_state` reads) and writes only those below `<env>/<layer>/`: its state `default.tfstate` and its lock `default.tflock`. `applier-30-data` adds versions to the database secret and changes only the Cloud SQL instances `clanker-<env>-30-*`. `applier-40-platform` reads the database secret |
 | `debugger` | `roles/container.clusterViewer`. Kubernetes RBAC must give the namespace access. These layers do not create that RBAC |
 
 The role lists are in `platform/modules/gcp/agent-identities/main.tf`.
@@ -84,7 +84,12 @@ database of that home:
   cannot allow it, and no Google Cloud document says that one can allow the create of a
   bucket. So `00-bootstrap` makes the backup bucket and the database secret of `30-data`,
   and gives the roles on that secret and on the state bucket only.
-- The state bindings have IAM conditions on the object names below `<env>/`.
+- The state bindings have IAM conditions on the object names. The reads match the bucket and
+  the objects below `<env>/`. The writes of `applier-<layer>` match only the objects below
+  `<env>/<layer>/`, and those of the planner only the `.tflock` objects below `<env>/`. Each
+  condition of a role has its own title: `clanker-state-of-<env>` for the reads,
+  `clanker-state-of-<env>-<layer>` for the writes of an applier and
+  `clanker-state-locks-of-<env>` for the locks.
 - `applier-30-data` has `roles/cloudsql.admin` with an IAM condition: only an instance whose
   name starts with `clanker-<env>-30-`. It lists and reads instances with
   `roles/cloudsql.viewer`, which changes nothing. An environment name has no part `core` and
@@ -95,7 +100,12 @@ database of that home:
   on users: Cloud SQL sets the password of `postgres` when the layer creates the instance.
 - The tests in `00-bootstrap/tests/scope.tftest.hcl` take each name and each prefix out of the
   rendered conditions and check that none matches a name of the home or of another
-  environment, and that no condition has a clause on the type of a resource.
+  environment, and that no condition has a clause on the type of a resource. They check
+  that the write condition of each applier matches the state and the lock of its layer, and
+  no object of another layer, of another environment or outside `<env>/<layer>/`. A mock
+  provider cannot evaluate a condition, so the tests compare each rendered condition with
+  its exact text and test its prefix. `scripts/verify/gcp-permissions-check.sh` evaluates the
+  conditions on the names of `permissions.yaml`.
 
 `applier-10-network` has `roles/compute.networkUser`, `roles/compute.viewer` and a custom
 role of `00-bootstrap` that holds only `compute.addresses.setLabels` (the provider calls it
@@ -115,6 +125,11 @@ Registry.
    authoritative for that role, so OpenTofu removes other members. `broker_principal` cannot
    be an agent identity or the node account.
 3. No binding has a time window, so no grant needs an IAM change.
+4. No agent identity has a Cloud Run role, a token creator role, `run.executions.get`,
+   `run.jobs.run`, `run.jobs.runWithOverrides` or `iam.serviceAccounts.getOpenIdToken`, so
+   it cannot start a job, read an execution or mint an ID token. The tests in
+   `00-bootstrap/tests/scope.tftest.hcl` read the permissions of each role from
+   `role-permissions.yaml`.
 
 ### Guard
 
