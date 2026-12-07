@@ -371,9 +371,10 @@ func TestTheApplyWindowIsOneHourOnAWSAndGoogleCloudAndTheReserveElsewhere(t *tes
 	}
 }
 
-func TestAnApplyOnAWSCanUseTheWindowOfEachLayerAndLocally45Minutes(t *testing.T) {
+func TestAnApplyOnACloudCanUseTheWindowOfEachLayerAndLocally45Minutes(t *testing.T) {
+	google := EnvConfig{Name: "gcp-dev", Cloud: "gcp", Region: "us-central1"}
 	o := &Orchestrator{Envs: map[string]EnvConfig{sandbox.Name: sandbox,
-		localEnv.Name: localEnv}}
+		localEnv.Name: localEnv, google.Name: google}}
 	cases := []struct {
 		wi   WorkItem
 		want time.Duration
@@ -384,6 +385,10 @@ func TestAnApplyOnAWSCanUseTheWindowOfEachLayerAndLocally45Minutes(t *testing.T)
 		{WorkItem{Env: sandbox.Name, Layers: sandbox.BlankSlateLayers()},
 			5*time.Hour + 20*time.Minute},
 		{WorkItem{Env: sandbox.Name, Layers: []string{"20-cluster"}},
+			time.Hour + 20*time.Minute},
+		{WorkItem{Env: google.Name, Layers: google.BlankSlateLayers()},
+			5*time.Hour + 20*time.Minute},
+		{WorkItem{Env: google.Name, Layers: []string{"10-network"}},
 			time.Hour + 20*time.Minute},
 	}
 	for _, c := range cases {
