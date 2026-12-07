@@ -19,6 +19,16 @@ const (
 	// TaskStopGrace is the grace of the programs of a runner that a launcher started. It
 	// leaves the runner time to end before its launcher kills it.
 	TaskStopGrace = TaskStopTime - 20*time.Second
+	// CloudRunStopTime is how long Cloud Run waits for a task to end after it sent SIGTERM,
+	// at a cancel or at the timeout of the task, before it sends SIGKILL: 10 seconds, in the
+	// container runtime contract of Cloud Run. Unlike the stop timeout of Fargate, a job
+	// cannot set it.
+	CloudRunStopTime = 10 * time.Second
+	// CloudRunStopGrace is the grace of the programs of a runner on Cloud Run. It leaves the
+	// runner 2 seconds to kill what is left and end before Cloud Run kills it. OpenTofu saves
+	// its state and releases its lock only when the calls that run end within it, so a long
+	// create on Cloud Run can leave a lock that a person must release.
+	CloudRunStopGrace = CloudRunStopTime - 2*time.Second
 	// operatorStopGrace is the grace in the commands of the operator, which no launcher
 	// kills. As in the home stack of the installer, OpenTofu can finish a create of a
 	// database, which takes minutes.

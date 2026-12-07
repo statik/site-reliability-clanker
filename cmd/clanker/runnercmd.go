@@ -6,16 +6,22 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/dispatch"
+	"github.com/statik/site-reliability-clanker/internal/gcemetadata"
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
 	"github.com/statik/site-reliability-clanker/internal/launch"
 	"github.com/statik/site-reliability-clanker/internal/runner"
 )
+
+// cloudRunExecutionEnv names the execution of a task of a Cloud Run job. Cloud Run sets it
+// in each task, so the runner is on Cloud Run when it is set.
+const cloudRunExecutionEnv = "CLOUD_RUN_EXECUTION"
 
 // runRunner is the runner process: it runs the one job of its token and ends. The control
 // plane starts it. A person does not.
@@ -25,25 +31,67 @@ func runRunner(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	coreURL, token := os.Getenv(dispatch.CoreURLEnv), os.Getenv(dispatch.TokenEnv)
-	if *dir == "" || coreURL == "" || token == "" {
-		return fmt.Errorf("the runner needs --data, %s and %s: the control plane starts the "+
-			"runner, a person does not", dispatch.CoreURLEnv, dispatch.TokenEnv)
-	}
-	absolute, err := filepath.Abs(*dir)
-	if err != nil {
-		return fmt.Errorf("resolve the runner directory: %w", err)
-	}
-	r, err := runner.New(absolute)
+	return serveRunner(ctx, *dir, runnerHost{getenv: os.Getenv, metadata: gcemetadata.New()})
+}
+
+// runnerHost is what the runner reads from the place where it runs: its variables, and the
+// metadata server on Google Cloud. Tests replace them.
+type runnerHost struct {
+	getenv   func(string) string
+	metadata gcemetadata.Reader
+	// http makes the requests to the core. Nil is the default client of runner.Client.
+	http *http.Client
+}
+
+// serveRunner runs the one job of the token of the variables of host, with dir as the
+// directory of the runner.
+func serveRunner(ctx context.Context, dir string, host runnerHost) error {
+	client, err := runnerClient(dir, host)
 	if err != nil {
 		return err
 	}
-	// A stop of the runner (SIGTERM from ECS or from the local launcher) ends ctx. The
+	return client.Serve(ctx)
+}
+
+// runnerClient returns the runner of the one job of the token of the variables of host.
+func runnerClient(dir string, host runnerHost) (*runner.Client, error) {
+	coreURL, token := host.getenv(dispatch.CoreURLEnv), host.getenv(dispatch.TokenEnv)
+	if dir == "" || coreURL == "" || token == "" {
+		return nil, fmt.Errorf("the runner needs --data, %s and %s: the control plane starts "+
+			"the runner, a person does not", dispatch.CoreURLEnv, dispatch.TokenEnv)
+	}
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve the runner directory: %w", err)
+	}
+	r, err := runner.New(absolute)
+	if err != nil {
+		return nil, err
+	}
+	// A stop of the runner (SIGTERM from ECS, Cloud Run or the local launcher) ends ctx. The
 	// program of the job then gets an interrupt and the grace that fits in the time that the
 	// launcher gives the runner.
 	r.StopGrace = runner.TaskStopGrace
-	client := &runner.Client{CoreURL: coreURL, Token: token, Runner: r}
-	return client.Serve(ctx)
+	client := &runner.Client{CoreURL: coreURL, Token: token, Runner: r, HTTP: host.http}
+	if execution := host.getenv(cloudRunExecutionEnv); execution != "" {
+		onCloudRun(client, r, host.metadata, execution)
+	}
+	return client, nil
+}
+
+// onCloudRun makes the runner of a Cloud Run execution prove which runner it is, and fits
+// its grace in the 10 seconds that Cloud Run gives a task after SIGTERM. The core reaches the
+// runner through a load balancer, so it cannot tell the runner by its address: the first
+// fetch carries an ID token of the runner account, whose audience is the core URL exactly as
+// the runner got it, and the name of the execution.
+func onCloudRun(client *runner.Client, r *runner.Runner, metadata gcemetadata.Reader,
+	execution string) {
+	r.StopGrace = runner.CloudRunStopGrace
+	audience := client.CoreURL
+	client.Identity = func(ctx context.Context) (string, string, error) {
+		idToken, err := metadata.Identity(ctx, audience)
+		return idToken, execution, err
+	}
 }
 
 // recordRefusal returns the function that records in the audit log a request of a runner
