@@ -72,15 +72,16 @@ func freeAddr(t *testing.T) string {
 }
 
 // runGCPCore starts the core of an instance of Compute Engine whose metadata server names the
-// environment prod and whose project has the secrets, and waits until it answers.
-func runGCPCore(t *testing.T, addr string, secrets map[string][]byte) {
+// environment prod and gives the token instance-token, with the started project as its
+// Secret Manager and the Google APIs of endpoints, and waits until it answers.
+func runGCPCore(t *testing.T, addr string, project *gcptest.Project, endpoints googleEndpoints) {
 	t.Helper()
 	values := instanceValues()
 	values["instance/attributes/"+gcpEnvAttribute] = "prod"
-	project := gcptest.Start(t, &gcptest.Project{Token: "instance-token", Secrets: secrets})
 	standby := testStandby(gcptest.StartMetadata(t, &gcptest.Metadata{Token: "instance-token",
 		Values: values}), answeringDNS)
 	standby.secretsURL = project.URL() + "/secretmanager/"
+	standby.endpoints = endpoints
 	o, err := parse("up", []string{"--cloud", "gcp", "--source", "../..", "--addr", addr,
 		"--demo=false"})
 	if err != nil {
@@ -106,10 +107,13 @@ func runGCPCore(t *testing.T, addr string, secrets map[string][]byte) {
 // any grant or job.
 func TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep(t *testing.T) {
 	captureLog(t)
+	t.Setenv(gcpBootstrapEnv, "")
+	t.Setenv(gcpRunnerEnv, "")
 	database := storetest.Database(t)
 	addr, relay := freeAddr(t), freeAddr(t)
 	secrets := gcpCoreSettings(t, database, "http://"+addr, relay, echoServer(t))
-	runGCPCore(t, addr, secrets)
+	runGCPCore(t, addr, gcptest.Start(t, &gcptest.Project{Token: "instance-token",
+		Secrets: secrets}), googleEndpoints{})
 	base := "http://" + addr
 	addToken(t, database)
 
@@ -117,8 +121,9 @@ func TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep(t *testin
 	checkRequest(t, base, http.MethodGet, "/api/v1/forge/repos", "the forge", http.StatusOK,
 		orchestrator.PlatformRepo)
 	environment := overviewEnvironment(t, base, "prod")
-	if environment["cloud"] != "gcp" || environment["no_runner"] != gcpNoRunner ||
-		environment["start_blocker"] != gcpNoRunner {
+	reason := gcpNoRunner(os.Getenv)
+	if environment["cloud"] != "gcp" || environment["no_runner"] != reason ||
+		environment["start_blocker"] != reason {
 		t.Errorf("the overview shows %v, want the environment prod without a runner", environment)
 	}
 	status, body := request(t, base, http.MethodPost, "/api/v1/environments/prod/blank-slate")
@@ -130,9 +135,9 @@ func TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep(t *testin
 		t.Fatal(err)
 	}
 	failed := waitForFailure(t, base, created.ID)
-	if failed.Actor != "orchestrator" || failed.Data["reason"] != gcpNoRunner {
+	if failed.Actor != "orchestrator" || failed.Data["reason"] != reason {
 		t.Errorf("the work item failed by %s with %v, want the orchestrator and %q", failed.Actor,
-			failed.Data["reason"], gcpNoRunner)
+			failed.Data["reason"], reason)
 	}
 	_, events := request(t, base, http.MethodGet, "/api/v1/events?work_item="+created.ID)
 	for _, kind := range []string{"grant.issued", "plan.created", "plan.failed"} {

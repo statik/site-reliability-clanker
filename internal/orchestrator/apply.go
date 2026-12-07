@@ -396,20 +396,22 @@ func (o *Orchestrator) wait(wi *WorkItem, windows policy.Windows) (bool, error) 
 // defaultApplyTimeout is how long the apply of a work item can take off AWS.
 const defaultApplyTimeout = 45 * time.Minute
 
-// awsApplyMargin is how long the apply of a work item on AWS can run after the apply
-// windows of its layers: for the plans of deferred layers, the verification and a rollback.
-// The verification of a first deployment can take about 14 minutes, because it waits up to
-// 10 minutes for a new load balancer to answer.
-const awsApplyMargin = 20 * time.Minute
+// cloudApplyMargin is how long the apply of a work item on AWS or Google Cloud can run after
+// the apply windows of its layers: for the plans of deferred layers, the verification and a
+// rollback. The verification of a first deployment can take about 14 minutes, because it
+// waits up to 10 minutes for a new load balancer to answer.
+const cloudApplyMargin = 20 * time.Minute
 
-// applyTimeout returns how long the apply of a work item can take. On AWS each layer can
-// use its apply window, and awsApplyMargin follows. Elsewhere it is defaultApplyTimeout.
+// applyTimeout returns how long the apply of a work item can take. On AWS and Google Cloud
+// each layer can use its apply window, and cloudApplyMargin follows. Elsewhere it is
+// defaultApplyTimeout.
 func (o *Orchestrator) applyTimeout(wi WorkItem) time.Duration {
 	env := o.Envs[wi.Env]
-	if _, _, isRunbook := RunbookOf(wi); isRunbook || env.Cloud != awsCloud {
+	_, _, isRunbook := RunbookOf(wi)
+	if isRunbook || (env.Cloud != awsCloud && env.Cloud != gcpCloud) {
 		return defaultApplyTimeout
 	}
-	return time.Duration(len(wi.Layers))*env.ApplyWindow() + awsApplyMargin
+	return time.Duration(len(wi.Layers))*env.ApplyWindow() + cloudApplyMargin
 }
 
 func (o *Orchestrator) applyInBackground(wi WorkItem) {

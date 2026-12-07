@@ -25,6 +25,11 @@ type Metadata struct {
 	Flaky int
 	// TokenStatus, when it is not 0, is the status that each read of the token answers.
 	TokenStatus int
+	// IDToken, when set, gives the ID token of the default service account for an audience,
+	// as the metadata server of a Cloud Run task gives it to the task: a test signs it with a
+	// Signer. Without it the path of ID tokens answers 404. A read with no audience answers
+	// 400, as Google's answers.
+	IDToken func(audience string) string
 
 	mu    sync.Mutex
 	calls []string
@@ -39,7 +44,7 @@ func StartMetadata(t testing.TB, m *Metadata) string {
 	return server.URL + "/computeMetadata/v1/"
 }
 
-// Calls returns the paths that were read, in order.
+// Calls returns the paths that were read, in order, each with its query when it has one.
 func (m *Metadata) Calls() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -54,7 +59,11 @@ func (m *Metadata) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Missing Metadata-Flavor:Google header.", http.StatusForbidden)
 		return
 	}
-	m.calls = append(m.calls, key)
+	call := key
+	if r.URL.RawQuery != "" {
+		call += "?" + r.URL.RawQuery
+	}
+	m.calls = append(m.calls, call)
 	w.Header().Set("Metadata-Flavor", "Google")
 	if m.Flaky > 0 {
 		m.Flaky--
@@ -66,6 +75,8 @@ func (m *Metadata) serve(w http.ResponseWriter, r *http.Request) {
 		m.serveToken(w)
 	case "instance/service-accounts/default/email":
 		m.serveValue(w, key, m.Token != "")
+	case "instance/service-accounts/default/identity":
+		m.serveIdentity(w, r.URL.Query().Get("audience"))
 	default:
 		m.serveValue(w, key, true)
 	}
@@ -78,6 +89,17 @@ func (m *Metadata) serveValue(w http.ResponseWriter, key string, allowed bool) {
 		return
 	}
 	_, _ = io.WriteString(w, value+"\n")
+}
+
+func (m *Metadata) serveIdentity(w http.ResponseWriter, audience string) {
+	switch {
+	case m.IDToken == nil:
+		http.Error(w, "no service account", http.StatusNotFound)
+	case audience == "":
+		http.Error(w, "non-empty audience parameter required", http.StatusBadRequest)
+	default:
+		_, _ = io.WriteString(w, m.IDToken(audience))
+	}
 }
 
 func (m *Metadata) serveToken(w http.ResponseWriter) {

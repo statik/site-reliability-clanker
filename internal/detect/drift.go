@@ -18,8 +18,14 @@ var driftLayers = []string{"30-data", "40-platform", "50-app"}
 // the environment differs from the code. The work item of the check becomes the
 // reconciliation and waits for approval; without changes it closes as a tier T0 check.
 // Each check writes its drift report (internal/drift), also when the plans are clean: the
-// report lists what another tool owns.
+// report lists what another tool owns. In an environment where only the changes that people
+// push run plans (orchestrator.EnvConfig.OnlyPushedChanges), it plans nothing.
 func (d *Detector) CheckDrift(ctx context.Context, env string) (orchestrator.WorkItem, error) {
+	if config := d.Orch.Envs[env]; config.OnlyPushedChanges() {
+		return orchestrator.WorkItem{}, fmt.Errorf("drift check of %s: only the changes that "+
+			"people push run plans on %s for now, so the control plane runs no nightly drift "+
+			"check there (#388)", env, config.Cloud)
+	}
 	wi, err := d.NewDriftCheck(env, "detector:drift", "Nightly plan of every layer "+
 		"against the code on main")
 	if err != nil {

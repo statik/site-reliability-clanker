@@ -55,7 +55,7 @@ type Runner struct {
 	// StopGrace is how long the program of a job has to end after the context of the job
 	// ended and the runner interrupted the program. Then the runner kills it. Zero means 30
 	// minutes, for the commands of the operator. A runner that a launcher started has
-	// TaskStopGrace.
+	// TaskStopGrace, or CloudRunStopGrace on Cloud Run.
 	StopGrace time.Duration
 
 	digestOnce sync.Once

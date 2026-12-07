@@ -553,24 +553,26 @@ func (c *components) releaseOnError(err *error) {
 	}
 }
 
-// envConfig returns the environment of the control plane. On AWS it reads the outputs of
-// layer 00-bootstrap, which give the broker its issuer, and the variables of the layers. On
-// Google Cloud the environment has no runner yet, so each step that needs one fails with
-// the reason.
-func envConfig(c *components, o options, on *target) (orchestrator.EnvConfig, error) {
+// envConfig returns the environment of the control plane. On AWS and Google Cloud it reads
+// the outputs of layer 00-bootstrap, which give the broker its issuer. On AWS it also reads
+// the variables of the layers. On Google Cloud an environment without the settings of its
+// runners has no runner, so each step that needs one fails with the reason.
+func envConfig(ctx context.Context, c *components, o options, on *target) (
+	orchestrator.EnvConfig, error) {
 	env := orchestrator.EnvConfig{Name: o.env, Cloud: o.cloud}
-	if o.cloud == "gcp" {
-		env.NoRunner = gcpNoRunner
-	}
-	if o.cloud != "aws" {
-		return env, nil
-	}
 	var err error
-	if env, on.issuer, err = awsEnvironment(c, env, o.aws.sts); err != nil {
+	switch o.cloud {
+	case "gcp":
+		env, on.issuer, err = gcpEnvironment(ctx, c, env, o.gcp)
+		return env, err
+	case "aws":
+		if env, on.issuer, err = awsEnvironment(c, env, o.aws.sts); err != nil {
+			return env, err
+		}
+		env.Variables, err = layerVariables(o.source, o.cloud, os.Getenv)
 		return env, err
 	}
-	env.Variables, err = layerVariables(o.source, o.cloud, os.Getenv)
-	return env, err
+	return env, nil
 }
 
 // buildPipeline opens the database and makes the parts that carry a change: the clock, the
@@ -583,7 +585,7 @@ func buildPipeline(ctx context.Context, c *components, o options, on *target,
 	}
 	c.log = audit.New(c.db, c.clock)
 	c.forge = forge.New(c.db)
-	env, err := envConfig(c, o, on)
+	env, err := envConfig(ctx, c, o, on)
 	if err != nil {
 		return err
 	}
@@ -824,24 +826,11 @@ func signDemoApprovals(orch *orchestrator.Orchestrator) error {
 	return nil
 }
 
-// firstRun signs the demo standing approvals and opens the blank-slate work item when the
-// control plane has no work item yet.
+// firstRun signs the demo standing approvals and opens and plans the blank-slate work item
+// when the control plane has no work item yet.
 func firstRun(ctx context.Context, c *components, o options) error {
-	items, err := c.orch.List()
-	if err != nil || len(items) > 0 {
-		return err
-	}
-	if o.demo {
-		if err := signDemoApprovals(c.orch); err != nil {
-			return err
-		}
-	}
-	wi, err := c.orch.Create(orchestrator.NewWorkItem{
-		Title: "Blank-slate deployment of " + o.env, Kind: orchestrator.KindBlankSlate, Env: o.env,
-		Layers:  c.orch.Envs[o.env].BlankSlateLayers(),
-		Trigger: "First run: no layer of this environment exists",
-		Actor:   "orchestrator"})
-	if err != nil {
+	wi, proposed, err := proposeFirstDeployment(c, o)
+	if err != nil || !proposed {
 		return err
 	}
 	go func() {
@@ -852,15 +841,46 @@ func firstRun(ctx context.Context, c *components, o options) error {
 	return nil
 }
 
+// proposeFirstDeployment signs the demo standing approvals and opens the blank-slate work
+// item when the control plane has no work item yet. It reports whether it opened one. In an
+// environment where only the changes that people push run plans, it opens none.
+func proposeFirstDeployment(c *components, o options) (orchestrator.WorkItem, bool, error) {
+	items, err := c.orch.List()
+	if err != nil || len(items) > 0 {
+		return orchestrator.WorkItem{}, false, err
+	}
+	if o.demo {
+		if err := signDemoApprovals(c.orch); err != nil {
+			return orchestrator.WorkItem{}, false, err
+		}
+	}
+	env := c.orch.Envs[o.env]
+	if env.OnlyPushedChanges() {
+		slog.Info("the control plane proposes no blank-slate deployment: only the changes "+
+			"that people push run plans on this cloud for now (#388)", "cloud", env.Cloud,
+			"env", o.env)
+		return orchestrator.WorkItem{}, false, nil
+	}
+	wi, err := c.orch.Create(orchestrator.NewWorkItem{
+		Title: "Blank-slate deployment of " + o.env, Kind: orchestrator.KindBlankSlate, Env: o.env,
+		Layers:  env.BlankSlateLayers(),
+		Trigger: "First run: no layer of this environment exists",
+		Actor:   "orchestrator"})
+	return wi, err == nil, err
+}
+
 // standbyReason says why the control plane cannot plan the layers of its environment, or
-// is empty when it can: on the local target, and on AWS when the broker has an issuer of
-// STS sessions, the dispatcher has a launcher of runner tasks, and the environment has a
-// state backend. An environment without a runner gives its reason.
+// is empty when it can: on the local target; on AWS when the broker has an issuer of STS
+// sessions, the dispatcher has a launcher of runner tasks, and the environment has a state
+// backend; and on Google Cloud when the environment has a runner, which both settings of
+// the runners give.
 func standbyReason(cloud string, env orchestrator.EnvConfig, hasIssuer bool,
 	launcher dispatch.Launcher) string {
 	switch cloud {
 	case "local":
 		return ""
+	case "gcp":
+		return env.NoRunner
 	case "aws":
 		missing := []string{}
 		if !hasIssuer || len(env.Backend) == 0 {
@@ -874,9 +894,6 @@ func standbyReason(cloud string, env orchestrator.EnvConfig, hasIssuer bool,
 		}
 		return "set " + strings.Join(missing, " and ")
 	default:
-		if env.NoRunner != "" {
-			return env.NoRunner
-		}
 		return "the control plane cannot plan a layer on " + cloud + " yet"
 	}
 }

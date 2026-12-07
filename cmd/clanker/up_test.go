@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/statik/site-reliability-clanker/internal/dispatch"
@@ -50,26 +52,56 @@ func TestTheLocalTargetNeverStandsByAndAnotherCloudAlwaysDoes(t *testing.T) {
 		someLauncher{}); got != want {
 		t.Errorf("azure: reason %q, want %q", got, want)
 	}
-	if got := standbyReason("gcp", orchestrator.EnvConfig{Cloud: "gcp", NoRunner: gcpNoRunner},
-		true, someLauncher{}); got != gcpNoRunner {
-		t.Errorf("gcp: reason %q, want %q", got, gcpNoRunner)
+	reason := gcpNoRunner(environment(nil))
+	if got := standbyReason("gcp", orchestrator.EnvConfig{Cloud: "gcp", NoRunner: reason},
+		true, someLauncher{}); got != reason {
+		t.Errorf("gcp: reason %q, want %q", got, reason)
+	}
+	if got := standbyReason("gcp", orchestrator.EnvConfig{Cloud: "gcp"}, true,
+		someLauncher{}); got != "" {
+		t.Errorf("gcp with a runner: reason %q, want none", got)
 	}
 }
 
-// The core on Google Cloud has no launcher of runners: a job that reaches the dispatcher
-// fails with the reason, and the environment names it.
-func TestTheCoreOnGoogleCloudHasNoRunnerAndSaysWhy(t *testing.T) {
+// Without the settings of its runners, the core on Google Cloud has no runner, and the
+// reason names exactly the missing settings.
+func TestTheReasonWithoutARunnerOnGoogleCloudNamesEachMissingSetting(t *testing.T) {
+	cases := map[string][]string{
+		gcpBootstrapEnv + " and " + gcpRunnerEnv: {"", ""},
+		gcpRunnerEnv:                             {exampleGCPBootstrap, ""},
+		gcpBootstrapEnv:                          {"", exampleGCPRunner},
+	}
+	for missing, settings := range cases {
+		runnerSettings(t, settings[0], settings[1], "https://core.example.test", "")
+		if reason := gcpNoRunner(os.Getenv); !strings.Contains(reason, "set "+missing+" (") {
+			t.Errorf("the reason %q does not name %s", reason, missing)
+		}
+	}
+}
+
+// Without the bootstrap setting, the environment of the core on Google Cloud has no runner.
+func TestTheCoreOnGoogleCloudWithoutTheBootstrapHasNoRunner(t *testing.T) {
+	runnerSettings(t, "", exampleGCPRunner, "https://core.example.test", "")
+	env, err := envConfig(context.Background(), nil, options{cloud: "gcp", env: "prod"},
+		&target{})
+	if err != nil || env.NoRunner != gcpNoRunner(os.Getenv) || env.NoRunner == "" ||
+		env.Name != "prod" {
+		t.Errorf("environment = %+v, %v; want no runner", env, err)
+	}
+}
+
+// Without the runner setting, the core on Google Cloud has no launcher of runners: a job
+// that reaches the dispatcher fails with the reason.
+func TestTheCoreOnGoogleCloudWithoutTheRunnerSettingFailsEachJob(t *testing.T) {
+	runnerSettings(t, exampleGCPBootstrap, "", "", "")
 	d, err := newDispatcher(context.Background(), options{cloud: "gcp", addr: ":7070"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	reason := gcpNoRunner(os.Getenv)
 	if err := d.Launcher.Launch(context.Background(), "token", jobspec.Spec{}); err == nil ||
-		err.Error() != gcpNoRunner {
-		t.Errorf("launch: %v, want %q", err, gcpNoRunner)
-	}
-	env, err := envConfig(nil, options{cloud: "gcp", env: "prod"}, &target{})
-	if err != nil || env.NoRunner != gcpNoRunner || env.Name != "prod" {
-		t.Errorf("environment = %+v, %v; want the reason of Google Cloud", env, err)
+		err.Error() != reason || !strings.Contains(reason, "set "+gcpRunnerEnv+" (") {
+		t.Errorf("launch: %v, want %q", err, reason)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -46,7 +47,16 @@ const (
 	maxAnswer = 64 << 10
 	// callTimeout limits one call of the client of New.
 	callTimeout = 30 * time.Second
+	// attempts is how many times the issuer asks IAM Credentials for one token while Google
+	// answers 429 Too Many Requests or a status of 500 or more, which can pass: three in all,
+	// as the standard retryer of the AWS SDK asks STS on AWS. Another answer of 400 or more
+	// is a refusal that a new call does not change.
+	attempts = 3
 )
+
+// retryWait is the wait before the second call of a token, doubled before the third: 1 and
+// 2 seconds. Tests shorten it.
+var retryWait = time.Second
 
 // Credentials issues the credentials of grants on Google Cloud.
 type Credentials struct {
@@ -205,30 +215,73 @@ func (c Credentials) generate(ctx context.Context, g broker.Grant, account strin
 	if err != nil {
 		return nil, fmt.Errorf("grant %s: encode the request of a token: %w", g.ID, err)
 	}
+	text, err := c.ask(ctx, g, account, core, body)
+	if err != nil {
+		return nil, err
+	}
+	return parseToken(g, account, text)
+}
+
+// ask calls generateAccessToken until it answers 200, and returns that answer. While Google
+// answers a status that can pass, it calls again after a wait, attempts times in all.
+func (c Credentials) ask(ctx context.Context, g broker.Grant, account string,
+	core *oauth2.Token, body []byte) ([]byte, error) {
+	wait := retryWait
+	for attempt := 1; ; attempt++ {
+		status, text, err := c.post(ctx, g, account, core, body)
+		switch {
+		case err != nil:
+			return nil, err
+		case status == http.StatusOK:
+			return text, nil
+		case !passing(status):
+			return nil, refusal(g, account, status, text)
+		case attempt == attempts:
+			return nil, fmt.Errorf("%w. The issuer asked %d times", refusal(g, account, status,
+				text), attempts)
+		}
+		slog.Warn("IAM Credentials cannot give a token now, so the issuer asks again",
+			"grant", g.ID, "service_account", account, "status", status, "wait", wait)
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("grant %s: %w (last answer: %w)", g.ID, ctx.Err(),
+				refusal(g, account, status, text))
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
+}
+
+// passing reports whether an answer of IAM Credentials can be another one at a new call.
+func passing(status int) bool {
+	return status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+}
+
+// post makes one call of generateAccessToken for an account and returns the status and the
+// answer, which holds the token when the status is 200.
+func (c Credentials) post(ctx context.Context, g broker.Grant, account string,
+	core *oauth2.Token, body []byte) (int, []byte, error) {
 	address := c.Endpoint + "v1/projects/-/serviceAccounts/" + url.PathEscape(account) +
 		":generateAccessToken"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address,
 		bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("grant %s: make the request of a token: %w", g.ID, err)
+		return 0, nil, fmt.Errorf("grant %s: make the request of a token: %w", g.ID, err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	core.SetAuthHeader(request)
 	response, err := c.Client.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("grant %s: ask IAM Credentials for a token of %s: %w", g.ID,
+		return 0, nil, fmt.Errorf("grant %s: ask IAM Credentials for a token of %s: %w", g.ID,
 			account, err)
 	}
 	defer response.Body.Close()
 	text, err := io.ReadAll(io.LimitReader(response.Body, maxAnswer))
 	if err != nil {
-		return nil, fmt.Errorf("grant %s: read the answer of IAM Credentials for %s: %w", g.ID,
-			account, err)
+		return 0, nil, fmt.Errorf("grant %s: read the answer of IAM Credentials for %s: %w",
+			g.ID, account, err)
 	}
-	if response.StatusCode != http.StatusOK {
-		return nil, refusal(g, account, response.StatusCode, text)
-	}
-	return parseToken(g, account, text)
+	return response.StatusCode, text, nil
 }
 
 // parseToken reads the token in an answer of IAM Credentials. An error never holds the

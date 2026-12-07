@@ -1,6 +1,8 @@
 // Package gcemetadata reads the metadata server of Compute Engine: the identity of the
-// instance (project, zone, name, service account) and the access token of its service
-// account. The core on Google Cloud uses the token to read its settings from Secret Manager.
+// instance (project, zone, name, service account), the access token of its service account
+// and the ID tokens of that account. The core on Google Cloud uses the token to read its
+// settings from Secret Manager. A Cloud Run task has the same metadata server, and a runner
+// there proves its account to the core with an ID token.
 package gcemetadata
 
 import (
@@ -10,7 +12,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -123,10 +127,12 @@ func (r Reader) get(ctx context.Context, key string) (value string, transient bo
 		return "", false, fmt.Errorf("%s: %w", key, ErrNotFound)
 	case response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500:
 		return "", true, fmt.Errorf("%s answered %s", key, response.Status)
-	case response.StatusCode != http.StatusOK ||
-		response.Header.Get("Metadata-Flavor") != "Google":
+	case response.Header.Get("Metadata-Flavor") != "Google":
 		return "", false, fmt.Errorf("%s answered %s without the header Metadata-Flavor: "+
 			"Google: this is not the metadata server of Compute Engine", key, response.Status)
+	case response.StatusCode != http.StatusOK:
+		return "", false, fmt.Errorf("the metadata server answered %s for %s", response.Status,
+			key)
 	}
 	return strings.TrimSpace(string(body)), false, nil
 }
@@ -157,6 +163,35 @@ func (r Reader) Token(ctx context.Context) (*oauth2.Token, error) {
 	}
 	return &oauth2.Token{AccessToken: answer.AccessToken, TokenType: answer.TokenType,
 		Expiry: time.Now().Add(time.Duration(answer.ExpiresIn) * time.Second)}, nil
+}
+
+// identityKey is the ID token of the default service account of the instance.
+const identityKey = "instance/service-accounts/default/identity"
+
+// Identity reads a Google ID token of the default service account whose audience is
+// audience, exactly as given: the aud claim of the token is this text, and a reader that
+// compares it with its own URL refuses a token with a slash more or less. The token has the
+// full format, with every claim that the server gives. On a Cloud Run task the default
+// service account is the account of the task. No error holds the token.
+func (r Reader) Identity(ctx context.Context, audience string) (string, error) {
+	if audience == "" {
+		return "", errors.New("an ID token needs an audience: the metadata server gives none " +
+			"without one")
+	}
+	query := url.Values{"audience": {audience}, "format": {"full"}}
+	text, err := r.Get(ctx, identityKey+"?"+query.Encode())
+	if errors.Is(err, ErrNotFound) {
+		return "", fmt.Errorf("the instance has no service account, so the metadata "+
+			"server gives no ID token: %w", err)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read an ID token for the audience %s: %w", audience, err)
+	}
+	if parts := strings.Split(text, "."); len(parts) != 3 || slices.Contains(parts, "") {
+		return "", fmt.Errorf("the metadata server gave an ID token for the audience %s "+
+			"that is not a JSON Web Token of three parts", audience)
+	}
+	return text, nil
 }
 
 // TokenSource returns the access tokens of the default service account. It reads a new token
