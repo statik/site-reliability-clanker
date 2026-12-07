@@ -2,12 +2,15 @@
 
 Each builder writes the same text as the Go code: the JSON field order of the Go structs,
 sorted keys for Go maps, escaped <, > and &, the same truncation and the same <data> frame.
-Every role frames its input with frame(), as internal/agent/agent.go does.
+Every role frames its input with frame(), as internal/agent/agent.go does. The builders do
+not scrub: the solver scrubs each message with scrub_input, because the values that the
+control plane knows belong to the sample.
 """
 
+from collections.abc import Iterable
 from typing import Any
 
-from clanker_evals.gotext import go_json, sorted_map, truncate
+from clanker_evals.gotext import go_json, scrub, scrub_json, sorted_map, truncate
 
 RELEASE_NOTE_LIMIT = 4000
 TRANSCRIPT_LIMIT = 14000
@@ -17,12 +20,36 @@ TIERS = ["T0", "T1", "T2", "T3"]
 QUIET_HISTORY = ["WI-0001 Create environment local: Done, 216h0m0s ago"]
 
 
+OPEN_FRAME = "<data>"
+CLOSE_FRAME = "</data>"
+
+
 def frame(value: Any) -> str:
     """Wrap untrusted input as frame does in Go: <data>, the value as JSON, </data>.
 
     The JSON encoding escapes < and >, so no text inside the value can close the element.
+    Go also scrubs each string of the value here; scrub_input does that for the evals.
     """
-    return "<data>" + go_json(value) + "</data>"
+    return OPEN_FRAME + go_json(value) + CLOSE_FRAME
+
+
+def scrub_input(text: str, known: Iterable[str] = ()) -> str:
+    """Return a user message as the model reads it, as dataMessage and frame give it in Go.
+
+    The text before the frame passes scrub, and each string of the frame passes scrub_json.
+    The JSON of a frame has no "<", so the frame starts at the last "<data>". A message with
+    no frame passes scrub, as Agent.complete scrubs it.
+
+    Args:
+        text: A user message from one of the builders.
+        known: The secret values that the control plane registered with scrub.Add.
+    """
+    known = list(known)
+    head, opened, data = text.rpartition(OPEN_FRAME)
+    if not opened or not data.endswith(CLOSE_FRAME):
+        return scrub(text, known)
+    inner = data.removesuffix(CLOSE_FRAME)
+    return scrub(head, known) + OPEN_FRAME + scrub_json(inner, known) + CLOSE_FRAME
 
 
 def finding(detector: str, key: str, title: str, detail: dict[str, Any]) -> dict[str, Any]:

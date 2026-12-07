@@ -172,8 +172,8 @@ func (a *Agent) Draft(ctx context.Context, f detect.Finding) (orchestrator.WorkI
 	d := &draft{finding: f, cloud: a.Orch.Envs[f.Env].Cloud, branch: draftBranch(f)}
 	messages := []ChatMessage{
 		{Role: "system", Content: a.App.Render(authorSystem)},
-		{Role: "user", Content: frame(map[string]any{"finding": f, "cloud": d.cloud,
-			"tfvars_path": "platform/stacks/" + d.cloud + "/<layer>/terraform.tfvars"})},
+		dataMessage("", map[string]any{"finding": f, "cloud": d.cloud,
+			"tfvars_path": "platform/stacks/" + d.cloud + "/<layer>/terraform.tfvars"}),
 	}
 	for step := range 8 {
 		resp, err := a.complete(ctx, RoleAuthor, "", Request{ReplayKey: "author_" + f.Key,

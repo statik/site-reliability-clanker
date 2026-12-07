@@ -79,6 +79,8 @@ class AuthorSession:
 
     repos: Repos
     finding_key: str
+    # The secret values that the control plane registered with scrub.Add.
+    known: list[str] = field(default_factory=list)
     cloud: str = "local"
     branch_files: dict[str, str] = field(default_factory=dict)
     edits: list[dict[str, str]] = field(default_factory=list)
@@ -97,7 +99,7 @@ class AuthorSession:
         content = self.repos[repo].get(path)
         if content is None:
             raise ToolRefusedError(f"file {path} is not in {repo}")
-        return truncate(scrub(content), READ_FILE_LIMIT)
+        return truncate(scrub(content, self.known), READ_FILE_LIMIT)
 
     def _set_tfvar(self, args: dict[str, str]) -> str:
         layer, name, value = args.get("layer", ""), args.get("name", ""), args.get("value", "")
@@ -129,8 +131,8 @@ class AuthorSession:
             raise ToolRefusedError("the pull request is already open")
         self.pull = {
             "id": 1,
-            "title": truncate(scrub(args.get("title", "")), PULL_TITLE_LIMIT),
-            "body": scrub(args.get("body", "")),
+            "title": truncate(scrub(args.get("title", ""), self.known), PULL_TITLE_LIMIT),
+            "body": scrub(args.get("body", ""), self.known),
             "branch": self.branch,
         }
         return f"pull request #{self.pull['id']} is open"

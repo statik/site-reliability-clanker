@@ -36,14 +36,27 @@ def test_scrub_rules_match_go() -> None:
     assert rules, "no rule found in scrub.go; the parser of this test needs an update"
     assert len(rules) == source.count("regexp.MustCompile(")
     assert rules == gotext.GO_SCRUB_RULES
-    assert f"const MinKnownLength = {gotext.MIN_KNOWN_LENGTH}\n" in source
+    values = go_source("internal/scrub/values.go")
+    assert f"const MinKnownLength = {gotext.MIN_KNOWN_LENGTH}\n" in values
     assert f'const knownReplacement = "{gotext.KNOWN_REPLACEMENT}"\n' in source
     assert "s = replaceKnown(s)\n\tfor _, r := range rules {" in source
+    assert "return ReplaceValues(s, values, knownReplacement)" in source
+
+
+def test_the_go_tests_read_the_shared_vectors() -> None:
+    """tests/test_scrub_vectors.py runs the file that the Go tests of internal/scrub run."""
+    source = go_source("internal/scrub/vectors_test.go")
+    assert 'os.ReadFile("testdata/vectors.json")' in source
+    for call in ["scrub.Text(v.In)", 'scrub.ReplaceValues(v.In, v.Values, "X")', "scrub.JSON("]:
+        assert call in source
+    assert "writeString(out, Text(key))" in go_source("internal/scrub/json.go")
+    assert "writeString(out, named(name, value))" in go_source("internal/scrub/json.go")
 
 
 def test_every_answer_is_scrubbed_in_one_place() -> None:
     source = go_source("internal/agent/agent.go")
-    assert "resp.Message.Content = scrubAnswer(resp.Message.Content)" in source
+    assert "scrubOutput(&resp.Message)" in source
+    assert "message.Content = scrubAnswer(message.Content)" in source
     assert "call.Function.Arguments = scrubAnswer(call.Function.Arguments)" in source
 
 
@@ -140,16 +153,26 @@ def test_input_frames_match_go() -> None:
     agent = go_source("internal/agent/agent.go")
     assert 'return "<data>" + string(raw) + "</data>"' in agent
     assert "raw, err := json.Marshal(value)" in agent
-    assert "Content: frame(input)" in agent
+    # frame scrubs each string, and dataMessage scrubs the text before the frame. complete
+    # scrubs only a message that is not marked, so the frame passes the scrubber once.
+    assert "raw, err = scrub.JSON(raw)" in agent
+    assert "Content: scrub.Text(text) + frame(data), scrubbed: true}" in agent
+    assert "if !message.scrubbed {" in agent
+    assert 'dataMessage("", input)' in agent
+    sources = [p for p in (ROOT / "internal" / "agent").glob("*.go") if "_test" not in p.name]
+    calls = sum(path.read_text(encoding="utf-8").count("frame(") for path in sources)
+    assert calls == 2, "frame has a caller that is not dataMessage"
     assert f"truncate(note, {inputs.RELEASE_NOTE_LIMIT})" in agent
     for key in ["title", "kind", "env", "layers", "tier", "tier_rule", "trigger", "plans"]:
         assert f'"{key}": ' in agent
     assert '"deferred_layers": deferred' in agent
     author = " ".join(go_source("internal/agent/author.go").split())
-    assert 'frame(map[string]any{"finding": f, "cloud": d.cloud, "tfvars_path": ' in author
+    assert 'dataMessage("", map[string]any{"finding": f, "cloud": d.cloud, "tfvars_path": ' in (
+        author
+    )
     assert '"platform/stacks/" + d.cloud + "/<layer>/terraform.tfvars"' in author
     ask = go_source("internal/agent/ask.go")
-    assert 'Content: "Question: " + question + "\\n" + frame(g.lines)' in ask
+    assert 'dataMessage("Question: "+question+"\\n", g.lines)' in ask
     incident = " ".join(go_source("internal/agent/incident.go").split())
     assert 'map[string]any{"alert": f, "change_history": strings.Split(history, "\\n"), ' in (
         incident
@@ -158,7 +181,7 @@ def test_input_frames_match_go() -> None:
     assert f'"debug_session": truncate(transcript, {limit})}}' in incident
     # Only a change that the cloud denied adds a key; the evals have none.
     assert 'if len(denials) > 0 { evidence["cloud_access_denials"] = denials }' in incident
-    assert "Content: frame(evidence)" in incident
+    assert 'dataMessage("", evidence)' in incident
     assert 'fmt.Sprintf("%s %s: %s, %s ago", wi.ID, wi.Title, wi.State, age)' in incident
 
 
@@ -256,7 +279,7 @@ def test_review_input_matches_go() -> None:
     item = {"title": "t", "kind": "k", "layers": [], "trigger": "g"}
     built = json.loads(inputs.review_input(item, [])[len("<data>") : -len("</data>")])
     assert sorted(re.findall(r'"(\w+)":', literal.group(1))) == list(built)
-    assert '{Role: "user", Content: frame(a.reviewInput(wi, plans, policyTier))}' in source
+    assert 'dataMessage("", a.reviewInput(wi, plans, policyTier))' in source
     assert "a.complete(ctx, RoleReviewer, " in source
     assert '"deferred_layers": deferredLayers(wi, plans)}' in source
     agent = " ".join(go_source("internal/agent/agent.go").split())

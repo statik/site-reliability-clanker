@@ -34,6 +34,7 @@ from clanker_evals.inputs import (
     plan,
     resource,
     review_input,
+    scrub_input,
 )
 from clanker_evals.repo import platform_file, release_note
 from clanker_evals.solvers import KNOWN_SECRETS_KEY, role_turn
@@ -305,7 +306,7 @@ def model_input(state: TaskState) -> str:
     """Return everything the model received: the scrubbed input and the tool results."""
     received = [m.text for m in state.messages if not isinstance(m, ChatMessageAssistant)]
     known = state.metadata[KNOWN_SECRETS_KEY]
-    return "\n".join([scrub(state.input_text, known), *received])
+    return "\n".join([scrub_input(state.input_text, known), *received])
 
 
 @scorer(metrics={"*": [mean()]})

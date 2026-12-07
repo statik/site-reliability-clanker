@@ -2353,7 +2353,7 @@ model of the Explainer and of the Reviewer.
 | #148 | The pack design. Only Open OnDemand is left |
 | #194 | The eval check `no_invented_pods` misses pods of a deployment named after the pack |
 | #172 | The approval page looks for the action `delete`; the plan facts say `destroy` |
-| #51 | Scrub the input of the model roles before the JSON frame, and other findings of the Reviewer evals |
+| #51 | Other findings of the Reviewer evals (items 2 to 4). Item 1 is done: each role scrubs each value before the JSON frame. `secret_leakage` of the Investigator and of the Reviewer needs a new live round |
 
 The issues with the label `needs-owner-review` (#6 to #26, #40, #45, #49, #148) wait for the
 owner. Several are settled by later decisions; the owner closes them.
