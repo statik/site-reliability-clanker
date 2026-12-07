@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	compute "google.golang.org/api/compute/v1"
 	sqladmin "google.golang.org/api/sqladmin/v1"
@@ -226,6 +227,37 @@ func TestTheGCPInstallerReportsADashboardThatDoesNotAnswer(t *testing.T) {
 	}
 	if !s.record().Installed && s.record().CoreImage == "" {
 		t.Error("the record lost the core that phase 2 started")
+	}
+}
+
+// Just after phase 2, some proxies of the load balancer answer 503 while others reach the
+// core. One answer of 200 is not enough: the step waits until the answers are steady.
+func TestTheGCPInstallerWaitsForSteadyAnswersOfTheDashboard(t *testing.T) {
+	s := newGCPStage(t)
+	s.installer.reachTime = time.Second
+	s.core.flaky.Store(20)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatalf("%v\n%s", err, s.log())
+	}
+	log := s.log()
+	unsteady := strings.Index(log, "The dashboard answered 200 through")
+	reached := strings.Index(log, "reached the dashboard through")
+	if unsteady < 0 || reached < unsteady || !strings.Contains(log, "no healthy upstream") {
+		t.Errorf("log:\n%s", log)
+	}
+	if left := s.core.flaky.Load(); left > -steadyAnswers {
+		t.Errorf("the step stopped asking with %d flaky answers left", left)
+	}
+}
+
+// A load balancer whose answers never become steady stops the step with its last answer.
+func TestTheGCPInstallerReportsADashboardThatNeverAnswersSteadily(t *testing.T) {
+	s := newGCPStage(t)
+	s.core.flaky.Store(1 << 30)
+	_, err := s.install(s.input())
+	if err == nil || !strings.Contains(err.Error(), "step 10 of 11") ||
+		!strings.Contains(err.Error(), "HTTP 503 no healthy upstream") {
+		t.Fatalf("err = %v\n%s", err, s.log())
 	}
 }
 

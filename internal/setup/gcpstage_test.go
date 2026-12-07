@@ -57,6 +57,9 @@ type coreFixture struct {
 	roots             *x509.CertPool
 	// health is what /healthz of the dashboard answers.
 	health atomic.Int32
+	// flaky is how many more requests of /healthz answer by turns 200 and 503, as the
+	// proxies of the load balancer do while they learn the health of a new core.
+	flaky atomic.Int32
 }
 
 // newCoreFixture gives the project and the installer the core of the environment.
@@ -144,6 +147,11 @@ func (f *coreFixture) dashboardServer() (string, *x509.CertPool) {
 		r *http.Request) {
 		if r.URL.Path != "/healthz" || r.Host != f.host {
 			http.NotFound(w, r)
+			return
+		}
+		if left := f.flaky.Add(-1); left >= 0 && left%2 == 0 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprintln(w, "no healthy upstream")
 			return
 		}
 		status := int(f.health.Load())
