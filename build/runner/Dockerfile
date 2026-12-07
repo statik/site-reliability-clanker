@@ -1,7 +1,7 @@
-# The runner image: `clanker runner` and the tools that execute one job. On AWS each job
-# runs in a Fargate task (ARM64) from this image. Build it with `make runner-image`, which
-# makes the bundle first: the runner protocol has no version, so the runner must come from
-# the same commit as the core.
+# The runner image: `clanker runner` and the tools that execute one job. Each job runs from
+# this image in a Fargate task on AWS (ARM64) or a Cloud Run job on Google Cloud (AMD64).
+# Build it with `make runner-image`, which makes the bundle first: the runner protocol has no
+# version, so the runner must come from the same commit as the core.
 #
 # Each tool is pinned to a version and to the SHA-256 of its download for each
 # architecture. The hashes come from the signed checksum files of OpenTofu and Helm, and

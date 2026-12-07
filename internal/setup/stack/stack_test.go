@@ -43,6 +43,24 @@ func TestTheRunnerTaskGivesTheRunnerItsStopTime(t *testing.T) {
 	}
 }
 
+// TestTheRunnerTaskRunsTheArm64ImageOfTheRunnerIndex checks that Fargate gets the arm64 image
+// when the runner image is an index of linux/arm64 and linux/amd64: ECS picks the entry of
+// the index that matches the architecture of the task definition.
+func TestTheRunnerTaskRunsTheArm64ImageOfTheRunnerIndex(t *testing.T) {
+	files, err := AWS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := fs.ReadFile(files, "runner.tf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\s*cpu_architecture\s*=\s*"ARM64"\s*$`).Match(text) {
+		t.Fatal("the runner task definition does not set cpu_architecture to ARM64, so " +
+			"Fargate would not take the arm64 image of the runner index")
+	}
+}
+
 // stacks are the home stacks that the binary carries, by their directory, with the
 // providers of their lock files.
 var stacks = []struct {
