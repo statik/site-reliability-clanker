@@ -355,11 +355,11 @@ func TestAPlanThatChangesOnlyOutputsIsAppliedAndTheLayerAboveIsPlanned(t *testin
 	}
 }
 
-func TestTheApplyWindowIsOneHourOnAWSAndTheReserveElsewhere(t *testing.T) {
+func TestTheApplyWindowIsOneHourOnAWSAndGoogleCloudAndTheReserveElsewhere(t *testing.T) {
 	cases := []struct {
 		cloud string
 		want  time.Duration
-	}{{"aws", time.Hour}, {"local", policy.WindowReserve}, {"gcp", policy.WindowReserve},
+	}{{"aws", time.Hour}, {"local", policy.WindowReserve}, {"gcp", time.Hour},
 		{"", policy.WindowReserve}}
 	for _, c := range cases {
 		if got := (EnvConfig{Cloud: c.cloud}).ApplyWindow(); got != c.want {

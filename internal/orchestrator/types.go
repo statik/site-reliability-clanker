@@ -201,6 +201,9 @@ type EnvConfig struct {
 	Cloud string `json:"cloud"`
 	// Region is the region of an environment on a cloud. It is empty on the local target.
 	Region string `json:"region,omitempty"`
+	// Project is the ID of the project of an environment on Google Cloud. It is empty on
+	// the other targets.
+	Project string `json:"project,omitempty"`
 	// Backend holds the settings of the state backend of the layers on a cloud, without the
 	// key of a layer: the output state_backend of layer 00-bootstrap. It is empty on the
 	// local target, and on a cloud before layer 00-bootstrap exists.
@@ -252,16 +255,20 @@ func (e EnvConfig) BlankSlateLayers() []string {
 // awsCloud is the cloud of an environment on AWS.
 const awsCloud = "aws"
 
+// gcpCloud is the cloud of an environment on Google Cloud.
+const gcpCloud = "gcp"
+
 // awsApplyWindow is the apply window of a layer on AWS. It is the longest session that STS
 // gives when the role of the control plane assumes an agent role (role chaining), and
 // creating a cluster with its add-ons can take close to 30 minutes.
 const awsApplyWindow = time.Hour
 
 // ApplyWindow returns how long the apply grant of one layer lasts, and with it the
-// credential of the target. On AWS it is one hour. Elsewhere it is policy.WindowReserve,
-// the time that must be left in a maintenance window when an apply starts.
+// credential of the target. On AWS and Google Cloud it is one hour, the longest credential
+// that each gives. Elsewhere it is policy.WindowReserve, the time that must be left in a
+// maintenance window when an apply starts.
 func (e EnvConfig) ApplyWindow() time.Duration {
-	if e.Cloud == awsCloud {
+	if e.Cloud == awsCloud || e.Cloud == gcpCloud {
 		return awsApplyWindow
 	}
 	return policy.WindowReserve
