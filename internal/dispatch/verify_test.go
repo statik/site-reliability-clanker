@@ -362,7 +362,7 @@ type provingLauncher struct {
 	verifyingLauncher
 }
 
-func (p *provingLauncher) Launch(ctx context.Context, token string) error {
+func (p *provingLauncher) Launch(ctx context.Context, token string, _ jobspec.Spec) error {
 	p.launcher.mu.Lock()
 	p.tokens = append(p.tokens, token)
 	p.launcher.mu.Unlock()

@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
 	"github.com/statik/site-reliability-clanker/internal/dispatch"
+	"github.com/statik/site-reliability-clanker/internal/jobspec"
 )
 
 const (
@@ -88,8 +89,8 @@ var (
 // container ended with exit code 0. When ctx ends first, Launch asks ECS to stop the task.
 //
 // The token goes only into the environment of the task. No error and no log line holds
-// it.
-func (f *Fargate) Launch(ctx context.Context, token string) error {
+// it. Every job has the same task definition, so Launch does not read the specification.
+func (f *Fargate) Launch(ctx context.Context, token string, _ jobspec.Spec) error {
 	hide := hider(token)
 	arn, err := f.run(ctx, token, hide)
 	if err != nil {

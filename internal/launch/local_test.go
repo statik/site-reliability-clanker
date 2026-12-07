@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/statik/site-reliability-clanker/internal/jobspec"
 )
 
 // terminatedRunner stands in for the clanker program. It records a SIGTERM and ends as a
@@ -36,7 +38,8 @@ func TestAStoppedLaunchAsksTheRunnerToEndAndWaitsForIt(t *testing.T) {
 		}
 	}()
 	started := time.Now()
-	err := Local{Binary: binary, Dir: dir, CoreURL: "http://127.0.0.1:1"}.Launch(ctx, "token")
+	err := Local{Binary: binary, Dir: dir, CoreURL: "http://127.0.0.1:1"}.Launch(ctx, "token",
+		jobspec.Spec{})
 	if err == nil {
 		t.Fatal("a stopped launch reported success")
 	}

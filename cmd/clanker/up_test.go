@@ -5,13 +5,14 @@ import (
 	"testing"
 
 	"github.com/statik/site-reliability-clanker/internal/dispatch"
+	"github.com/statik/site-reliability-clanker/internal/jobspec"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 )
 
 // someLauncher is a launcher of runners that a test never calls.
 type someLauncher struct{}
 
-func (someLauncher) Launch(context.Context, string) error { return nil }
+func (someLauncher) Launch(context.Context, string, jobspec.Spec) error { return nil }
 
 func TestTheCoreOnAWSStandsByAndNamesEachMissingSetting(t *testing.T) {
 	withBackend := orchestrator.EnvConfig{Name: "prod", Cloud: "aws",
@@ -62,7 +63,7 @@ func TestTheCoreOnGoogleCloudHasNoRunnerAndSaysWhy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Launcher.Launch(context.Background(), "token"); err == nil ||
+	if err := d.Launcher.Launch(context.Background(), "token", jobspec.Spec{}); err == nil ||
 		err.Error() != gcpNoRunner {
 		t.Errorf("launch: %v, want %q", err, gcpNoRunner)
 	}

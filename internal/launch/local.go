@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/statik/site-reliability-clanker/internal/dispatch"
+	"github.com/statik/site-reliability-clanker/internal/jobspec"
 	"github.com/statik/site-reliability-clanker/internal/runner"
 )
 
@@ -25,8 +26,9 @@ type Local struct {
 	CoreURL string
 }
 
-// Launch runs one runner process and returns when it ends.
-func (l Local) Launch(ctx context.Context, token string) error {
+// Launch runs one runner process and returns when it ends. Every job has the same runner, so
+// it does not read the specification.
+func (l Local) Launch(ctx context.Context, token string, _ jobspec.Spec) error {
 	cmd := exec.CommandContext(ctx, l.Binary, "runner", "--data", l.Dir)
 	// A stop asks the runner to end, as ECS asks a runner task on Fargate: the runner
 	// interrupts the program of its job and waits for it. A kill could leave OpenTofu no time
