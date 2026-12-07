@@ -1,8 +1,18 @@
 output "state_backend" {
-  description = "Backend configuration for the other layers."
+  description = "Backend configuration for the other layers. Add prefix = <env_name>/<layer>."
   value = {
     bucket = module.state_bucket.name
   }
+}
+
+output "project_id" {
+  description = "Project of the environment: the input project_id of the other layers."
+  value       = var.project_id
+}
+
+output "region" {
+  description = "Region of the environment: the input region of the other layers."
+  value       = var.region
 }
 
 output "evidence_bucket" {

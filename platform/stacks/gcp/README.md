@@ -10,7 +10,7 @@ Each root takes `project_id` and `region` in addition to the contract inputs.
 
 | Layer | Resources |
 |---|---|
-| `00-bootstrap` | The service APIs. The state bucket, the evidence bucket and the backup bucket of `30-data` (versioned, uniform bucket-level access, no public access; with `ttl_hours` above 0 a destroy removes the backup bucket with its objects). The Secret Manager secret `clanker-<env>-postgres-admin` for the database password of `30-data`. Service accounts `clanker-<env>-observer`, `clanker-<env>-planner`, `clanker-<env>-debugger`, `clanker-<env>-apply-<number>` for each layer from 10 to 50, and `clanker-<env>-node`. The IAM bindings, and the IAM deny policy `clanker-<env>-agent-guard` unless `deny_guard` is `false` |
+| `00-bootstrap` | The service APIs. The state bucket, the evidence bucket and the backup bucket of `30-data` (versioned, uniform bucket-level access, no public access; with `ttl_hours` above 0 a destroy removes the backup bucket with its objects). The state bucket keeps the 20 newest noncurrent versions of each object, and the other two keep every version. The Secret Manager secret `clanker-<env>-postgres-admin` for the database password of `30-data`. Service accounts `clanker-<env>-observer`, `clanker-<env>-planner`, `clanker-<env>-debugger`, `clanker-<env>-apply-<number>` for each layer from 10 to 50, and `clanker-<env>-node`. The IAM bindings, and the IAM deny policy `clanker-<env>-agent-guard` unless `deny_guard` is `false` |
 | `10-network` | Only the internal address `clanker-<env>-gateway` in the existing subnet, for the load balancer of the gateway. The layer uses the network, the subnet, its secondary ranges and the private services access range of the person, and makes none of them: no network, subnet, router, NAT gateway, external IP address or Artifact Registry repository. It reads the subnet and the range, and the plan stops when the subnet is not in the network or the region, has no secondary range `pods_range_name` or `services_range_name`, or has no Private Google Access, or when the range is not for private services access of the network |
 | `20-cluster` | A GKE Standard cluster with private nodes and a public control plane endpoint, GKE subsetting, Workload Identity and the Filestore CSI driver add-on. One node pool of Arm nodes (C4A or T2A), because every release image is arm64. C4A boots from Hyperdisk Balanced, T2A from Persistent Disk Balanced. The nodes do not get the taint `kubernetes.io/arch=arm64:NoSchedule`, because all nodes are Arm and the charts set no toleration. The cluster is zonal when `zone_count` in `10-network` is `1`, and regional when it is larger |
 | `30-data` | A Cloud SQL for PostgreSQL instance `clanker-<env>-30-postgres-<suffix>` (`db-f1-micro`, private IP only, daily backups). Cloud SQL sets the password of the `postgres` user when it creates the instance, and the layer writes it as a new version of the secret of `00-bootstrap`. A Filestore `BASIC_HDD` instance, the `StorageClass` `clanker-rwx` and one `ReadWriteMany` `PersistentVolume`. Its output `backup_bucket` is the backup bucket of `00-bootstrap` |
@@ -31,6 +31,7 @@ in the same way. Layer `20-cluster` makes no Kubernetes object and has no `kuber
 | `00-bootstrap` | `broker_principal` must be `serviceAccount:<email>` | Only the service account of the control plane mints tokens. See "How an applier gets access" |
 | `00-bootstrap` | Input `deny_guard`, output `deny_guard`. `permission_guard` is empty when `deny_guard` is `false` | See "Guard" |
 | `00-bootstrap` | Outputs `clanker_ttl`, `node_service_account`, `backup_bucket`, `postgres_admin_secret` | Layers 10 to 30 read the label value. Layer 20 reads the node account. Layer 30 reads the bucket and the secret |
+| `00-bootstrap` | Outputs `project_id`, `region`. `state_backend` is `{ bucket }`, and a layer adds `prefix = <env_name>/<layer>` | The values of the inputs `project_id` and `region` of layers 10 to 50, which `terraform.tfvars` does not set |
 | `10-network` | Inputs `existing_network_id`, `existing_subnet_id`, `pods_range_name`, `services_range_name`, `private_services_range_name`, `image_registry`. `network_cidr` is not used | The layer uses the existing network of the person, as AWS does with `existing_network_id`. The installer makes the registry, as on AWS |
 | `10-network` | Outputs `zones`, `pods_range_name`, `services_range_name`, `private_services_range_name`, `gateway_address`, `gateway_address_name` | Layers 20, 30 and 40 read them |
 | `20-cluster` | Input `deletion_protection`, output `cluster_location` | An environment with a TTL must be destroyable |
@@ -62,7 +63,7 @@ labels. A label value cannot hold a timestamp, so
 |---|---|
 | `observer` | Standing viewer roles for Compute Engine, GKE, Cloud SQL, Filestore, Artifact Registry, Logging and Monitoring. No role that reads a secret value or the state |
 | `planner` | The `observer` roles and `roles/iam.securityReviewer` on the project. On the state bucket it reads the objects below `<env>/` and writes only the lock files `<env>/*.tflock`. It reads the database secret of this environment |
-| `applier-<layer>` | Admin roles for the services of its layer, and the objects below `<env>/` in the state bucket. `applier-30-data` adds versions to the database secret and changes only the Cloud SQL instances `clanker-<env>-30-*`. `applier-40-platform` reads the database secret |
+| `applier-<layer>` | Admin roles for the services of its layer. On the state bucket it reads the objects below `<env>/` (the states that `terraform_remote_state` reads) and writes only those below `<env>/<layer>/`: its state `default.tfstate` and its lock `default.tflock`. `applier-30-data` adds versions to the database secret and changes only the Cloud SQL instances `clanker-<env>-30-*`. `applier-40-platform` reads the database secret |
 | `debugger` | `roles/container.clusterViewer`. Kubernetes RBAC must give the namespace access. These layers do not create that RBAC |
 
 The role lists are in `platform/modules/gcp/agent-identities/main.tf`.
@@ -84,7 +85,12 @@ database of that home:
   cannot allow it, and no Google Cloud document says that one can allow the create of a
   bucket. So `00-bootstrap` makes the backup bucket and the database secret of `30-data`,
   and gives the roles on that secret and on the state bucket only.
-- The state bindings have IAM conditions on the object names below `<env>/`.
+- The state bindings have IAM conditions on the object names. The reads match the bucket and
+  the objects below `<env>/`. The writes of `applier-<layer>` match only the objects below
+  `<env>/<layer>/`, and those of the planner only the `.tflock` objects below `<env>/`. Each
+  condition of a role has its own title: `clanker-state-of-<env>` for the reads,
+  `clanker-state-of-<env>-<layer>` for the writes of an applier and
+  `clanker-state-locks-of-<env>` for the locks.
 - `applier-30-data` has `roles/cloudsql.admin` with an IAM condition: only an instance whose
   name starts with `clanker-<env>-30-`. It lists and reads instances with
   `roles/cloudsql.viewer`, which changes nothing. An environment name has no part `core` and
@@ -95,7 +101,12 @@ database of that home:
   on users: Cloud SQL sets the password of `postgres` when the layer creates the instance.
 - The tests in `00-bootstrap/tests/scope.tftest.hcl` take each name and each prefix out of the
   rendered conditions and check that none matches a name of the home or of another
-  environment, and that no condition has a clause on the type of a resource.
+  environment, and that no condition has a clause on the type of a resource. They check
+  that the write condition of each applier matches the state and the lock of its layer, and
+  no object of another layer, of another environment or outside `<env>/<layer>/`. A mock
+  provider cannot evaluate a condition, so the tests compare each rendered condition with
+  its exact text and test its prefix. `scripts/verify/gcp-permissions-check.sh` evaluates the
+  conditions on the names of `permissions.yaml`.
 
 `applier-10-network` has `roles/compute.networkUser`, `roles/compute.viewer` and a custom
 role of `00-bootstrap` that holds only `compute.addresses.setLabels` (the provider calls it
@@ -115,6 +126,11 @@ Registry.
    authoritative for that role, so OpenTofu removes other members. `broker_principal` cannot
    be an agent identity or the node account.
 3. No binding has a time window, so no grant needs an IAM change.
+4. No agent identity has a Cloud Run role, a token creator role, `run.executions.get`,
+   `run.jobs.run`, `run.jobs.runWithOverrides` or `iam.serviceAccounts.getOpenIdToken`, so
+   it cannot start a job, read an execution or mint an ID token. The tests in
+   `00-bootstrap/tests/scope.tftest.hcl` read the permissions of each role from
+   `role-permissions.yaml`.
 
 ### Guard
 
@@ -177,6 +193,9 @@ Not done:
 - No destroy was done. The sandbox has a TTL, so test the teardown before you rely on it.
 
 - No `tofu plan` and no `tofu apply`. No resource exists.
+- The lifecycle rule of the state bucket was not tried. It deletes a noncurrent version that
+  has 21 newer versions, because Cloud Storage counts the live version among the newer
+  versions.
 - The IAM role lists, the IAM conditions and the denied permissions are not tested against
   the real API. A role can be too small for its layer, and the deny policy API can refuse a
   permission name. In particular: that Cloud SQL checks the create of an instance on its
