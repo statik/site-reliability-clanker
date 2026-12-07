@@ -3,7 +3,8 @@
 // to this package over HTTP with the token of its one job. The first fetch of the job gives
 // the runner a runner key, and each later request must carry it as well. When the launcher
 // knows where its runners run (a Locator), only the runner that it started can make that
-// first fetch.
+// first fetch. When its runners reach the core through a load balancer, the launcher checks
+// a proof that the runner sends with that fetch instead (a Verifier).
 package dispatch
 
 import (
@@ -45,6 +46,25 @@ type Locator interface {
 	Locate(ctx context.Context, token string) (netip.Addr, error)
 }
 
+// A Verifier is a Launcher whose runners reach the core through a load balancer, so that the
+// address of a request names a proxy of the load balancer and not the runner. The runner
+// proves instead which runner it is with the first fetch of its job: on Google Cloud with an
+// ID token of its account and the name of its Cloud Run execution, in the headers
+// jobspec.RunnerIdentityHeader and jobspec.RunnerExecutionHeader. A launcher is a Locator or
+// a Verifier, never both.
+type Verifier interface {
+	// Verify reports whether r, the first fetch of the job of token, comes from the runner
+	// that the launcher started. An error that wraps ErrCannotVerify gives 503; any other
+	// error gives 403. The error is in the answer to the request and in the audit log, so it
+	// must hold no secret: never the ID token.
+	Verify(ctx context.Context, token string, r *http.Request) error
+}
+
+// ErrCannotVerify means that a Verifier cannot check the runner now, for example because a
+// service that it asks did not answer. The fetch binds nothing, so a later fetch can still
+// have the job.
+var ErrCannotVerify = errors.New("the core cannot check the runner")
+
 // Environment variables that tell a runner where its core is and which job is its own.
 // Each launcher gives them to the runner that it starts.
 const (
@@ -60,6 +80,9 @@ const (
 	// maxRefusals bounds the refused requests of one job that Dispatcher.Refused learns of,
 	// so that a holder of a token cannot fill the audit log.
 	maxRefusals = 10
+	// maxForwarded bounds the entries of X-Forwarded-For in the record of a refusal. A load
+	// balancer adds its entries at the end, and the caller can write any number before them.
+	maxForwarded = 4
 )
 
 // Refusal is a request with the token of a running job that the dispatcher refused. It
@@ -69,7 +92,11 @@ type Refusal struct {
 	Kind, Env, Layer, CheckoutID string
 	// Request is the method and the path of the request.
 	Request string
-	// Remote is the address that the request came from.
+	// Remote is the address that the request came from. With a Verifier as the launcher, that
+	// is a proxy of the load balancer, so Remote also holds the last entries of the
+	// X-Forwarded-For header of the request, each an address or "?". The load balancer adds
+	// its entries at the end; the caller can write any entries before them. No decision of
+	// the dispatcher reads that header.
 	Remote string
 	Reason string
 }
@@ -101,8 +128,12 @@ func New(launcher Launcher) *Dispatcher {
 
 // pending is one job that a runner works on.
 type pending struct {
-	job  jobspec.Job
-	done chan struct{}
+	job jobspec.Job
+	// locator or verifier, when one is set, checks the first fetch of the job: the launcher
+	// of the job is that one.
+	locator  Locator
+	verifier Verifier
+	done     chan struct{}
 
 	mu sync.Mutex
 	// seen is the launch, and after the first request of the runner its last request.
@@ -169,15 +200,38 @@ func key(secret string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// checks returns how the dispatcher checks the first fetch of a job of launcher: by the
+// address of the request (a Locator), by a proof of the runner (a Verifier), or not at all,
+// as on the local target, where the runner is a process on the machine of the core.
+func checks(launcher Launcher) (Locator, Verifier, error) {
+	if launcher == nil {
+		return nil, nil, errors.New("the dispatcher has no launcher, so it cannot start a runner")
+	}
+	locator, locates := launcher.(Locator)
+	verifier, verifies := launcher.(Verifier)
+	if locates && verifies {
+		return nil, nil, fmt.Errorf("the launcher %T is both a Locator and a Verifier, so the "+
+			"core cannot tell whether to check the address or the proof of its runners: a "+
+			"launcher must be one of them, not both", launcher)
+	}
+	return locator, verifier, nil
+}
+
 // Run gives the job to a new runner and waits for the result. A failed job is an error.
-// A stale plan is an error that wraps jobspec.ErrStalePlan.
+// A stale plan is an error that wraps jobspec.ErrStalePlan. A launcher that is both a
+// Locator and a Verifier starts no runner: Run fails at once.
 func (d *Dispatcher) Run(ctx context.Context, job jobspec.Job) (jobspec.Result, error) {
+	locator, verifier, err := checks(d.Launcher)
+	if err != nil {
+		return jobspec.Result{}, fmt.Errorf("start a runner for the %s job: %w", job.Kind, err)
+	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return jobspec.Result{}, fmt.Errorf("make the token of the job: %w", err)
 	}
 	token := hex.EncodeToString(raw)
-	p := &pending{job: job, done: make(chan struct{}), seen: time.Now()}
+	p := &pending{job: job, locator: locator, verifier: verifier, done: make(chan struct{}),
+		seen: time.Now()}
 	d.mu.Lock()
 	d.pending[key(token)] = p
 	d.mu.Unlock()
@@ -268,11 +322,14 @@ func (d *Dispatcher) open(w http.ResponseWriter, r *http.Request) (*pending, str
 
 // origin returns why the first fetch of a job cannot have the job, with the status of the
 // answer, or "" when it can. With a Locator as the launcher, the fetch must come from the
-// address of the runner that the launcher started with the token. The reason holds no
-// secret.
-func (d *Dispatcher) origin(r *http.Request, token string) (string, int) {
-	locator, locates := d.Launcher.(Locator)
-	if !locates {
+// address of the runner that the launcher started with the token. With a Verifier, the
+// Verifier must accept the fetch. The reason holds no secret.
+func (p *pending) origin(r *http.Request, token string) (string, int) {
+	if p.verifier != nil {
+		return verified(p.verifier, r, token)
+	}
+	locator := p.locator
+	if locator == nil {
 		return "", 0
 	}
 	remote, err := netip.ParseAddrPort(r.RemoteAddr)
@@ -293,6 +350,61 @@ func (d *Dispatcher) origin(r *http.Request, token string) (string, int) {
 	return "", 0
 }
 
+// verified returns why verifier refuses r, the first fetch of the job of token, with the
+// status of the answer, or "" when it accepts the fetch.
+func verified(verifier Verifier, r *http.Request, token string) (string, int) {
+	err := verifier.Verify(r.Context(), token, r)
+	switch {
+	case err == nil:
+		return "", 0
+	case errors.Is(err, ErrCannotVerify):
+		return "the core cannot check now that the first fetch of the job comes from the " +
+			"runner that it started: " + err.Error(), http.StatusServiceUnavailable
+	default:
+		return "the first fetch of the job does not come from the runner that the core " +
+			"started: " + err.Error(), http.StatusForbidden
+	}
+}
+
+// remote returns where r, a refused request of the job, came from, for the record. Behind
+// the load balancer of a Verifier, the address of r is a proxy, so the entries of
+// X-Forwarded-For follow it.
+func (p *pending) remote(r *http.Request) string {
+	if p.verifier == nil {
+		return r.RemoteAddr
+	}
+	forwarded := forwardedFor(r.Header.Values("X-Forwarded-For"))
+	if forwarded == "" {
+		return r.RemoteAddr
+	}
+	return r.RemoteAddr + " (X-Forwarded-For: " + forwarded + ")"
+}
+
+// forwardedFor returns the last maxForwarded entries of the X-Forwarded-For values, each as an
+// address without a zone or as "?" when it is not one, so that the record holds no text that
+// the caller chose. It is "" for no entries.
+func forwardedFor(values []string) string {
+	joined := strings.Join(values, ",")
+	if strings.TrimSpace(joined) == "" {
+		return ""
+	}
+	entries := strings.Split(joined, ",")
+	shown := []string{}
+	if len(entries) > maxForwarded {
+		entries = entries[len(entries)-maxForwarded:]
+		shown = append(shown, "...")
+	}
+	for _, entry := range entries {
+		address, err := netip.ParseAddr(strings.TrimSpace(entry))
+		if err != nil {
+			shown = append(shown, "?")
+			continue
+		}
+		shown = append(shown, address.WithZone("").String())
+	}
+	return strings.Join(shown, ", ")
+}
+
 // refuse answers a request that had the token of the job of p with status and reason, and
 // tells Refused of it. The reason holds no secret.
 func (d *Dispatcher) refuse(p *pending, w http.ResponseWriter, r *http.Request, status int,
@@ -308,7 +420,7 @@ func (d *Dispatcher) refuse(p *pending, w http.ResponseWriter, r *http.Request, 
 	if tell {
 		d.Refused(Refusal{Kind: p.job.Kind, Env: p.job.Env, Layer: p.job.Layer,
 			CheckoutID: p.job.CheckoutID, Request: r.Method + " " + r.URL.Path,
-			Remote: r.RemoteAddr, Reason: reason})
+			Remote: p.remote(r), Reason: reason})
 	}
 }
 
@@ -319,7 +431,7 @@ func (d *Dispatcher) fetchJob(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		return
 	}
-	if reason, status := d.origin(r, token); reason != "" {
+	if reason, status := p.origin(r, token); reason != "" {
 		d.refuse(p, w, r, status, reason)
 		return
 	}
@@ -339,8 +451,10 @@ func (d *Dispatcher) fetchJob(w http.ResponseWriter, r *http.Request) {
 // binds the job to its runner: the answer has a new runner key in the header
 // jobspec.RunnerKeyHeader, and a later GET gets 409 Conflict. With a Locator as the
 // launcher, a GET from another address than the runner's gets 403 Forbidden and binds
-// nothing. Every other request must carry the runner key in the same header, or it gets
-// 403 Forbidden. A refused request does not count as a sign of life of the runner.
+// nothing. With a Verifier, a GET that it refuses gets 403 Forbidden, or 503 Service
+// Unavailable when it cannot check the GET now, and binds nothing. Every other request must
+// carry the runner key in the same header, or it gets 403 Forbidden. A refused request does
+// not count as a sign of life of the runner.
 func (d *Dispatcher) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /runner/v1/job", d.fetchJob)
