@@ -2,8 +2,10 @@ package setup
 
 import (
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/gcptest"
 	"github.com/statik/site-reliability-clanker/internal/iaptunnel/iaptunneltest"
 	"github.com/statik/site-reliability-clanker/internal/release"
+	"github.com/statik/site-reliability-clanker/internal/setup/stack"
 )
 
 // imageOf is the name of the image of the core of a disk image of a development build.
@@ -341,5 +344,25 @@ func TestTheGCPInstallerRefusesADiskImageThatIsNotItsDescription(t *testing.T) {
 	if _, err := s.install(s.input()); err == nil ||
 		!strings.Contains(err.Error(), "is not the JSON file of scripts/release/coreimage") {
 		t.Fatalf("a description that is not JSON: %v", errors.Unwrap(err))
+	}
+}
+
+// The image of the core boots without UEFI. Compute Engine refuses an instance template with a
+// shielded_instance_config for such an image, even when each option of the block is off.
+func TestTheCoreTemplateHasNoShieldedVMConfig(t *testing.T) {
+	files, err := stack.GCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, err := fs.ReadFile(files, "core.tf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(core), `resource "google_compute_region_instance_template" "core"`) {
+		t.Fatal("core.tf has no instance template of the core")
+	}
+	if regexp.MustCompile(`(?m)^\s*shielded_instance_config\s*\{`).Match(core) {
+		t.Error("the template of the core sets shielded_instance_config, which Compute Engine " +
+			"refuses for the image of the core")
 	}
 }

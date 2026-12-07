@@ -21,7 +21,8 @@ locals {
 # The VM of the core: e2-small, x86-64. The x86-64 image of the release asks for virtio-net:
 # the gVNIC driver of Nanos 0.1.55 brings up no network (nanovms/nanos#2209). It boots without
 # UEFI, so it cannot be a Shielded VM, and step 2 of the installer stops when an organization
-# policy requires one. No external address: the VM reaches the Google APIs through Private
+# policy requires one. The template has no shielded_instance_config: Compute Engine refuses
+# that block, even with each option off, for an image that is not UEFI-compatible. No external address: the VM reaches the Google APIs through Private
 # Google Access, and GitHub through Cloud NAT.
 resource "google_compute_region_instance_template" "core" {
   count = local.phase_two ? 1 : 0
@@ -50,12 +51,6 @@ resource "google_compute_region_instance_template" "core" {
   service_account {
     email  = google_service_account.core.email
     scopes = ["cloud-platform"]
-  }
-
-  shielded_instance_config {
-    enable_secure_boot          = false
-    enable_vtpm                 = false
-    enable_integrity_monitoring = false
   }
 
   scheduling {
