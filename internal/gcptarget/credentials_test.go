@@ -299,6 +299,7 @@ func TestARefusalOfGoogleNamesTheRoleTheAccountAndTheBrokerPrincipal(t *testing.
 }
 
 func TestOtherFailuresAreClearErrorsWithNoToken(t *testing.T) {
+	shortWaits(t, time.Millisecond)
 	failed := gcptest.Start(t, &gcptest.Project{Token: coreToken})
 	failed.Fail(gcptest.MethodGenerateAccessToken, gcptest.Error{
 		Status: http.StatusServiceUnavailable, Reason: "backendError",
