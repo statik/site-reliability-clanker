@@ -18,9 +18,11 @@ func destroy(ctx context.Context, o options) error {
 		return destroyLocal(ctx, o)
 	case "aws":
 		return destroyAWS(ctx, o, os.Stdout)
+	case "gcp":
+		return destroyGCP(ctx, o, os.Stdout)
 	default:
-		return fmt.Errorf("destroy for cloud %q is not enabled: only the local and the aws "+
-			"targets have it", o.cloud)
+		return fmt.Errorf("destroy for cloud %q is not enabled: only the local, the aws and "+
+			"the gcp targets have it", o.cloud)
 	}
 }
 

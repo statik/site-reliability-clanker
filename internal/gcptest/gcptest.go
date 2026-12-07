@@ -243,6 +243,8 @@ func (p *Project) routes() http.Handler {
 	mux.HandleFunc("POST /upload/storage/v1/b/{bucket}/o", p.upload)
 	mux.HandleFunc("DELETE /storage/v1/b/{bucket}/o/{object}",
 		p.answer("storage.objects.delete", p.deleteObject))
+	mux.HandleFunc("GET /storage/v1/b/{bucket}/o/{object}",
+		p.answer("storage.objects.get", p.getObject))
 	mux.HandleFunc("POST /compute/v1/projects/{project}/global/images",
 		p.answer("compute.images.insert", p.insertImage))
 	mux.HandleFunc("GET /compute/v1/projects/{project}/global/images/{image}",

@@ -384,7 +384,7 @@ func TestTheBootstrapStackHasTheStateBucketModule(t *testing.T) {
 }
 
 func TestDestroyOfAnotherCloudIsRefused(t *testing.T) {
-	err := destroy(context.Background(), options{cloud: "gcp"})
+	err := destroy(context.Background(), options{cloud: "azure"})
 	if err == nil || !strings.Contains(err.Error(), "not enabled") {
 		t.Fatalf("error = %v, want a refusal", err)
 	}

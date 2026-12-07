@@ -68,8 +68,10 @@ func localSteps(admin []byte, out io.Writer) clusterSteps {
 }
 
 // awsSteps returns the steps of an environment on AWS. The client reads the cluster from
-// the outputs of 20-cluster and signs with the session of the operator.
-func (t awsTarget) awsSteps(found survey) clusterSteps {
+// the outputs of 20-cluster, which clusterOutputs prints, and signs with the session of the
+// operator.
+func (t awsTarget) awsSteps(found survey,
+	clusterOutputs func(context.Context) ([]byte, error)) clusterSteps {
 	steps := clusterSteps{out: t.out, timeout: teardownTimeout}
 	if found.resources[clusterLayer] == 0 {
 		return steps
@@ -79,7 +81,7 @@ func (t awsTarget) awsSteps(found survey) clusterSteps {
 		if client != nil {
 			return client, nil
 		}
-		printed, err := t.r.PrintedOutputs(ctx, quiet(t.layerJob(clusterLayer, nil)))
+		printed, err := clusterOutputs(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("read the outputs of %s: %w", clusterLayer, err)
 		}
