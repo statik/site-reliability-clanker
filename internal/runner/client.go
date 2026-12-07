@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -42,7 +43,27 @@ type Client struct {
 const (
 	logInterval       = 500 * time.Millisecond
 	heartbeatInterval = 10 * time.Second
+	// fetchAttempts is how many times the runner makes the first fetch of its job while the
+	// core answers 503 Service Unavailable: a Verifier answers so when it cannot check the
+	// proof of the runner yet, for example before Cloud Run named the execution. The waits
+	// between the attempts start at firstFetchWait and double: 2, 4, 8, 16 and 32 seconds,
+	// 62 seconds in all.
+	fetchAttempts = 6
 )
+
+// firstFetchWait is the wait before the second attempt of the first fetch. Tests shorten it.
+var firstFetchWait = 2 * time.Second
+
+// statusError is an answer of the core with a status of 300 or more.
+type statusError struct {
+	method, path string
+	status       int
+	text         string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("%s %s: the core answered %d: %s", e.method, e.path, e.status, e.text)
+}
 
 func (c *Client) call(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 	answer, _, err := c.exchange(ctx, method, path, body, nil)
@@ -75,8 +96,8 @@ func (c *Client) exchange(ctx context.Context, method, path string, body []byte,
 		return nil, nil, fmt.Errorf("read the answer of %s %s: %w", method, path, err)
 	}
 	if response.StatusCode >= 300 {
-		return nil, nil, fmt.Errorf("%s %s: the core answered %d: %s", method, path,
-			response.StatusCode, strings.TrimSpace(string(answer)))
+		return nil, nil, &statusError{method: method, path: path, status: response.StatusCode,
+			text: strings.TrimSpace(string(answer))}
 	}
 	return answer, response.Header, nil
 }
@@ -137,7 +158,7 @@ func (c *Client) fetch(ctx context.Context) (jobspec.Spec, error) {
 	if err != nil {
 		return jobspec.Spec{}, err
 	}
-	raw, header, err := c.exchange(ctx, http.MethodGet, "job", nil, identity)
+	raw, header, err := c.firstFetch(ctx, identity)
 	if err != nil {
 		return jobspec.Spec{}, err
 	}
@@ -152,6 +173,32 @@ func (c *Client) fetch(ctx context.Context) (jobspec.Spec, error) {
 		return jobspec.Spec{}, fmt.Errorf("decode the job: %w", err)
 	}
 	return spec, nil
+}
+
+// firstFetch asks the core for the job with the headers of identity. While the core answers
+// 503 Service Unavailable, it asks again with the same headers, fetchAttempts times in all.
+// Every other answer ends it.
+func (c *Client) firstFetch(ctx context.Context, identity http.Header) ([]byte, http.Header,
+	error) {
+	wait := firstFetchWait
+	for attempt := 1; ; attempt++ {
+		raw, header, err := c.exchange(ctx, http.MethodGet, "job", nil, identity)
+		var answer *statusError
+		if !errors.As(err, &answer) || answer.status != http.StatusServiceUnavailable {
+			return raw, header, err
+		}
+		if attempt == fetchAttempts {
+			return nil, nil, fmt.Errorf("%w. The runner asked %d times", err, fetchAttempts)
+		}
+		slog.Warn("the core cannot give the job now, so the runner asks again",
+			"attempt", attempt, "wait", wait, "answer", answer.text)
+		select {
+		case <-ctx.Done():
+			return nil, nil, fmt.Errorf("%w (last answer: %w)", ctx.Err(), err)
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
 }
 
 // Serve runs the one job of the token and reports its result. It returns an error only

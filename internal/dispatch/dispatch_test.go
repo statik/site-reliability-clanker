@@ -24,7 +24,7 @@ import (
 )
 
 // launcher starts a real runner client in this process, as the local launcher starts one in
-// another process. It keeps the tokens that it saw.
+// another process. It keeps the tokens and the jobs that it saw.
 type launcher struct {
 	url    string
 	dir    string
@@ -33,11 +33,13 @@ type launcher struct {
 
 	mu     sync.Mutex
 	tokens []string
+	specs  []jobspec.Spec
 }
 
-func (l *launcher) Launch(ctx context.Context, token string) error {
+func (l *launcher) Launch(ctx context.Context, token string, spec jobspec.Spec) error {
 	l.mu.Lock()
 	l.tokens = append(l.tokens, token)
+	l.specs = append(l.specs, spec)
 	l.mu.Unlock()
 	if l.fail != nil {
 		return l.fail
@@ -189,6 +191,21 @@ func TestRequestsWithoutTheTokenOfARunningJobAreRefused(t *testing.T) {
 				t.Errorf("%q on %s: status %d, want 401", header, path, response.StatusCode)
 			}
 		}
+	}
+}
+
+func TestTheLauncherGetsTheSpecificationOfTheJob(t *testing.T) {
+	d, l, _ := setup(t)
+	l.fail = errors.New("no machine")
+	gcp := &jobspec.GCPToken{AccessToken: "ya29.fixture", ServiceAccount: "planner@fixture",
+		Expires: time.Unix(1_900_000_000, 0)}
+	job := jobspec.Job{Spec: jobspec.Spec{Kind: jobspec.KindPlan, Env: "dev", Cloud: "gcp",
+		Layer: "10-network", GCP: gcp}, Checkout: []byte("archive")}
+	_, _ = d.Run(context.Background(), job)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.specs) != 1 || !reflect.DeepEqual(l.specs[0], job.Spec) {
+		t.Fatalf("the launcher got %+v, want the specification %+v", l.specs, job.Spec)
 	}
 }
 

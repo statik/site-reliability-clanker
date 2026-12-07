@@ -32,11 +32,27 @@ type seenRequest struct {
 type fakeCore struct {
 	t        *testing.T
 	checkout []byte
-	// refuse, when it is set, is the status of the answer to the first fetch.
-	refuse int
+	// refuse, when it is set, is the status of the answer to the first fetch. When
+	// refusals is above 0, only that many fetches get it, and the next one gets the job.
+	refuse   int
+	refusals int
 
 	mu   sync.Mutex
 	seen []seenRequest
+}
+
+// refusal returns the status with which the core refuses the fetch of the job now, or 0
+// when it gives the job.
+func (f *fakeCore) refusal() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	status := f.refuse
+	if f.refusals > 0 {
+		if f.refusals--; f.refusals == 0 {
+			f.refuse = 0
+		}
+	}
+	return status
 }
 
 func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -52,9 +68,9 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	switch r.Method + " " + r.URL.Path {
 	case "GET /runner/v1/job":
-		if f.refuse != 0 {
+		if status := f.refusal(); status != 0 {
 			http.Error(w, "the first fetch of the job does not come from the runner that the "+
-				"core started", f.refuse)
+				"core started", status)
 			return
 		}
 		w.Header().Set(jobspec.RunnerKeyHeader, testRunnerKey)
@@ -79,8 +95,16 @@ func (f *fakeCore) requests() []seenRequest {
 func serveWithFakeCore(t *testing.T, identity func(context.Context) (string, string, error),
 	refuse int) ([]seenRequest, string, error) {
 	t.Helper()
-	core := &fakeCore{t: t, refuse: refuse, checkout: archive(t,
-		entry{name: "jobs/env.sh", body: "#!/bin/bash\nenv\n", mode: 0o755})}
+	return serveWithCore(t, &fakeCore{t: t, refuse: refuse}, identity)
+}
+
+// serveWithCore runs a client with identity against core, which serves a runbook job that
+// prints its environment.
+func serveWithCore(t *testing.T, core *fakeCore,
+	identity func(context.Context) (string, string, error)) ([]seenRequest, string, error) {
+	t.Helper()
+	core.checkout = archive(t, entry{name: "jobs/env.sh", body: "#!/bin/bash\nenv\n",
+		mode: 0o755})
 	server := httptest.NewServer(core)
 	defer server.Close()
 	var printed bytes.Buffer

@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
 	"github.com/statik/site-reliability-clanker/internal/awsrunner"
+	"github.com/statik/site-reliability-clanker/internal/jobspec"
 )
 
 // running is a task that runs, with the details of its network interface as ECS gives them.
@@ -33,7 +34,7 @@ func launchInBackground(t *testing.T, f *awsrunner.Fargate, fake *fakeECS) (
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- f.Launch(ctx, token) }()
+	go func() { done <- f.Launch(ctx, token, jobspec.Spec{}) }()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		fake.mu.Lock()

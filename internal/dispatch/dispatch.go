@@ -30,9 +30,12 @@ import (
 // the job.
 //
 // Launch can return when the runner started, or block until the runner ended. An error
-// means that no runner will report for this job.
+// means that no runner will report for this job. spec is the job that the runner will
+// fetch: a launcher that starts a different runner for each kind of job, or that bounds a
+// runner by the lifetime of its credential, reads it. It holds the credential of the job,
+// so a launcher must not put it in an error, a log line or the request of the launch.
 type Launcher interface {
-	Launch(ctx context.Context, token string) error
+	Launch(ctx context.Context, token string, spec jobspec.Spec) error
 }
 
 // A Locator is a Launcher that knows the network address of each runner that it started, as
@@ -243,7 +246,7 @@ func (d *Dispatcher) Run(ctx context.Context, job jobspec.Job) (jobspec.Result, 
 	}()
 
 	launched := make(chan error, 1)
-	go func() { launched <- d.Launcher.Launch(ctx, token) }()
+	go func() { launched <- d.Launcher.Launch(ctx, token, job.Spec) }()
 	check := time.NewTicker(time.Second)
 	defer check.Stop()
 	for {

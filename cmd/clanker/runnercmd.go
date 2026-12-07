@@ -12,6 +12,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/dispatch"
+	"github.com/statik/site-reliability-clanker/internal/jobspec"
 	"github.com/statik/site-reliability-clanker/internal/launch"
 	"github.com/statik/site-reliability-clanker/internal/runner"
 )
@@ -76,7 +77,7 @@ const gcpNoRunner = "Google Cloud has no runner yet: slice 6 of #388"
 // of the runners.
 type noLauncher struct{ cloud string }
 
-func (n noLauncher) Launch(context.Context, string) error {
+func (n noLauncher) Launch(context.Context, string, jobspec.Spec) error {
 	if n.cloud == "gcp" {
 		return errors.New(gcpNoRunner)
 	}
