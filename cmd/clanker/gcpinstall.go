@@ -39,13 +39,9 @@ func gcpInstallInput(o options) (setup.GCPInstallInput, error) {
 		Network: flags.network, Subnet: flags.subnet, Domain: flags.dnsDomain,
 		ProxyRange: flags.proxyRange, Access: flags.access, DatabaseTier: flags.databaseTier,
 		NoFinalBackup: !o.install.finalSnapshot}
-	switch flags.denyGuard {
-	case "", "true":
-	case "false":
-		in.WithoutDenyGuard = true
-	default:
-		return setup.GCPInstallInput{}, fmt.Errorf("--deny-guard %q is not valid: give "+
-			"false to run without the IAM deny policy of the guard", flags.denyGuard)
+	var err error
+	if in.WithoutDenyGuard, err = withoutDenyGuard(flags.denyGuard); err != nil {
+		return setup.GCPInstallInput{}, err
 	}
 	if flags.databaseTier != "" && flags.databaseTier != setup.DefaultDatabaseTier &&
 		flags.databaseTier != setup.ProductionDatabaseTier {
@@ -53,7 +49,6 @@ func gcpInstallInput(o options) (setup.GCPInstallInput, error) {
 			"(test) or %s (production)", flags.databaseTier, setup.DefaultDatabaseTier,
 			setup.ProductionDatabaseTier)
 	}
-	var err error
 	if in.T3Approvers, err = t3ApproversFlag(o.install.t3Approvers); err != nil {
 		return setup.GCPInstallInput{}, err
 	}
@@ -61,6 +56,19 @@ func gcpInstallInput(o options) (setup.GCPInstallInput, error) {
 		return setup.GCPInstallInput{}, err
 	}
 	return in, nil
+}
+
+// withoutDenyGuard reads --deny-guard: false is the choice to run without the IAM deny
+// policy of the guard, and empty or true keeps it.
+func withoutDenyGuard(flag string) (bool, error) {
+	switch flag {
+	case "", "true":
+		return false, nil
+	case "false":
+		return true, nil
+	}
+	return false, fmt.Errorf("--deny-guard %q is not valid: give false to run without the "+
+		"IAM deny policy of the guard", flag)
 }
 
 // gcpInstaller returns the installer on Google Cloud with the sign-in of this machine: the
@@ -121,7 +129,8 @@ func runGCPUninstall(ctx context.Context, o options) error {
 
 // gcpInstallFlagSet adds the flags of an installation on Google Cloud.
 func gcpInstallFlagSet(flags *flag.FlagSet, f *gcpInstallFlags) {
-	flags.StringVar(&f.project, "project", "", "install --cloud gcp: ID of the project")
+	flags.StringVar(&f.project, "project", "", "install, bootstrap and destroy --cloud gcp: "+
+		"ID of the project")
 	flags.StringVar(&f.network, "network", "", "install --cloud gcp: the network, "+
 		"projects/<project>/global/networks/<name>")
 	flags.StringVar(&f.subnet, "subnet", "", "install --cloud gcp: the subnet, "+
@@ -134,8 +143,8 @@ func gcpInstallFlagSet(flags *flag.FlagSet, f *gcpInstallFlags) {
 		"the tunnel of the desktop app")
 	flags.StringVar(&f.databaseTier, "database-tier", "", "install --cloud gcp: "+
 		setup.DefaultDatabaseTier+" (test) or "+setup.ProductionDatabaseTier+" (production)")
-	flags.StringVar(&f.denyGuard, "deny-guard", "", "install --cloud gcp: false to run "+
-		"without the IAM deny policy of the guard")
+	flags.StringVar(&f.denyGuard, "deny-guard", "", "install and bootstrap --cloud gcp: false "+
+		"to run without the IAM deny policy of the guard")
 	flags.StringVar(&f.coreImage, "core-image", "", "install --cloud gcp and setup, a "+
 		"development build: the disk image of the core, from scripts/release/coreimage "+
 		"-cloud gcp -arch amd64")

@@ -42,6 +42,15 @@ Usage:
                                     and print the setting CLANKER_AWS_BOOTSTRAP. With
                                     --kms-key it also writes the setting below PATH in
                                     Parameter Store
+  clanker bootstrap --cloud gcp --env NAME --project ID --region NAME [--deny-guard=false]
+                                    apply layer 00-bootstrap on Google Cloud with the
+                                    sign-in that clanker gcp survey uses, move its state into
+                                    the bucket ID-NAME-state that it creates, and write the
+                                    setting CLANKER_GCP_BOOTSTRAP to Secret Manager as the
+                                    secret clanker-NAME-CLANKER_GCP_BOOTSTRAP, which only the
+                                    service account of the core of the home stack reads.
+                                    --deny-guard=false makes no IAM deny policy for the
+                                    agent identities
   clanker install --cloud aws --env NAME [--profile NAME]
                                     create the control plane on AWS and start it, as the
                                     wizard does: preflight, inputs with a test of the path
@@ -131,6 +140,12 @@ Usage:
                                     move 00-bootstrap out of its bucket and destroy it. An
                                     input that neither terraform.tfvars nor the command gives,
                                     such as image_registry of 10-network, comes from TF_VAR_*
+  clanker destroy --cloud gcp --env NAME --project ID --region NAME
+                                    check the state of each layer of a Google Cloud
+                                    environment, destroy each layer with resources from 50-app
+                                    down, then move 00-bootstrap out of its bucket, destroy it
+                                    and delete the secret clanker-NAME-CLANKER_GCP_BOOTSTRAP.
+                                    It destroys nothing while 20-cluster has resources
   clanker reset                     destroy the local environment and remove its history
                                     and its saved setup; the next start begins again
   clanker sink                      run the local webhook sink alone
@@ -559,14 +574,14 @@ func loadEnvFile(path string) error {
 }
 
 // preflight checks the tools of a target before anything starts, so that a first run
-// fails with one clear list and not in the middle of a job. On AWS a release build brings
-// its OpenTofu.
+// fails with one clear list and not in the middle of a job. On AWS and Google Cloud a
+// release build brings its OpenTofu.
 func preflight(o options, target string) error {
 	checks, err := setup.Checks(target)
 	if err != nil {
 		return err
 	}
-	if target == setup.TargetAWS {
+	if target == setup.TargetAWS || target == setup.TargetGCP {
 		checks = append(checks, setup.TofuCheck(opentofu(o)))
 	}
 	lines := []string{}
@@ -672,7 +687,8 @@ func run() error {
 		fmt.Println("All required tools are present and Docker answers.")
 		return nil
 	case "bootstrap":
-		if o.cloud == setup.TargetLocal || o.cloud == setup.TargetAWS {
+		if o.cloud == setup.TargetLocal || o.cloud == setup.TargetAWS ||
+			o.cloud == setup.TargetGCP {
 			if err := preflight(o, o.cloud); err != nil {
 				return err
 			}
@@ -685,7 +701,7 @@ func run() error {
 	case "restore-drill":
 		return runRestoreDrill(ctx, o)
 	case "destroy":
-		if o.cloud == setup.TargetAWS {
+		if o.cloud == setup.TargetAWS || o.cloud == setup.TargetGCP {
 			if err := preflight(o, o.cloud); err != nil {
 				return err
 			}

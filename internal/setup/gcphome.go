@@ -168,8 +168,9 @@ var (
 		`([a-z0-9-]+)/subnetworks/([a-z]([-a-z0-9]{0,61}[a-z0-9])?)$`)
 )
 
-// checkGCPEnv checks the name of an environment on Google Cloud.
-func checkGCPEnv(env string) error {
+// CheckGCPEnv checks the name of an environment on Google Cloud: the rule of env_name in
+// platform/stacks/gcp/00-bootstrap.
+func CheckGCPEnv(env string) error {
 	if !gcpEnvPattern.MatchString(env) || gcpEnvForbidden.MatchString(env) {
 		return fmt.Errorf("the environment name %q is not valid on Google Cloud: use 3 to 13 "+
 			"lowercase letters, digits or hyphens, start with a letter, and have no part "+

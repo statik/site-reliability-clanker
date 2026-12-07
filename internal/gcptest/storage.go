@@ -151,6 +151,21 @@ func (p *Project) checkBucket(bucket string) error {
 		Message: "The specified bucket does not exist."}
 }
 
+// getObject answers the metadata of an object. A bucket or an object that does not exist
+// gives 404, as Cloud Storage answers.
+func (p *Project) getObject(r *http.Request, _ []byte) (any, error) {
+	bucket, name := r.PathValue("bucket"), r.PathValue("object")
+	if err := p.checkBucket(bucket); err != nil {
+		return nil, err
+	}
+	content, found := p.Objects[bucket+"/"+name]
+	if !found {
+		return nil, Error{Status: http.StatusNotFound, Reason: "notFound",
+			Message: "No such object: " + bucket + "/" + name}
+	}
+	return storage.Object{Bucket: bucket, Name: name, Size: uint64(len(content))}, nil
+}
+
 // deleteObject deletes an object.
 func (p *Project) deleteObject(r *http.Request, _ []byte) (any, error) {
 	key := r.PathValue("bucket") + "/" + r.PathValue("object")

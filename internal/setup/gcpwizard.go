@@ -85,7 +85,7 @@ func (s *Server) reviewGCP(state State) (any, error) {
 	if state.GCPPlace == nil {
 		return nil, invalid("choose the network of the control plane before the review")
 	}
-	if err := checkGCPEnv(state.Env); err != nil {
+	if err := CheckGCPEnv(state.Env); err != nil {
 		return nil, invalid("%v", err)
 	}
 	name := "clanker-" + state.Env + "-core"

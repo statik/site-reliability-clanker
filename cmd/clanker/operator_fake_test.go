@@ -18,25 +18,31 @@ import (
 
 // fakeTofu stands in for tofu in the tests of bootstrap and destroy. It keeps state: init
 // records the backend in the directory for the working data, as tofu does, and refuses a
-// different backend there unless it migrates. An s3 state is a file in $FAKE_DIR/s3, a
-// local state is the file of the path. plan writes the kind of the plan, apply or destroy,
-// to its plan file, and show prints $FAKE_DIR/<kind>-plan.json. apply of a destroy plan
-// empties the state, any other apply writes $FAKE_DIR/applied.json to it. `state
-// pull` prints the state (or an empty state), and a state with the word unreadable cannot be
-// read. Each call adds a line "<stack>|<backend of the stack>|<args>" to $FAKE_DIR/calls,
-// where PLAN stands for the path of a plan file.
+// different backend there unless it migrates. An s3 state is a file in $FAKE_DIR/s3, a gcs
+// state is <bucket>/<prefix>/default.tfstate in $FAKE_DIR/gcs, as the gcs backend names its
+// object, and a local state is the file of the path. plan writes the kind of the plan, apply
+// or destroy, to its plan file, and show prints $FAKE_DIR/<kind>-plan.json. apply of a
+// destroy plan empties the state, any other apply writes $FAKE_DIR/applied.json to it.
+// `state pull` prints the state (or an empty state), and a state with the word unreadable
+// cannot be read. Each call adds a line "<stack>|<backend of the stack>|<args>" to $FAKE_DIR/calls,
+// where PLAN stands for the path of a plan file. $FAKE_DIR/session holds the AWS sign-in of
+// the last call, and each call adds a line with its Google sign-in to
+// $FAKE_DIR/google-session.
 const fakeTofu = `#!/bin/sh
 own=own-backend
 if [ -f backend_override.tf ]; then own=local-backend; fi
 args="$(echo "$*" | sed -e 's#-out=[^ ]*#-out=PLAN#' -e 's#[^ ]*[.]tfplan#PLAN#g')"
 echo "$(basename "$PWD")|$own|$args" >>"$FAKE_DIR/calls"
 echo "${AWS_PROFILE-unset}|${AWS_ACCESS_KEY_ID-unset}" >"$FAKE_DIR/session"
+echo "${GOOGLE_OAUTH_ACCESS_TOKEN-unset}|${GOOGLE_APPLICATION_CREDENTIALS-unset}|\
+${CLOUDSDK_AUTH_ACCESS_TOKEN-unset}" >>"$FAKE_DIR/google-session"
 data="${TF_DATA_DIR:-.terraform}"
 recorded="$data/fake-backend"
 state_file() {
   case "$1" in
   local:*) echo "${1#local:}" ;;
   s3:*) echo "$FAKE_DIR/s3/$(echo "${1#s3:}" | tr / _)" ;;
+  gcs:*) echo "$FAKE_DIR/gcs/${1#gcs:}/default.tfstate" ;;
   esac
 }
 current="$(cat "$recorded" 2>/dev/null)"
@@ -47,6 +53,8 @@ init)
   for arg in "$@"; do
     case "$arg" in
     -backend-config=key=*) target="s3:${arg#-backend-config=key=}" ;;
+    -backend-config=bucket=*) bucket="${arg#-backend-config=bucket=}" ;;
+    -backend-config=prefix=*) target="gcs:$bucket/${arg#-backend-config=prefix=}" ;;
     -backend-config=path=*) target="local:${arg#-backend-config=path=}" ;;
     -migrate-state) migrate=yes ;;
     esac

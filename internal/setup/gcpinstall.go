@@ -152,7 +152,7 @@ type gcpRun struct {
 }
 
 func (i *GCPInstaller) home(env string) (stackHome, error) {
-	if err := checkGCPEnv(env); err != nil {
+	if err := CheckGCPEnv(env); err != nil {
 		return stackHome{}, err
 	}
 	root := i.Root

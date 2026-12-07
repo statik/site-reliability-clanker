@@ -1150,9 +1150,11 @@ This ran only against a fake CloudTrail in the tests, never against AWS.
   fails until a person brings the change of the release by hand.
 - The owner's AWS credentials come from a tool that needs an interactive shell. A session
   that is not interactive cannot renew them.
-- `clanker bootstrap` refuses Google Cloud and Azure. Their stacks only pass
-  `tofu validate`, and the Google Cloud stacks also `tofu test` with a mock provider; their
-  broker paths are not built (issue #10). No Google Cloud layer was ever applied. #385 made
+- `clanker bootstrap` refuses Azure. On Google Cloud it applies `00-bootstrap` only against
+  stand-ins (see "Bootstrap and destroy on Google Cloud"). The Azure and Google Cloud stacks
+  only pass `tofu validate`, and the Google Cloud stacks also `tofu test` with a mock
+  provider; their broker paths are not built (issue #10). No Google Cloud layer was ever
+  applied. #385 made
   the Google Cloud agent identities `clanker-<env>-<role>`, gave none of them a Secret
   Manager, Cloud Storage or Cloud KMS role on the project, scoped Cloud SQL by name, removed
   the grant windows (the control plane mints a token for each job) and made the deny policy
@@ -1353,6 +1355,36 @@ core, prints them, and deletes the instance, the image and the object at the end
 - That Compute Engine accepts the padded `disk.raw`. ops uploads its image without padding,
   and the documentation of Google asks for whole GiB.
 - That vTPM and integrity monitoring work on the Arm machine types.
+
+## Bootstrap and destroy on Google Cloud
+
+Slice 6 of #388. It is built and tested offline. No Google Cloud layer was applied.
+
+- `clanker bootstrap --cloud gcp --env NAME --project ID --region NAME` applies
+  `00-bootstrap` with the sign-in that `clanker gcp survey` uses: `GOOGLE_OAUTH_ACCESS_TOKEN`,
+  else the sign-in of `clanker gcp login`. Each run of OpenTofu gets a new access token as
+  `GOOGLE_OAUTH_ACCESS_TOKEN` and no other Google sign-in of the shell. `--deny-guard=false`
+  gives the layer `deny_guard = false`.
+- The first run applies with a local state, then moves the state into the bucket
+  `<project>-<env>-state` that the layer creates: backend `gcs`, prefix `<env>/00-bootstrap`,
+  object `<env>/00-bootstrap/default.tfstate`. A later run asks the JSON API of Cloud Storage
+  for that object and applies with the state in the bucket. `GuardGCPLayerPlan` checks each
+  plan before its apply.
+- The outputs must pass `gcptarget.ParseBootstrap`. Then the command writes them to Secret
+  Manager as the secret `clanker-<env>-CLANKER_GCP_BOOTSTRAP`: one replica in the region, the
+  labels `clanker_env` and `clanker_layer`, and the service account `clanker-<env>-core` as
+  the only reader. It adds a version only when the value changed. The home stack must exist,
+  because the policy of the secret names its service account. The core does not read the
+  setting yet.
+- `clanker destroy --cloud gcp` reads the state of each layer first, destroys each layer
+  with resources from `50-app` down through the guard, moves `00-bootstrap` out of the
+  bucket, destroys it and deletes the secret. While `20-cluster` has resources, it destroys
+  nothing: the steps in a GKE cluster around `40-platform` are not built.
+- `layerTarget` in `cmd/clanker/operator.go` is what the commands need to know of a cloud;
+  `awsoperator.go` and `gcpoperator.go` implement it.
+- Tested with the stand-in for OpenTofu of the operator tests and `internal/gcptest`
+  (`cmd/clanker/gcpoperator_test.go`, `internal/gcpsecrets/write_test.go`). Each new rule
+  was broken once, and a test failed each time.
 
 ## The home stack on Google Cloud
 
