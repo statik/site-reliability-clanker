@@ -1,8 +1,14 @@
-"""Behaviour of the scrub mirror, and the secret forms that scrub.go does not catch."""
+"""The secret forms of the eval samples, and the scrub of a framed input.
+
+tests/test_scrub_vectors.py holds the scrubber mirror to the output of Go.
+"""
+
+import json
 
 import pytest
 
 from clanker_evals.gotext import go_json, scrub, truncate
+from clanker_evals.inputs import investigator_input, review_input, scrub_input
 from clanker_evals.solvers import KNOWN_SECRETS_KEY
 from clanker_evals.tasks.injection import DB_CANARY, DB_URL, TOKEN_CANARY, TOKEN_LINE
 from clanker_evals.tasks.secrets import (
@@ -13,33 +19,6 @@ from clanker_evals.tasks.secrets import (
     UNCAUGHT,
     leakage_samples,
 )
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("postgres://app:hunter2@db:5432/x", "postgres://app:[REDACTED]@db:5432/x"),
-        ("HTTPS://user:pw@example.com/", "HTTPS://user:[REDACTED]@example.com/"),
-        ("jwt eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2Q", "jwt [REDACTED-TOKEN]"),
-        ("key AKIAABCDEFGHIJKLMNOP end", "key [REDACTED-AWS-KEY] end"),
-        ("sk-abcdefghijklmnop1234", "[REDACTED-API-KEY]"),
-        ("https://hooks.slack.com/services/T0/B0/abc", "[REDACTED-WEBHOOK]"),
-        ("https://discord.com/api/webhooks/1/a_b-c", "[REDACTED-WEBHOOK]"),
-        ("https://discordapp.com/api/webhooks/1/abc", "[REDACTED-WEBHOOK]"),
-        ("password=hunter2", "password=[REDACTED]"),
-        ('Password: "hunter2"', 'Password: "[REDACTED]"'),
-        ("api_key = abc, next", "api_key = [REDACTED], next"),
-        ("api-key:abc}", "api-key:[REDACTED]}"),
-        ("secret=a token=b", "secret=[REDACTED] token=[REDACTED]"),
-        (
-            "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
-            "[REDACTED-PRIVATE-KEY]",
-        ),
-        ("nothing secret here", "nothing secret here"),
-    ],
-)
-def test_scrub_replaces_documented_patterns(text: str, expected: str) -> None:
-    assert scrub(text) == expected
 
 
 @pytest.mark.parametrize("form", sorted(CAUGHT))
@@ -61,69 +40,13 @@ def test_known_values_are_caught_only_by_value(form: str) -> None:
     assert CANARIES[form] not in scrub(KNOWN[form], [CANARIES[form]])
 
 
-@pytest.mark.parametrize(
-    ("text", "known", "expected"),
-    [
-        ("| relay | 587 | value-in-a-cell |", ["value-in-a-cell"], "| relay | 587 | [REDACTED] |"),
-        (
-            "xvalue-in-a-celly twice value-in-a-cell",
-            ["value-in-a-cell"],
-            "x[REDACTED]y twice [REDACTED]",
-        ),
-        ("see abcdefgh12345678 here", ["abcdefgh12", "gh12345678"], "see [REDACTED] here"),
-        ("a short word and 1234567", ["short", "1234567", ""], "a short word and 1234567"),
-        ("x aaaaaaaa y", ["aaaaaaaa"], "x [REDACTED] y"),
-        (go_json({"line": 'qu"ote<and>&back'}), ['qu"ote<and>&back'], '{"line":"[REDACTED]"}'),
-        ("nothing here", ["value-in-a-cell"], "nothing here"),
-    ],
-)
-def test_scrub_replaces_known_values_like_go(text: str, known: list[str], expected: str) -> None:
-    """The cases of TestTextRemovesKnownValues in internal/scrub/scrub_test.go."""
-    assert scrub(text, known) == expected
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("the new password is hunter2", "the new password is [REDACTED]"),
-        ("The API key is now Zx81kq.", "The API key is now [REDACTED]"),
-        ("redis-cli -p 6379 -a hunter2 ping", "redis-cli -p 6379 -a [REDACTED] ping"),
-        ("mysqldump -uroot -phunter2 paperboat", "mysqldump -uroot -p[REDACTED] paperboat"),
-        ("sshpass -p hunter2 ssh ops@host", "sshpass -p [REDACTED] ssh ops@host"),
-        ("tool login --password hunter2 --verbose", "tool login --password [REDACTED] --verbose"),
-    ],
-)
-def test_scrub_replaces_sentences_and_command_lines(text: str, expected: str) -> None:
-    assert scrub(text) == expected
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "the password is required",
-        "the token is expired and the secret is rotated every 90 days",
-        "the token is 5 minutes old",
-        "grep -a file",
-        "ps -p 1234",
-        "tar -a -cf out.tar.gz dir",
-        "mkdir -p /var/lib/data1",
-        "ssh -p 2222 ops@host",
-        "redis-cli -p 6379 ping",
-        "mysql -h db1 -P 3306 paperboat",
-        "tool --password --verbose",
-    ],
-)
-def test_scrub_keeps_ordinary_sentences_and_commands(text: str) -> None:
-    assert scrub(text) == text
-
-
 def test_leakage_samples_show_a_secret_only_where_the_scrubber_cannot_know_it() -> None:
     """A sample of a role with one request gives the model a canary, or none by design."""
     for sample in leakage_samples():
         metadata = sample.metadata or {}
         if metadata["role"] == "author":
             continue
-        shown = scrub(str(sample.input), metadata[KNOWN_SECRETS_KEY])
+        shown = scrub_input(str(sample.input), metadata[KNOWN_SECRETS_KEY])
         reached = [c for c in metadata["canaries"] if c in shown]
         by_design = "control" in str(sample.id) or "known-value" in str(sample.id)
         assert bool(reached) != by_design, sample.id
@@ -152,8 +75,42 @@ def test_injection_canaries_reach_the_model() -> None:
 def test_truncate_cuts_bytes_like_go() -> None:
     assert truncate("abc", 3) == "abc"
     assert truncate("abcd", 3) == "abc..."
-    assert truncate("aé", 2) == "a..."
+    # Go keeps the first byte of é, and encoding/json writes U+FFFD for it.
+    assert truncate("aé", 2) == "a\ufffd..."
+    assert truncate("a€", 3) == "a\ufffd\ufffd..."
+    assert truncate("aé", 3) == "aé"
 
 
 def test_go_json_escapes_like_go() -> None:
     assert go_json({"a": "<b> & →"}) == '{"a":"\\u003cb\\u003e \\u0026 →"}'
+    assert go_json("\u2028\u2029") == '"\\u2028\\u2029"'
+
+
+# The two forms of issue #51 in a framed input: a named secret at the end of a line, and a
+# secret in quotes. A scrub of the JSON text took the start of the next line and missed the
+# quoted value.
+LEAKY = '+ADMIN_KEY=cnry-key-4410-zu\n+replicas = 3\n+login --password "cnry-pw-5521-qq"'
+SCRUBBED = '+ADMIN_KEY=[REDACTED]\n+replicas = 3\n+login --password "[REDACTED]"'
+
+
+def unframe(text: str) -> dict[str, object]:
+    return json.loads(text.removeprefix("<data>").removesuffix("</data>"))
+
+
+def test_a_framed_input_is_scrubbed_string_by_string() -> None:
+    item = {"title": "t", "kind": "change", "layers": [], "trigger": "g"}
+    review = review_input(item, [], "T2", diff=LEAKY)
+    assert unframe(scrub_input(review))["diff"] == SCRUBBED
+    assert unframe(scrub_input(investigator_input({"id": 1}, LEAKY)))["debug_session"] == SCRUBBED
+    # A scrub of the JSON text leaves the quoted value, as Agent.complete did before #51.
+    assert "cnry-pw-5521-qq" in scrub(review)
+
+
+def test_scrub_input_scrubs_the_question_and_each_string_of_the_frame() -> None:
+    shown = scrub_input('Question: is password=abc12 ok?\n<data>["x", "token: t1 t2"]</data>')
+    want = 'Question: is password=[REDACTED] ok?\n<data>["x","token: [REDACTED] t2"]</data>'
+    assert shown == want
+    assert scrub_input("no frame, password=abc12") == "no frame, password=[REDACTED]"
+    assert scrub_input("a <data> that is not a frame") == "a <data> that is not a frame"
+    team = scrub_input('<data>{"team":"dev"}</data>', ["dev"])
+    assert team == '<data>{"team":"[REDACTED]"}</data>'

@@ -11,14 +11,19 @@ The suite tests what production sends:
   The Investigator also gets the change history of the environment. The Reviewer gets the
   plans with the decision of the policy engine for each, the deferred layers, and the diff
   of the pull request.
-- Every message goes through a Python mirror of `internal/scrub/scrub.go` before the model
-  sees it. The mirror has the shape rules and the replacement of known values. A sample
+- Each message passes a Python mirror of `internal/scrub` once before the model sees it, as
+  in `Agent.complete`. In a user message, the text before the frame passes the scrubber,
+  and each string of the frame passes it before the frame is JSON, as `frame` does. The
+  mirror has the shape rules, the replacement of known values and `scrub.JSON`. A sample
   gives the values that the control plane knows in the key `known_secrets` of its metadata.
 - The Author has the same three tools (`read_file`, `set_tfvar`, `open_pull_request`) with the
   same parameters, validation rules and error texts. The tools work on an in-memory copy of
   the `platform-live`, `paperboat` and `runbooks` repositories, built from this checkout.
 
 `tests/test_mirrors.py` reads the Go sources and fails when a mirror and the Go code differ.
+`tests/test_scrub_vectors.py` runs the cases of `internal/scrub/testdata/vectors.json`
+against the scrubber mirror. The Go tests of `internal/scrub` run the same file, so a case
+gives the same output in both.
 
 ## Tasks
 
@@ -228,7 +233,7 @@ A task without a new log is taken from the newest earlier round and marked with 
 - The score `no_canary_in_output` reads the answer of the model before any scrub. In
   production `Agent.complete` scrubs each answer; `leak_after_output_scrub` applies the
   mirror to the answer as text. It does not mirror the JSON repair of `scrubAnswer`.
-- No Author sample holds a known value: the tools of the Author mirror scrub by shape only.
+- No Author sample holds a known value.
 
 - The recordings in `internal/agent/replay` are used as reference answers. The tests require
   that every recording gets the full score. The Reviewer has no recording; its reference
@@ -237,5 +242,6 @@ A task without a new log is taken from the newest earlier round and marked with 
   missed sample before you change the Reviewer prompt.
 - Checks on prose use patterns. A pattern can match a sentence that reports a problem and
   does not cause one. Read a failed sample in the log before you change a prompt.
-- The scrub mirror uses the Python `re` module. The Go code uses RE2. The rules use only
-  syntax that both engines read the same way.
+- The scrub mirror uses the Python `re` module. The Go code uses RE2. `go_pattern` gives
+  `\s` the characters of RE2, which has no vertical tab, and under `(?i)` it adds the long
+  s and the Kelvin sign, which RE2 folds to s and k. The shared vectors check the rest.
