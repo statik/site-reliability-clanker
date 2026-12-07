@@ -1251,22 +1251,89 @@ API, the MCP server and the sign-in through Keycloak. The model client exists (s
 and the core reads the token of its service account with `gcemetadata`, as the check of the
 settings does.
 
-**No runner yet (slice 4).** The runners are Cloud Run jobs and the state backend is Cloud
-Storage, both slice 6. Until then the environment has `NoRunner` set to `Google Cloud has no
-runner yet: slice 6 of #388` (`orchestrator.EnvConfig`). The orchestrator checks it at the
-start of each step that needs a runner: the plans of a work item (also a layer that would
-wait for the layers below it), an apply, a run of a runbook and a debug session. Such a step
-fails at once with that reason, by the orchestrator: no grant is issued, no job is recorded,
-and no plan or apply pretends to run. The dispatcher of the core has no launcher on Google
-Cloud, and a job that reaches it fails with the same reason. The core stands by as on AWS
-without its settings: it proposes no first deployment and starts no monitor or detector. The
-overview shows the environment with the tag No runner and the reason (`no_runner` in
-`GET /api/v1/overview`), and it offers no deployment (`start_blocker`).
+**Without the settings of the runners.** The core needs two settings to run jobs:
+`CLANKER_GCP_BOOTSTRAP` and `CLANKER_GCP_RUNNER` (see "The runners on Cloud Run" below).
+While one of them is missing, the environment has `NoRunner` set to a reason that names
+each missing setting (`gcpNoRunner`, `orchestrator.EnvConfig`). The orchestrator checks it at
+the start of each step that needs a runner: the plans of a work item (also a layer that
+would wait for the layers below it), an apply, a run of a runbook and a debug session. Such a
+step fails at once with that reason, by the orchestrator: no grant is issued, no job is
+recorded, and no plan or apply pretends to run. Without `CLANKER_GCP_RUNNER` the dispatcher
+has no launcher, and a job that reaches it fails with the same reason. The core stands by as
+on AWS without its settings: it proposes no first deployment and starts no monitor or
+detector. The overview shows the environment with the tag No runner and the reason
+(`no_runner` in `GET /api/v1/overview`), and it offers no deployment (`start_blocker`).
 `TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep` starts the core against
 the stand-ins with a test database: it answers `/healthz` 200, serves the forge and the relay
 of its secrets, and a first deployment by the API fails with the reason and no grant or
 plan event. With `NoRunner` removed, that work item waited for an approval with deferred
 layers instead.
+
+### The runners on Cloud Run
+
+Slice 6 of #388. It is built and tested offline against stand-ins. No runner ran on Cloud
+Run, and no Google Cloud layer was planned or applied.
+
+- **The bootstrap setting.** `CLANKER_GCP_BOOTSTRAP` is what `tofu output -json` prints in
+  layer `00-bootstrap`. `clanker bootstrap --cloud gcp` writes it to Secret Manager (see
+  "Bootstrap and destroy on Google Cloud"). It must pass `gcptarget.ParseBootstrap`, or the
+  core does not start. The core records the outputs as those of `00-bootstrap`, gives the
+  environment the backend `gcs` (bucket of `state_backend`, prefix `<env>/<layer>`), the
+  project and the region, and gives the broker the issuer `gcptarget.Credentials`. The issuer
+  mints the token of each agent account with IAM Credentials and the token of the service
+  account of the core from the metadata server.
+- **The runner setting.** `CLANKER_GCP_RUNNER` is JSON. Each field is required, and a field
+  that the setting does not have, or text after the object, stops the start:
+
+  ```json
+  {"project": "<project ID>", "region": "us-central1", "container": "runner",
+   "runners": {
+     "planner": {"job": "<Cloud Run job>", "email": "<runner account email>",
+       "unique_id": "<unique ID of the runner account>"},
+     "applier-10-network": {"job": "...", "email": "...", "unique_id": "..."}}}
+  ```
+
+  `project` and `region` are where the Cloud Run jobs are. `container` is the name of the
+  runner container in each job. `runners` has the job and the runner account of `planner`
+  and of `applier-<layer>` for each layer that the control plane applies. Each identity needs
+  its own job and its own account, because an ID token proves the account, not the
+  execution. `unique_id` is the number in the `sub` claim of the ID tokens of the account; it
+  must be digits only. `gcprunner.Config.Check` checks the rest. The home stack must write the
+  setting; that is not built (PR 9).
+- **The core URL.** The runners reach the core at `CLANKER_CORE_URL` when it is set, else at
+  `CLANKER_PUBLIC_URL` without a trailing `/`: the name of the dashboard on the internal load
+  balancer. It must be `https`. It is also the audience of the ID tokens, exactly as given.
+- **The launch.** The dispatcher runs the Cloud Run job of the identity of each job with the
+  core URL and the token of the job as overrides (`internal/gcprunner`). Its start grace is 4
+  minutes 2 seconds: about 3 minutes for a cold start of the task and the 62 seconds in which
+  the runner asks again while the core answers 503.
+- **The runner.** When `CLOUD_RUN_EXECUTION` is set, `clanker runner` reads an ID token for
+  the core URL from the metadata server (`instance/service-accounts/default/identity` with
+  `audience` and `format=full`) and sends it, with the name of the execution, with its first
+  fetch. The dispatcher gives the job only when `gcprunner.Launcher.Verify` accepts both. The
+  programs of the job get a grace of 8 seconds after a stop, because Cloud Run sends SIGKILL
+  10 seconds after SIGTERM. A longer create can leave a state lock.
+- **IAM Credentials.** The issuer calls again after 429 or 5xx, 3 calls in all, after 1 and 2
+  seconds. It does not call again after another 4xx, or after a call that got no answer. No
+  error holds a token.
+- **Timeouts.** An apply on Google Cloud has the timeout of the apply windows of its layers,
+  as on AWS.
+- **Only pushed changes (owner, 2026-12-07).** Until slice 8 builds the layers above
+  `10-network` on Google Cloud, the core there proposes no blank-slate deployment at its first
+  start, and `CheckDrift`, the nightly drift check, plans nothing and returns the reason
+  (`EnvConfig.OnlyPushedChanges`). Slice 8 removes that switch. A deployment that a person
+  asks for, the drift check that a person runs from the API and the update of the platform
+  code still plan.
+- **Tests.** `TestTheCoreOnGoogleCloudPlansALayerWithARunnerOnCloudRun` runs the core with
+  both settings behind a TLS proxy for the load balancer, with stand-ins for Secret Manager,
+  IAM Credentials, Cloud Run, the keys of Google, the metadata servers and OpenTofu. A
+  deployment by the API plans `10-network`: the core mints the token of the planner, runs the
+  job of the planner, checks the ID token of the runner, and the runner plans with that token
+  and the prefix `prod/10-network`. No event or log line holds the access token, the ID token
+  or the token of the job. `cmd/clanker/gcplauncher_test.go` covers the settings,
+  `cmd/clanker/cloudrunner_test.go` the runner, `internal/gcemetadata` the ID token and
+  `internal/gcptarget/retry_test.go` the retries. Each new rule was broken once, and a test
+  failed each time.
 
 Tests use `internal/gcptest`: `Metadata` is a stand-in for the metadata server (the header,
 a token, 404 for an instance with no service account, 503 for the first calls), and the
@@ -1374,8 +1441,8 @@ Slice 6 of #388. It is built and tested offline. No Google Cloud layer was appli
   Manager as the secret `clanker-<env>-CLANKER_GCP_BOOTSTRAP`: one replica in the region, the
   labels `clanker_env` and `clanker_layer`, and the service account `clanker-<env>-core` as
   the only reader. It adds a version only when the value changed. The home stack must exist,
-  because the policy of the secret names its service account. The core does not read the
-  setting yet.
+  because the policy of the secret names its service account. The core reads the setting
+  (see "The runners on Cloud Run").
 - `clanker destroy --cloud gcp` reads the state of each layer first, destroys each layer
   with resources from `50-app` down through the guard, moves `00-bootstrap` out of the
   bucket, destroys it and deletes the secret. While `20-cluster` has resources, it destroys
