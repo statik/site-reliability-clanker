@@ -7,8 +7,9 @@
 // below /storage/v1/ and its uploads below /upload/storage/v1/. A service whose real base
 // path is the root of its host gets a prefix of its own: the survey of a project reads Cloud
 // Resource Manager below /cloudresourcemanager/, Org Policy below /orgpolicy/, Service Usage
-// below /serviceusage/ and Vertex AI below /aiplatform/, and the permission audit reads IAM
-// below /iam/ and Policy Troubleshooter below /policytroubleshooter/.
+// below /serviceusage/ and Vertex AI below /aiplatform/, the permission audit reads IAM
+// below /iam/ and Policy Troubleshooter below /policytroubleshooter/, and the broker mints
+// access tokens with IAM Credentials below /iamcredentials/.
 //
 // A Project answers from its fields: Cloud Storage keeps the objects of its buckets, and
 // Compute Engine makes images from those objects in operations that end after Pending
@@ -26,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/oauth2"
 	"google.golang.org/api/certificatemanager/v1"
@@ -85,6 +87,11 @@ type Project struct {
 	ManagedInstances map[string][][]*compute.ManagedInstance
 	// Serial is the output of the serial port of each instance by its name.
 	Serial map[string]string
+	// AccessTokens are the access tokens that IAM Credentials gives for each service account
+	// by its email, and MintTime is the time at which it gives them, the time of the call
+	// when zero (iamcredentials.go).
+	AccessTokens map[string]string
+	MintTime     time.Time
 
 	mu         sync.Mutex
 	server     *httptest.Server
@@ -249,6 +256,7 @@ func (p *Project) routes() http.Handler {
 	p.homeRoutes(mux)
 	p.removalRoutes(mux)
 	p.coreRoutes(mux)
+	p.iamCredentialsRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, Error{Status: http.StatusNotImplemented, Reason: "notImplemented",
 			Message: "gcptest does not answer " + r.Method + " " + r.URL.Path})
