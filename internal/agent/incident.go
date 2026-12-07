@@ -43,7 +43,7 @@ func (a *Agent) diagnose(ctx context.Context, wi orchestrator.WorkItem, f detect
 		ReplayKey: "investigate_incident",
 		Messages: []ChatMessage{
 			{Role: "system", Content: a.App.Render(investigatorSystem)},
-			{Role: "user", Content: frame(evidence)},
+			dataMessage("", evidence),
 		}})
 	if errors.Is(err, ErrNoRecording) {
 		return a.templateDiagnosis(), "template", nil

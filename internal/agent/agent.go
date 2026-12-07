@@ -153,6 +153,8 @@ func (a *Agent) budgetReached(used usage) (summary string, err error) {
 
 // complete sends one request for a role, enforces the budget, puts the name of the pack in
 // the replay key, scrubs the input and the answer, and records the call with its transcript.
+// Each message passes the scrubber once: a message that dataMessage or an earlier call
+// scrubbed is not scrubbed again.
 func (a *Agent) complete(ctx context.Context, role, workItem string, req Request) (Response, error) {
 	spent, err := a.spentToday()
 	if err != nil {
@@ -171,21 +173,12 @@ func (a *Agent) complete(ctx context.Context, role, workItem string, req Request
 	if req.ReplayKey != "" {
 		req.ReplayKey = a.App.Name + "_" + req.ReplayKey
 	}
-	for i := range req.Messages {
-		req.Messages[i].Content = scrub.Text(req.Messages[i].Content)
-	}
+	scrubInput(req.Messages)
 	resp, err := a.LLM.Complete(ctx, req)
 	if err != nil {
 		return Response{}, err
 	}
-	// Every role gets its answer from here, and the transcript below is the stored record.
-	// A model can repeat a secret that passed the scrubber on the way in, so the answer and
-	// the arguments of each tool call are scrubbed before any other code reads them.
-	resp.Message.Content = scrubAnswer(resp.Message.Content)
-	for i := range resp.Message.ToolCalls {
-		call := &resp.Message.ToolCalls[i]
-		call.Function.Arguments = scrubAnswer(call.Function.Arguments)
-	}
+	scrubOutput(&resp.Message)
 	transcript, _ := json.Marshal(map[string]any{"request": req.Messages,
 		"response": resp.Message, "replay_key": req.ReplayKey, "step": req.Step})
 	if _, err := a.DB.Exec(`INSERT INTO agent_calls (role, work_item, model, mode,
@@ -197,10 +190,48 @@ func (a *Agent) complete(ctx context.Context, role, workItem string, req Request
 	return resp, nil
 }
 
-// frame wraps untrusted input for a model. json.Marshal writes < and > as escapes, so no
-// text inside the value can close the <data> element.
+// scrubInput scrubs the text of each message that did not pass the scrubber yet, and marks
+// it. The loop of the Author sends its messages again with each request, and the mark keeps
+// a second pass away from them.
+func scrubInput(messages []ChatMessage) {
+	for i := range messages {
+		message := &messages[i]
+		if !message.scrubbed {
+			message.Content, message.scrubbed = scrub.Text(message.Content), true
+		}
+	}
+}
+
+// scrubOutput scrubs an answer. Every role gets its answer from complete, and the transcript
+// is the stored record. A model can repeat a secret that passed the scrubber on the way in,
+// so the answer and the arguments of each tool call are scrubbed before any other code reads
+// them.
+func scrubOutput(message *ChatMessage) {
+	message.Content = scrubAnswer(message.Content)
+	for i := range message.ToolCalls {
+		call := &message.ToolCalls[i]
+		call.Function.Arguments = scrubAnswer(call.Function.Arguments)
+	}
+	message.scrubbed = true
+}
+
+// dataMessage is a user message with untrusted data: the text, then the data in a frame.
+// The text passes the scrubber here and the data in frame, so complete does not scrub the
+// message again. A second pass over the JSON of the frame would read an escaped line end
+// as a part of a value, and a replacement would take the start of the next line.
+func dataMessage(text string, data any) ChatMessage {
+	return ChatMessage{Role: "user", Content: scrub.Text(text) + frame(data), scrubbed: true}
+}
+
+// frame wraps untrusted input for a model. Each string of the input passes the scrubber
+// before the input is JSON: the rules read the text, not the escaped form of it, and a
+// replacement stays inside its string. json.Marshal writes < and > as escapes, so no text
+// inside the value can close the <data> element.
 func frame(value any) string {
 	raw, err := json.Marshal(value)
+	if err == nil {
+		raw, err = scrub.JSON(raw)
+	}
 	if err != nil {
 		raw = []byte(`"input could not be encoded"`)
 	}
@@ -318,7 +349,7 @@ func (a *Agent) Explain(ctx context.Context, wi orchestrator.WorkItem,
 	resp, err := a.complete(ctx, RoleExplainer, wi.ID, Request{ReplayKey: key, JSON: true,
 		Messages: []ChatMessage{
 			{Role: "system", Content: explainerSystem},
-			{Role: "user", Content: frame(input)},
+			dataMessage("", input),
 		}})
 	if errors.Is(err, ErrNoRecording) {
 		return orchestrator.TemplateExplanation(wi, plans), nil

@@ -25,6 +25,9 @@ type ChatMessage struct {
 	// converse is the turn as Amazon Bedrock wrote it, with its thinking blocks. The next
 	// request of the loop sends it back unchanged. No record holds it.
 	converse []types.ContentBlock
+	// scrubbed marks a message whose text passed the scrubber. Agent.complete scrubs each
+	// other message, so each message passes the scrubber once.
+	scrubbed bool
 }
 
 // ToolCall is a request of the model to run a typed tool.

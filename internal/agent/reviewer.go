@@ -140,7 +140,7 @@ func (a *Agent) Review(ctx context.Context, wi orchestrator.WorkItem, plans []or
 	resp, err := a.complete(ctx, RoleReviewer, wi.ID, Request{ReplayKey: key, JSON: true,
 		Messages: []ChatMessage{
 			{Role: "system", Content: reviewerSystem},
-			{Role: "user", Content: frame(a.reviewInput(wi, plans, policyTier))},
+			dataMessage("", a.reviewInput(wi, plans, policyTier)),
 		}})
 	if errors.Is(err, ErrNoRecording) {
 		return orchestrator.Review{}, nil
