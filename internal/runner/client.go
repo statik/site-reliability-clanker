@@ -26,6 +26,13 @@ type Client struct {
 	Token  string
 	Runner *Runner
 	HTTP   *http.Client
+	// Identity, when it is set, gives the proof of which runner this is: a Google ID token of
+	// the account of the runner and the name of its Cloud Run execution. Only the first fetch
+	// of the job sends them, in jobspec.RunnerIdentityHeader and
+	// jobspec.RunnerExecutionHeader, and the core checks them before it gives the job. Each
+	// later request carries the runner key instead. An error stops the runner before it asks
+	// for the job.
+	Identity func(ctx context.Context) (idToken, execution string, err error)
 
 	// key is the runner key from the answer to the first fetch of the job. Each later
 	// request sends it.
@@ -38,17 +45,21 @@ const (
 )
 
 func (c *Client) call(ctx context.Context, method, path string, body []byte) ([]byte, error) {
-	answer, _, err := c.exchange(ctx, method, path, body)
+	answer, _, err := c.exchange(ctx, method, path, body, nil)
 	return answer, err
 }
 
-// exchange sends one request to the core and returns the body and the header of the answer.
-func (c *Client) exchange(ctx context.Context, method, path string, body []byte) ([]byte,
-	http.Header, error) {
+// exchange sends one request to the core with the headers of extra and returns the body and
+// the header of the answer. No error holds a value of extra.
+func (c *Client) exchange(ctx context.Context, method, path string, body []byte,
+	extra http.Header) ([]byte, http.Header, error) {
 	request, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(c.CoreURL, "/")+
 		"/runner/v1/"+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, fmt.Errorf("build the request for %s: %w", path, err)
+	}
+	for name, values := range extra {
+		request.Header[name] = values
 	}
 	request.Header.Set("Authorization", "Bearer "+c.Token)
 	if c.key != "" {
@@ -98,25 +109,60 @@ func (l *logSender) flush() error {
 	return err
 }
 
+// identity returns the headers of the first fetch of the job: the proof of Identity, or none
+// without it. No error holds the ID token.
+func (c *Client) identity(ctx context.Context) (http.Header, error) {
+	if c.Identity == nil {
+		return nil, nil
+	}
+	idToken, execution, err := c.Identity(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the runner cannot get the proof of which runner it is, so it "+
+			"does not ask the core for its job: %w", err)
+	}
+	if idToken == "" || execution == "" {
+		return nil, errors.New("the runner got an empty ID token or an empty execution name " +
+			"as the proof of which runner it is, so it does not ask the core for its job")
+	}
+	header := http.Header{}
+	header.Set(jobspec.RunnerIdentityHeader, idToken)
+	header.Set(jobspec.RunnerExecutionHeader, execution)
+	return header, nil
+}
+
+// fetch makes the first fetch of the job, keeps the runner key of the answer and returns the
+// job.
+func (c *Client) fetch(ctx context.Context) (jobspec.Spec, error) {
+	identity, err := c.identity(ctx)
+	if err != nil {
+		return jobspec.Spec{}, err
+	}
+	raw, header, err := c.exchange(ctx, http.MethodGet, "job", nil, identity)
+	if err != nil {
+		return jobspec.Spec{}, err
+	}
+	c.key = header.Get(jobspec.RunnerKeyHeader)
+	if c.key == "" {
+		return jobspec.Spec{}, errors.New("the core gave the job without a runner key, so the " +
+			"runner cannot send its log or its result: the core and the runner are of " +
+			"different versions. Build the runner image from the commit of the core")
+	}
+	var spec jobspec.Spec
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return jobspec.Spec{}, fmt.Errorf("decode the job: %w", err)
+	}
+	return spec, nil
+}
+
 // Serve runs the one job of the token and reports its result. It returns an error only
 // when the runner could not get the job or could not report.
 func (c *Client) Serve(ctx context.Context) error {
 	if c.HTTP == nil {
 		c.HTTP = &http.Client{Timeout: 2 * time.Minute}
 	}
-	raw, header, err := c.exchange(ctx, http.MethodGet, "job", nil)
+	spec, err := c.fetch(ctx)
 	if err != nil {
 		return err
-	}
-	c.key = header.Get(jobspec.RunnerKeyHeader)
-	if c.key == "" {
-		return errors.New("the core gave the job without a runner key, so the runner cannot " +
-			"send its log or its result: the core and the runner are of different versions. " +
-			"Build the runner image from the commit of the core")
-	}
-	var spec jobspec.Spec
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		return fmt.Errorf("decode the job: %w", err)
 	}
 	log := &logSender{client: c, ctx: ctx}
 	stop := make(chan struct{})
