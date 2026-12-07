@@ -96,6 +96,18 @@ func TestTheIssuerDoesNotAskAgainAfterARefusal(t *testing.T) {
 	}
 }
 
+// waitForACall waits until the issuer made a call of IAM Credentials.
+func waitForACall(t *testing.T, project *gcptest.Project) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(project.Calls(gcptest.MethodGenerateAccessToken)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the issuer made no call")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // The first wait is one second, and the end of the context of the grant ends the waits.
 func TestTheWaitBetweenTwoCallsEndsWithTheContext(t *testing.T) {
 	if retryWait != time.Second {
@@ -111,13 +123,7 @@ func TestTheWaitBetweenTwoCallsEndsWithTheContext(t *testing.T) {
 			&recorder{}).Issue(ctx, applyGrant(), time.Hour)
 		done <- err
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(project.Calls(gcptest.MethodGenerateAccessToken)) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the issuer made no call")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForACall(t, project)
 	cancel()
 	select {
 	case err := <-done:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -87,6 +88,21 @@ func runnerOn(t *testing.T, variables map[string]string, m *gcptest.Metadata) (
 	return client, core, coreURL
 }
 
+// checkTheProof checks that the core got only the first fetch, with the ID token and the
+// name of the execution.
+func checkTheProof(t *testing.T, requests []http.Header) {
+	t.Helper()
+	if len(requests) != 1 {
+		t.Fatalf("the core got %d requests, want the first fetch only", len(requests))
+	}
+	if got := requests[0].Get(jobspec.RunnerIdentityHeader); got != runnerIDToken {
+		t.Errorf("%s = %q, want the ID token", jobspec.RunnerIdentityHeader, got)
+	}
+	if got := requests[0].Get(jobspec.RunnerExecutionHeader); got != execution {
+		t.Errorf("%s = %q, want %q", jobspec.RunnerExecutionHeader, got, execution)
+	}
+}
+
 // On Cloud Run the runner sends the ID token of its account for the core URL as it got it
 // and the name of its execution with its first fetch, and gives its programs the grace that
 // fits in the 10 seconds between SIGTERM and SIGKILL.
@@ -97,20 +113,11 @@ func TestTheRunnerOnCloudRunProvesItsAccountAndFitsItsGraceInTenSeconds(t *testi
 	if err := client.Serve(t.Context()); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("Serve = %v, want the refusal of the core", err)
 	}
-	if asked := tokens.asked(); len(asked) != 1 || asked[0] != coreURL {
+	if asked := tokens.asked(); !slices.Equal(asked, []string{coreURL}) {
 		t.Errorf("the runner asked for ID tokens for %q, want one for exactly %q", asked,
 			coreURL)
 	}
-	requests := core.seen()
-	if len(requests) != 1 {
-		t.Fatalf("the core got %d requests, want the first fetch only", len(requests))
-	}
-	if got := requests[0].Get(jobspec.RunnerIdentityHeader); got != runnerIDToken {
-		t.Errorf("%s = %q, want the ID token", jobspec.RunnerIdentityHeader, got)
-	}
-	if got := requests[0].Get(jobspec.RunnerExecutionHeader); got != execution {
-		t.Errorf("%s = %q, want %q", jobspec.RunnerExecutionHeader, got, execution)
-	}
+	checkTheProof(t, core.seen())
 	if client.Runner.StopGrace != runner.CloudRunStopGrace ||
 		runner.CloudRunStopGrace >= runner.CloudRunStopTime ||
 		runner.CloudRunStopTime != 10*time.Second {

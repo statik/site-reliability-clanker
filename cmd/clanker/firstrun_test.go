@@ -24,31 +24,42 @@ func firstRunOn(t *testing.T, cloud string) *components {
 		Envs: map[string]orchestrator.EnvConfig{"prod": {Name: "prod", Cloud: cloud}}}}
 }
 
-// On its first start the control plane proposes the blank-slate deployment, except on Google
-// Cloud, where only the changes that people push run plans until slice 8 (#388).
-func TestTheFirstStartProposesTheBlankSlateDeploymentExceptOnGoogleCloud(t *testing.T) {
-	cases := map[string][]string{"aws": orchestrator.Layers[1:],
-		"local": orchestrator.Layers, "gcp": nil}
+// firstProposal returns what the first start of a control plane on cloud proposed, and the
+// work items after it.
+func firstProposal(t *testing.T, cloud string) (orchestrator.WorkItem, bool,
+	[]orchestrator.WorkItem) {
+	t.Helper()
+	c := firstRunOn(t, cloud)
+	wi, proposed, err := proposeFirstDeployment(c, options{env: "prod", cloud: cloud})
+	if err != nil {
+		t.Fatalf("%s: %v", cloud, err)
+	}
+	items, err := c.orch.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wi, proposed, items
+}
+
+// On its first start the control plane proposes the blank-slate deployment: of the layers
+// above 00-bootstrap on AWS, and of each layer on the local target.
+func TestTheFirstStartProposesTheBlankSlateDeployment(t *testing.T) {
+	cases := map[string][]string{"aws": orchestrator.Layers[1:], "local": orchestrator.Layers}
 	for cloud, want := range cases {
-		c := firstRunOn(t, cloud)
-		wi, proposed, err := proposeFirstDeployment(c, options{env: "prod", cloud: cloud})
-		if err != nil {
-			t.Fatalf("%s: %v", cloud, err)
-		}
-		items, err := c.orch.List()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want == nil {
-			if proposed || len(items) != 0 {
-				t.Errorf("%s: proposed %v, work items %+v; want none", cloud, proposed, items)
-			}
-			continue
-		}
+		wi, proposed, items := firstProposal(t, cloud)
 		if !proposed || len(items) != 1 || wi.Kind != orchestrator.KindBlankSlate ||
 			!reflect.DeepEqual(wi.Layers, want) {
 			t.Errorf("%s: proposed %v %+v, %d work items; want the blank slate of %v", cloud,
 				proposed, wi, len(items), want)
 		}
+	}
+}
+
+// On Google Cloud the first start proposes nothing: only the changes that people push run
+// plans there until slice 8 (#388).
+func TestTheFirstStartOnGoogleCloudProposesNoDeployment(t *testing.T) {
+	_, proposed, items := firstProposal(t, "gcp")
+	if proposed || len(items) != 0 {
+		t.Errorf("proposed %v, work items %+v; want none", proposed, items)
 	}
 }

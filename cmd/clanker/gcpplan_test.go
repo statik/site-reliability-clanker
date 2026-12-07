@@ -191,10 +191,18 @@ func TestTheCoreOnGoogleCloudPlansALayerWithARunnerOnCloudRun(t *testing.T) {
 		t.Errorf("the plan is of %s, want 10-network", planned.Layer)
 	}
 	checkThePlanOfTheRunner(t, calls)
+	checkTheEvents(t, base, log.String(), plannerAccessToken, idTokens.idToken,
+		started.Env[dispatch.TokenEnv])
+}
+
+// checkTheEvents checks that the core recorded the credential of the plan, refused no
+// request of a runner and recorded no failed plan, and that no event and no line of the log
+// holds one of the secrets.
+func checkTheEvents(t *testing.T, base, log string, secrets ...string) {
+	t.Helper()
 	_, events := request(t, base, http.MethodGet, "/api/v1/events")
-	for _, secret := range []string{plannerAccessToken, idTokens.idToken,
-		started.Env[dispatch.TokenEnv]} {
-		if strings.Contains(events, secret) || strings.Contains(log.String(), secret) {
+	for _, secret := range secrets {
+		if strings.Contains(events, secret) || strings.Contains(log, secret) {
 			t.Errorf("an event or the log holds a secret of the job")
 		}
 	}

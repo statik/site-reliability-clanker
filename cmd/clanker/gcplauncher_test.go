@@ -100,10 +100,15 @@ func TestWithTheRunnerSettingRunnersStartOnCloudRun(t *testing.T) {
 	if launcher.RunURL != testGoogle.endpoints.run || launcher.KeysURL != testGoogle.endpoints.keys {
 		t.Errorf("Cloud Run at %s, keys at %s", launcher.RunURL, launcher.KeysURL)
 	}
-	launcher, err = gcpLauncher(context.Background(), gcpAPIs{})
+}
+
+// Without stand-ins the launcher calls Cloud Run and reads the keys of Google.
+func TestWithoutStandInsTheLauncherCallsGoogle(t *testing.T) {
+	runnerSettings(t, "", exampleGCPRunner, "", "https://src-prod.example.test")
+	launcher, err := gcpLauncher(context.Background(), gcpAPIs{})
 	if err != nil || launcher.RunURL != gcprunner.DefaultRunURL ||
 		launcher.KeysURL != gcprunner.DefaultKeysURL {
-		t.Errorf("without stand-ins: %+v, %v; want the APIs of Google", launcher, err)
+		t.Errorf("launcher %+v, %v; want the APIs of Google", launcher, err)
 	}
 }
 
@@ -176,40 +181,54 @@ func TestABootstrapSettingOnGoogleCloudThatIsNotValidStopsTheStart(t *testing.T)
 	}
 }
 
-// The bootstrap gives the environment its gcs backend, project and region, records the
-// outputs of 00-bootstrap, and gives the broker an issuer of Google tokens. With the setting
-// of the runners too, the environment has a runner.
-func TestTheBootstrapOnGoogleCloudGivesTheBackendAndTheIssuer(t *testing.T) {
+// componentsOfATest returns the components that gcpEnvironment uses, on a test database.
+func componentsOfATest(t *testing.T) *components {
+	t.Helper()
 	db := storetest.Open(t)
 	clock, err := sim.NewClock(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &components{db: db, clock: clock, log: audit.New(db, clock)}
-	for _, runner := range []string{"", exampleGCPRunner} {
-		runnerSettings(t, exampleGCPBootstrap, runner, "", "")
-		env, issuer, err := gcpEnvironment(context.Background(), c,
-			orchestrator.EnvConfig{Name: "prod", Cloud: "gcp"}, testGoogle)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(env.Backend, map[string]string{
-			"bucket": "fixture-project-prod-state"}) || env.Project != "fixture-project" ||
-			env.Region != "us-central1" || env.Name != "prod" || env.Cloud != "gcp" {
-			t.Errorf("env = %+v", env)
-		}
-		if wantNoRunner := runner == ""; (env.NoRunner != "") != wantNoRunner ||
-			(wantNoRunner && !strings.Contains(env.NoRunner, "set "+gcpRunnerEnv)) {
-			t.Errorf("with runner setting %t: no runner %q", runner != "", env.NoRunner)
-		}
-		credentials, isGoogle := issuer.(gcptarget.Credentials)
-		if !isGoogle || credentials.Endpoint != testGoogle.endpoints.iam ||
-			credentials.Project != "fixture-project" || credentials.Accounts["planner"] !=
-			"clanker-prod-planner@fixture-project.iam.gserviceaccount.com" {
-			t.Fatalf("issuer = %#v", issuer)
-		}
+	return &components{db: db, clock: clock, log: audit.New(db, clock)}
+}
+
+// With both settings, the bootstrap gives the environment its gcs backend, project and
+// region and a runner, and gives the broker an issuer of Google tokens.
+func TestTheBootstrapOnGoogleCloudGivesTheBackendAndTheIssuer(t *testing.T) {
+	runnerSettings(t, exampleGCPBootstrap, exampleGCPRunner, "", "")
+	env, issuer, err := gcpEnvironment(context.Background(), componentsOfATest(t),
+		orchestrator.EnvConfig{Name: "prod", Cloud: "gcp"}, testGoogle)
+	if err != nil {
+		t.Fatal(err)
 	}
-	outputs, err := store.LayerOutputs(db, "prod", "00-bootstrap")
+	want := orchestrator.EnvConfig{Name: "prod", Cloud: "gcp", Project: "fixture-project",
+		Region: "us-central1", Backend: map[string]string{"bucket": "fixture-project-prod-state"}}
+	if !reflect.DeepEqual(env, want) {
+		t.Errorf("env = %+v, want %+v", env, want)
+	}
+	credentials, isGoogle := issuer.(gcptarget.Credentials)
+	if !isGoogle || credentials.Endpoint != testGoogle.endpoints.iam ||
+		credentials.Project != "fixture-project" || credentials.Accounts["planner"] !=
+		"clanker-prod-planner@fixture-project.iam.gserviceaccount.com" {
+		t.Errorf("issuer = %#v", issuer)
+	}
+}
+
+// The bootstrap records the outputs of 00-bootstrap, so that the layer above can be planned.
+// Without the setting of the runners the environment has no runner, and the reason names
+// that setting.
+func TestTheBootstrapOnGoogleCloudRecordsItsOutputs(t *testing.T) {
+	c := componentsOfATest(t)
+	runnerSettings(t, exampleGCPBootstrap, "", "", "")
+	env, _, err := gcpEnvironment(context.Background(), c,
+		orchestrator.EnvConfig{Name: "prod", Cloud: "gcp"}, testGoogle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(env.NoRunner, "set "+gcpRunnerEnv+" (") {
+		t.Errorf("no runner %q, want the reason that names %s", env.NoRunner, gcpRunnerEnv)
+	}
+	outputs, err := store.LayerOutputs(c.db, "prod", "00-bootstrap")
 	if err != nil {
 		t.Fatal(err)
 	}
