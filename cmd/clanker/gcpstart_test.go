@@ -72,15 +72,16 @@ func freeAddr(t *testing.T) string {
 }
 
 // runGCPCore starts the core of an instance of Compute Engine whose metadata server names the
-// environment prod and whose project has the secrets, and waits until it answers.
-func runGCPCore(t *testing.T, addr string, secrets map[string][]byte) {
+// environment prod and gives the token instance-token, with the started project as its
+// Secret Manager and the Google APIs of endpoints, and waits until it answers.
+func runGCPCore(t *testing.T, addr string, project *gcptest.Project, endpoints googleEndpoints) {
 	t.Helper()
 	values := instanceValues()
 	values["instance/attributes/"+gcpEnvAttribute] = "prod"
-	project := gcptest.Start(t, &gcptest.Project{Token: "instance-token", Secrets: secrets})
 	standby := testStandby(gcptest.StartMetadata(t, &gcptest.Metadata{Token: "instance-token",
 		Values: values}), answeringDNS)
 	standby.secretsURL = project.URL() + "/secretmanager/"
+	standby.endpoints = endpoints
 	o, err := parse("up", []string{"--cloud", "gcp", "--source", "../..", "--addr", addr,
 		"--demo=false"})
 	if err != nil {
@@ -111,7 +112,8 @@ func TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep(t *testin
 	database := storetest.Database(t)
 	addr, relay := freeAddr(t), freeAddr(t)
 	secrets := gcpCoreSettings(t, database, "http://"+addr, relay, echoServer(t))
-	runGCPCore(t, addr, secrets)
+	runGCPCore(t, addr, gcptest.Start(t, &gcptest.Project{Token: "instance-token",
+		Secrets: secrets}), googleEndpoints{})
 	base := "http://" + addr
 	addToken(t, database)
 
