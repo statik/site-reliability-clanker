@@ -25,6 +25,12 @@ import (
 // database and reads the discovery document of Keycloak.
 const reachTime = 10 * time.Minute
 
+// steadyAnswers is how many answers of 200 in a row the step needs, each on a new
+// connection. Just after the group joins the backend service, the proxies of the load
+// balancer learn the health of the core one by one: for some minutes a new connection can
+// reach a proxy that answers 503 "no healthy upstream" while others reach the core.
+const steadyAnswers = 10
+
 // gcpRelayPort is the relay port of the core (CLANKER_RELAY_ADDR), which the IAP tunnel
 // reaches, and iapRange the range from which IAP connects.
 const (
@@ -46,13 +52,19 @@ func (r *gcpRun) reachDashboard(ctx context.Context) error {
 	limit := cmp.Or(r.GCPInstaller.reachTime, reachTime)
 	var answer string
 	var refused error
+	var unsteady bool
 	reached, err := r.poll(ctx, int(limit/r.wait())+1, func(try int) bool {
-		var status int
-		status, answer, refused = getHealth(ctx, client, address)
-		if status == http.StatusOK || refused != nil {
+		var ok int
+		ok, answer, refused = steadyHealth(ctx, client, address, steadyAnswers)
+		switch {
+		case ok == steadyAnswers || refused != nil:
 			return true
-		}
-		if try == 1 {
+		case ok > 0 && !unsteady:
+			unsteady = true
+			r.log("The dashboard answered 200 through %s, then %s: the proxies of the load "+
+				"balancer still learn that the core is healthy. The step waits for %d answers "+
+				"of 200 in a row.", through, answer, steadyAnswers)
+		case try == 1:
 			r.log("The dashboard does not answer yet through %s (%s). The step waits up to %s.",
 				through, answer, limit)
 		}
@@ -70,6 +82,23 @@ func (r *gcpRun) reachDashboard(ctx context.Context) error {
 	}
 	r.log("This machine reached the dashboard through %s: %s answers 200.", through, address)
 	return nil
+}
+
+// steadyHealth asks for /healthz up to n times, each on a new connection, so that the load
+// balancer can send each to another of its proxies. It stops at the first answer that is not
+// 200, and returns how many answers were 200, the last answer, and a refusal of the tunnel.
+func steadyHealth(ctx context.Context, client *http.Client, address string, n int) (int, string,
+	error) {
+	var answer string
+	for ok := range n {
+		status, text, refused := getHealth(ctx, client, address)
+		client.CloseIdleConnections()
+		if status != http.StatusOK || refused != nil {
+			return ok, text, refused
+		}
+		answer = text
+	}
+	return n, answer, nil
 }
 
 // getHealth asks for /healthz once and says what answered: the status and the body, or the
