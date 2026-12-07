@@ -34,9 +34,9 @@ release-check:
 	@test -z "$$(git status --porcelain)" || \
 		{ echo "the checkout has changes that are not committed" >&2; exit 1; }
 
-# The runner image (linux/arm64 and linux/amd64) and the application images of a release
-# (linux/arm64), built with the
-# local Docker buildx and pushed to RELEASE_REGISTRY: run `docker login ghcr.io` first.
+# The runner image (linux/arm64 and linux/amd64) and the application images (linux/arm64) of
+# a release, built with the local Docker buildx and pushed to RELEASE_REGISTRY: run
+# `docker login ghcr.io` first.
 # dist/images.json gets the digest of each image as the registry reports it.
 release-images: release-check bundle
 	scripts/release/push-images.sh $(RELEASE_REGISTRY) $(VERSION) dist/images.json

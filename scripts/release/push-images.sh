@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the runner image for linux/arm64 and linux/amd64 and the images of each application
-# pack in apps/ for linux/arm64, pushes them to a registry, and writes the digest of each image, as the registry reports it
-# after the push, to a JSON file. scripts/release/manifest reads that file.
+# pack in apps/ for linux/arm64, pushes them to a registry, and writes the digest of each
+# image, as the registry reports it after the push, to a JSON file. scripts/release/manifest
+# reads that file.
 # `make release-images` runs this script; a local registry is enough to test it:
 #
 #   docker run -d -p 5000:5000 registry:3
