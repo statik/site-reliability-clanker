@@ -436,6 +436,160 @@
       "want": "tool --secret=[REDACTED]"
     },
     {
+      "name": "long flag with a quoted value",
+      "in": "tool login --password \"cnry-f-1\" --verbose",
+      "want": "tool login --password \"[REDACTED]\" --verbose",
+      "secret": "cnry-f-1"
+    },
+    {
+      "name": "long flag with a quoted value, in a JSON string",
+      "in": "{\"cmd\":\"tool login --password \\\"cnry-f-1\\\" --verbose\"}",
+      "want": "{\"cmd\":\"tool login --password \\\"[REDACTED]\\\" --verbose\"}",
+      "secret": "cnry-f-1"
+    },
+    {
+      "name": "long flag with a quoted value, in JSON inside a JSON string",
+      "in": "{\"log\":\"{\\\"cmd\\\":\\\"tool login --password \\\\\\\"cnry-f-1\\\\\\\" --verbose\\\"}\"}",
+      "want": "{\"log\":\"{\\\"cmd\\\":\\\"tool login --password \\\\\\\"[REDACTED]\\\\\\\" --verbose\\\"}\"}",
+      "secret": "cnry-f-1"
+    },
+    {
+      "name": "long flag with a value in single quotes",
+      "in": "tool login --password 'cnry-f-2' --verbose",
+      "want": "tool login --password [REDACTED] --verbose",
+      "secret": "cnry-f-2"
+    },
+    {
+      "name": "long flag with a value in single quotes, in a JSON string",
+      "in": "{\"cmd\":\"tool login --password 'cnry-f-2' --verbose\"}",
+      "want": "{\"cmd\":\"tool login --password [REDACTED] --verbose\"}",
+      "secret": "cnry-f-2"
+    },
+    {
+      "name": "long flag with = before the next flag",
+      "in": "tool login --password=cnry-f-3 --verbose",
+      "want": "tool login --password=[REDACTED] --verbose",
+      "secret": "cnry-f-3"
+    },
+    {
+      "name": "long flag with = before the next flag, in a JSON string",
+      "in": "{\"cmd\":\"tool login --password=cnry-f-3 --verbose\"}",
+      "want": "{\"cmd\":\"tool login --password=[REDACTED] --verbose\"}",
+      "secret": "cnry-f-3"
+    },
+    {
+      "name": "long flag with a quoted value that ends with an escaped backslash",
+      "in": "tool --api-key \"cnry-f-4\\\\\" --verbose",
+      "want": "tool --api-key \"[REDACTED]\" --verbose",
+      "secret": "cnry-f-4"
+    },
+    {
+      "name": "long flag with a quoted value that ends with an escaped backslash, in a JSON string",
+      "in": "{\"cmd\":\"tool --api-key \\\"cnry-f-4\\\\\\\\\\\" --verbose\"}",
+      "want": "{\"cmd\":\"tool --api-key \\\"[REDACTED]\\\" --verbose\"}",
+      "secret": "cnry-f-4"
+    },
+    {
+      "name": "long flag with a quoted value before a line end, in a JSON string",
+      "in": "{\"cmd\":\"tool --password \\\"cnry-f-5\\\"\\nnext line\"}",
+      "want": "{\"cmd\":\"tool --password \\\"[REDACTED]\\\"\\nnext line\"}",
+      "secret": "cnry-f-5"
+    },
+    {
+      "name": "long flag with backslashes before a space",
+      "in": "tool --token cnry-f-6\\\\ next",
+      "want": "tool --token [REDACTED] next",
+      "secret": "cnry-f-6"
+    },
+    {
+      "name": "long flag with an empty quoted value, in a JSON string",
+      "in": "{\"cmd\":\"tool --password \\\"\\\" --verbose\"}",
+      "want": "{\"cmd\":\"tool --password \\\"\\\" --verbose\"}"
+    },
+    {
+      "name": "sentence with a quoted value",
+      "in": "the password is \"cnry4abc\" now",
+      "want": "the password is \"[REDACTED]\" now",
+      "secret": "cnry4abc"
+    },
+    {
+      "name": "sentence with a quoted value, in a JSON string",
+      "in": "{\"msg\":\"the password is \\\"cnry4abc\\\" now\"}",
+      "want": "{\"msg\":\"the password is \\\"[REDACTED]\\\" now\"}",
+      "secret": "cnry4abc"
+    },
+    {
+      "name": "sentence with a quoted value, in JSON inside a JSON string",
+      "in": "{\"log\":\"{\\\"msg\\\":\\\"the password is \\\\\\\"cnry4abc\\\\\\\" now\\\"}\"}",
+      "want": "{\"log\":\"{\\\"msg\\\":\\\"the password is \\\\\\\"[REDACTED]\\\\\\\" now\\\"}\"}",
+      "secret": "cnry4abc"
+    },
+    {
+      "name": "sentence with a quoted word, in a JSON string",
+      "in": "{\"msg\":\"the password is \\\"required\\\"\"}",
+      "want": "{\"msg\":\"the password is \\\"required\\\"\"}"
+    },
+    {
+      "name": "redis-cli with a quoted value",
+      "in": "redis-cli -h redis.paperboat.svc -a \"cnry-r-1\" ping",
+      "want": "redis-cli -h redis.paperboat.svc -a \"[REDACTED]\" ping",
+      "secret": "cnry-r-1"
+    },
+    {
+      "name": "redis-cli with a quoted value, in a JSON string",
+      "in": "{\"cmd\":\"redis-cli -h redis.paperboat.svc -a \\\"cnry-r-1\\\" ping\"}",
+      "want": "{\"cmd\":\"redis-cli -h redis.paperboat.svc -a \\\"[REDACTED]\\\" ping\"}",
+      "secret": "cnry-r-1"
+    },
+    {
+      "name": "redis-cli with a quoted value, in JSON inside a JSON string",
+      "in": "{\"log\":\"{\\\"cmd\\\":\\\"redis-cli -h redis.paperboat.svc -a \\\\\\\"cnry-r-1\\\\\\\" ping\\\"}\"}",
+      "want": "{\"log\":\"{\\\"cmd\\\":\\\"redis-cli -h redis.paperboat.svc -a \\\\\\\"[REDACTED]\\\\\\\" ping\\\"}\"}",
+      "secret": "cnry-r-1"
+    },
+    {
+      "name": "redis-cli with a quoted host and --pass",
+      "in": "redis-cli -h \"redis.paperboat.svc\" --pass \"cnry-r-2\" ping",
+      "want": "redis-cli -h \"redis.paperboat.svc\" --pass \"[REDACTED]\" ping",
+      "secret": "cnry-r-2"
+    },
+    {
+      "name": "redis-cli with a quoted host and --pass, in a JSON string",
+      "in": "{\"cmd\":\"redis-cli -h \\\"redis.paperboat.svc\\\" --pass \\\"cnry-r-2\\\" ping\"}",
+      "want": "{\"cmd\":\"redis-cli -h \\\"redis.paperboat.svc\\\" --pass \\\"[REDACTED]\\\" ping\"}",
+      "secret": "cnry-r-2"
+    },
+    {
+      "name": "mysql with a quoted value",
+      "in": "mysql -uroot -p\"cnry-m-1\" paperboat",
+      "want": "mysql -uroot -p\"[REDACTED]\" paperboat",
+      "secret": "cnry-m-1"
+    },
+    {
+      "name": "mysql with a quoted value, in a JSON string",
+      "in": "{\"cmd\":\"mysql -uroot -p\\\"cnry-m-1\\\" paperboat\"}",
+      "want": "{\"cmd\":\"mysql -uroot -p\\\"[REDACTED]\\\" paperboat\"}",
+      "secret": "cnry-m-1"
+    },
+    {
+      "name": "mysql with a quoted value, in JSON inside a JSON string",
+      "in": "{\"log\":\"{\\\"cmd\\\":\\\"mysql -uroot -p\\\\\\\"cnry-m-1\\\\\\\" paperboat\\\"}\"}",
+      "want": "{\"log\":\"{\\\"cmd\\\":\\\"mysql -uroot -p\\\\\\\"[REDACTED]\\\\\\\" paperboat\\\"}\"}",
+      "secret": "cnry-m-1"
+    },
+    {
+      "name": "mysqldump with a quoted user and a quoted value",
+      "in": "mysqldump -u \"root\" -p \"cnry-m-2\" paperboat",
+      "want": "mysqldump -u \"root\" -p \"[REDACTED]\" paperboat",
+      "secret": "cnry-m-2"
+    },
+    {
+      "name": "mysqldump with a quoted user and a quoted value, in a JSON string",
+      "in": "{\"cmd\":\"mysqldump -u \\\"root\\\" -p \\\"cnry-m-2\\\" paperboat\"}",
+      "want": "{\"cmd\":\"mysqldump -u \\\"root\\\" -p \\\"[REDACTED]\\\" paperboat\"}",
+      "secret": "cnry-m-2"
+    },
+    {
       "name": "known value in a table cell",
       "known": [
         "cnry-bare-7719-qk",
