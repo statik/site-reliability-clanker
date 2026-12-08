@@ -97,46 +97,61 @@ func ReadHomeVars(path string) (HomeVars, bool, error) {
 	return vars, true, nil
 }
 
+// plainSetters, checkedSetters, listSetters and tableSetters store the value of each variable
+// of home.tfvars in its field of HomeVars. A checked setter can refuse a text that does not
+// fit its variable.
+var plainSetters = map[string]func(v *HomeVars, text string){
+	"env_name":                 func(v *HomeVars, t string) { v.Env = t },
+	"region":                   func(v *HomeVars, t string) { v.Region = t },
+	"vpc_id":                   func(v *HomeVars, t string) { v.Network = t },
+	"router_security_group_id": func(v *HomeVars, t string) { v.RouterGroup = t },
+	"zone_id":                  func(v *HomeVars, t string) { v.ZoneID = t },
+	"model_api_key":            func(v *HomeVars, t string) { v.ModelKey = t },
+	"core_instance_type":       func(v *HomeVars, t string) { v.InstanceType = t },
+	"application_name":         func(v *HomeVars, t string) { v.Application = t },
+	"database_instance_class":  func(v *HomeVars, t string) { v.DatabaseClass = t },
+}
+
+var checkedSetters = map[string]func(v *HomeVars, text string) error{
+	"t3_approvers":         (*HomeVars).setT3Approvers,
+	"database_backup_days": (*HomeVars).setBackupDays,
+	"database_multi_az":    (*HomeVars).setMultiAZ,
+	"runner_releases_kept": (*HomeVars).setRunnerReleasesKept,
+}
+
+var listSetters = map[string]func(v *HomeVars, list []string){
+	"private_subnet_ids": func(v *HomeVars, l []string) { v.Subnets = l },
+	"access_cidrs":       func(v *HomeVars, l []string) { v.AccessCIDRs = l },
+}
+
+var tableSetters = map[string]func(v *HomeVars, table map[string]string){
+	"required_tags":  func(v *HomeVars, t map[string]string) { v.Tags = t },
+	"bedrock_models": func(v *HomeVars, t map[string]string) { v.BedrockModels = t },
+}
+
+// hasKind reports whether the value is of the kind that its variable needs.
+func hasKind(kind byte, value tfvarsValue) bool {
+	return !(value.text == nil && kind == 's' || value.list == nil && kind == 'l' ||
+		value.table == nil && kind == 'm')
+}
+
+// set stores one value of home.tfvars. It refuses a value of the wrong kind or a text
+// that does not fit its variable.
 func (v *HomeVars) set(name string, kind byte, value tfvarsValue) error {
-	if value.text == nil && kind == 's' || value.list == nil && kind == 'l' ||
-		value.table == nil && kind == 'm' {
+	if !hasKind(kind, value) {
 		return fmt.Errorf("the input %s has a value of another kind", name)
 	}
-	switch name {
-	case "env_name":
-		v.Env = *value.text
-	case "region":
-		v.Region = *value.text
-	case "vpc_id":
-		v.Network = *value.text
-	case "private_subnet_ids":
-		v.Subnets = value.list
-	case "router_security_group_id":
-		v.RouterGroup = *value.text
-	case "access_cidrs":
-		v.AccessCIDRs = value.list
-	case "zone_id":
-		v.ZoneID = *value.text
-	case "required_tags":
-		v.Tags = value.table
-	case "model_api_key":
-		v.ModelKey = *value.text
-	case "bedrock_models":
-		v.BedrockModels = value.table
-	case "core_instance_type":
-		v.InstanceType = *value.text
-	case "application_name":
-		v.Application = *value.text
-	case "t3_approvers":
-		return v.setT3Approvers(*value.text)
-	case "database_instance_class":
-		v.DatabaseClass = *value.text
-	case "database_backup_days":
-		return v.setBackupDays(*value.text)
-	case "database_multi_az":
-		return v.setMultiAZ(*value.text)
-	case "runner_releases_kept":
-		return v.setRunnerReleasesKept(*value.text)
+	if setPlain, ok := plainSetters[name]; ok {
+		setPlain(v, *value.text)
+	}
+	if setChecked, ok := checkedSetters[name]; ok {
+		return setChecked(v, *value.text)
+	}
+	if setList, ok := listSetters[name]; ok {
+		setList(v, value.list)
+	}
+	if setTable, ok := tableSetters[name]; ok {
+		setTable(v, value.table)
 	}
 	return nil
 }
