@@ -58,6 +58,10 @@ func (r *gcpRun) reachDashboard(ctx context.Context) error {
 
 // dashboardWait is what the wait for the dashboard knows between its tries.
 type dashboardWait struct {
+	client   *http.Client
+	address  string
+	through  string
+	limit    time.Duration
 	answer   string
 	refused  error
 	unsteady bool
@@ -68,9 +72,9 @@ type dashboardWait struct {
 func (r *gcpRun) awaitDashboard(ctx context.Context, client *http.Client, address,
 	through string) error {
 	limit := cmp.Or(r.GCPInstaller.reachTime, reachTime)
-	var wait dashboardWait
+	wait := dashboardWait{client: client, address: address, through: through, limit: limit}
 	reached, err := r.poll(ctx, int(limit/r.wait())+1, func(try int) bool {
-		return r.tryDashboard(ctx, client, address, through, &wait, try, limit)
+		return r.tryDashboard(ctx, &wait, try)
 	})
 	switch {
 	case err != nil:
@@ -86,10 +90,10 @@ func (r *gcpRun) awaitDashboard(ctx context.Context, client *http.Client, addres
 }
 
 // tryDashboard makes one try of the wait and says whether the wait is over.
-func (r *gcpRun) tryDashboard(ctx context.Context, client *http.Client, address, through string,
-	wait *dashboardWait, try int, limit time.Duration) bool {
+func (r *gcpRun) tryDashboard(ctx context.Context, wait *dashboardWait, try int) bool {
 	var ok int
-	ok, wait.answer, wait.refused = steadyHealth(ctx, client, address, steadyAnswers)
+	ok, wait.answer, wait.refused = steadyHealth(ctx, wait.client, wait.address,
+		steadyAnswers)
 	switch {
 	case ok == steadyAnswers || wait.refused != nil:
 		return true
@@ -97,10 +101,10 @@ func (r *gcpRun) tryDashboard(ctx context.Context, client *http.Client, address,
 		wait.unsteady = true
 		r.log("The dashboard answered 200 through %s, then %s: the proxies of the load "+
 			"balancer still learn that the core is healthy. The step waits for %d answers "+
-			"of 200 in a row.", through, wait.answer, steadyAnswers)
+			"of 200 in a row.", wait.through, wait.answer, steadyAnswers)
 	case try == 1:
 		r.log("The dashboard does not answer yet through %s (%s). The step waits up to %s.",
-			through, wait.answer, limit)
+			wait.through, wait.answer, wait.limit)
 	}
 	return false
 }
