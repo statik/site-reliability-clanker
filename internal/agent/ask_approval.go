@@ -67,9 +67,13 @@ func (a *Agent) addApprovalNeed(g *grounding, wi orchestrator.WorkItem) error {
 	if err != nil {
 		return err
 	}
+	counted := "none"
+	if len(valid) > 0 {
+		counted = fmt.Sprintf("%d, by %s", len(valid), strings.Join(valid, ", "))
+	}
 	g.add(fmt.Sprintf("Tier %s needs %d approval(s) from different people. A person with "+
-		"role approver or admin may approve. Approvals that count now: %d (%s).", wi.Tier,
-		need, len(valid), strings.Join(valid, ", ")))
+		"role approver or admin may approve. Approvals that count now: %s.", wi.Tier, need,
+		counted))
 	return nil
 }
 

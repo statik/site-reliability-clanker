@@ -9,7 +9,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
 )
 
-func TestApprovalQuestionsRouteBeforeDuration(t *testing.T) {
+func TestApprovalQuestionsRouteAfterFailureAndBeforeDuration(t *testing.T) {
 	tests := map[string]string{
 		"Why did this work item finish without an approval?": "approval",
 		"Why did it run without a person to approve it?":     "approval",
@@ -20,6 +20,8 @@ func TestApprovalQuestionsRouteBeforeDuration(t *testing.T) {
 		"Is anything waiting on me?":                         "waiting",
 		"Why did the apply fail?":                            "failure",
 		"Was the apply denied?":                              "failure",
+		"Why did the approved apply fail?":                   "failure",
+		"Was the approval refused?":                          "failure",
 		"Why did the apply take so long?":                    "duration",
 		"Why did the upgrade take longer?":                   "duration",
 		"Is the backup fresh?":                               "restore",
@@ -87,7 +89,7 @@ func TestApprovalGroundingNamesTheApproverAndScrubsTheComment(t *testing.T) {
 			"comment": "ok, password=appr-pw-5521 is rotated"}})
 	text := approvalText(t, a, "WI-0001")
 	wantParts(t, text, "tier T2", "needs 1 approval", "role approver or admin",
-		"dana gave the decision approve", "Approvals that count now: 1 (dana)")
+		"dana gave the decision approve", "Approvals that count now: 1, by dana")
 	if strings.Contains(text, "appr-pw-5521") || !strings.Contains(text, "is rotated") {
 		t.Errorf("the comment is not scrubbed in place: %s", text)
 	}
