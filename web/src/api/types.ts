@@ -422,9 +422,13 @@ export interface PackCredentialName {
   title: string;
 }
 
-/** A generated input of a pack with its value, which only an admin reads. */
+/**
+ * A generated input of a pack with its value, which only an admin reads. `user` is the user
+ * that the value signed in as, when the core checks the value before it shows it.
+ */
 export interface PackCredential extends PackCredentialName {
   value: string;
+  user?: string;
 }
 
 export interface InstalledPack {

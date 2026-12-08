@@ -80,7 +80,8 @@ func TestTheCatalogSaysWhatEachPackNeedsAndWhyItCannotBeAdded(t *testing.T) {
 		!strings.Contains(strings.Join(coder.Needs, "; "), "coder-workloads") {
 		t.Errorf("a pack on a target with no domain: %+v", coder)
 	}
-	if !slices.Contains(coder.Needs, "1 generated secret") {
+	// The random first password of Coder and the admin password that the core makes (#387).
+	if !slices.Contains(coder.Needs, "2 generated secrets") {
 		t.Errorf("the count of the generated secrets: %v", coder.Needs)
 	}
 	if !strings.Contains(strings.Join(connect.Needs, "; "), "a value that a person gives: "+

@@ -231,6 +231,34 @@ describe("the sign-in of an application", () => {
     expect(host.querySelector("[role='status']")?.textContent).toBe("Admin password copied.");
   });
 
+  it("names the user that a checked password signs in as", async () => {
+    post.mockResolvedValue({ credentials: [{ key: "admin-password", title: "Admin password",
+      value: "generated-value-of-a-test", user: "admin@example.com" }] });
+    const coder = installed({ name: "coder", position: 2, title: "Coder",
+      credentials: [{ key: "admin-password", title: "Admin password" }] });
+    show([installed({}), coder], "admin");
+    const load = buttonNamed("Show the sign-in of Coder");
+    if (load === undefined) {
+      throw new Error("no button loads the sign-in");
+    }
+    await click(load);
+    expect(host.querySelector<HTMLInputElement>("#coder-admin-password")?.value)
+      .toBe("generated-value-of-a-test");
+    expect(host.textContent).toContain("Sign in as admin@example.com");
+  });
+
+  it("names no user for a password that the server does not check", async () => {
+    post.mockResolvedValue({ credentials: [{ key: "admin-password", title: "Admin password",
+      value: "generated-value-of-a-test" }] });
+    show([installed({}), CONNECT], "admin");
+    const load = buttonNamed("Show the sign-in of Posit Connect");
+    if (load === undefined) {
+      throw new Error("no button loads the sign-in");
+    }
+    await click(load);
+    expect(host.textContent).not.toContain("Sign in as");
+  });
+
   it("says why the sign-in did not load", async () => {
     post.mockRejectedValue(new Error("carol has role approver"));
     show([installed({}), CONNECT], "admin");
