@@ -49,6 +49,22 @@ jobs:
           go vet ./...
           go test ./...
 
+  go-limits:
+    name: Go size limits on the changed lines
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install golangci-lint
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+      - name: Check the size limits of .golangci.yml
+        run: make lint-go
+
   packs:
     name: Application packs
     runs-on: ubuntu-latest
