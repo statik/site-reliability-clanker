@@ -1151,12 +1151,12 @@ This ran only against a fake CloudTrail in the tests, never against AWS.
   fails until a person brings the change of the release by hand.
 - The owner's AWS credentials come from a tool that needs an interactive shell. A session
   that is not interactive cannot renew them.
-- `clanker bootstrap` refuses Azure. On Google Cloud it and step 10 of `clanker install
-  --cloud gcp` apply `00-bootstrap` only against stand-ins (see "Bootstrap and destroy on
-  Google Cloud"). The Azure and Google Cloud stacks
-  only pass `tofu validate`, and the Google Cloud stacks also `tofu test` with a mock
-  provider; their broker paths are not built (issue #10). No Google Cloud layer was ever
-  applied. #385 made
+- `clanker bootstrap` refuses Azure. On Google Cloud, step 10 of `clanker install --cloud
+  gcp` applied `00-bootstrap` in the test home on 2026-12-08, and the runners there planned
+  and applied a minimal proof `10-network` (see "The runners on Cloud Run"). The layers
+  `20-cluster` to `50-app` on Google Cloud and the Azure stack only pass `tofu validate`,
+  and the Google Cloud stacks also `tofu test` with a mock provider. No other Google Cloud
+  layer was applied. The broker path of Azure is not built (issue #10). #385 made
   the Google Cloud agent identities `clanker-<env>-<role>`, gave none of them a Secret
   Manager, Cloud Storage or Cloud KMS role on the project, scoped Cloud SQL by name, removed
   the grant windows (the control plane mints a token for each job) and made the deny policy
@@ -1564,7 +1564,8 @@ core, prints them, and deletes the instance, the image and the object at the end
 
 ## Bootstrap and destroy on Google Cloud
 
-Slice 6 of #388. It is built and tested offline. No Google Cloud layer was applied.
+Slice 6 of #388. The installer applied `00-bootstrap` with this code in the test home on
+2026-12-08.
 
 - `clanker bootstrap --cloud gcp --env NAME --project ID --region NAME` applies
   `00-bootstrap` with the sign-in that `clanker gcp survey` uses: `GOOGLE_OAUTH_ACCESS_TOKEN`,
@@ -2491,8 +2492,9 @@ The owner decided this on 2026-12-03 (#388, "Local tunnel option, owner decision
 person who has no private path into the network reaches the control plane through a
 tunnel that the desktop app opens. Public DNS, the certificate, the issuer and the redirect
 URIs do not change. Only the app's window can open the dashboard in this mode; a normal
-browser cannot. It was built and tested offline. The home stack (slice 3) makes the
-firewall rule and the two settings of the relay; the core starts the relay in slice 4.
+browser cannot. `clanker tunnel` ran against the test home from 2026-12-07. The home stack
+(slice 3) makes the firewall rule and the two settings of the relay; the core starts the
+relay in slice 4.
 
 The path is: the web view of the app → a CONNECT proxy on 127.0.0.1 → an IAP TCP tunnel
 to the relay port of the core VM → the relay → the internal load balancer on 443. IAP TCP
