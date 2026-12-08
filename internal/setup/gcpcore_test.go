@@ -156,11 +156,11 @@ func failsToStart(t *testing.T, change func(*gcpStage)) (*gcpStage, error) {
 	s := newGCPStage(t)
 	change(s)
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 9 of 11 (Start the core (phase 2))") {
+	if err == nil || !strings.Contains(err.Error(), "step 10 of 12 (Start the core (phase 2))") {
 		t.Fatalf("err = %v\n%s", err, s.log())
 	}
-	if s.record().CoreImage != "" {
-		t.Errorf("the record keeps the image of a core that did not start")
+	if record := s.record(); record.CoreImage != "" || record.RunnerDigest != "" {
+		t.Errorf("the record keeps the images of a core that did not start: %+v", record)
 	}
 	return s, err
 }
@@ -221,7 +221,7 @@ func TestTheGCPInstallerReportsADashboardThatDoesNotAnswer(t *testing.T) {
 	s := newGCPStage(t)
 	s.core.health.Store(http.StatusServiceUnavailable)
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 10 of 11") ||
+	if err == nil || !strings.Contains(err.Error(), "step 11 of 12") ||
 		!strings.Contains(err.Error(), "HTTP 503 the core is waiting for the writer lock") {
 		t.Fatalf("err = %v", err)
 	}
@@ -255,7 +255,7 @@ func TestTheGCPInstallerReportsADashboardThatNeverAnswersSteadily(t *testing.T) 
 	s := newGCPStage(t)
 	s.core.flaky.Store(1 << 30)
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 10 of 11") ||
+	if err == nil || !strings.Contains(err.Error(), "step 11 of 12") ||
 		!strings.Contains(err.Error(), "HTTP 503 no healthy upstream") {
 		t.Fatalf("err = %v\n%s", err, s.log())
 	}
@@ -298,7 +298,7 @@ func TestTheGCPInstallerExplainsATunnelThatDoesNotOpen(t *testing.T) {
 			in.Access = AccessTunnel
 			_, err := s.install(in)
 			if err == nil || !strings.Contains(err.Error(), c.want) ||
-				!strings.Contains(err.Error(), "step 10 of 11") {
+				!strings.Contains(err.Error(), "step 11 of 12") {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 		})
@@ -309,8 +309,9 @@ func TestTheGCPInstallerExplainsATunnelThatDoesNotOpen(t *testing.T) {
 	}
 }
 
-// A release build imports the x86-64 disk image of its release, which it downloads once.
-// A development build needs a disk image, and a release refuses one.
+// A release build imports the x86-64 disk image of its release, which it downloads once, and
+// copies its runner image with the version as the tag. A development build needs a disk
+// image, and a release refuses one and a runner image.
 func TestTheGCPInstallerTakesTheDiskImageOfTheRelease(t *testing.T) {
 	s := newGCPStage(t)
 	content := []byte("disk image 1")
@@ -326,19 +327,31 @@ func TestTheGCPInstallerTakesTheDiskImageOfTheRelease(t *testing.T) {
 	}))
 	t.Cleanup(assets.Close)
 	s.installer.Downloads = assets.URL
-	s.installer.Release = &release.Manifest{Version: "v0.5.0", CoreImageGCPAMD64: s.core.want}
+	s.installer.Release = &release.Manifest{Version: "v0.5.0", CoreImageGCPAMD64: s.core.want,
+		Runner: release.Image{Repository: s.core.runner.Repository, Tag: "v0.5.0",
+			Digest: s.core.runner.Digest}}
 	if _, err := s.install(s.input()); err == nil ||
 		!strings.Contains(err.Error(), "--core-image and --core-image-info are for a "+
 			"development build") {
 		t.Fatalf("a release with --core-image: %v", err)
 	}
 	s.installer.CoreImage, s.installer.CoreImageInfo = "", ""
+	if _, err := s.install(s.input()); err == nil ||
+		!strings.Contains(err.Error(), "--runner-image is for a development build") {
+		t.Fatalf("a release with --runner-image: %v", err)
+	}
+	s.installer.RunnerImage = ""
 	if _, err := s.install(s.input()); err != nil {
 		t.Fatalf("%v\n%s", err, s.log())
 	}
 	name := "clanker-test-core-v0-5-0-" + s.core.want.SHA256[:12]
 	if s.project.Images[name] == nil || downloads != 1 {
 		t.Errorf("images %v, %d downloads", s.project.Images, downloads)
+	}
+	if got := s.core.registry.digestOf(t, "fixture-project/clanker-test-core/runner",
+		"v0.5.0"); got != s.core.runner.Digest || s.record().Runner.Tag != "v0.5.0" {
+		t.Errorf("the runner tag v0.5.0 names %s, want %s; record %+v", got,
+			s.core.runner.Digest, s.record().Runner)
 	}
 	s.project.Update(func(p *gcptest.Project) {
 		p.ManagedInstances[stageGroup] = [][]*compute.ManagedInstance{
@@ -366,7 +379,7 @@ func TestTheGCPInstallerRefusesADiskImageThatIsNotItsDescription(t *testing.T) {
 	s.installer.CoreImageInfo = info
 	_, err := s.install(s.input())
 	if err == nil || !strings.Contains(err.Error(), "so nothing was uploaded") ||
-		!strings.Contains(err.Error(), "step 7 of 11") {
+		!strings.Contains(err.Error(), "step 8 of 12") {
 		t.Fatalf("err = %v", err)
 	}
 	if len(s.project.Calls("storage.objects.insert")) != 0 {

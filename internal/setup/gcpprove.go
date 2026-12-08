@@ -5,14 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
 
+	artifactregistry "google.golang.org/api/artifactregistry/v1"
 	"google.golang.org/api/cloudasset/v1"
 	crm "google.golang.org/api/cloudresourcemanager/v3"
 	compute "google.golang.org/api/compute/v1"
 	"google.golang.org/api/iam/v1"
+	run "google.golang.org/api/run/v2"
 	"google.golang.org/api/secretmanager/v1"
 	sqladmin "google.golang.org/api/sqladmin/v1"
 )
@@ -294,8 +297,9 @@ func (r *gcpRun) homeNames(names []string) []string {
 }
 
 // otherLists are the lists of the secrets of the environment, the instances of Cloud SQL of
-// the home, the backups of its upgrades and the members of the project policy that are
-// accounts of the home.
+// the home, the backups of its upgrades, the members of the project policy that are
+// accounts of the home, and the jobs of the runners and the repositories of the images,
+// which carry the label too.
 func (r *gcpRun) otherLists(ctx context.Context) ([]gcpLeftoverList, error) {
 	secrets, err := secretmanager.NewService(ctx, r.options("/secretmanager/")...)
 	if err != nil {
@@ -309,10 +313,57 @@ func (r *gcpRun) otherLists(ctx context.Context) ([]gcpLeftoverList, error) {
 	if err != nil {
 		return nil, fmt.Errorf("make the client of Cloud Resource Manager: %w", err)
 	}
+	jobs, err := run.NewService(ctx, r.options("/run/")...)
+	if err != nil {
+		return nil, fmt.Errorf("make the client of Cloud Run: %w", err)
+	}
+	registry, err := artifactregistry.NewService(ctx, r.options("/artifactregistry/")...)
+	if err != nil {
+		return nil, fmt.Errorf("make the client of Artifact Registry: %w", err)
+	}
 	return []gcpLeftoverList{{"secrets", r.secretsLeft(secrets)},
 		{"Cloud SQL instances", r.instancesLeft(sql)},
 		{"backups of upgrades", r.upgradeBackupsLeft(sql)},
-		{"members of the IAM policy of the project", r.membersLeft(projects)}}, nil
+		{"members of the IAM policy of the project", r.membersLeft(projects)},
+		{"Cloud Run jobs", r.jobsLeft(jobs)},
+		{"Artifact Registry repositories", r.repositoriesLeft(registry)}}, nil
+}
+
+// location is the region of the home as the parent of its regional resources.
+func (r *gcpRun) location() string {
+	return "projects/" + r.vars.Project + "/locations/" + r.vars.Region
+}
+
+// jobsLeft lists the Cloud Run jobs of the home: the jobs of the runners.
+func (r *gcpRun) jobsLeft(service *run.Service) func(context.Context) ([]string, error) {
+	return func(ctx context.Context) ([]string, error) {
+		names := []string{}
+		err := service.Projects.Locations.Jobs.List(r.location()).Pages(ctx,
+			func(page *run.GoogleCloudRunV2ListJobsResponse) error {
+				for _, job := range page.Jobs {
+					names = append(names, path.Base(job.Name))
+				}
+				return nil
+			})
+		return r.homeNames(names), err
+	}
+}
+
+// repositoriesLeft lists the repositories of Artifact Registry of the home: the images of
+// the release, with the runner images, and the remote repository of quay.io.
+func (r *gcpRun) repositoriesLeft(service *artifactregistry.Service) func(context.Context) (
+	[]string, error) {
+	return func(ctx context.Context) ([]string, error) {
+		names := []string{}
+		err := service.Projects.Locations.Repositories.List(r.location()).Pages(ctx,
+			func(page *artifactregistry.ListRepositoriesResponse) error {
+				for _, repository := range page.Repositories {
+					names = append(names, path.Base(repository.Name))
+				}
+				return nil
+			})
+		return r.homeNames(names), err
+	}
 }
 
 // upgradeBackupsLeft lists the on-demand backups of the upgrades of the database of the

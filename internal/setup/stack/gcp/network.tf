@@ -1,5 +1,6 @@
 # What the home adds to the network of the person: Cloud NAT for the subnet, and three firewall
 # rules that admit traffic to the core and to Keycloak only. Nothing of the home has an external IP address.
+# The egress rules of the runners are in runner.tf.
 
 # The VMs of the subnet reach the registries of images and packages through Cloud NAT.
 # Google APIs answer through Private Google Access.

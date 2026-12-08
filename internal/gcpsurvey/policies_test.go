@@ -69,8 +69,16 @@ func TestEachConstraintSaysWhetherItBlocksThePlan(t *testing.T) {
 		{"run.managed.requireInvokerIam", policyOf(&rule{Enforce: true}), No},
 		{"compute.requireOsLogin", policyOf(&rule{Enforce: true}), No},
 		{"compute.requireOsLogin", nil, No},
-		{"run.allowedVPCEgress", policyOf(allow("all-traffic")), Check},
+		{"run.allowedVPCEgress", policyOf(allow("all-traffic")), Yes},
 		{"run.allowedVPCEgress", policyOf(allow("private-ranges-only")), No},
+		{"run.allowedVPCEgress", policyOf(allow("is:private-ranges-only")), No},
+		{"run.allowedVPCEgress", policyOf(deny("private-ranges-only")), Yes},
+		{"run.allowedVPCEgress", policyOf(&rule{DenyAll: true}), Yes},
+		{"run.allowedVPCEgress", policyOf(&rule{AllowAll: true}), No},
+		{"run.allowedBinaryAuthorizationPolicies", nil, No},
+		{"run.allowedBinaryAuthorizationPolicies", policyOf(allow("default")), Check},
+		{"run.allowedBinaryAuthorizationPolicies", policyOf(&rule{AllowAll: true}), No},
+		{"gcp.restrictNonCmekServices", policyOf(deny("run.googleapis.com")), Yes},
 		{"compute.requireShieldedVm", policyOf(&rule{Enforce: false,
 			Condition: &orgpolicy.GoogleTypeExpr{Expression: "true"}}), Check},
 	}
@@ -107,7 +115,8 @@ func TestTheSurveyReadsTheConstraintsOfTheTask(t *testing.T) {
 		"compute.restrictVpcPeering",
 		"compute.restrictLoadBalancerCreationForTypes", "gcp.restrictNonCmekServices",
 		"iam.allowedPolicyMemberDomains", "iam.disableServiceAccountKeyCreation",
-		"run.managed.requireInvokerIam", "run.allowedVPCEgress"}
+		"run.managed.requireInvokerIam", "run.allowedVPCEgress",
+		"run.allowedBinaryAuthorizationPolicies"}
 	if len(constraints) != len(want) {
 		t.Fatalf("%d constraints, want %d", len(constraints), len(want))
 	}

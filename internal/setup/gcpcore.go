@@ -271,27 +271,31 @@ func googleStatus(err error) int {
 }
 
 // phaseOneArgs are the inputs of phase 1. On an installation it keeps the core: the image
-// of the last phase 2 that passed, and a group that takes a new template only when Compute
-// Engine recreates its VM, so that phase 2 replaces the core once.
+// of the last phase 2 that passed, the runner image of its jobs, and a group that takes a new
+// template only when Compute Engine recreates its VM, so that phase 2 replaces the core once.
 func (r *gcpRun) phaseOneArgs() []string {
 	if r.record.CoreImage == "" {
 		return nil
 	}
-	return []string{"-var=core_image=" + r.record.CoreImage,
+	args := []string{"-var=core_image=" + r.record.CoreImage,
 		"-var=core_update_type=OPPORTUNISTIC"}
+	if r.record.RunnerDigest != "" {
+		args = append(args, "-var=runner_image_digest="+r.record.RunnerDigest)
+	}
+	return args
 }
 
-// phaseTwo applies the home stack with the image of the core, while a watch reads the group
-// and the serial port of each new VM. The step ends when the group reports the new core
-// healthy on /livez. The record keeps the image only then, so a run after a failed phase 2
-// returns the group to the image that passed.
+// phaseTwo applies the home stack with the image of the core and the runner image of its
+// jobs, while a watch reads the group and the serial port of each new VM. The step ends when
+// the group reports the new core healthy on /livez. The record keeps both images only then,
+// so a run after a failed phase 2 returns the group and the jobs to the images that passed.
 func (r *gcpRun) phaseTwo(ctx context.Context) error {
 	name := r.imageName()
 	if !slices.ContainsFunc(r.record.Images, func(image gcpImage) bool {
 		return image.Name == name
-	}) {
-		return errors.New("the image of the core is missing: run the installation from its " +
-			"first step")
+	}) || r.record.Runner.Digest != r.runner.Digest {
+		return errors.New("the image of the core or the runner image is missing: run the " +
+			"installation from its first step")
 	}
 	image := r.imagePath(name)
 	watch, err := r.coreWatch(ctx)
@@ -299,11 +303,12 @@ func (r *gcpRun) phaseTwo(ctx context.Context) error {
 		return err
 	}
 	if err := watch.during(ctx, func(ctx context.Context) error {
-		return r.stack.guarded(ctx, "phase 2", []string{"-var=core_image=" + image})
+		return r.stack.guarded(ctx, "phase 2", []string{"-var=core_image=" + image,
+			"-var=runner_image_digest=" + r.runner.Digest})
 	}); err != nil {
 		return err
 	}
-	r.record.CoreImage = image
+	r.record.CoreImage, r.record.RunnerDigest = image, r.runner.Digest
 	r.record.CheckedImages = append(slices.DeleteFunc(r.record.CheckedImages,
 		func(checked string) bool { return checked == name }), name)
 	if err := r.save(); err != nil {

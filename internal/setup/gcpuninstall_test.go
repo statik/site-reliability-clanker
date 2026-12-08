@@ -89,6 +89,8 @@ func TestTheGCPRemovalRemovesTheHomeAndKeepsTheFinalBackup(t *testing.T) {
 		t.Errorf("record = %+v", record)
 	}
 	for _, line := range []string{"Delete the NS records of gcp.example.com in its parent zone",
+		"The runner images went with the repository projects/fixture-project/locations/" +
+			"us-central1/repositories/clanker-test-core.",
 		"1 resources of the environment are left. The step asks again",
 		"Nothing of the environment test is left",
 		"Cloud SQL keeps the final backup projects/fixture-project/backups/final-1"} {
@@ -110,9 +112,37 @@ func TestTheGCPRemovalRemovesTheHomeAndKeepsTheFinalBackup(t *testing.T) {
 		s.project.Images["other-image"] == nil || len(s.project.Images) != 1 {
 		t.Errorf("images = %v, want only the image of another owner", s.project.Images)
 	}
-	if record.CoreImage != "" || len(record.Images) != 0 {
-		t.Errorf("the record keeps the core: %+v", record)
+	if record.CoreImage != "" || len(record.Images) != 0 ||
+		record.Runner != (gcpRunnerImage{}) || record.RunnerDigest != "" {
+		t.Errorf("the record keeps the core or the runner: %+v", record)
 	}
+}
+
+// The runner images are in the repository of the home, which the destroy deletes. When the
+// repository is still there, the removal deletes its runner images, and the proof names the
+// repository.
+func TestTheGCPRemovalDeletesTheRunnerImagesOfARepositoryThatIsLeft(t *testing.T) {
+	s := installed(t)
+	s.project.Repositories = map[string][]string{"clanker-test-core": {"runner", "paperboat"},
+		"other": {"runner"}}
+	err := s.uninstall(GCPInstallInput{Env: "test"})
+	if err == nil || !strings.Contains(err.Error(), "step 7 of 7 (Check that nothing is left)") ||
+		!strings.Contains(err.Error(), "Artifact Registry repositories clanker-test-core") {
+		t.Fatalf("err = %v\n%s", err, s.log())
+	}
+	deletes := s.project.Calls("artifactregistry.packages.delete")
+	if len(deletes) != 1 || !strings.Contains(deletes[0].Path,
+		"/locations/us-central1/repositories/clanker-test-core/packages/runner?") {
+		t.Errorf("package deletions = %+v", deletes)
+	}
+	want := map[string][]string{"clanker-test-core": {"paperboat"}, "other": {"runner"}}
+	for id, packages := range want {
+		if !slices.Equal(s.project.Repositories[id], packages) {
+			t.Errorf("repository %s holds %v, want %v", id, s.project.Repositories[id], packages)
+		}
+	}
+	checkText(t, "the log", s.log(), "Deleted the runner images in projects/fixture-project/"+
+		"locations/us-central1/repositories/clanker-test-core.")
 }
 
 func TestTheGCPRemovalWithoutAFinalBackup(t *testing.T) {
@@ -139,7 +169,8 @@ func TestTheGCPRemovalProvesThatNothingIsLeft(t *testing.T) {
 		AssetType: "sqladmin.googleapis.com/Instance",
 		Labels:    map[string]string{"clanker_env": "test"}}}}
 	s.project.Resources["global/firewalls"] = append(s.project.Resources["global/firewalls"],
-		&compute.Firewall{Name: "clanker-test-core-iap-relay"})
+		&compute.Firewall{Name: "clanker-test-core-iap-relay"},
+		&compute.Firewall{Name: "clanker-test-core-runner-deny"})
 	s.project.Resources["regions/us-central1/healthChecks"] = []any{
 		&compute.HealthCheck{Name: "clanker-test-core"},
 		&compute.HealthCheck{Name: "clanker-test-core-idp"}}
@@ -151,8 +182,14 @@ func TestTheGCPRemovalProvesThatNothingIsLeft(t *testing.T) {
 	s.project.Resources["aggregated/instanceGroups"] = []any{
 		&compute.InstanceGroup{Name: "clanker-test-core-idp"},
 		&compute.InstanceGroup{Name: "clanker-test2-core-idp"}}
-	s.project.Audit.Accounts["clanker-test-core@fixture-project.iam.gserviceaccount.com"] =
-		&iam.ServiceAccount{Email: "clanker-test-core@fixture-project.iam.gserviceaccount.com"}
+	for _, email := range []string{"clanker-test-core@fixture-project.iam.gserviceaccount.com",
+		"clanker-test-core-rp@fixture-project.iam.gserviceaccount.com"} {
+		s.project.Audit.Accounts[email] = &iam.ServiceAccount{Email: email}
+	}
+	s.project.Jobs = []string{"clanker-test-core-planner", "clanker-test2-core-planner",
+		"other-job"}
+	s.project.Repositories = map[string][]string{"clanker-test-core-quay": nil,
+		"other-repo": nil}
 	s.project.Audit.Policy.Bindings = []*crm.Binding{{Role: "roles/secretmanager.viewer",
 		Members: []string{"deleted:serviceAccount:clanker-test-core@fixture-project." +
 			"iam.gserviceaccount.com?uid=1"}}}
@@ -168,13 +205,17 @@ func TestTheGCPRemovalProvesThatNothingIsLeft(t *testing.T) {
 	for _, want := range []string{
 		"resources with the label sqladmin.googleapis.com/Instance",
 		"service accounts clanker-test-core@fixture-project.iam.gserviceaccount.com",
-		"firewall rules clanker-test-core-iap-relay", "health checks clanker-test-core",
+		"firewall rules clanker-test-core-iap-relay",
+		"firewall rules clanker-test-core-runner-deny", "health checks clanker-test-core",
 		"health checks clanker-test-core-idp", "VMs clanker-test-core-idp",
 		"disks clanker-test-core-idp-data", "instance groups clanker-test-core-idp",
 		"secrets clanker-test-CLANKER_PUBLIC_URL", "Cloud SQL instances clanker-test-core",
 		"members of the IAM policy of the project roles/secretmanager.viewer deleted:",
 		"managed instance groups clanker-test-core", "instance templates clanker-test-core-1",
 		"images clanker-test-core-unlabeled",
+		"service accounts clanker-test-core-rp@fixture-project.iam.gserviceaccount.com",
+		"Cloud Run jobs clanker-test-core-planner",
+		"Artifact Registry repositories clanker-test-core-quay",
 		"backups of upgrades projects/fixture-project/backups/upgrade-1 (" +
 			upgradeBackupPrefix + "a to b)"} {
 		if !strings.Contains(err.Error(), want) {
@@ -182,7 +223,8 @@ func TestTheGCPRemovalProvesThatNothingIsLeft(t *testing.T) {
 		}
 	}
 	for _, other := range []string{"default-ssh", "edge", "clanker-test2-", "clanker-test-core2",
-		"other@", "VMs other", "by a person", "backups/daily", "images other"} {
+		"other@", "VMs other", "by a person", "backups/daily", "images other", "other-job",
+		"other-repo"} {
 		if strings.Contains(err.Error(), other) {
 			t.Errorf("the proof names %q, which is not of the environment: %v", other, err)
 		}

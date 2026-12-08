@@ -115,6 +115,11 @@ type gcpRecord struct {
 	// CheckedImages are the images whose core was healthy behind the load balancer, the
 	// newest last. The pruning keeps the last two.
 	CheckedImages []string `json:"checked_images,omitempty"`
+	// Runner is the runner image that the installer copied into the image registry of the
+	// home. RunnerDigest is the digest that the last phase 2 that passed gave the jobs of the
+	// runners: phase 1 of the next run keeps it.
+	Runner       gcpRunnerImage `json:"runner,omitzero"`
+	RunnerDigest string         `json:"runner_digest,omitempty"`
 	// UpgradeBackup is the description of the backup of the database that the run took
 	// before its phase 2 replaced the core of an older image.
 	UpgradeBackup string `json:"upgrade_backup,omitempty"`

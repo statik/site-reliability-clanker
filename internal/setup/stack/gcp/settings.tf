@@ -48,6 +48,7 @@ locals {
 
   # CLANKER_RELAY_ADDR and CLANKER_RELAY_TARGET turn on the relay port of the core, which
   # forwards each connection of the IAP tunnel to the load balancer, and to nothing else.
+  # CLANKER_GCP_RUNNER names the runner jobs of phase 2 (runner.tf).
   core_settings = {
     CLANKER_DATABASE_URL       = local.database_url
     CLANKER_SIGNING_KEY        = local.signing_key
@@ -60,6 +61,7 @@ locals {
     CLANKER_RELAY_ADDR         = "0.0.0.0:${local.relay_port}"
     CLANKER_RELAY_TARGET       = "${google_compute_address.load_balancer.address}:443"
     CLANKER_T3_APPROVERS       = tostring(var.t3_approvers)
+    CLANKER_GCP_RUNNER         = local.runner_setting
   }
   # A for_each key cannot come from a map with secret values, so the names are a list.
   core_setting_names = toset(concat(
@@ -69,6 +71,7 @@ locals {
       "CLANKER_APPROVER_EMAILS", "CLANKER_RELAY_ADDR", "CLANKER_RELAY_TARGET",
     ],
     var.t3_approvers == null ? [] : ["CLANKER_T3_APPROVERS"],
+    var.runner_image_digest == null ? [] : ["CLANKER_GCP_RUNNER"],
   ))
 
   idp_settings = {

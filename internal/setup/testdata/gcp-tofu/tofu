@@ -9,8 +9,10 @@
 # SRC_FIXTURE_STATE/applied, and of a destroy plan removes it; each apply writes the local
 # state file of the path that init got, as OpenTofu does. A plan with -var=core_image=IMAGE
 # is phase 2: its apply writes SRC_FIXTURE_STATE/core_image, and a destroy removes it. The
-# outputs name the environment and the domain of home.tfvars.json, SRC_FIXTURE_IDP_URL and
-# SRC_FIXTURE_CORE_URL, and the group of the core after a phase 2.
+# apply of a plan with -var=runner_image_digest=DIGEST writes it to
+# SRC_FIXTURE_STATE/runner_image_digest in the same way. The outputs name the environment and
+# the domain of home.tfvars.json, SRC_FIXTURE_IDP_URL, SRC_FIXTURE_CORE_URL and
+# SRC_FIXTURE_IMAGE_REGISTRY, and the group of the core after a phase 2.
 set -euo pipefail
 
 state="${SRC_FIXTURE_STATE:?the tofu stand-in needs SRC_FIXTURE_STATE}"
@@ -21,20 +23,21 @@ input() {
 }
 
 plan() {
-  local option out="" kind=apply image=""
+  local option out="" kind=apply image="" runner=""
   for option in "$@"; do
     case "${option}" in
     -out=*) out="${option#-out=}" ;;
     -destroy) kind=destroy ;;
     -var-file=*) cp "${option#-var-file=}" "${state}/vars.json" ;;
     -var=core_image=*) image="${option#-var=core_image=}" ;;
+    -var=runner_image_digest=*) runner="${option#-var=runner_image_digest=}" ;;
     esac
   done
   if [ -z "${GOOGLE_OAUTH_ACCESS_TOKEN:-}" ] || [ -z "${TF_VAR_keycloak_realm:-}" ]; then
     echo "Error: the plan has no access token or no realm" >&2
     exit 1
   fi
-  printf '%s\n%s\n' "${kind}" "${image}" >"${out}"
+  printf '%s\n%s\n%s\n' "${kind}" "${image}" "${runner}" >"${out}"
 }
 
 show() {
@@ -57,13 +60,14 @@ show() {
 }
 
 outputs() {
-  local env domain core idp project group=""
+  local env domain core idp project registry group=""
   env="$(input env_name)"
   if [ -f "${state}/core_image" ]; then group="clanker-${env}-core"; fi
   project="$(input project_id)"
   domain="$(input dns_domain)"
   core="${SRC_FIXTURE_CORE_URL:-https://src-${env}.${domain}}"
   idp="${SRC_FIXTURE_IDP_URL:-https://src-${env}-idp.${domain}}"
+  registry="${SRC_FIXTURE_IMAGE_REGISTRY:-us-central1-docker.pkg.dev/${project}/clanker-${env}-core}"
   cat <<EOF
 {
   "admin_email": {"sensitive": false, "type": "string", "value": "admin@src-${env}-idp.${domain}"},
@@ -78,7 +82,7 @@ outputs() {
   "dns_domain": {"sensitive": false, "type": "string", "value": "${domain}"},
   "idp_url": {"sensitive": false, "type": "string", "value": "${idp}"},
   "image_bucket": {"sensitive": false, "type": "string", "value": "clanker-${env}-core-${project}"},
-  "image_registry": {"sensitive": false, "type": "string", "value": "us-central1-docker.pkg.dev/${project}/clanker-${env}-core"},
+  "image_registry": {"sensitive": false, "type": "string", "value": "${registry}"},
   "keycloak_instance": {"sensitive": false, "type": "string", "value": "clanker-${env}-core-idp"},
   "load_balancer_address": {"sensitive": false, "type": "string", "value": "10.20.0.5"},
   "name_servers": {"sensitive": false, "type": ["list", "string"], "value": ["ns-cloud-a1.googledomains.com.", "ns-cloud-a2.googledomains.com.", "ns-cloud-a3.googledomains.com.", "ns-cloud-a4.googledomains.com."]},
@@ -96,14 +100,18 @@ init() {
   done
 }
 
+# keep writes a value of the plan to a file of the state, or removes the file without one.
+keep() {
+  if [ -n "$2" ]; then echo "$2" >"${state}/$1"; else rm -f "${state:?}/$1"; fi
+}
+
 apply() {
-  local image
-  image="$(sed -n 2p "${!#}")"
   if [ "$(head -n 1 "${!#}")" = destroy ]; then
-    rm -f "${state}/applied" "${state}/core_image"
+    rm -f "${state}/applied" "${state}/core_image" "${state}/runner_image_digest"
   else
     touch "${state}/applied"
-    if [ -n "${image}" ]; then echo "${image}" >"${state}/core_image"; else rm -f "${state}/core_image"; fi
+    keep core_image "$(sed -n 2p "${!#}")"
+    keep runner_image_digest "$(sed -n 3p "${!#}")"
   fi
   echo '{"version": 4}' >"$(cat "${state}/backend")"
 }

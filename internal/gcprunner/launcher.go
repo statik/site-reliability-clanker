@@ -337,8 +337,8 @@ func (l *Launcher) run(ctx context.Context, job, token string, timeout time.Dura
 		":run"
 	if err := l.call(ctx, http.MethodPost, path, body, &operation, hide); err != nil {
 		return "", fmt.Errorf("start the Cloud Run job %s: %w. The account of the core needs "+
-			"run.jobs.runWithOverrides on the job (roles/run.jobsExecutorWithOverrides) and "+
-			"iam.serviceAccounts.actAs on its runner account", job, err)
+			"run.jobs.runWithOverrides on the job (roles/run.jobsExecutorWithOverrides), "+
+			"which the home stack grants on each job", job, err)
 	}
 	name := operation.Metadata.Name
 	if !executionName(job).MatchString(name) {
@@ -389,7 +389,7 @@ func (l *Launcher) wait(ctx context.Context, name string, hide func(string) stri
 			continue
 		}
 		err = fmt.Errorf("get the runner execution %s: %w. The account of the core needs "+
-			"run.executions.get", name, err)
+			"run.executions.get on the job (roles/run.viewer)", name, err)
 		if misses++; misses >= maxMisses {
 			return l.cancel(ctx, name, hide, err)
 		}

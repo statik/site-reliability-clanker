@@ -1178,7 +1178,9 @@ function drawGcpPlace() {
     el("h1", {}, "Choose the network"),
     el("p", { class: "lead" }, `The control plane uses a network and a subnet of yours in ${region}, with Private ` +
       "Google Access. The installer adds a proxy-only subnet when the network has none in the region, Cloud NAT " +
-      "when no NAT covers the subnet, and two firewall rules for the core. Nothing gets an external address."),
+      "when no NAT covers the subnet, firewall rules that admit IAP and the load balancer to the core and the load " +
+      "balancer to Keycloak, and egress rules that let the runners reach only the load balancer and the Google " +
+      "APIs. Nothing gets an external address."),
     gcpField("Network", "network", "projects/PROJECT/global/networks/NAME"),
     gcpField("Subnet", "subnet", `projects/PROJECT/regions/${region}/subnetworks/NAME`),
     gcpField("Range of the proxy-only subnet", "proxy_subnet_range", "Only when the network has no proxy-only " +
@@ -1234,8 +1236,9 @@ function drawGcpCreate() {
     el("p", { class: "lead" }, failed
       ? "Fix the cause that the log names, then press Create again. It goes on from the step that failed."
       : "This takes a while: the database and the certificate take the longest. When the log shows the 4 NS " +
-        "records, add them in the parent zone of the domain; the installer waits for them. Then it makes the " +
-        "image of the core, starts the core and shows its serial port."),
+        "records, add them in the parent zone of the domain; the installer waits for them. Then it copies the " +
+        "runner image, makes the image of the core, starts the core with a Cloud Run job for each runner and " +
+        "shows its serial port."),
     jobSteps(view.job),
     plansBlock(view.job),
     jobBlock(),
@@ -1254,8 +1257,8 @@ function drawGcpDone() {
   return [
     el("h1", {}, "Your control plane runs in Google Cloud."),
     el("p", { class: "lead" }, "The dashboard and Keycloak answer behind the internal load balancer with its " +
-      "certificate. The core has no runner yet, so it plans no layer: the runners and 00-bootstrap are not built " +
-      "for Google Cloud yet."),
+      "certificate. The core starts its runners on Cloud Run. It plans no layer until clanker bootstrap --cloud " +
+      "gcp writes the setting CLANKER_GCP_BOOTSTRAP, which the core reads when it starts."),
     el("dl", { class: "facts" },
       el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, result.dashboard_url)),
       el("div", {}, el("dt", {}, "Keycloak"), el("dd", {}, result.keycloak_url)),

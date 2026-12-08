@@ -79,8 +79,9 @@ func gcpInput(state State) GCPInstallInput {
 		DatabaseTier: place.DatabaseTier}
 }
 
-// reviewGCP lists what the installation creates in the project: phase 1 and the core. The
-// installer checks the inputs against the project in its second step, before the plan.
+// reviewGCP lists what the installation creates in the project: phase 1, the core and the
+// runners. The installer checks the inputs against the project in its second step, before
+// the plan.
 func (s *Server) reviewGCP(state State) (any, error) {
 	if state.GCPPlace == nil {
 		return nil, invalid("choose the network of the control plane before the review")
@@ -99,13 +100,20 @@ func (s *Server) reviewGCP(state State) (any, error) {
 		{Action: "Add", ID: name, Type: "Internal Application Load Balancer"},
 		{Action: "Add", ID: place.Domain, Type: "Cloud DNS zone and certificate of " +
 			"src-" + state.Env + "." + place.Domain + " and src-" + state.Env + "-idp." + place.Domain},
-		{Action: "Add", ID: name + "-iap-relay, " + name + "-lb", Type: "Firewall rules"},
+		{Action: "Add", ID: name + "-iap-relay, " + name + "-lb, " + name + "-idp",
+			Type: "Firewall rules to the core and to Keycloak"},
 		{Action: "Add", ID: name + "-" + state.GCPProject, Type: "Bucket of the import of " +
 			"the image of the core"},
 		{Action: "Add", ID: name + "-<release>-<sum>", Type: "Image of the core, x86-64, " +
 			"from the disk image of the release"},
 		{Action: "Add", ID: name, Type: "Template and managed instance group of the core: " +
 			"one e2-small, autohealing on /livez"},
+		{Action: "Add", ID: name + "/runner", Type: "Runner image, copied from the release"},
+		{Action: "Add", ID: name + "-<identity>", Type: "Cloud Run job of each runner, with " +
+			"a service account that has no role"},
+		{Action: "Add", ID: name + "-runner-lb, " + name + "-runner-apis, " + name +
+			"-runner-deny", Type: "Egress firewall rules of the runners: the load balancer " +
+			"and Private Google Access on 443, and nothing else of the network"},
 	}
 	if place.WithoutDenyGuard {
 		review = append(review, Change{Action: "Keep", ID: "deny guard",
