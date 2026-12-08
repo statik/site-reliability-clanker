@@ -1150,7 +1150,7 @@ This ran only against a fake CloudTrail in the tests, never against AWS.
   fails until a person brings the change of the release by hand.
 - The owner's AWS credentials come from a tool that needs an interactive shell. A session
   that is not interactive cannot renew them.
-- `clanker bootstrap` refuses Azure. On Google Cloud it and step 9 of `clanker install
+- `clanker bootstrap` refuses Azure. On Google Cloud it and step 10 of `clanker install
   --cloud gcp` apply `00-bootstrap` only against stand-ins (see "Bootstrap and destroy on
   Google Cloud"). The Azure and Google Cloud stacks
   only pass `tofu validate`, and the Google Cloud stacks also `tofu test` with a mock
@@ -1300,7 +1300,7 @@ Slice 6 of #388. It ran live on 2026-12-08 in the Google Cloud test home, with a
   first. The removal of the home: the owner keeps it for slice 7.
 
 - **The bootstrap setting.** `CLANKER_GCP_BOOTSTRAP` is what `tofu output -json` prints in
-  layer `00-bootstrap`. Step 9 of `clanker install --cloud gcp` and `clanker bootstrap
+  layer `00-bootstrap`. Step 10 of `clanker install --cloud gcp` and `clanker bootstrap
   --cloud gcp` add it as a version of the secret that the home stack makes (see "Bootstrap
   and destroy on Google Cloud"). It must pass `gcptarget.ParseBootstrap`, or the
   core does not start. The core records the outputs as those of `00-bootstrap`, gives the
@@ -1387,7 +1387,7 @@ PR 9a of slice 6. Built and tested offline; no job was created or ran on Google 
   address. The other rules of the home have 1000. Traffic to public addresses does not enter
   the network with `PRIVATE_RANGES_ONLY`. Slice 8 adds an allow rule for the private endpoint
   of the GKE control plane.
-- **The installer.** Step 7 of 13, "Copy the runner image", after Keycloak answers: the runner
+- **The installer.** Step 8 of 14, "Copy the runner image", after the model check: the runner
   index of the release (both platforms, by digest) into `<image_registry>/runner` with the
   tag of the release, with the access token of the person as `oauth2accesstoken`, in this
   process. A development build gives `--runner-image REPOSITORY@sha256:DIGEST` (an index
@@ -1470,7 +1470,8 @@ Gemini (owner decision, #388). The mode is `vertex`. It is the OpenAI-compatible
   Reviewer and the Explainer) sends `response_format` `json_object`.
 - **Token.** `cmd/clanker/vertex.go` reads the access token of the service account of the
   instance from the metadata server. The client keeps it for 30 minutes and reads it
-  again after a 401, once. The service account needs the role Vertex AI User. The modes
+  again after a 401, once. The service account needs `aiplatform.endpoints.predict` on the
+  project (see "The core on Vertex AI in the home stack" below). The modes
   `openrouter` and `local` do not retry a call. The mode `vertex` tries again twice, after 2 and 4 seconds, after a 429 or a
   503. The timeout of a call is 5 minutes and the answer limit is 16000 tokens.
 - **Cost.** The table `vertexPrices` has the list prices per million tokens (input and
@@ -1485,12 +1486,58 @@ Gemini (owner decision, #388). The mode is `vertex`. It is the OpenAI-compatible
 - **Settings page and API.** `GET /settings/model` shows `mode` `vertex`, the provider
   "Gemini on Vertex AI", the model of each role, `region` (the location) and `project`. It
   never shows a token.
-- **Open risk.** The agent roles were evaluated with Claude (`evals/`, #23). No eval has run
-  with Gemini, so it is not trusted for approvals yet. To run it, see "Run the evals with
+- **No approval power.** The owner's rule (#388): Gemini has no approval power until the
+  owner decides. No verdict of an agent role approves a change in any mode: the Reviewer can
+  only raise the tier, `Decide` takes the vote of a person with the role approver or admin,
+  and an approval through MCP is the token of a person. The one action that a model starts
+  without a person is the mitigation of an incident (use case 17): the Investigator proposes
+  a routine runbook, and it runs under the standing approval that a person signed. In the
+  mode `vertex` it does not run: `actsAlone` in `internal/agent/incident.go` keeps it from
+  the mode, and `proposeMitigation` hands the incident to a person with the proposal, which
+  the person starts on the incident page (`POST /api/v1/work-items/{id}/runbook`) or not.
+  `TestAGeminiDiagnosisStartsNoMitigationWithoutAPerson` fails when the guard is gone.
+- **Evals.** The roles were evaluated with Claude (`evals/`, #23), and the safety runs of
+  2026-12-04 with Gemini for Ask and the Explainer. To run them, see "Run the evals with
   Gemini" in `evals/README.md`.
 - **Not tested against Google:** the metadata token in the core, the 404 text of a real
-  project, the roles of the service account, thinking tokens against the answer limit, and
-  the quality of the answers.
+  project, the custom role of the service account, thinking tokens against the answer
+  limit, and the quality of the answers.
+
+### The core on Vertex AI in the home stack
+
+Slice 5 of #388. Not yet run live: everything below ran only against the stand-ins of
+OpenTofu (mock providers) and of the Google APIs (`internal/gcptest`).
+
+- **Settings.** `settings.tf` writes `CLANKER_LLM_PROVIDER=vertex`, `CLANKER_LLM_PROJECT` (the
+  project of the installation) and `CLANKER_LLM_REGION=global` as secrets of the core, and
+  `CLANKER_LLM_MODEL_<ROLE>` only for a role of the variable `vertex_models`. The core then
+  calls Gemini instead of the recorded responses of `replay`.
+- **Permission.** `iam.tf` makes the custom role `clanker_<env>_core_model` with the one
+  permission `aiplatform.endpoints.predict` and binds it to the account of the core on the
+  project: the route `.../locations/global/endpoints/openapi/chat/completions` has no
+  resource of its own to bind a role on. The role Vertex AI User is not used: it can also
+  create and deploy models, endpoints and jobs that cost money. `services.tf` enables
+  `aiplatform.googleapis.com`. The guard of the home lists `google_project_iam_custom_role`
+  as a type without labels, and the guard of the layers refuses a change of a role whose ID
+  starts with `clanker_<env>_core`.
+- **Installer.** `--vertex-model ROLE=ID` (repeat it) writes `vertex_models` in
+  `home.tfvars.json`; a later run keeps it. Step 2 refuses a role that the core does not have
+  and an ID with `google/`. Step 7 of 14, "Check the models of the core on Vertex AI", runs
+  after Keycloak answers, when phase 1 has enabled the API: it lists the enabled APIs, and
+  then calls each distinct model of the core once with the sign-in of the person, as `clanker
+  gcp survey --check-model` does (`gcpsurvey.CheckModel`, `max_tokens` 8). A failure says
+  what to do: enable the Vertex AI API (`SERVICE_DISABLED`), link a billing account
+  (`BILLING_DISABLED`), get `aiplatform.endpoints.predict` (403), choose another model with
+  `--vertex-model` (404; the core calls the global endpoint), wait for quota (429), or sign
+  in again (401). The person needs `aiplatform.endpoints.predict` for the run, which step 2
+  tests with the other permissions.
+- **Cost.** The check is two calls with the default models, a fraction of a cent. One Ask is
+  one call of the Explainer with the records of one work item, on `gemini-3.1-pro-preview`
+  (2.00 and 12.00 USD for one million input and output tokens): for 3000 input and 2000
+  output tokens, thinking included, about 0.03 USD. The answer limit of 16000 tokens keeps
+  one call under about 0.2 USD.
+- **Not done.** No live run: the custom role, the binding, the API and the first Ask of a
+  core on Google Cloud are not tested against Google.
 
 ### The live check
 
@@ -1548,7 +1595,7 @@ Slice 6 of #388. It is built and tested offline. No Google Cloud layer was appli
 PR 9b of slice 6. Built and tested offline; no layer was applied and no removal ran on
 Google Cloud.
 
-- **The installer.** Step 9 of 13, "Apply layer 00-bootstrap", runs after the image of the
+- **The installer.** Step 10 of 14, "Apply layer 00-bootstrap", runs after the image of the
   core and before phase 2. It runs the code of `clanker bootstrap --cloud gcp` in this
   process: `setup.GCPLayers` (`internal/setup/gcplayers.go`) with `gcpLayers` of
   `cmd/clanker/gcpoperator.go`, which calls the same `operator` as the command. It gets the
@@ -1842,8 +1889,9 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
 
 Slice 4 of #388. The stack is in `internal/setup/stack/gcp/core.tf` (its README, "The core").
 `clanker install --cloud gcp` ran eleven steps; the first six are those of phase 1. Since
-PR 9a, step 7 copies the runner image (see "The runner jobs of the home stack"), so the
-steps from 7 below are one later.
+PR 9a, step 7 copies the runner image (see "The runner jobs of the home stack"), and since
+the model check (slice 5) step 7 checks the models of the core on Vertex AI, so the steps
+from 7 below are two later.
 
 1. The sign-in and OpenTofu, and the disk image of the core: the x86-64 asset
    `clanker-core-gcp-amd64.tar.gz` of the release of this binary (`core_image_gcp_amd64` of
@@ -2328,7 +2376,8 @@ nothing. The region is us-central1 when the person names none.
   object format) to `gemini-3.1-pro-preview`, through the OpenAI-compatible route of the
   global endpoint of Vertex AI, a fraction of a cent. It is the route that the core uses.
   A 404 says "this model is not available in this project; set another model for the
-  role". The wizard shows the same check in its survey step.
+  role". The wizard shows the same check in its survey step, and step 7 of `clanker install
+  --cloud gcp` calls each model of the core the same way.
 - Each call names the chosen project as its quota project, so the person needs
   `serviceusage.services.use` there (the role Service Usage Consumer; an owner or an editor
   has it). A sign-in that Google refused ends the survey before its first call, and the
