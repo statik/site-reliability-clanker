@@ -39,14 +39,17 @@ entries:
     caller: the agent of EKS Pod Identity (add-on eks-pod-identity-agent, host network)
     actions: [eks-auth:AssumeRoleForPodIdentity]
     arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
-    form: guessed
     source:
+      - "seen live #356"
       - SAR eks-auth AssumeRoleForPodIdentity
       - "doc https://docs.aws.amazon.com/eks/latest/userguide/pod-id-agent-setup.html"
     note: >-
       The agent makes the call for each pod with a pod identity association: the controller of
       the EFS CSI driver. Without it the controller gets no credentials and makes no access
-      point for a new volume.
+      point for a new volume. CloudTrail showed 14 calls in 7 days, each with the resource
+      AWS::EKS::Cluster clanker-<env> and requestParameters.clusterName clanker-<env>. One
+      failed with ExpiredTokenException (the token of the service account), none with
+      AccessDenied.
   - role: node
     caller: the node (nodeadm)
     actions: [eks:DescribeCluster]
@@ -58,3 +61,4 @@ entries:
     note: >-
       AmazonEKSWorkerNodePolicy allows it. A node of a managed node group gets the endpoint and
       the certificate of the cluster in its user data, so the node may never make the call.
+      CloudTrail showed no such call in 7 days that include the start of four nodes.

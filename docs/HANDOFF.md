@@ -1132,11 +1132,13 @@ one of their calls stops the cluster, so their scope grows only with calls that 
   node, security groups by `kubernetes.io/cluster/clanker-<env>` or `aws:eks:cluster-name`,
   access points by a tag that the add-on gives, and pulls by repository.
 
-The tool ran only against a fake CloudTrail and a fake EC2 in the tests. Whether the lookup
-by `ResourceName` with the ARN of a role finds the `AssumeRole` calls of the services, and
-whether those calls give the session name in `requestParameters.roleSessionName`, is what the
-CloudTrail documentation leads to expect; neither was seen live. The scope is not applied to
-a live environment yet.
+The tool ran once against the AWS test environment, on 7 days of event history from the
+rebuild of its cluster. The lookup by `ResourceName` found the `AssumeRole` calls of the three
+services: 17 sessions of the cluster role, 4 of the node role and 13 of the EFS CSI role. The
+only EKS or EKS Auth calls of the three roles were 14 `eks-auth:AssumeRoleForPodIdentity`
+calls of the node role, each on `cluster/clanker-<env>`, so the scope refuses none of them.
+No call of the three roles failed with `AccessDenied`. The scope is not applied to a live
+environment yet.
 
 ### Before the first live apply
 
