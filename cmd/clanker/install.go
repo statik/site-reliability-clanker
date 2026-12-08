@@ -145,17 +145,30 @@ func checkoutSource(o options) string {
 
 // installInput turns the flags into the input of the installer.
 func installInput(o options) (setup.InstallInput, error) {
-	if o.cloud != setup.TargetAWS {
-		return setup.InstallInput{}, fmt.Errorf("the installer sets up AWS and Google Cloud: "+
-			"give --cloud aws or --cloud gcp, not %q", o.cloud)
+	if err := checkInstallTarget(o); err != nil {
+		return setup.InstallInput{}, err
 	}
-	if o.env == "local" {
-		return setup.InstallInput{}, errors.New("name the environment: --env NAME")
+	in := baseInstallInput(o)
+	if err := modelInput(o.install, &in); err != nil {
+		return setup.InstallInput{}, err
 	}
-	if o.profile != "" && o.install.portal != (portalFlags{}) {
-		return setup.InstallInput{}, errors.New("choose one sign-in: --profile NAME, or the " +
-			"flags --sso-* of IAM Identity Center")
+	var err error
+	if in.T3Approvers, err = t3ApproversFlag(o.install.t3Approvers); err != nil {
+		return setup.InstallInput{}, err
 	}
+	if err := databaseInput(o.install, &in); err != nil {
+		return setup.InstallInput{}, err
+	}
+	if o.install.modelKeyFile != "" {
+		if in.ModelKey, err = readModelKeyFile(o.install.modelKeyFile); err != nil {
+			return setup.InstallInput{}, err
+		}
+	}
+	return in, nil
+}
+
+// baseInstallInput copies the flags that need no check into the input of the installer.
+func baseInstallInput(o options) setup.InstallInput {
 	in := setup.InstallInput{Env: o.env, Profile: o.profile, Region: o.region,
 		Network: o.install.network, RouterGroup: o.install.routerGroup,
 		ZoneID: o.install.zoneID, Nanos: o.install.nanos, Source: checkoutSource(o),
@@ -168,43 +181,60 @@ func installInput(o options) (setup.InstallInput, error) {
 	}
 	// No flag leaves the list nil, which keeps the ranges of home.tfvars.
 	in.AccessCIDRs = o.install.accessCIDRs
-	if err := modelInput(o.install, &in); err != nil {
-		return setup.InstallInput{}, err
+	return in
+}
+
+// checkInstallTarget refuses the flags that name no target, no environment, or two sign-ins.
+func checkInstallTarget(o options) error {
+	if o.cloud != setup.TargetAWS {
+		return fmt.Errorf("the installer sets up AWS and Google Cloud: "+
+			"give --cloud aws or --cloud gcp, not %q", o.cloud)
+	}
+	if o.env == "local" {
+		return errors.New("name the environment: --env NAME")
+	}
+	if o.profile != "" && o.install.portal != (portalFlags{}) {
+		return errors.New("choose one sign-in: --profile NAME, or the " +
+			"flags --sso-* of IAM Identity Center")
+	}
+	return nil
+}
+
+// databaseInput reads the flags of the database into the input of the installer.
+func databaseInput(flags installFlags, in *setup.InstallInput) error {
+	if flags.databaseClass != "" {
+		if err := setup.CheckDatabaseClass(flags.databaseClass); err != nil {
+			return fmt.Errorf("--database-class: %w", err)
+		}
+		in.DatabaseClass = flags.databaseClass
 	}
 	var err error
-	if in.T3Approvers, err = t3ApproversFlag(o.install.t3Approvers); err != nil {
-		return setup.InstallInput{}, err
+	if in.BackupDays, err = backupDaysFlag(flags.backupDays); err != nil {
+		return err
 	}
-	if o.install.databaseClass != "" {
-		if err := setup.CheckDatabaseClass(o.install.databaseClass); err != nil {
-			return setup.InstallInput{}, fmt.Errorf("--database-class: %w", err)
-		}
-		in.DatabaseClass = o.install.databaseClass
-	}
-	if in.BackupDays, err = backupDaysFlag(o.install.backupDays); err != nil {
-		return setup.InstallInput{}, err
-	}
-	in.NoFinalSnapshot = !o.install.finalSnapshot
-	if o.install.multiAZ != "" {
-		on, err := strconv.ParseBool(o.install.multiAZ)
-		if err != nil || (o.install.multiAZ != "true" && o.install.multiAZ != "false") {
-			return setup.InstallInput{}, fmt.Errorf("--multi-az %q is not valid: give true or "+
-				"false", o.install.multiAZ)
+	in.NoFinalSnapshot = !flags.finalSnapshot
+	if flags.multiAZ != "" {
+		on, err := strconv.ParseBool(flags.multiAZ)
+		if err != nil || (flags.multiAZ != "true" && flags.multiAZ != "false") {
+			return fmt.Errorf("--multi-az %q is not valid: give true or "+
+				"false", flags.multiAZ)
 		}
 		in.MultiAZ = &on
 	}
-	if o.install.modelKeyFile != "" {
-		key, err := os.ReadFile(o.install.modelKeyFile)
-		if err != nil {
-			return setup.InstallInput{}, fmt.Errorf("read the model key: %w", err)
-		}
-		in.ModelKey = strings.TrimSpace(string(key))
-		if len(in.ModelKey) < 20 || strings.ContainsAny(in.ModelKey, " \t\r\n\"'") {
-			return setup.InstallInput{}, fmt.Errorf("%s does not hold an API key alone",
-				o.install.modelKeyFile)
-		}
+	return nil
+}
+
+// readModelKeyFile reads an API key from a file and checks that the file holds the key alone.
+func readModelKeyFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read the model key: %w", err)
 	}
-	return in, nil
+	key := strings.TrimSpace(string(data))
+	if len(key) < 20 || strings.ContainsAny(key, " \t\r\n\"'") {
+		return "", fmt.Errorf("%s does not hold an API key alone", path)
+	}
+	return key, nil
 }
 
 // t3ApproversFlag reads --t3-approvers. No value gives zero: the installer keeps the

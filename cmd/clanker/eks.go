@@ -34,25 +34,25 @@ func runEKS(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] != "token" {
 		return errors.New(eksUsage)
 	}
-	flags := flag.NewFlagSet("clanker eks token", flag.ContinueOnError)
-	cluster := flags.String("cluster", "", "name of the EKS cluster")
-	region := flags.String("region", "", "AWS region of the cluster")
-	if err := flags.Parse(args[1:]); err != nil {
+	cluster, region, err := eksTokenFlags(args[1:])
+	if err != nil {
 		return err
 	}
-	if *cluster == "" || *region == "" || flags.NArg() > 0 {
-		return errors.New(eksUsage)
-	}
+	return printEKSToken(ctx, cluster, region, out)
+}
+
+// printEKSToken signs the token of the cluster and writes the ExecCredential to out.
+func printEKSToken(ctx context.Context, cluster, region string, out io.Writer) error {
 	version, err := ekstoken.APIVersion(os.Getenv("KUBERNETES_EXEC_INFO"))
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(*region))
+	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
 	if err != nil {
 		return fmt.Errorf("read the AWS configuration for the token of the EKS cluster %s: %w",
-			*cluster, err)
+			cluster, err)
 	}
-	token, err := ekstoken.Token(ctx, cfg, *cluster)
+	token, err := ekstoken.Token(ctx, cfg, cluster)
 	if err != nil {
 		return fmt.Errorf("%w. Give the credentials in the environment: AWS_ACCESS_KEY_ID and "+
 			"AWS_SECRET_ACCESS_KEY, or a profile in AWS_PROFILE", err)
@@ -65,6 +65,20 @@ func runEKS(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("print the ExecCredential: %w", err)
 	}
 	return nil
+}
+
+// eksTokenFlags reads the flags of `clanker eks token`: the cluster and its region.
+func eksTokenFlags(args []string) (cluster, region string, err error) {
+	flags := flag.NewFlagSet("clanker eks token", flag.ContinueOnError)
+	clusterFlag := flags.String("cluster", "", "name of the EKS cluster")
+	regionFlag := flags.String("region", "", "AWS region of the cluster")
+	if err := flags.Parse(args); err != nil {
+		return "", "", err
+	}
+	if *clusterFlag == "" || *regionFlag == "" || flags.NArg() > 0 {
+		return "", "", errors.New(eksUsage)
+	}
+	return *clusterFlag, *regionFlag, nil
 }
 
 // runRemoveGP2 is `clanker eks remove-gp2`: the step of 30-data on AWS that deletes the
