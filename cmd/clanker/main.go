@@ -612,6 +612,82 @@ func preflight(o options, target string) error {
 	return nil
 }
 
+// signalContext returns a context that ends on an interrupt or a terminate signal.
+func signalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+// contextCommands are the commands that talk to a control plane somewhere else, or read a pack,
+// and that stop on an interrupt. They need no checkout. A runner needs no checkout and no
+// database either: it gets its job from the core.
+func contextCommands() map[string]func(ctx context.Context, args []string) error {
+	return map[string]func(ctx context.Context, args []string) error{
+		"runner": runRunner,
+		"model": func(ctx context.Context, args []string) error {
+			return runModel(ctx, args, os.Stdout)
+		},
+		"pack": func(ctx context.Context, args []string) error {
+			return runPack(ctx, args, os.Stdout)
+		},
+		"login": runLogin,
+		"eks": func(ctx context.Context, args []string) error {
+			return runEKS(ctx, args, os.Stdout)
+		},
+		"gcp": gcpMain,
+		"tunnel": func(ctx context.Context, args []string) error {
+			return runTunnel(ctx, args, defaultTunnelEnv())
+		},
+		"host": func(ctx context.Context, args []string) error {
+			return runHost(ctx, args, os.Stdout, newHostAPIs)
+		},
+		"claim": func(ctx context.Context, args []string) error {
+			return runClaim(ctx, args, os.Stdout)
+		},
+	}
+}
+
+// plainCommands are the commands that need no checkout and no signal context.
+func plainCommands() map[string]func(args []string) error {
+	return map[string]func(args []string) error{
+		"token": runToken,
+		"password": func(args []string) error {
+			return runPassword(args, os.Stdout)
+		},
+		"git-credential": runGitCredential,
+		"up":             runUp,
+	}
+}
+
+// runStandalone runs a command that needs no checkout. The boolean is false when the command is
+// not one of them.
+func runStandalone(command string, args []string) (bool, error) {
+	if fn, ok := contextCommands()[command]; ok {
+		ctx, stop := signalContext()
+		defer stop()
+		return true, fn(ctx, args)
+	}
+	if fn, ok := plainCommands()[command]; ok {
+		return true, fn(args)
+	}
+	return false, nil
+}
+
+// preflightFor checks the machine for a cloud target before the command that needs it runs.
+func preflightFor(o options) error {
+	if o.cloud == setup.TargetLocal || o.cloud == setup.TargetAWS || o.cloud == setup.TargetGCP {
+		return preflight(o, o.cloud)
+	}
+	return nil
+}
+
+// preflightCloud checks the machine for a remote cloud target before the command runs.
+func preflightCloud(o options) error {
+	if o.cloud == setup.TargetAWS || o.cloud == setup.TargetGCP {
+		return preflight(o, o.cloud)
+	}
+	return nil
+}
+
 func run() error {
 	args := os.Args[1:]
 	if len(args) == 0 {
@@ -623,63 +699,11 @@ func run() error {
 		args = []string{"setup"}
 	}
 	command := args[0]
-	if command == "help" || command == "--help" || command == "-h" {
-		fmt.Print(usage)
+	if done := printInfo(command); done {
 		return nil
 	}
-	if command == "version" || command == "--version" {
-		fmt.Println(version)
-		return nil
-	}
-	if command == "runner" {
-		// A runner needs no checkout and no database: it gets its job from the core.
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runRunner(ctx, args[1:])
-	}
-	// These commands talk to a control plane somewhere else, or read a pack. They need no
-	// checkout.
-	switch command {
-	case "model":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runModel(ctx, args[1:], os.Stdout)
-	case "pack":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runPack(ctx, args[1:], os.Stdout)
-	case "login":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runLogin(ctx, args[1:])
-	case "token":
-		return runToken(args[1:])
-	case "eks":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runEKS(ctx, args[1:], os.Stdout)
-	case "gcp":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return gcpMain(ctx, args[1:])
-	case "tunnel":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runTunnel(ctx, args[1:], defaultTunnelEnv())
-	case "host":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runHost(ctx, args[1:], os.Stdout, newHostAPIs)
-	case "claim":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runClaim(ctx, args[1:], os.Stdout)
-	case "password":
-		return runPassword(args[1:], os.Stdout)
-	case "git-credential":
-		return runGitCredential(args[1:])
-	case "up":
-		return runUp(args[1:])
+	if done, err := runStandalone(command, args[1:]); done {
+		return err
 	}
 	o, err := parse(command, args[1:])
 	if err != nil {
@@ -688,47 +712,68 @@ func run() error {
 	if err := loadEnvFiles(o); err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signalContext()
 	defer stop()
+	return runWithOptions(ctx, command, o)
+}
+
+// printInfo prints the usage or the version when the command asks for it. The result is true
+// when it printed.
+func printInfo(command string) bool {
 	switch command {
-	case "setup":
-		return runSetup(ctx, o)
-	case "discover":
-		return runDiscover(ctx, o)
-	case "preflight":
-		if err := preflight(o, setup.TargetLocal); err != nil {
-			return err
-		}
-		fmt.Println("All required tools are present and Docker answers.")
-		return nil
-	case "bootstrap":
-		if o.cloud == setup.TargetLocal || o.cloud == setup.TargetAWS ||
-			o.cloud == setup.TargetGCP {
-			if err := preflight(o, o.cloud); err != nil {
+	case "help", "--help", "-h":
+		fmt.Print(usage)
+		return true
+	case "version", "--version":
+		fmt.Println(version)
+		return true
+	}
+	return false
+}
+
+// optionCommands are the commands that run on the shared options and need no step before.
+func optionCommands() map[string]func(ctx context.Context, o options) error {
+	return map[string]func(ctx context.Context, o options) error{
+		"setup":         runSetup,
+		"discover":      runDiscover,
+		"install":       runInstall,
+		"uninstall":     runUninstall,
+		"restore-drill": runRestoreDrill,
+		"reset": func(ctx context.Context, o options) error {
+			return newResetter(os.Stdout).run(ctx, o)
+		},
+		"sink": func(ctx context.Context, o options) error {
+			return runSink(ctx, o.sinkAddr)
+		},
+		"preflight": func(_ context.Context, o options) error {
+			if err := preflight(o, setup.TargetLocal); err != nil {
 				return err
 			}
-		}
-		return bootstrap(ctx, o)
-	case "install":
-		return runInstall(ctx, o)
-	case "uninstall":
-		return runUninstall(ctx, o)
-	case "restore-drill":
-		return runRestoreDrill(ctx, o)
-	case "destroy":
-		if o.cloud == setup.TargetAWS || o.cloud == setup.TargetGCP {
-			if err := preflight(o, o.cloud); err != nil {
+			fmt.Println("All required tools are present and Docker answers.")
+			return nil
+		},
+		"bootstrap": func(ctx context.Context, o options) error {
+			if err := preflightFor(o); err != nil {
 				return err
 			}
-		}
-		return destroy(ctx, o)
-	case "reset":
-		return newResetter(os.Stdout).run(ctx, o)
-	case "sink":
-		return runSink(ctx, o.sinkAddr)
-	default:
+			return bootstrap(ctx, o)
+		},
+		"destroy": func(ctx context.Context, o options) error {
+			if err := preflightCloud(o); err != nil {
+				return err
+			}
+			return destroy(ctx, o)
+		},
+	}
+}
+
+// runWithOptions runs a command that reads the shared options.
+func runWithOptions(ctx context.Context, command string, o options) error {
+	fn, ok := optionCommands()[command]
+	if !ok {
 		return fmt.Errorf("command %q does not exist\n\n%s", command, usage)
 	}
+	return fn(ctx, o)
 }
 
 func main() {

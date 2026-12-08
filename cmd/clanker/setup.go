@@ -20,23 +20,11 @@ import (
 // runSetup serves the first-run wizard on the loopback address and opens it in the
 // browser. For the local target it also runs the control plane, in this process.
 func runSetup(ctx context.Context, o options) error {
-	host, _, err := net.SplitHostPort(o.setupAddr)
-	if err != nil {
-		return fmt.Errorf("read --setup-addr %q: %w", o.setupAddr, err)
-	}
-	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("--setup-addr must be a loopback address such as 127.0.0.1:7069: "+
-			"the wizard acts with your cloud sign-in, so it does not listen on %s", host)
+	if err := checkSetupAddr(o.setupAddr); err != nil {
+		return err
 	}
 	if o.inApp {
 		ctx = stopWithParent(ctx)
-	}
-	// A released binary unpacks only the platform files, and deploys its own release on
-	// AWS. The checkout that the wizard runs from fills the field of a build from a
-	// checkout, for development.
-	checkout := ""
-	if _, err := os.Stat(filepath.Join(o.sourceDir, "build", "runner", "Dockerfile")); err == nil {
-		checkout = o.sourceDir
 	}
 	// The wizard opens the page of the access portal that approves a sign-in with IAM
 	// Identity Center: in the browser of the person, also when the app shows the wizard.
@@ -48,30 +36,66 @@ func runSetup(ctx context.Context, o options) error {
 		OpenURL: openURL,
 		DataDir: o.dataDir, Version: version, DashboardURL: "http://" + o.addr,
 		InApp: o.inApp, Packs: packChoices(o), Region: o.region,
-		Layers: awsLayers{o: o}, Checkout: checkout, Release: o.release,
+		Layers: awsLayers{o: o}, Checkout: wizardCheckout(o), Release: o.release,
 		Tofu: opentofu(o), GCP: gcpWizardInstaller(o),
-		StartLocal: func(ctx context.Context, env, operator string, t3Approvers int,
-			packs []string) error {
-			local := o
-			local.env, local.cloud, local.demo = env, "local", true
-			local.operator = operator
-			if t3Approvers != 0 {
-				local.t3Approvers = strconv.Itoa(t3Approvers)
-			}
-			if err := startWith(&local, packs); err != nil {
-				return err
-			}
-			go func() {
-				if err := up(ctx, local); err != nil {
-					slog.Error("control plane stopped", "error", err)
-				}
-			}()
-			return nil
-		},
+		StartLocal: localStarter(o),
 	})
 	if err != nil {
 		return err
 	}
+	return serveWizard(ctx, o, wizard)
+}
+
+// checkSetupAddr refuses an address that is not a loopback address: the wizard acts with the
+// cloud sign-in of the person, so it does not listen on other addresses.
+func checkSetupAddr(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("read --setup-addr %q: %w", addr, err)
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("--setup-addr must be a loopback address such as 127.0.0.1:7069: "+
+			"the wizard acts with your cloud sign-in, so it does not listen on %s", host)
+	}
+	return nil
+}
+
+// wizardCheckout returns the checkout that the wizard runs from, or an empty string. A
+// released binary unpacks only the platform files, and deploys its own release on AWS. The
+// checkout fills the field of a build from a checkout, for development.
+func wizardCheckout(o options) string {
+	if _, err := os.Stat(filepath.Join(o.sourceDir, "build", "runner", "Dockerfile")); err == nil {
+		return o.sourceDir
+	}
+	return ""
+}
+
+// localStarter returns the function that starts the control plane of the local target in this
+// process, for the wizard.
+func localStarter(o options) func(ctx context.Context, env, operator string, t3Approvers int,
+	packs []string) error {
+	return func(ctx context.Context, env, operator string, t3Approvers int,
+		packs []string) error {
+		local := o
+		local.env, local.cloud, local.demo = env, "local", true
+		local.operator = operator
+		if t3Approvers != 0 {
+			local.t3Approvers = strconv.Itoa(t3Approvers)
+		}
+		if err := startWith(&local, packs); err != nil {
+			return err
+		}
+		go func() {
+			if err := up(ctx, local); err != nil {
+				slog.Error("control plane stopped", "error", err)
+			}
+		}()
+		return nil
+	}
+}
+
+// serveWizard serves the wizard on the setup address until the context ends.
+func serveWizard(ctx context.Context, o options, wizard *setup.Server) error {
 	handler, err := wizard.Handler(o.setupAddr)
 	if err != nil {
 		return err
