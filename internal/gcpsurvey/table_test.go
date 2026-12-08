@@ -2,6 +2,7 @@ package gcpsurvey
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/statik/site-reliability-clanker/internal/gcppermtable"
@@ -24,6 +25,34 @@ func TestTheSurveyTestsPermissionsOfThePersonInTheTable(t *testing.T) {
 		if !slices.Contains(person, permission) {
 			t.Errorf("the survey tests %s, which no entry of the person in %s names",
 				permission, gcppermtable.Path)
+		}
+	}
+}
+
+// stateBucketName is the full resource name of the state bucket in the table.
+const stateBucketName = "//storage.googleapis.com/projects/_/buckets/{state_bucket}"
+
+// A permission that the installer tests on the state bucket is one that an entry of the
+// person names on the state bucket or on an object in it, and each permission of the survey
+// that such an entry names is tested on the bucket.
+func TestTheBucketPermissionsAreThoseOfThePersonOnTheStateBucket(t *testing.T) {
+	table, err := gcppermtable.LoadTable("../../" + gcppermtable.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onState []string
+	for _, entry := range table.Entries {
+		if slices.Contains(entry.Roles, gcppermtable.Person) &&
+			strings.HasPrefix(entry.On, stateBucketName) {
+			onState = append(onState, entry.Permissions...)
+		}
+	}
+	for _, permission := range needed {
+		named := slices.Contains(onState, permission.name)
+		if named != (permission.on == onBucket) {
+			t.Errorf("%s: tested on the bucket %t, named by an entry of the person on the "+
+				"state bucket in %s %t", permission.name, permission.on == onBucket,
+				gcppermtable.Path, named)
 		}
 	}
 }

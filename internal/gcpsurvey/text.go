@@ -40,25 +40,30 @@ func permissionLines(permissions Permissions) []string {
 	if permissions.Error != "" {
 		return []string{"Permissions: " + permissions.Error, ""}
 	}
-	missing := []string{}
+	others, lacking := []string{}, 0
 	for _, permission := range permissions.List {
-		if permission.Has != Yes {
-			missing = append(missing, fmt.Sprintf("  %s: %s (%s)", permission.Area,
-				permission.Name, answerText(permission.Has)))
+		if permission.Has == Yes {
+			continue
 		}
+		if permission.Has == No {
+			lacking++
+		}
+		others = append(others, fmt.Sprintf("  %s: %s (%s)", permission.Area,
+			permission.Name, answerText(permission)))
 	}
-	if len(missing) == 0 {
+	if len(others) == 0 {
 		return []string{fmt.Sprintf("Permissions: you have all %d that the home stack needs.",
 			len(permissions.List)), ""}
 	}
 	lines := []string{fmt.Sprintf("Permissions: you lack %d of the %d that the home stack "+
-		"needs:", len(missing), len(permissions.List))}
-	return append(append(lines, missing...), "")
+		"needs, and the survey cannot tell for %d:", lacking, len(permissions.List),
+		len(others)-lacking)}
+	return append(append(lines, others...), "")
 }
 
-func answerText(answer string) string {
-	if answer == Unknown {
-		return "Google did not accept the name for the project"
+func answerText(permission Permission) string {
+	if permission.Has == Unknown {
+		return permission.Why
 	}
 	return "missing"
 }

@@ -17,6 +17,7 @@ import (
 	"google.golang.org/api/option"
 	"google.golang.org/api/orgpolicy/v2"
 	"google.golang.org/api/serviceusage/v1"
+	storage "google.golang.org/api/storage/v1"
 
 	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 )
@@ -39,6 +40,8 @@ type Services struct {
 	OrgPolicy       *orgpolicy.Service
 	ServiceUsage    *serviceusage.Service
 	Compute         *compute.Service
+	// Storage tests the permissions of a bucket for Lacking. The survey does not call it.
+	Storage *storage.Service
 	// Vertex calls Vertex AI with the sign-in, at VertexURL.
 	Vertex    *http.Client
 	VertexURL string
@@ -50,8 +53,21 @@ const (
 	orgPolicyPath       = "/orgpolicy/"
 	serviceUsagePath    = "/serviceusage/"
 	computePath         = "/compute/v1/"
+	storagePath         = "/storage/v1/"
 	vertexPath          = "/aiplatform"
 )
+
+// clientOptions are the options of a client with the sign-in of source: the project as the
+// quota project, and the stand-in at standIn+path when standIn is not "".
+func clientOptions(source oauth2.TokenSource, project, standIn,
+	path string) []option.ClientOption {
+	options := []option.ClientOption{option.WithTokenSource(source),
+		option.WithQuotaProject(project), option.WithUserAgent(userAgent)}
+	if standIn != "" {
+		options = append(options, option.WithEndpoint(standIn+path))
+	}
+	return options
+}
 
 // NewServices makes the clients of the survey with the sign-in of source. Each call names
 // the project as its quota project, so the APIs of the project answer it. vertex is an HTTP
@@ -60,12 +76,7 @@ const (
 func NewServices(ctx context.Context, source oauth2.TokenSource, vertex *http.Client,
 	project, standIn string) (Services, error) {
 	at := func(path string) []option.ClientOption {
-		options := []option.ClientOption{option.WithTokenSource(source),
-			option.WithQuotaProject(project), option.WithUserAgent(userAgent)}
-		if standIn != "" {
-			options = append(options, option.WithEndpoint(standIn+path))
-		}
-		return options
+		return clientOptions(source, project, standIn, path)
 	}
 	s := Services{Vertex: vertex, VertexURL: VertexURL}
 	if standIn != "" {
@@ -86,6 +97,9 @@ func NewServices(ctx context.Context, source oauth2.TokenSource, vertex *http.Cl
 	}
 	if s.Compute, err = compute.NewService(ctx, at(computePath)...); err != nil {
 		return Services{}, fmt.Errorf("make the client of Compute Engine: %w", err)
+	}
+	if s.Storage, err = storage.NewService(ctx, at(storagePath)...); err != nil {
+		return Services{}, fmt.Errorf("make the client of Cloud Storage: %w", err)
 	}
 	return s, nil
 }

@@ -1050,7 +1050,7 @@ function permissionsSection(permissions) {
         el("thead", {}, el("tr", {}, el("th", {}, "Area"), el("th", {}, "Permission"), el("th", {}, "You have it"))),
         el("tbody", {}, missing.map((permission) => el("tr", {}, el("td", {}, permission.area),
           el("td", {}, el("code", {}, permission.name)),
-          el("td", { class: "bad" }, permission.has === "no" ? "no" : "unknown: Google did not accept the name"))))),
+          permission.has === "no" ? el("td", { class: "bad" }, "no") : el("td", {}, `unknown: ${permission.why}`))))),
   ];
 }
 

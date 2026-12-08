@@ -95,7 +95,8 @@ func TestTheReportReadsAsLines(t *testing.T) {
 		APIs: APIs{Needed: neededAPIs, Missing: []string{"run.googleapis.com"}},
 		Permissions: Permissions{List: []Permission{
 			{Name: "run.jobs.create", Area: "Cloud Run", Has: No},
-			{Name: "storage.buckets.create", Area: "Storage", Has: Yes}}},
+			{Name: "storage.buckets.create", Area: "Storage", Has: Yes},
+			{Name: "storage.objects.create", Area: "Storage", Has: Unknown, Why: bucketWhy}}},
 		DenyGuard: DenyGuard{Organization: "organizations/1", OnOrganization: No,
 			OnProject: Yes},
 		Policies: Policies{List: []Policy{{Constraint: "compute.requireShieldedVm",
@@ -108,7 +109,9 @@ func TestTheReportReadsAsLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"It only read: it changed nothing.", "run.googleapis.com",
-		"you lack 1 of the 2", "Cloud Run: run.jobs.create (missing)",
+		"you lack 1 of the 3 that the home stack needs, and the survey cannot tell for 1:",
+		"Cloud Run: run.jobs.create (missing)",
+		"Storage: storage.objects.create (a test of the project cannot answer it: an owner",
 		"on the organization organizations/1: no", "on the project: yes",
 		"compute.requireShieldedVm: enforced. Blocks: check",
 		"us-central1-a: C4A yes, T2A no", "quota CPUS: 2 used of 24", "not checked"} {

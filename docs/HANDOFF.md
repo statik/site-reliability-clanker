@@ -1567,10 +1567,23 @@ Google Cloud.
   attempt before it, such as the refused connection. The start grace on Cloud Run is 5
   minutes: 3 for a cold start and those 2.
 - **The permissions.** Step 2 of the installer and step 1 of the removal test the
-  permissions of the run on the project (`gcpsurvey.Lacking`: each entry of `needed` says
-  whether the installation, the removal or both need it) and stop before any change with
-  the names that the sign-in lacks. `permissions.yaml` has the entries of the setting, of
-  the stop of the core and the runners, and of the destroy of the layers.
+  permissions of the run (`gcpsurvey.Lacking`: each entry of `needed` says whether the
+  installation, the removal or both need it, and where it is tested) and stop before any
+  change with the names that the sign-in lacks. `permissions.yaml` has the entries of the
+  setting, of the stop of the core and the runners, and of the destroy of the layers.
+  - On 2026-12-08 a live install as a project owner stopped in step 2: it lacked
+    `storage.buckets.get`, `storage.buckets.setIamPolicy` and `storage.objects.create`.
+    `projects.testIamPermissions` answered No for these and for `storage.objects.delete`,
+    and the run works with them. They are permissions of a bucket or its objects. The basic
+    roles Owner and Editor do not hold them. An owner or an editor gets them from the policy
+    of each bucket through the convenience values (`roles/storage.legacyBucketOwner`), and
+    a test of the project cannot see that policy.
+  - These four are marked `onBucket` in `needed`. The project test does not ask for them.
+    `buckets.testIamPermissions` tests them on the state bucket
+    `<project>-<env>-state` when it exists. A 403 is No for each. Without the bucket, as on a
+    first install, they are not tested, and the run logs why. The person who makes the
+    bucket gets them through its default policy as an owner or editor. A custom role
+    without them fails at the step that writes the bucket.
 - **No setting of layer variables.** AWS has `CLANKER_AWS_LAYER_VARIABLES`. On Google Cloud
   `10-network` needs six inputs that the installer does not find: `existing_network_id`,
   `existing_subnet_id`, `pods_range_name`, `services_range_name`,
@@ -1580,7 +1593,8 @@ Google Cloud.
   only pushed changes. Slice 8 adds the setting with the layers above `10-network`.
 - **Tests.** `internal/setup/gcplayers_test.go`: the step before phase 2, a second run and
   a failed bootstrap, the deny guard, a lacking permission of the installation and of the
-  removal, the order of the removal, the refusal before the core stops, no state bucket, a
+  removal, the permissions of a bucket before and after the state bucket exists, the order
+  of the removal, the refusal before the core stops, no state bucket, a
   local state of `00-bootstrap`, a core and runners that do not stop, and the proof. `cmd/clanker/gcpoperator_test.go`: only a version added,
   no home, the versions destroyed, the refusal from `20-cluster` up, and the installer on
   the code of the commands. `TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep`
@@ -1595,8 +1609,10 @@ Google Cloud.
   the state lock that a cancelled apply leaves, on which the destroy of its layer fails;
   the real cold start and the time that Direct VPC egress takes to connect, against the
   grace of 5 minutes; that each permission of the check exists as Google tests it on the
-  project, because a name that Google answers No for stops the run. The removal destroys
-  the layers with the platform code of the binary that runs it.
+  project, because a name that Google answers No for stops the run; that
+  `buckets.testIamPermissions` answers 404 for a bucket that does not exist (the stand-in
+  does), and Yes for the four permissions of a bucket to an owner on a bucket that the owner
+  made. The removal destroys the layers with the platform code of the binary that runs it.
 
 ## The home stack on Google Cloud
 
@@ -2227,6 +2243,10 @@ nothing. The region is us-central1 when the person names none.
 - Permissions: `projects.testIamPermissions` for 30 permissions of the home stack. When
   Google refuses the names together, each one is tested alone, and a name that Google does
   not accept is "unknown". When Google refuses every name, the section shows the refusal.
+  The four permissions of a bucket (`onBucket` in `needed`) are not tested. They show as
+  "unknown", with the reason that a test of the project cannot answer them. The survey names
+  no environment, so it has no state bucket to test them on. The report says how many the
+  person lacks and how many the survey cannot tell.
 - Deny guard: whether the person has `iam.denypolicies.create` on the project, and on the
   organization from `getAncestry` when there is one. The guard of `agent-identities` is a
   deny policy on the project.

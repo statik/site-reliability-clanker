@@ -169,6 +169,53 @@ func TestTheGCPInstallerChecksThePermissionsBeforeItChangesAnything(t *testing.T
 	}
 }
 
+// bucketPermissions are the permissions of a bucket that Google answered No for on the
+// project to an owner of the project, who gets them from the policy of each bucket.
+var bucketPermissions = []string{"storage.buckets.get", "storage.buckets.setIamPolicy",
+	"storage.objects.create", "storage.objects.delete"}
+
+// The first installation, which has no state bucket yet, does not test the permissions of a
+// bucket and says why. The next one tests them on the state bucket, and stops in its check
+// of the inputs when the person lacks one there.
+func TestTheGCPInstallerTestsTheBucketPermissionsOnTheStateBucket(t *testing.T) {
+	s := newGCPStage(t)
+	s.project.Survey.Lacking = slices.Clone(bucketPermissions)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatalf("%v\n%s", err, s.log())
+	}
+	if !strings.Contains(s.log(), "Not tested: storage.buckets.get, "+
+		"storage.buckets.setIamPolicy, storage.objects.create. The state bucket "+
+		"fixture-project-test-state does not exist yet. An owner or an editor of the project "+
+		"gets them") {
+		t.Errorf("the log does not say why:\n%s", s.log())
+	}
+	s.project.Survey.BucketLacking = []string{"storage.objects.create"}
+	_, err := s.install(s.input())
+	if err == nil || !strings.Contains(err.Error(), "step 2 of 13 (Check the inputs) failed: "+
+		"the sign-in lacks 1 permissions on the project fixture-project that the run needs: "+
+		"storage.objects.create.") {
+		t.Fatalf("err = %v", err)
+	}
+	if !slices.Equal(s.layers.calls, []string{"bootstrap"}) {
+		t.Errorf("layer calls = %v", s.layers.calls)
+	}
+}
+
+// The removal tests the permissions of a bucket on the state bucket of its environment.
+func TestTheGCPRemovalTestsTheBucketPermissionsOnTheStateBucket(t *testing.T) {
+	s := installed(t)
+	s.project.Survey.BucketLacking = []string{"storage.objects.delete"}
+	err := s.uninstall(GCPInstallInput{Env: "test"})
+	if err == nil || !strings.Contains(err.Error(), "step 1 of 10 (Check this machine and the "+
+		"Google Cloud sign-in) failed: the sign-in lacks 1 permissions on the project "+
+		"fixture-project that the run needs: storage.objects.delete.") {
+		t.Fatalf("err = %v", err)
+	}
+	if calls := s.project.Calls("compute.instanceGroupManagers.resize"); len(calls) != 0 {
+		t.Errorf("the core was stopped: %+v", calls)
+	}
+}
+
 // runningExecution is an execution of a runner job of the stage that has not ended.
 func runningExecution(job, id string) *run.GoogleCloudRunV2Execution {
 	return &run.GoogleCloudRunV2Execution{Name: "projects/fixture-project/locations/" +

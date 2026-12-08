@@ -152,24 +152,31 @@ func (r *gcpRun) destroyLayers(ctx context.Context) error {
 	return layers.Destroy(ctx, r.layerRequest())
 }
 
-// checkRights asks Google whether the person has each permission on the project that the
-// run needs, before the run changes anything.
+// checkRights asks Google whether the person has each permission that the run needs, on the
+// project and on the state bucket of the environment, before the run changes anything.
 func (r *gcpRun) checkRights(ctx context.Context, run gcpsurvey.Use) error {
 	services, err := gcpsurvey.NewServices(ctx, r.Tokens, nil, r.vars.Project, r.APIs)
 	if err != nil {
 		return err
 	}
-	lacking, err := gcpsurvey.Lacking(ctx, services, r.vars.Project, run)
+	bucket := GCPStateBucket(r.vars.Project, r.in.Env)
+	rights, err := gcpsurvey.Lacking(ctx, services, r.vars.Project, bucket, run)
 	if err != nil {
 		return fmt.Errorf("test the permissions of the sign-in on the project %s: %w",
 			r.vars.Project, err)
 	}
-	if len(lacking) > 0 {
+	if len(rights.Lacking) > 0 {
 		return fmt.Errorf("the sign-in lacks %d permissions on the project %s that the run "+
 			"needs: %s. Get a role that holds them (platform/stacks/gcp/permissions.yaml lists "+
-			"what the person needs), then run it again. This run changed nothing", len(lacking),
-			r.vars.Project, strings.Join(lacking, ", "))
+			"what the person needs), then run it again. This run changed nothing",
+			len(rights.Lacking), r.vars.Project, strings.Join(rights.Lacking, ", "))
 	}
-	r.log("The sign-in has each permission on the project that the run needs.")
+	if len(rights.NotTested) > 0 {
+		r.log("Not tested: %s. The state bucket %s does not exist yet. An owner or an editor "+
+			"of the project gets them on the bucket that they make, through its default policy; "+
+			"a custom role without them fails at the step that writes the bucket.",
+			strings.Join(rights.NotTested, ", "), bucket)
+	}
+	r.log("The sign-in has each permission that the run needs and that Google tested.")
 	return nil
 }
