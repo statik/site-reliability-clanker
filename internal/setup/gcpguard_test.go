@@ -246,6 +246,11 @@ func TestTheGCPLayerGuardPassesTheRemovalOfTheEnvironment(t *testing.T) {
 		changeOf("google_storage_bucket.this", `["delete"]`, labeled("p-prod-1-backup")),
 		changeOf("google_storage_bucket_iam_member.state", `["delete"]`,
 			`{"id":"b","bucket":"b/p-prod-1-backup"}`),
+		changeOf("google_storage_bucket.state", `["delete"]`, labeled("p-prod-1-state")),
+		changeOf("google_storage_bucket_object.layer_state", `["delete"]`,
+			`{"id":"p-prod-1-state-prod-1/10-network/default.tfstate",`+
+				`"bucket":"p-prod-1-state"}`),
+		changeOf("random_uuid.layer_state_lineage", `["delete"]`, `{"id":"u"}`),
 		changeOf("google_secret_manager_secret.postgres_admin", `["delete"]`,
 			labeled("projects/p/secrets/clanker-prod-1-postgres-admin")),
 		changeOf("google_secret_manager_secret_iam_member.postgres_admin", `["delete"]`,
@@ -273,7 +278,7 @@ func TestTheGCPLayerGuardPassesTheRemovalOfTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if summary.Destroy != 16 {
+	if summary.Destroy != 19 {
 		t.Errorf("summary = %+v", summary)
 	}
 }
@@ -323,6 +328,17 @@ func TestTheGCPLayerGuardRefusesWhatTheEnvironmentDidNotCreate(t *testing.T) {
 		{"a bucket without the label", []string{changeOf("google_storage_bucket.other",
 			`["delete"]`, `{"id":"b","effective_labels":{}}`)},
 			"which does not carry the label clanker_env"},
+		{"a state object in a bucket that is not in the plan", []string{changeOf(
+			"google_storage_bucket_object.layer_state", `["delete"]`,
+			`{"id":"o","bucket":"p-prod-1-state"}`)},
+			"and the plan holds no google_storage_bucket with that ID"},
+		{"a state object in a bucket of another environment", []string{
+			changeOf("google_storage_bucket.state", `["no-op"]`,
+				`{"id":"p-prod-2-state","effective_labels":{"clanker_env":"prod-2"}}`),
+			changeOf("google_storage_bucket_object.layer_state", `["delete"]`,
+				`{"id":"o","bucket":"p-prod-2-state"}`)},
+			"which belongs to the google_storage_bucket p-prod-2-state, which carries " +
+				"clanker_env=prod-2"},
 	}
 	for _, c := range cases {
 		_, err := GuardGCPLayerPlan(planOf(c.changes...), "prod-1", "00-bootstrap",

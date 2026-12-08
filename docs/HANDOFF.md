@@ -1272,8 +1272,9 @@ layers instead.
 
 ### The runners on Cloud Run
 
-Slice 6 of #388. It is built and tested offline against stand-ins. No runner ran on Cloud
-Run, and no Google Cloud layer was planned or applied.
+Slice 6 of #388. It is built and tested offline against stand-ins. On 2026-12-08 the first
+plan of `10-network` ran in the Cloud Run job of the planner and failed at `tofu init` (see
+"The empty states of the layers"). No runner has planned or applied a layer yet.
 
 - **The bootstrap setting.** `CLANKER_GCP_BOOTSTRAP` is what `tofu output -json` prints in
   layer `00-bootstrap`. Step 9 of `clanker install --cloud gcp` and `clanker bootstrap
@@ -1613,6 +1614,50 @@ Google Cloud.
   `buckets.testIamPermissions` answers 404 for a bucket that does not exist (the stand-in
   does), and Yes for the four permissions of a bucket to an owner on a bucket that the owner
   made. The removal destroys the layers with the platform code of the binary that runs it.
+
+### The empty states of the layers
+
+Slice 6 of #388. Built and tested offline; no object was written on Google Cloud.
+
+- **The live failure.** On 2026-12-08 the first plan of `10-network` ran in the Cloud Run
+  job of the planner and failed at `tofu init`: `Error loading state: Failed to upload state
+  to gs://<bucket>/<env>/10-network/default.tfstate: googleapi: Error 403:
+  clanker-<env>-planner@... does not have storage.objects.create access`. When the state
+  object does not exist, the `gcs` backend writes an empty state, also for the default
+  workspace (OpenTofu 1.13.11, `internal/backend/remote-state/gcs/backend_state.go`,
+  `StateMgr`). The `s3` backend skips that for the default workspace, so AWS never hit it.
+- **The planner stays read-only.** It runs the code of a pull request, so on the state
+  bucket it reads the objects below `<env>/` and writes only `*.tflock`
+  (`platform/modules/gcp/agent-identities`). A right to write the states would let the
+  code of a pull request change the state of any layer.
+- **The fix.** `00-bootstrap`, which the person applies, writes an empty state of format
+  version 4 at `<env>/<layer>/default.tfstate` for each layer from `10-network` to `50-app`
+  that has none: `serial` 0, a lineage from `random_uuid`, no outputs, no resources. It
+  lists the buckets of the project and the states in the state bucket, and writes no object
+  where a state exists before this code. The object has `ignore_changes = all` and
+  `deletion_policy = "ABANDON"`: after the first apply the applier of the layer owns the
+  content, and the destroy of `00-bootstrap` deletes no state. The guard of the layer plans
+  takes `google_storage_bucket_object` as a part of its bucket and `random_uuid` as outside
+  the project. See `platform/stacks/gcp/README.md`, "The empty states of the layers".
+- **The person's permissions.** `storage.buckets.list` on the project, which step 2 of the
+  installer now tests, and `storage.objects.list`, `create` and `get` on the state bucket.
+- **Tests.** `00-bootstrap/tests/layer-states.tftest.hcl` (mock provider): one object per
+  layer at exactly `<env>/<layer>/default.tfstate`, the JSON of an empty state, no list of
+  a bucket that does not exist, a state that exists is left to its owner, a later run keeps
+  each object, and a new lineage in the configuration does not change an object.
+  `00-bootstrap/tests/layer-state-refresh.tftest.hcl` plans the objects with the real google
+  provider 8.11.0 after an applier wrote each state, with no call to Google: with
+  `ignore_changes = [content, detect_md5hash]` the plan updates `md5hash`, `crc32c` and
+  `generation`, and the test fails. `internal/setup/gcpguard_test.go` and
+  `internal/gcpsurvey/table_test.go` cover the guard and the test of the permission. Each
+  new rule was broken once, and a test failed each time.
+- **Tried on this machine.** OpenTofu 1.13.11 and the google provider 8.11.0 against a
+  local fake of Cloud Storage: a `tofu init`, `plan`, `state pull` and `show` on the empty
+  state wrote nothing; an apply kept the lineage and wrote `serial` 1; after an outside
+  write a plan showed no change with `ignore_changes = all` and an update with
+  `[content, detect_md5hash]`; a destroy with `ABANDON` left the object.
+- **Not known before a live run.** That the plan of the planner now passes `tofu init`;
+  that the list of the buckets answers for an owner of the project as the reference says.
 
 ## The home stack on Google Cloud
 

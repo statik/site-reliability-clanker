@@ -97,6 +97,7 @@ var needed = []struct {
 	{"Artifact Registry", "artifactregistry.repositories.create", Install, onProject},
 	{"Artifact Registry", "artifactregistry.repositories.uploadArtifacts", Install, onProject},
 	{"Storage", "storage.buckets.create", Install, onProject},
+	{"Storage", "storage.buckets.list", Install, onProject},
 	{"Storage", "storage.buckets.get", Install | Removal, onBucket},
 	{"Storage", "storage.buckets.setIamPolicy", Install, onBucket},
 	{"Storage", "storage.buckets.delete", Removal, onProject},
