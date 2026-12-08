@@ -49,39 +49,60 @@ func (r *gcpRun) reachDashboard(ctx context.Context) error {
 		return err
 	}
 	defer client.CloseIdleConnections()
+	if err := r.awaitDashboard(ctx, client, address, through); err != nil {
+		return err
+	}
+	r.log("This machine reached the dashboard through %s: %s answers 200.", through, address)
+	return nil
+}
+
+// dashboardWait is what the wait for the dashboard knows between its tries.
+type dashboardWait struct {
+	answer   string
+	refused  error
+	unsteady bool
+}
+
+// awaitDashboard asks for the address until it answers 200 steadyAnswers times in a row, up
+// to the reach time. A refusal of the tunnel ends the wait at once.
+func (r *gcpRun) awaitDashboard(ctx context.Context, client *http.Client, address,
+	through string) error {
 	limit := cmp.Or(r.GCPInstaller.reachTime, reachTime)
-	var answer string
-	var refused error
-	var unsteady bool
+	var wait dashboardWait
 	reached, err := r.poll(ctx, int(limit/r.wait())+1, func(try int) bool {
-		var ok int
-		ok, answer, refused = steadyHealth(ctx, client, address, steadyAnswers)
-		switch {
-		case ok == steadyAnswers || refused != nil:
-			return true
-		case ok > 0 && !unsteady:
-			unsteady = true
-			r.log("The dashboard answered 200 through %s, then %s: the proxies of the load "+
-				"balancer still learn that the core is healthy. The step waits for %d answers "+
-				"of 200 in a row.", through, answer, steadyAnswers)
-		case try == 1:
-			r.log("The dashboard does not answer yet through %s (%s). The step waits up to %s.",
-				through, answer, limit)
-		}
-		return false
+		return r.tryDashboard(ctx, client, address, through, &wait, try, limit)
 	})
 	switch {
 	case err != nil:
 		return err
-	case refused != nil:
-		return refused
+	case wait.refused != nil:
+		return wait.refused
 	case !reached:
 		return fmt.Errorf("the dashboard does not answer %s with 200 through %s after %s: "+
 			"%s. Run the installation again: it goes on from this step", address, through,
-			limit, answer)
+			limit, wait.answer)
 	}
-	r.log("This machine reached the dashboard through %s: %s answers 200.", through, address)
 	return nil
+}
+
+// tryDashboard makes one try of the wait and says whether the wait is over.
+func (r *gcpRun) tryDashboard(ctx context.Context, client *http.Client, address, through string,
+	wait *dashboardWait, try int, limit time.Duration) bool {
+	var ok int
+	ok, wait.answer, wait.refused = steadyHealth(ctx, client, address, steadyAnswers)
+	switch {
+	case ok == steadyAnswers || wait.refused != nil:
+		return true
+	case ok > 0 && !wait.unsteady:
+		wait.unsteady = true
+		r.log("The dashboard answered 200 through %s, then %s: the proxies of the load "+
+			"balancer still learn that the core is healthy. The step waits for %d answers "+
+			"of 200 in a row.", through, wait.answer, steadyAnswers)
+	case try == 1:
+		r.log("The dashboard does not answer yet through %s (%s). The step waits up to %s.",
+			through, wait.answer, limit)
+	}
+	return false
 }
 
 // steadyHealth asks for /healthz up to n times, each on a new connection, so that the load
