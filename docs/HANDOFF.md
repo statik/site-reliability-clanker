@@ -2738,7 +2738,11 @@ unikernel.
 
 - A pull request for a change to a runbook or to the policy: the `runbooks` repository
   cannot change after it is seeded (`docs/PLAN.md` section 5.6).
-- A page to manage users, and a way to end one token before its twelve hours.
+- A page to manage users.
+- The end of the token of the phone app by the app itself. A person can end it before its
+  twelve hours in the list of tokens in Settings (`DELETE /api/v1/tokens/{id}`, event
+  `token.revoked`), but the app does not call the endpoint on sign out: the token that it
+  gets has no number, and the app cannot tell which row of its list is its own.
 - A "defer" decision, and a way to change the maintenance windows after the first start.
 - Quiet hours, escalation and threading for notifications.
 - A test of the approval in chat against the real Slack and the real Teams (issue #49).
