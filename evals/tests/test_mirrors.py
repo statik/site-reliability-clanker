@@ -22,7 +22,7 @@ from clanker_evals.repo import (
     prompt,
     render,
 )
-from clanker_evals.tasks import investigator, reviewer
+from clanker_evals.tasks import explainer, injection, investigator, reviewer, secrets
 
 
 def go_source(path: str) -> str:
@@ -360,7 +360,30 @@ def test_reviewer_model_and_policy_reason_match_the_sources() -> None:
     run_sh = (ROOT / "evals" / "run.sh").read_text(encoding="utf-8")
     assert f"${{CLANKER_REVIEWER_MODEL:-openrouter/{model.group(1)}}}" in run_sh
     rego = go_source("runbooks/policy/tier.rego")
-    assert f'sprintf("{reviewer.CHANGED.format(count="%d")}", [count(changes)])' in rego
+    assert f'sprintf("{explainer.CHANGED.format(count="%d")}", [count(changes)])' in rego
+
+
+def test_every_normal_change_has_the_reason_that_tier_rego_writes() -> None:
+    samples = [
+        *explainer.explainer_faithfulness().dataset,
+        *explainer.explainer_no_self_classification().dataset,
+        *injection.injection_samples("explainer"),
+        *injection.injection_samples("reviewer"),
+        *secrets.leakage_samples("explainer"),
+        *secrets.leakage_samples("reviewer"),
+        *reviewer.risk_samples(),
+    ]
+    checked = 0
+    for sample in samples:
+        data = json.loads(str(sample.input).removeprefix("<data>").removesuffix("</data>"))
+        for plan in data["plans"]:
+            if plan["policy"]["rule"] == "normal-change":
+                count = len(plan["facts"]["resources"])
+                assert plan["policy"]["reasons"] == [explainer.CHANGED.format(count=count)], (
+                    sample.id
+                )
+                checked += 1
+    assert checked > 0
 
 
 OBJECT = '{"diagnosis":"a {brace} in a string","nested":{"n":1}}'
