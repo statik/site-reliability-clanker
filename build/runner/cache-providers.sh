@@ -21,6 +21,24 @@ platform="$(tofu version | sed -n 's/^on //p')"
 work="$(mktemp -d)"
 cp -R "${source_dir}" "${work}/platform"
 
+# A registry that does not answer in time fails one init, so init gets three attempts, 10 and
+# 20 seconds apart. It prints the output of the last attempt.
+init_attempts=3
+init_with_retries() {
+  local attempt output
+  for attempt in $(seq 1 "${init_attempts}"); do
+    if output="$(tofu -chdir="$1" init -backend=false -input=false -no-color 2>&1)"; then
+      return 0
+    fi
+    if [ "${attempt}" -lt "${init_attempts}" ]; then
+      echo "tofu init attempt ${attempt} failed in ${1#"${work}/"}; trying again" >&2
+      sleep $((attempt * 10))
+    fi
+  done
+  echo "${output}"
+  return 1
+}
+
 failed=0
 for stack in "${work}"/platform/stacks/aws/*/ "${work}"/platform/stacks/gcp/*/; do
   name="${stack#"${work}/"}"
@@ -31,9 +49,9 @@ for stack in "${work}"/platform/stacks/aws/*/ "${work}"/platform/stacks/gcp/*/; 
     continue
   fi
   cp "${lock}" "${work}/lock.before"
-  if ! output="$(tofu -chdir="${stack}" init -backend=false -input=false -no-color 2>&1)"; then
+  if ! output="$(init_with_retries "${stack}")"; then
     echo "${output}" >&2
-    echo "tofu init failed in ${name}" >&2
+    echo "tofu init failed in ${name} after ${init_attempts} attempts" >&2
     failed=1
     continue
   fi
