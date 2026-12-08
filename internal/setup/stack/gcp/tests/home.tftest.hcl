@@ -1155,6 +1155,57 @@ run "each_job_reaches_only_private_ranges_through_the_subnet" {
     ])
     error_message = "Each job must send the traffic for private ranges, the load balancer of the core, through the subnet by Direct VPC egress."
   }
+
+  assert {
+    condition = alltrue([
+      for job in google_cloud_run_v2_job.runner :
+      tolist(job.template[0].template[0].vpc_access[0].network_interfaces[0].tags) == tolist(["clanker-test-core-runner"])
+    ])
+    error_message = "Each job must have the network tag clanker-<env>-core-runner, which the egress rules of the runners target."
+  }
+}
+
+run "the_runners_reach_only_the_load_balancer_in_the_network" {
+  command = apply
+
+  variables {
+    runner_image_digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+
+  assert {
+    condition = (
+      google_compute_firewall.runner_core.direction == "EGRESS" &&
+      google_compute_firewall.runner_core.network == var.network &&
+      tolist(google_compute_firewall.runner_core.target_tags) == tolist(["clanker-test-core-runner"]) &&
+      tolist(google_compute_firewall.runner_core.destination_ranges) == tolist(["10.20.0.5/32"]) &&
+      length(google_compute_firewall.runner_core.allow) == 1 &&
+      one(google_compute_firewall.runner_core.allow).protocol == "tcp" &&
+      tolist(one(google_compute_firewall.runner_core.allow).ports) == tolist(["443"]) &&
+      length(google_compute_firewall.runner_core.deny) == 0 &&
+      google_compute_firewall.runner_core.target_service_accounts == null
+    )
+    error_message = "The runners may reach only the address of the load balancer, on 443, by the tag of the jobs."
+  }
+
+  assert {
+    condition = (
+      google_compute_firewall.runner_deny.direction == "EGRESS" &&
+      google_compute_firewall.runner_deny.network == var.network &&
+      tolist(google_compute_firewall.runner_deny.target_tags) == tolist(["clanker-test-core-runner"]) &&
+      tolist(google_compute_firewall.runner_deny.destination_ranges) == tolist(["0.0.0.0/0"]) &&
+      length(google_compute_firewall.runner_deny.allow) == 0 &&
+      length(google_compute_firewall.runner_deny.deny) == 1 &&
+      one(google_compute_firewall.runner_deny.deny).protocol == "all" &&
+      length(coalesce(one(google_compute_firewall.runner_deny.deny).ports, [])) == 0 &&
+      google_compute_firewall.runner_deny.target_service_accounts == null
+    )
+    error_message = "The runners must be denied every other address of the network, also the endpoint of the database."
+  }
+
+  assert {
+    condition     = google_compute_firewall.runner_deny.priority == google_compute_firewall.runner_core.priority + 1
+    error_message = "The deny rule must come right after the allow rule of the load balancer."
+  }
 }
 
 run "the_core_may_run_watch_and_cancel_each_job_and_nothing_more" {

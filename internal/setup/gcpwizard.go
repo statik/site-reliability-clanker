@@ -100,7 +100,8 @@ func (s *Server) reviewGCP(state State) (any, error) {
 		{Action: "Add", ID: name, Type: "Internal Application Load Balancer"},
 		{Action: "Add", ID: place.Domain, Type: "Cloud DNS zone and certificate of " +
 			"src-" + state.Env + "." + place.Domain + " and src-" + state.Env + "-idp." + place.Domain},
-		{Action: "Add", ID: name + "-iap-relay, " + name + "-lb", Type: "Firewall rules"},
+		{Action: "Add", ID: name + "-iap-relay, " + name + "-lb, " + name + "-idp",
+			Type: "Firewall rules to the core and to Keycloak"},
 		{Action: "Add", ID: name + "-" + state.GCPProject, Type: "Bucket of the import of " +
 			"the image of the core"},
 		{Action: "Add", ID: name + "-<release>-<sum>", Type: "Image of the core, x86-64, " +
@@ -110,6 +111,8 @@ func (s *Server) reviewGCP(state State) (any, error) {
 		{Action: "Add", ID: name + "/runner", Type: "Runner image, copied from the release"},
 		{Action: "Add", ID: name + "-<identity>", Type: "Cloud Run job of each runner, with " +
 			"a service account that has no role"},
+		{Action: "Add", ID: name + "-runner-lb, " + name + "-runner-deny", Type: "Egress " +
+			"firewall rules of the runners: the load balancer on 443 and nothing else of the network"},
 	}
 	if place.WithoutDenyGuard {
 		review = append(review, Change{Action: "Keep", ID: "deny guard",

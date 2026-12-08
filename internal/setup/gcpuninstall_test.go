@@ -169,7 +169,8 @@ func TestTheGCPRemovalProvesThatNothingIsLeft(t *testing.T) {
 		AssetType: "sqladmin.googleapis.com/Instance",
 		Labels:    map[string]string{"clanker_env": "test"}}}}
 	s.project.Resources["global/firewalls"] = append(s.project.Resources["global/firewalls"],
-		&compute.Firewall{Name: "clanker-test-core-iap-relay"})
+		&compute.Firewall{Name: "clanker-test-core-iap-relay"},
+		&compute.Firewall{Name: "clanker-test-core-runner-deny"})
 	s.project.Resources["regions/us-central1/healthChecks"] = []any{
 		&compute.HealthCheck{Name: "clanker-test-core"},
 		&compute.HealthCheck{Name: "clanker-test-core-idp"}}
@@ -204,7 +205,8 @@ func TestTheGCPRemovalProvesThatNothingIsLeft(t *testing.T) {
 	for _, want := range []string{
 		"resources with the label sqladmin.googleapis.com/Instance",
 		"service accounts clanker-test-core@fixture-project.iam.gserviceaccount.com",
-		"firewall rules clanker-test-core-iap-relay", "health checks clanker-test-core",
+		"firewall rules clanker-test-core-iap-relay",
+		"firewall rules clanker-test-core-runner-deny", "health checks clanker-test-core",
 		"health checks clanker-test-core-idp", "VMs clanker-test-core-idp",
 		"disks clanker-test-core-idp-data", "instance groups clanker-test-core-idp",
 		"secrets clanker-test-CLANKER_PUBLIC_URL", "Cloud SQL instances clanker-test-core",

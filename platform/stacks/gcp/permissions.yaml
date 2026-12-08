@@ -898,7 +898,9 @@ entries:
     source: [internal/setup/stack/gcp, map compute.firewalls.insert]
     note: >-
       The relay port from the IAP range, and the port of the core from the health checks
-      and the proxy-only subnet, for the account of the core only.
+      and the proxy-only subnet, for the account of the core only; the port of Keycloak for
+      its account; and two egress rules for the tag of the runner jobs, which allow the
+      load balancer and deny the rest of the network.
   - layer: home
     roles: [person]
     resource: egress
@@ -914,9 +916,8 @@ entries:
     permissions: [compute.subnetworks.create, compute.addresses.createInternal,
       compute.addresses.get, compute.addresses.setLabels, compute.regionHealthChecks.create,
       compute.regionHealthChecks.get, compute.regionHealthChecks.useReadOnly,
-      compute.regionNetworkEndpointGroups.create, compute.regionNetworkEndpointGroups.get,
-      compute.regionNetworkEndpointGroups.use, compute.regionBackendServices.create,
-      compute.regionBackendServices.get, compute.regionBackendServices.use,
+      compute.regionBackendServices.create, compute.regionBackendServices.get,
+      compute.regionBackendServices.use, compute.instanceGroups.use,
       compute.regionUrlMaps.create, compute.regionUrlMaps.get, compute.regionUrlMaps.use,
       compute.regionSslPolicies.create, compute.regionSslPolicies.get,
       compute.regionSslPolicies.use, compute.regionTargetHttpsProxies.create,
@@ -989,10 +990,17 @@ entries:
     roles: [person]
     resource: keycloak
     phases: [create]
-    permissions: [run.services.create, run.services.get, run.operations.get,
-      iam.serviceAccounts.actAs]
-    source: [internal/setup/stack/gcp]
-    note: The Cloud Run service of Keycloak runs as the account of Keycloak.
+    permissions: [compute.instances.create, compute.instances.get,
+      compute.instances.setMetadata, compute.instances.setLabels,
+      compute.instances.setServiceAccount, compute.instances.use, compute.disks.create,
+      compute.disks.get, compute.disks.setLabels, compute.disks.use, compute.images.useReadOnly,
+      compute.subnetworks.use, compute.instanceGroups.create, compute.instanceGroups.get,
+      compute.instanceGroups.update, compute.zoneOperations.get, iam.serviceAccounts.actAs]
+    source: [internal/setup/stack/gcp,
+      "doc https://cloud.google.com/compute/docs/instances/create-start-instance"]
+    note: >-
+      The VM of Keycloak, which runs as the account of Keycloak, its data disk, and the
+      unmanaged instance group that the backend service of Keycloak reaches it by.
   - layer: home
     roles: [person]
     resource: runners
@@ -1030,10 +1038,11 @@ entries:
     permissions: [cloudsql.instances.update, cloudsql.instances.delete, cloudsql.backupRuns.list,
       compute.forwardingRules.delete, compute.regionTargetHttpsProxies.delete,
       compute.regionUrlMaps.delete, compute.regionBackendServices.delete,
-      compute.regionNetworkEndpointGroups.delete, compute.regionHealthChecks.delete,
+      compute.instanceGroups.delete, compute.instances.delete, compute.disks.delete,
+      compute.zoneOperations.get, compute.regionHealthChecks.delete,
       compute.regionSslPolicies.delete, compute.addresses.deleteInternal,
       compute.subnetworks.delete, compute.routers.delete, compute.firewalls.delete,
-      secretmanager.secrets.delete, artifactregistry.repositories.delete, run.services.delete,
+      secretmanager.secrets.delete, artifactregistry.repositories.delete,
       certificatemanager.certs.delete, certificatemanager.dnsauthorizations.delete,
       dns.managedZones.delete, dns.resourceRecordSets.delete, iam.serviceAccounts.delete,
       run.jobs.delete, artifactregistry.repositories.get, artifactregistry.packages.delete]
@@ -1051,7 +1060,9 @@ entries:
       compute.firewalls.list, compute.subnetworks.list, compute.routers.list,
       compute.regionHealthChecks.list, compute.regionBackendServices.list,
       compute.regionUrlMaps.list, compute.regionTargetHttpsProxies.list,
-      compute.regionSslPolicies.list, compute.regionNetworkEndpointGroups.list,
+      compute.regionSslPolicies.list, compute.instances.list, compute.disks.list,
+      compute.instanceGroups.list, compute.instanceGroupManagers.list,
+      compute.instanceTemplates.list, compute.images.list,
       secretmanager.secrets.list, cloudsql.instances.list,
       resourcemanager.projects.getIamPolicy, run.jobs.list, artifactregistry.repositories.list]
     source: [internal/setup/gcpprove.go]

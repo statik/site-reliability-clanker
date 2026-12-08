@@ -22,7 +22,7 @@ tofu init -backend-config=path=<directory with mode 0700>/home.tfstate
 ## What it creates
 
 The stack uses the existing network and subnet of the person. It adds to that network only
-the proxy-only subnet, Cloud Router with Cloud NAT and three firewall rules. Every name starts
+the proxy-only subnet, Cloud Router with Cloud NAT and five firewall rules. Every name starts
 with `clanker-<env>-core`. The agent identities of `00-bootstrap` can touch no such name
 (`platform/stacks/gcp/README.md`, "Scope").
 
@@ -40,7 +40,7 @@ with `clanker-<env>-core`. The agent identities of `00-bootstrap` can touch no s
 | Images | The bucket `clanker-<env>-core-<project>` in the region, through which the installer imports the disk image of a release: uniform access, public access prevented, no soft delete, and Cloud Storage deletes an object after a day. The stack grants no role on it |
 | Core (phase 2) | The regional instance template `clanker-<env>-core-*` and the zonal managed instance group `clanker-<env>-core` of one VM in the zone of Keycloak, see below |
 | Runners (phase 2) | The Cloud Run jobs `clanker-<env>-core-<identity>` and their runner accounts, see below |
-| Firewall | `clanker-<env>-core-iap-relay`: from `35.235.240.0/20` (IAP TCP forwarding) to TCP 8443, the relay port of the core. `clanker-<env>-core-lb`: from the ranges of the health checks (`35.191.0.0/16`, `130.211.0.0/22`) and the proxy-only subnet to TCP 7070. Both target only the service account of the core. `clanker-<env>-core-idp`: the same sources to TCP 8080, the target is only the service account of Keycloak. No rule admits SSH |
+| Firewall | `clanker-<env>-core-iap-relay`: from `35.235.240.0/20` (IAP TCP forwarding) to TCP 8443, the relay port of the core. `clanker-<env>-core-lb`: from the ranges of the health checks (`35.191.0.0/16`, `130.211.0.0/22`) and the proxy-only subnet to TCP 7070. Both target only the service account of the core. `clanker-<env>-core-idp`: the same sources to TCP 8080, the target is only the service account of Keycloak. No rule admits SSH. Two egress rules for the network tag `clanker-<env>-core-runner` of the runner jobs: `clanker-<env>-core-runner-lb` allows TCP 443 to the address of the load balancer only (priority 1000), and `clanker-<env>-core-runner-deny` denies every other address (priority 1001) |
 
 The provider puts the labels `clanker_env = <env>` and `clanker_layer = home` on each
 resource that has labels (`default_labels`). The Cloud SQL instance gets them as
@@ -103,6 +103,12 @@ copied to `<image_registry>/runner` (`runner.tf`):
   the load balancer goes through the network, the rest does not. The subnet must be /26 or
   larger, and step 2 of the installer checks it. An organization policy
   `run.allowedVPCEgress` that does not allow `private-ranges-only` stops step 2.
+- In the network, a runner reaches the load balancer on 443 and nothing else. The planner
+  runs the code of a pull request, and no ingress rule protects the Private Service Connect
+  endpoint of the database, so each job has the network tag `clanker-<env>-core-runner`, and
+  two egress rules for that tag allow the address of the load balancer and deny the rest. On
+  AWS the security group of the database admits only the core. Slice 8 adds an allow rule
+  for the private endpoint of the GKE control plane.
 - The setting `CLANKER_GCP_RUNNER` gives the core the jobs and the accounts. The JSON of
   `tests/runner-setting.json` is what `tofu test` expects of the stack and what the core
   reads in `cmd/clanker/gcprunnersetting_test.go`.
@@ -276,7 +282,8 @@ Validated, with no Google Cloud credentials:
   and an unknown update type. Each of 17 rules of phase 2 was broken once, and a run failed
   each time. The runners: none in phase 1; a job and an account for each identity; one task,
   no retry, gen2, the timeout, the image by its digest, the container and its limits, no
-  command; the egress; the two roles of the core on each job and nothing more; no role of a
+  command; the egress, the network tag, and the two egress rules of the tag; the two roles
+  of the core on each job and nothing more; no role of a
   runner account; the setting against `tests/runner-setting.json`; the names for an
   environment of 13 characters; the plan failure for an image by its tag.
 - `internal/setup/stack`: the default labels of the provider, the same Keycloak as on AWS, and
@@ -291,4 +298,5 @@ Container-Optimized OS runs `keycloak-vm.sh` with `docker-credential-gcr` for th
 repository; that Keycloak starts on 2 GB with a heap of half of it; that the management
 port of Keycloak is not needed; that Cloud SQL accepts the flags on `db-g1-small` with
 PostgreSQL 18; that the endpoint is accepted at once; the organization policies on Private
-Service Connect, Cloud NAT and remote repositories; the prices.
+Service Connect, Cloud NAT and remote repositories; that the egress rules of the runners let
+a runner reach the core and nothing else of the network; the prices.

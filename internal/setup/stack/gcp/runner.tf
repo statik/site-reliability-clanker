@@ -20,6 +20,9 @@ locals {
 
   runners = var.runner_image_digest == null ? {} : local.runner_ends
 
+  # The network tag of the jobs, which the egress rules of the runners target.
+  runner_tag = "${local.name}-runner"
+
   # The name of the runner container: the setting gives it to the core, which sets the
   # address of the core and the token of the job in this container only.
   runner_container = "runner"
@@ -74,7 +77,8 @@ resource "google_service_account" "runner" {
 # ranges goes through the network: the address of the load balancer, where the runner
 # reaches the core at the name of the dashboard. That name is in the public zone of the home,
 # so it resolves to the address of the load balancer wherever Cloud Run asks. The Google APIs
-# and the registries are reached directly.
+# and the registries are reached directly. The tag of the job puts each task under the egress
+# rules of the runners.
 resource "google_cloud_run_v2_job" "runner" {
   for_each = local.runners
 
@@ -110,9 +114,67 @@ resource "google_cloud_run_v2_job" "runner" {
         network_interfaces {
           network    = var.network
           subnetwork = var.subnet
+          tags       = [local.runner_tag]
         }
       }
     }
+  }
+
+  depends_on = [
+    google_project_service.home,
+    google_compute_firewall.runner_core,
+    google_compute_firewall.runner_deny,
+  ]
+}
+
+# The egress of the runners. The planner runs the code of a pull request, and that code can
+# open a connection to any address that the task reaches. In the subnet that is every
+# private address of the home, also the Private Service Connect endpoint of Cloud SQL, which
+# no ingress rule protects. On AWS the security group of the database admits only the core;
+# here the runners may reach the load balancer on 443, the core, and nothing else of the
+# network. Slice 8 adds an allow rule for the private endpoint of the GKE control plane.
+#
+# Egress rules can target the network tags of a Cloud Run job, and an execution has the tags
+# that its job had when it started; an override of the core cannot change them
+# (https://cloud.google.com/run/docs/configuring/vpc-direct-vpc). With PRIVATE_RANGES_ONLY the
+# traffic to public addresses, the Google APIs and the registries, does not enter the network,
+# so these rules do not touch it. VPC firewall rules do not apply to the packets to and from
+# the metadata server, where the runner gets its ID token ("Always allowed traffic",
+# https://cloud.google.com/firewall/docs/firewalls). That page says it of VMs; the pages of
+# Cloud Run say nothing of the metadata server and Direct VPC egress, so the live run checks it.
+#
+# The deny comes right after the allow, so that only a rule of the network that comes before
+# both can open more.
+resource "google_compute_firewall" "runner_core" {
+  name        = "${local.name}-runner-lb"
+  network     = var.network
+  description = "The runners of the S.R.C. environment ${var.env_name} to the load balancer of the core"
+  direction   = "EGRESS"
+  priority    = 1000
+
+  destination_ranges = ["${google_compute_address.load_balancer.address}/32"]
+  target_tags        = [local.runner_tag]
+
+  allow {
+    protocol = "tcp"
+    ports    = ["443"]
+  }
+
+  depends_on = [google_project_service.home]
+}
+
+resource "google_compute_firewall" "runner_deny" {
+  name        = "${local.name}-runner-deny"
+  network     = var.network
+  description = "No other address of the network for the runners of the S.R.C. environment ${var.env_name}"
+  direction   = "EGRESS"
+  priority    = 1001
+
+  destination_ranges = ["0.0.0.0/0"]
+  target_tags        = [local.runner_tag]
+
+  deny {
+    protocol = "all"
   }
 
   depends_on = [google_project_service.home]
