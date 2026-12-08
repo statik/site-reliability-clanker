@@ -57,6 +57,8 @@ var intents = []intent{
 	{"patches", []string{"patch", "behind", "cve", "advisor", "vulnerab"}, (*Agent).gatherPatches},
 	{"changes", []string{"changed", "last 30", "who approved", "what happened"}, (*Agent).gatherChanges},
 	{"restore", []string{"restore", "backup"}, (*Agent).gatherRestore},
+	{"failure", []string{"fail", "error", "went wrong", "broke", "refused", "denied"},
+		(*Agent).gatherFailure},
 	{"duration", []string{"longer", "how long", "why did"}, (*Agent).gatherDuration},
 	{"upcoming", []string{"next month", "upcoming", "maintenance look", "scheduled"}, (*Agent).gatherUpcoming},
 	{"access", []string{"access", "permission", "credential"}, (*Agent).gatherAccess},
@@ -280,7 +282,7 @@ func (a *Agent) gatherWorkItem(workItem string) (grounding, error) {
 		}
 	}
 	g.add("Rollback: " + wi.Explanation.Rollback)
-	return g, nil
+	return g, a.addLatestFailure(&g, wi)
 }
 
 func (a *Agent) saveChat(e ChatEntry) (ChatEntry, error) {
@@ -305,12 +307,8 @@ func (a *Agent) Ask(ctx context.Context, user, workItem, question string) (ChatE
 		return ChatEntry{}, err
 	}
 	gather := (*Agent).gatherWorkItem
-	lower := strings.ToLower(question)
-	for _, in := range intents {
-		if containsAny(lower, in.keywords) {
-			gather = in.gather
-			break
-		}
+	if in, ok := matchIntent(question); ok {
+		gather = in.gather
 	}
 	g, err := gather(a, workItem)
 	if err != nil {
@@ -338,6 +336,18 @@ func (a *Agent) Ask(ctx context.Context, user, workItem, question string) (ChatE
 		Data:    map[string]any{"question": question, "mode": a.LLM.Mode()}})
 	return a.saveChat(ChatEntry{WorkItem: workItem, User: user, Role: "assistant", Body: body,
 		Citations: g.citations})
+}
+
+// matchIntent returns the first intent in the order of intents that has a keyword in the
+// question. The order decides when a question matches two intents.
+func matchIntent(question string) (intent, bool) {
+	lower := strings.ToLower(question)
+	for _, in := range intents {
+		if containsAny(lower, in.keywords) {
+			return in, true
+		}
+	}
+	return intent{}, false
 }
 
 func containsAny(text string, keywords []string) bool {
