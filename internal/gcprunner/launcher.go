@@ -102,14 +102,16 @@ func (c Config) Check() error {
 	if _, found := c.Runners["planner"]; !found {
 		return errors.New("the runner setting on Google Cloud has no job for the planner")
 	}
+	return c.checkRunners()
+}
+
+// checkRunners returns an error when a runner has an identity that is not known or is not
+// complete, or when two identities share a job or a runner account.
+func (c Config) checkRunners() error {
 	seen := map[string]string{}
 	for identity, runner := range c.Runners {
-		if !identityPattern.MatchString(identity) {
-			return fmt.Errorf("the runner setting names the identity %q, which is not planner "+
-				"or applier-<layer>", identity)
-		}
-		if runner.Job == "" || runner.Email == "" || runner.UniqueID == "" {
-			return fmt.Errorf("the runner of %s has no job, no email or no unique ID", identity)
+		if err := checkRunnerSetting(identity, runner); err != nil {
+			return err
 		}
 		for _, part := range []string{"job " + runner.Job, "account " + runner.UniqueID,
 			"account " + runner.Email} {
@@ -119,6 +121,19 @@ func (c Config) Check() error {
 			}
 			seen[part] = identity
 		}
+	}
+	return nil
+}
+
+// checkRunnerSetting returns an error when the identity of a runner is not planner or
+// applier-<layer>, or when the runner has no job, no email or no unique ID.
+func checkRunnerSetting(identity string, runner Runner) error {
+	if !identityPattern.MatchString(identity) {
+		return fmt.Errorf("the runner setting names the identity %q, which is not planner "+
+			"or applier-<layer>", identity)
+	}
+	if runner.Job == "" || runner.Email == "" || runner.UniqueID == "" {
+		return fmt.Errorf("the runner of %s has no job, no email or no unique ID", identity)
 	}
 	return nil
 }
@@ -335,7 +350,8 @@ func (l *Launcher) run(ctx context.Context, job, token string, timeout time.Dura
 	}
 	path := "projects/" + l.Config.Project + "/locations/" + l.Config.Region + "/jobs/" + job +
 		":run"
-	if err := l.call(ctx, http.MethodPost, path, body, &operation, hide); err != nil {
+	runCall := apiCall{method: http.MethodPost, path: path, body: body}
+	if err := l.call(ctx, runCall, &operation, hide); err != nil {
 		return "", fmt.Errorf("start the Cloud Run job %s: %w. The account of the core needs "+
 			"run.jobs.runWithOverrides on the job (roles/run.jobsExecutorWithOverrides), "+
 			"which the home stack grants on each job", job, err)
@@ -376,7 +392,7 @@ func (l *Launcher) wait(ctx context.Context, name string, hide func(string) stri
 		case <-tick.C:
 		}
 		var state execution
-		err := l.call(ctx, http.MethodGet, name, nil, &state, hide)
+		err := l.call(ctx, apiCall{method: http.MethodGet, path: name}, &state, hide)
 		if err == nil {
 			if state.CompletionTime != "" {
 				return outcome(state, name, hide)
@@ -421,8 +437,8 @@ func (l *Launcher) cancel(ctx context.Context, name string, hide func(string) st
 	cause error) error {
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), cancelTimeout)
 	defer stop()
-	if err := l.call(ctx, http.MethodPost, name+":cancel", []byte("{}"), nil,
-		hide); err != nil {
+	cancelCall := apiCall{method: http.MethodPost, path: name + ":cancel", body: []byte("{}")}
+	if err := l.call(ctx, cancelCall, nil, hide); err != nil {
 		return fmt.Errorf("%w. The control plane could not cancel the runner execution %s: "+
 			"%w. The account of the core needs run.executions.cancel", cause, name, err)
 	}
@@ -430,10 +446,18 @@ func (l *Launcher) cancel(ctx context.Context, name string, hide func(string) st
 		cause, name)
 }
 
+// apiCall is one call of the Cloud Run API: its method, its path under RunURL, and its body,
+// which is nil when the call sends no body.
+type apiCall struct {
+	method, path string
+	body         []byte
+}
+
 // call makes one call of Cloud Run with an access token of the core and decodes the answer
 // into answer, when it is not nil. No error holds the token of the job or the access token.
-func (l *Launcher) call(ctx context.Context, method, path string, body []byte, answer any,
+func (l *Launcher) call(ctx context.Context, c apiCall, answer any,
 	hide func(string) string) error {
+	method, path, body := c.method, c.path, c.body
 	access, err := l.Tokens.Token()
 	if err != nil {
 		return fmt.Errorf("get an access token of the core: %w", err)
