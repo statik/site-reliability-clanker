@@ -107,7 +107,10 @@ own state starts local and `clanker bootstrap` migrates it.
 - On gcp the output `state_backend` of `00-bootstrap` is `{ bucket }`. The backend
   settings of a layer are that bucket with `prefix = <env_name>/<layer>`, so the state of
   the layer is `<env_name>/<layer>/default.tfstate` and its lock
-  `<env_name>/<layer>/default.tflock`. The outputs `project_id` and `region` of
+  `<env_name>/<layer>/default.tflock`. `tofu init` of the `gcs` backend writes an empty
+  state where none exists, and the planner may not write a state. So `00-bootstrap` writes
+  an empty state for each layer from `10-network` to `50-app` that has none, and never
+  writes it again: the applier of the layer owns it. The outputs `project_id` and `region` of
   `00-bootstrap` are the values of the inputs `project_id` and `region` of layers
   `10-network` to `50-app`.
 - On AWS and gcp each `applier-<layer>` reads the state of every layer of its environment,
