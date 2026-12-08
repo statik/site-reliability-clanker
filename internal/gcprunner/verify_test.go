@@ -2,6 +2,7 @@ package gcprunner_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -315,6 +316,67 @@ func TestOldKeysAreReadAgain(t *testing.T) {
 	if fetches := f.signer.Fetches(); fetches != 2 {
 		t.Errorf("the keys were read %d times after an hour, want 2", fetches)
 	}
+}
+
+// TestOnlyRSASigningKeysWithAKeyIDAreRead changes one field of the key of Google at a time.
+// A key with no use and no algorithm is kept. A key to encrypt, a key of another algorithm
+// and a key with no key ID are left out: with no key left, the core cannot check now.
+func TestOnlyRSASigningKeysWithAKeyIDAreRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(key map[string]any)
+		kept   bool
+	}{
+		"a key with no use and no algorithm": {func(key map[string]any) {
+			delete(key, "use")
+			delete(key, "alg")
+		}, true},
+		"a key to encrypt":     {func(key map[string]any) { key["use"] = "enc" }, false},
+		"a key of RS512":       {func(key map[string]any) { key["alg"] = "RS512" }, false},
+		"a key with no key ID": {func(key map[string]any) { delete(key, "kid") }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, gcptest.ExecutionRunning)
+			f.launcher.KeysURL = changedKeys(t, f.signer.URL(), tc.change)
+			plan := f.launchInBackground(t, f.plan(15*time.Minute))
+			idToken := f.signer.Sign(t, f.claimsOf(plannerID, plannerEmail))
+			err := f.launcher.Verify(context.Background(), plan.token, fetch(idToken,
+				plan.execution.ID()))
+			if !tc.kept {
+				notNow(t, err, "the answer holds no RSA signing key", idToken, plan.token)
+			} else if err != nil {
+				t.Fatalf("the runner of the plan was refused: %v", err)
+			}
+		})
+	}
+}
+
+// changedKeys reads the key set at keysURL, makes the change to each key, and serves the
+// result. It returns the address of the changed set.
+func changedKeys(t *testing.T, keysURL string, change func(key map[string]any)) string {
+	t.Helper()
+	response, err := http.Get(keysURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var set struct {
+		Keys []map[string]any `json:"keys"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&set); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range set.Keys {
+		change(key)
+	}
+	data, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
 }
 
 // TestNoLogLineHoldsATokenOfTheRunner runs a launch and its checks, accepted and refused,

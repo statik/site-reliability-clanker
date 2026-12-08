@@ -167,6 +167,8 @@ func (o *Orchestrator) Decide(ctx context.Context, id string, d Decision) (WorkI
 	return wi, err
 }
 
+// decide checks a decision, records it, and then carries it out. Each check comes before
+// the record of the decision.
 func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkItem, error) {
 	wi, err := o.Get(id)
 	if err != nil {
@@ -176,41 +178,74 @@ func (o *Orchestrator) decide(ctx context.Context, id string, d Decision) (WorkI
 	if err != nil {
 		return WorkItem{}, fmt.Errorf("%w: %v", ErrForbidden, err)
 	}
-	if err := checkDecision(user, d, id); err != nil {
-		return WorkItem{}, err
-	}
-	if err := o.checkDecider(wi, user, d); err != nil {
-		return WorkItem{}, err
-	}
-	if err := o.checkScheduledFor(d.ScheduledFor); err != nil {
-		return WorkItem{}, err
-	}
-	if err := o.checkWaits(wi, d); err != nil {
+	if err := o.checkDecisionOn(wi, user, d); err != nil {
 		return WorkItem{}, err
 	}
 	plans, err := o.Plans(wi.ID, false)
 	if err != nil {
 		return WorkItem{}, err
 	}
-	if err := approvable(plans, d.Decision); err != nil {
+	if err := checkPlans(wi, plans, d); err != nil {
 		return WorkItem{}, err
 	}
-	if d.Binding != "" && d.Binding != Binding(wi.Commit, planHashes(plans)) {
-		return WorkItem{}, fmt.Errorf("%w: the plan of %s changed after this request for "+
-			"approval: decide on the current plan", ErrConflict, id)
+	if err := o.recordDecision(wi, user, d, plans); err != nil {
+		return WorkItem{}, err
 	}
+	return o.carryOut(ctx, wi, user, d)
+}
+
+// checkDecisionOn runs the checks of a decision that do not need the plans, in this order:
+// the role of the person, the decision and its comment, the rules of the work item on who
+// decides, the time for the apply, and that the work item waits for a decision.
+func (o *Orchestrator) checkDecisionOn(wi WorkItem, user User, d Decision) error {
+	if err := checkDecision(user, d, wi.ID); err != nil {
+		return err
+	}
+	if err := o.checkDecider(wi, user, d); err != nil {
+		return err
+	}
+	if err := o.checkScheduledFor(d.ScheduledFor); err != nil {
+		return err
+	}
+	return o.checkWaits(wi, d)
+}
+
+// checkPlans refuses an approval of plans that the plan guard refused, and a decision with a
+// binding that is not the binding of the current commit and plans.
+func checkPlans(wi WorkItem, plans []Plan, d Decision) error {
+	if err := approvable(plans, d.Decision); err != nil {
+		return err
+	}
+	if d.Binding != "" && d.Binding != Binding(wi.Commit, planHashes(plans)) {
+		return fmt.Errorf("%w: the plan of %s changed after this request for "+
+			"approval: decide on the current plan", ErrConflict, wi.ID)
+	}
+	return nil
+}
+
+// recordDecision stores a decision with the commit and the plan hashes that it covers, and
+// records it in the audit log.
+func (o *Orchestrator) recordDecision(wi WorkItem, user User, d Decision, plans []Plan) error {
 	hashes, _ := json.Marshal(planHashes(plans))
 	at := o.now()
 	if _, err := o.DB.Exec(`INSERT INTO approvals (work_item, approver, decision, comment,
 		commit_sha, plan_hashes, at) VALUES ($1,$2,$3,$4,$5,$6,$7)`, wi.ID, user.Name, d.Decision,
 		d.Comment, wi.Commit, string(hashes), at); err != nil {
-		return WorkItem{}, fmt.Errorf("record decision on %s: %w", id, err)
+		return fmt.Errorf("record decision on %s: %w", wi.ID, err)
 	}
 	o.emit(audit.Event{Type: "approval.recorded", Actor: user.Name, Env: wi.Env,
 		WorkItem: wi.ID, Summary: fmt.Sprintf("%s: %s by %s%s", wi.Title, d.Decision,
 			user.Display, d.through()),
 		Data: d.record(map[string]any{"decision": d.Decision, "comment": d.Comment,
 			"commit": wi.Commit, "plan_hashes": planHashes(plans), "tier": wi.Tier})})
+	return nil
+}
+
+// carryOut moves a work item on after a recorded decision. A reject closes the pull request
+// and rejects the work item, a request for changes sends it back, and an approval keeps the
+// time for the apply and counts the approvals.
+func (o *Orchestrator) carryOut(ctx context.Context, wi WorkItem, user User,
+	d Decision) (WorkItem, error) {
 	switch d.Decision {
 	case "reject":
 		if wi.PRID != 0 {
@@ -327,7 +362,8 @@ func (o *Orchestrator) checkScheduledFor(scheduledFor string) error {
 	return nil
 }
 
-func (o *Orchestrator) afterApproval(ctx context.Context, wi WorkItem, d Decision) (WorkItem, error) {
+func (o *Orchestrator) afterApproval(ctx context.Context, wi WorkItem,
+	d Decision) (WorkItem, error) {
 	approvers, err := o.validApprovers(wi)
 	if err != nil {
 		return WorkItem{}, err
@@ -509,12 +545,24 @@ func (o *Orchestrator) Apply(ctx context.Context, id string) (WorkItem, error) {
 	if ready, err := o.ready(&wi); err != nil || !ready {
 		return wi, err
 	}
+	return o.applyApproved(ctx, wi)
+}
+
+// applyApproved runs the apply of an approved work item that can start now: the run of a
+// runbook, the runbooks of a change, or the layers of a change.
+func (o *Orchestrator) applyApproved(ctx context.Context, wi WorkItem) (WorkItem, error) {
 	if _, _, isRunbook := RunbookOf(wi); isRunbook {
 		return o.applyRunbook(ctx, wi)
 	}
 	if RunbooksWork(wi) {
 		return o.applyRunbooks(ctx, wi)
 	}
+	return o.applyChange(ctx, wi)
+}
+
+// applyChange applies the layers of a change under the approval of its approvers, merges its
+// pull request, and then verifies the environment.
+func (o *Orchestrator) applyChange(ctx context.Context, wi WorkItem) (WorkItem, error) {
 	approvers, err := o.validApprovers(wi)
 	if err != nil {
 		return WorkItem{}, err
@@ -523,23 +571,8 @@ func (o *Orchestrator) Apply(ctx context.Context, id string) (WorkItem, error) {
 	if err := o.setState(&wi, StateApplying, "orchestrator", "apply started"); err != nil {
 		return WorkItem{}, err
 	}
-	for _, layer := range wi.Layers {
-		err := o.applyLayer(ctx, &wi, layer, approvers)
-		if err == nil {
-			err = o.afterLayer(ctx, wi, layer)
-		}
-		switch {
-		case err == nil:
-			continue
-		case errors.Is(err, jobspec.ErrStalePlan), errors.Is(err, errOutsideEnvelope):
-			return o.backToApproval(ctx, wi, err)
-		default:
-			stateErr := o.setState(&wi, StateFailed, failedBy(err), err.Error())
-			if stateErr != nil {
-				return WorkItem{}, stateErr
-			}
-			return wi, err
-		}
+	if err := o.applyLayers(ctx, &wi, approvers); err != nil {
+		return o.layerFailed(ctx, wi, err)
 	}
 	if wi.PRID != 0 {
 		if err := o.mergePull(wi, fmt.Sprintf("Pull request #%d merged after apply",
@@ -551,6 +584,34 @@ func (o *Orchestrator) Apply(ctx context.Context, id string) (WorkItem, error) {
 		}
 	}
 	return o.verify(ctx, wi, approvers)
+}
+
+// applyLayers applies each layer of a work item in order and runs the step after each one.
+// It stops at the first error.
+func (o *Orchestrator) applyLayers(ctx context.Context, wi *WorkItem, approvers []string) error {
+	for _, layer := range wi.Layers {
+		err := o.applyLayer(ctx, wi, layer, approvers)
+		if err == nil {
+			err = o.afterLayer(ctx, *wi, layer)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// layerFailed handles the error of the apply of a layer. A plan that is stale or outside the
+// create-only envelope sends the work item back to approval. Any other error fails it.
+func (o *Orchestrator) layerFailed(ctx context.Context, wi WorkItem, err error) (WorkItem, error) {
+	if errors.Is(err, jobspec.ErrStalePlan) || errors.Is(err, errOutsideEnvelope) {
+		return o.backToApproval(ctx, wi, err)
+	}
+	stateErr := o.setState(&wi, StateFailed, failedBy(err), err.Error())
+	if stateErr != nil {
+		return WorkItem{}, stateErr
+	}
+	return wi, err
 }
 
 // merged records what the merged pull request of a work item changed: the packs of the
@@ -577,7 +638,8 @@ func (o *Orchestrator) mergePull(wi WorkItem, summary string) error {
 
 // backToApproval handles a plan that no longer matches what was approved. The old approvals
 // do not cover the new plan hash, so the work item waits for approval again.
-func (o *Orchestrator) backToApproval(ctx context.Context, wi WorkItem, cause error) (WorkItem, error) {
+func (o *Orchestrator) backToApproval(ctx context.Context, wi WorkItem,
+	cause error) (WorkItem, error) {
 	o.emit(audit.Event{Type: "apply.refused", Actor: "runner", Env: wi.Env, WorkItem: wi.ID,
 		Summary: "Apply refused: " + cause.Error(),
 		Data:    map[string]any{"reason": cause.Error()}})
@@ -690,7 +752,7 @@ func (o *Orchestrator) applyPlan(ctx context.Context, wi WorkItem, plan Plan,
 	if err != nil {
 		return err
 	}
-	applyErr := o.runApply(ctx, wi, plan, grant, &job, logFile)
+	applyErr := o.runApply(ctx, wi, plan, grant, startedJob{row: &job, log: logFile})
 	denials := o.denials(ctx, job, logFile, applyErr)
 	o.endJob(job, logFile, applyErr)
 	if layer == AppLayer {
@@ -724,8 +786,17 @@ func (o *Orchestrator) applyPlan(ctx context.Context, wi WorkItem, plan Plan,
 	return applyErr
 }
 
+// startedJob is the row of a job that started and the log that the job writes to.
+type startedJob struct {
+	row *Job
+	log *jobLog
+}
+
+// runApply exchanges the grant for a credential, runs the apply job of a saved plan, and
+// stores the outputs of its layer.
 func (o *Orchestrator) runApply(ctx context.Context, wi WorkItem, plan Plan, grant broker.Grant,
-	job *Job, logFile *jobLog) error {
+	job startedJob) error {
+	logFile := job.log
 	spec, err := o.layerJob(wi, jobspec.KindApply, plan.Layer)
 	if err != nil {
 		return err
@@ -749,7 +820,7 @@ func (o *Orchestrator) runApply(ctx context.Context, wi WorkItem, plan Plan, gra
 	cred.Into(&spec.Spec)
 	spec.Log = logFile
 	spec.Plan, spec.PlanSHA256 = planFile, grant.PlanSHA256
-	result, err := o.run(ctx, job, spec)
+	result, err := o.run(ctx, job.row, spec)
 	if err != nil {
 		return err
 	}
