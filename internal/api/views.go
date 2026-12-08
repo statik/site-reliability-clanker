@@ -141,7 +141,8 @@ func catchUpCounts(events []audit.Event, items []orchestrator.WorkItem) map[stri
 	return counts
 }
 
-func (s *Server) catchUp(user orchestrator.User, items []orchestrator.WorkItem) (map[string]any, error) {
+func (s *Server) catchUp(user orchestrator.User, items []orchestrator.WorkItem) (
+	map[string]any, error) {
 	since := user.LastSeen
 	if since == "" {
 		since = store.FormatTime(s.Clock.Now().Add(-14 * 24 * time.Hour))
@@ -471,6 +472,20 @@ func (s *Server) getTopology(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	pending, incident := pendingBadges(items, env)
+	present := badgeNodes(nodes, pending)
+	if err := s.markHealth(nodes, env, asOf, isUnhealthy(snap.Health), incident); err != nil {
+		return nil, err
+	}
+	edges := presentEdges(slices.Concat(s.App.Topology.Edges, platformEdges), present)
+	return map[string]any{"env": env, "as_of": asOf, "snapshot_ts": snap.TS,
+		"snapshot_reason": snap.Reason, "layers": orchestrator.Layers, "nodes": nodes,
+		"edges": edges, "health": snap.Health}, nil
+}
+
+// pendingBadges gives the badge of each layer with an open work item in the environment, and
+// whether one of those items is an incident.
+func pendingBadges(items []orchestrator.WorkItem, env string) (map[string]string, bool) {
 	pending := map[string]string{}
 	incident := false
 	for _, wi := range items {
@@ -488,8 +503,17 @@ func (s *Server) getTopology(r *http.Request) (any, error) {
 			pending[layer] = badge
 		}
 	}
-	unhealthy := snap.Health != nil && snap.Health.Total > 0 &&
-		float64(snap.Health.OK)/float64(snap.Health.Total) < 0.9
+	return pending, incident
+}
+
+// isUnhealthy reports whether fewer than nine in ten probes of the application succeed.
+func isUnhealthy(health *monitor.Sample) bool {
+	return health != nil && health.Total > 0 &&
+		float64(health.OK)/float64(health.Total) < 0.9
+}
+
+// badgeNodes adds the badge of its layer to each node, and returns the IDs of the nodes.
+func badgeNodes(nodes []topoNode, pending map[string]string) map[string]bool {
 	present := map[string]bool{}
 	for i := range nodes {
 		present[nodes[i].ID] = true
@@ -497,18 +521,18 @@ func (s *Server) getTopology(r *http.Request) (any, error) {
 			nodes[i].Badges = append(nodes[i].Badges, badge)
 		}
 	}
-	if err := s.markHealth(nodes, env, asOf, unhealthy, incident); err != nil {
-		return nil, err
-	}
+	return present
+}
+
+// presentEdges keeps the edges whose two nodes are in the view.
+func presentEdges(all [][2]string, present map[string]bool) []map[string]string {
 	edges := []map[string]string{}
-	for _, e := range slices.Concat(s.App.Topology.Edges, platformEdges) {
+	for _, e := range all {
 		if present[e[0]] && present[e[1]] {
 			edges = append(edges, map[string]string{"from": e[0], "to": e[1]})
 		}
 	}
-	return map[string]any{"env": env, "as_of": asOf, "snapshot_ts": snap.TS,
-		"snapshot_reason": snap.Reason, "layers": orchestrator.Layers, "nodes": nodes,
-		"edges": edges, "health": snap.Health}, nil
+	return edges
 }
 
 // markComponents shows each component of the pack as degraded. The health of the

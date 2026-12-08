@@ -166,36 +166,70 @@ func (c *Chat) newRequest(ctx context.Context, req Request,
 // takes a fresh token after a 401 and tries again once, and it tries again after a 429 or a
 // 503 with a growing wait.
 func (c *Chat) exchange(ctx context.Context, req Request) (int, []byte, error) {
-	token := ""
+	state := &vertexTries{wait: c.backoff}
 	if c.vertex {
 		var err error
-		if token, err = c.auth.bearer(ctx, false); err != nil {
+		if state.token, err = c.auth.bearer(ctx, false); err != nil {
 			return 0, nil, err
 		}
 	}
-	refreshed, wait := false, c.backoff
 	for attempt := 0; ; attempt++ {
-		status, raw, err := c.send(ctx, req, token)
+		status, raw, err := c.send(ctx, req, state.token)
 		if err != nil || !c.vertex {
 			return status, raw, err
 		}
-		switch {
-		case status == http.StatusUnauthorized && !refreshed:
-			refreshed = true
-			if token, err = c.auth.bearer(ctx, true); err != nil {
-				return 0, nil, err
-			}
-		case (status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable) &&
-			attempt < vertexRetries:
-			select {
-			case <-ctx.Done():
-				return 0, nil, fmt.Errorf("wait to call %s again: %w", c.name, ctx.Err())
-			case <-time.After(wait):
-			}
-			wait *= 2
-		default:
+		again, err := c.retry(ctx, status, attempt, state)
+		if err != nil {
+			return 0, nil, err
+		}
+		if !again {
 			return status, raw, nil
 		}
+	}
+}
+
+// vertexTries is what exchange keeps between the tries: the token, whether the token was
+// refreshed already, and the wait before the next try.
+type vertexTries struct {
+	token     string
+	refreshed bool
+	wait      time.Duration
+}
+
+// retry decides after a status whether exchange tries again. After a 401 it takes a fresh
+// token, once. After a 429 or a 503 it waits and doubles the wait.
+func (c *Chat) retry(ctx context.Context, status, attempt int, state *vertexTries) (bool, error) {
+	switch {
+	case status == http.StatusUnauthorized && !state.refreshed:
+		state.refreshed = true
+		var err error
+		if state.token, err = c.auth.bearer(ctx, true); err != nil {
+			return false, err
+		}
+		return true, nil
+	case isBusyStatus(status) && attempt < vertexRetries:
+		if err := c.pause(ctx, state.wait); err != nil {
+			return false, err
+		}
+		state.wait *= 2
+		return true, nil
+	}
+	return false, nil
+}
+
+// isBusyStatus reports whether the status means that the service is busy and a new try can
+// work.
+func isBusyStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
+}
+
+// pause waits for the time given, or until ctx ends.
+func (c *Chat) pause(ctx context.Context, wait time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("wait to call %s again: %w", c.name, ctx.Err())
+	case <-time.After(wait):
+		return nil
 	}
 }
 

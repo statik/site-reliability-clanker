@@ -138,7 +138,8 @@ func (d *Detector) record(f Finding) (bool, error) {
 		return false, fmt.Errorf("record finding %s: %w", f.Key, err)
 	}
 	if _, err := d.Audit.Append(audit.Event{Type: "finding.opened", Actor: "detector:" + f.Detector,
-		Env: f.Env, Summary: f.Title, Data: map[string]any{"key": f.Key, "detail": f.Detail}}); err != nil {
+		Env: f.Env, Summary: f.Title,
+		Data: map[string]any{"key": f.Key, "detail": f.Detail}}); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -356,24 +357,15 @@ func (d *Detector) checkHealthOfPack(ctx context.Context, env string) error {
 	if err != nil || len(samples) < 3 {
 		return err
 	}
-	for _, s := range samples {
-		if s.Total == 0 || float64(s.Total-s.OK)/float64(s.Total) <= 0.2 {
-			return nil
-		}
+	if !allSamplesFail(samples) {
+		return nil
 	}
 	items, err := d.Orch.List()
 	if err != nil {
 		return err
 	}
-	for _, wi := range items {
-		busy := wi.State == orchestrator.StateApplying || wi.State == orchestrator.StateVerifying
-		// An incident that needs a human is open: a person already decides about the
-		// environment, so no second incident opens until that person resolves it.
-		openIncident := wi.Kind == orchestrator.KindIncident &&
-			wi.State != orchestrator.StateDone && wi.State != orchestrator.StateFailed
-		if wi.Env == env && (busy || openIncident) {
-			return nil
-		}
+	if environmentHeld(items, env) {
+		return nil
 	}
 	last := samples[len(samples)-1]
 	return d.open(ctx, Finding{Detector: "health", Env: env,
@@ -384,6 +376,32 @@ func (d *Detector) checkHealthOfPack(ctx context.Context, env string) error {
 			last.Total-last.OK, last.Total, d.App.PrimaryCheck().Name),
 		Detail: map[string]any{"kind": "incident", "pack": d.App.Name, "ok": last.OK,
 			"total": last.Total, "p95_ms": last.P95MS, "version": last.Version}})
+}
+
+// allSamplesFail reports whether each sample has an error rate over twenty percent.
+func allSamplesFail(samples []monitor.Sample) bool {
+	for _, s := range samples {
+		if s.Total == 0 || float64(s.Total-s.OK)/float64(s.Total) <= 0.2 {
+			return false
+		}
+	}
+	return true
+}
+
+// environmentHeld reports whether a change is in progress in the environment or an incident
+// is open there.
+func environmentHeld(items []orchestrator.WorkItem, env string) bool {
+	for _, wi := range items {
+		busy := wi.State == orchestrator.StateApplying || wi.State == orchestrator.StateVerifying
+		// An incident that needs a human is open: a person already decides about the
+		// environment, so no second incident opens until that person resolves it.
+		openIncident := wi.Kind == orchestrator.KindIncident &&
+			wi.State != orchestrator.StateDone && wi.State != orchestrator.StateFailed
+		if wi.Env == env && (busy || openIncident) {
+			return true
+		}
+	}
+	return false
 }
 
 // Run executes the cheap checks on an interval until ctx ends. The drift check is not part of
