@@ -12,6 +12,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/detect"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/runbook"
+	"github.com/statik/site-reliability-clanker/internal/scrub"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
@@ -30,7 +31,7 @@ func (a *Agent) diagnose(ctx context.Context, wi orchestrator.WorkItem, f detect
 		return diagnosis{}, "", err
 	}
 	evidence := map[string]any{"alert": f, "change_history": strings.Split(history, "\n"),
-		"debug_session": truncate(transcript, 14000)}
+		"debug_session": scrub.Cut(transcript, 14000)}
 	denials, err := a.recentDenials(wi.Env)
 	if err != nil {
 		return diagnosis{}, "", err

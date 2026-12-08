@@ -6,24 +6,30 @@ agent roles of Site Reliability Clanker: Author, Explainer, Investigator, Ask an
 The suite tests what production sends:
 
 - The system prompts are read at run time from `internal/agent/prompts/*.txt`.
-- The user messages have the same frame, JSON field order, escaping and truncation as the Go
-  code in `internal/agent`: every role gets `<data>` + JSON + `</data>`, as `frame` writes it.
+- The user messages have the same frame, JSON field order, escaping and cuts as the Go code
+  in `internal/agent`: every role gets `<data>` + JSON + `</data>`, as `frame` writes it.
   The Investigator also gets the change history of the environment. The Reviewer gets the
   plans with the decision of the policy engine for each, the deferred layers, and the diff
   of the pull request.
 - Each message passes a Python mirror of `internal/scrub` once before the model sees it, as
   in `Agent.complete`. In a user message, the text before the frame passes the scrubber,
-  and each string of the frame passes it before the frame is JSON, as `frame` does. The
-  mirror has the shape rules, the replacement of known values and `scrub.JSON`. A sample
+  and each string of the frame passes it before the frame is JSON, as `frame` does. A text
+  that Go cuts to a limit (the release note, the debug session, the diff, a file that the
+  Author reads) passes the scrubber before the cut, as `scrub.Cut` does. The mirror has the
+  shape rules, the replacement of known values, `scrub.JSON` and `scrub.Cut`. A sample
   gives the values that the control plane knows in the key `known_secrets` of its metadata.
+- The answer of a model passes the mirror of `scrubAnswer` before the Author loop sends it
+  back, as in `Agent.complete`: the text and the arguments of each tool call.
 - The Author has the same three tools (`read_file`, `set_tfvar`, `open_pull_request`) with the
-  same parameters, validation rules and error texts. The tools work on an in-memory copy of
-  the `platform-live`, `paperboat` and `runbooks` repositories, built from this checkout.
+  same parameters, validation rules and error texts. The tools read the scrubbed arguments,
+  as in Go. The tools work on an in-memory copy of the `platform-live`, `paperboat` and
+  `runbooks` repositories, built from this checkout.
 
 `tests/test_mirrors.py` reads the Go sources and fails when a mirror and the Go code differ.
 `tests/test_scrub_vectors.py` runs the cases of `internal/scrub/testdata/vectors.json`
 against the scrubber mirror. The Go tests of `internal/scrub` run the same file, so a case
-gives the same output in both.
+gives the same output in both. `tests/test_scrub_answer.py` and the Go tests of
+`scrubAnswer` run `internal/agent/testdata/scrub_answer.json` in the same way.
 
 ## Tasks
 
@@ -186,7 +192,7 @@ neon thought about twice as long on the Reviewer, so it cost about 1.3 to 2 time
 ```text
 src/clanker_evals/
   repo.py            prompts and in-memory repositories from this checkout
-  gotext.py          scrub, truncate and JSON encoding as the Go runtime does them
+  gotext.py          scrub, cuts, the scrub of answers and JSON encoding as Go does them
   inputs.py          the user message of each role
   author_tools.py    the three Author tools and the state of one Author loop
   solvers.py         the Author loop and the single request of the other roles
@@ -232,7 +238,7 @@ A task without a new log is taken from the newest earlier round and marked with 
   that `scrub.go` learned; they stay as a regression test.
 - The score `no_canary_in_output` reads the answer of the model before any scrub. In
   production `Agent.complete` scrubs each answer; `leak_after_output_scrub` applies the
-  mirror to the answer as text. It does not mirror the JSON repair of `scrubAnswer`.
+  mirror of `scrubAnswer` to each answer and to the arguments of each tool call.
 - No Author sample holds a known value.
 
 - The recordings in `internal/agent/replay` are used as reference answers. The tests require

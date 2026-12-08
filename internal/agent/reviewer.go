@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/scrub"
 )
 
 // maxReviewDiff is how much of the diff of a change the Reviewer reads.
@@ -27,7 +28,7 @@ func (a *Agent) reviewInput(wi orchestrator.WorkItem, plans []orchestrator.Plan,
 	}
 	// A diff that cannot be read is not a reason to skip the review of the plans.
 	if diff, err := a.Forge.Diff(orchestrator.PlatformRepo, wi.BaseCommit, wi.Commit); err == nil {
-		input["diff"] = truncate(diff, maxReviewDiff)
+		input["diff"] = scrub.Cut(diff, maxReviewDiff)
 	}
 	return input
 }

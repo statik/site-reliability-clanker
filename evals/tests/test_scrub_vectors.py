@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from clanker_evals.gotext import replace_values, scrub, scrub_json
+from clanker_evals.gotext import cut, replace_values, scrub, scrub_json
 from clanker_evals.repo import ROOT
 
 VECTORS: dict[str, Any] = json.loads(
@@ -38,6 +38,11 @@ def test_scrub_json_gives_the_output_of_go(case: dict[str, Any]) -> None:
     assert scrub_json(case["in"], case.get("known", [])) == case["want"]
 
 
+@pytest.mark.parametrize("case", cases("cut"))
+def test_cut_gives_the_output_of_go(case: dict[str, Any]) -> None:
+    assert cut(case["in"], case["limit"], case.get("known", [])) == case["want"]
+
+
 @pytest.mark.parametrize("case", cases("text"))
 def test_a_second_pass_of_scrub_changes_nothing(case: dict[str, Any]) -> None:
     assert scrub(case["want"], case.get("known", [])) == case["want"]
@@ -52,4 +57,4 @@ def test_scrub_json_refuses_a_text_that_is_not_one_json_value(text: str) -> None
 
 
 def test_every_section_has_cases() -> None:
-    assert all(VECTORS[section] for section in ("text", "values", "json"))
+    assert all(VECTORS[section] for section in ("text", "values", "json", "cut"))

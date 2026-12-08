@@ -1,4 +1,4 @@
-"""Text helpers that behave like the Go runtime: JSON encoding, truncation and scrubbing."""
+"""Text helpers that behave like the Go runtime: JSON encoding, cuts and scrubbing."""
 
 import json
 import re
@@ -271,28 +271,119 @@ def scrub_json(text: str, known: Iterable[str] = ()) -> str:
     Raises:
         ValueError: The text is not one JSON value.
     """
-    value = json.loads(
+    return _scrub_value(_decode(text), "", list(known))
+
+
+def _decode(text: str) -> Any:
+    """Decode one JSON value with its members in order and the text of each number."""
+    return json.loads(
         text,
         object_pairs_hook=_Members,
         parse_int=_Number,
         parse_float=_Number,
         parse_constant=_no_constant,
     )
-    return _scrub_value(value, "", list(known))
 
 
-def truncate(text: str, limit: int) -> str:
-    """Cut text to limit bytes and add "...", as truncate does in internal/agent/llm.go.
+# cutMark and the pattern replacement of internal/scrub/cut.go.
+CUT_MARK = "..."
+REPLACEMENT = r"\[REDACTED(?:-[A-Z]+)*\]"
+_REPLACEMENT = re.compile(REPLACEMENT)
 
-    Go cuts bytes, so the cut can split a character. A byte of a split character is not
-    UTF-8, and encoding/json writes U+FFFD for each such byte.
+
+def cut(text: str, limit: int, known: Iterable[str] = ()) -> str:
+    """Return text scrubbed and cut to at most limit bytes, with "...", as scrub.Cut does.
+
+    The scrub goes first, so a cut cannot split a secret. The cut does not split a character
+    or a replacement such as [REDACTED]: when the limit falls inside a replacement, the cut
+    goes before it.
+
+    Args:
+        text: The text that a role reads.
+        limit: The limit in bytes of UTF-8.
+        known: The secret values that the control plane registered with scrub.Add.
     """
+    text = scrub(text, known)
     raw = text.encode("utf-8")
     if len(raw) <= limit:
         return text
-    cut = raw[:limit]
-    kept = cut.decode("utf-8", errors="ignore")
-    return kept + "\ufffd" * (len(cut) - len(kept.encode("utf-8"))) + "..."
+    end = len(raw[:limit].decode("utf-8", errors="ignore"))
+    for found in _REPLACEMENT.finditer(text):
+        if found.start() < end < found.end():
+            end = found.start()
+            break
+    return text[:end] + CUT_MARK
+
+
+# endOfThinking of internal/agent/answer.go.
+END_OF_THINKING = "</think>"
+
+
+def object_span(text: str) -> tuple[int, int] | None:
+    """Return the start and the end of the object that firstObject reads, as objectSpan does.
+
+    When an object starts after the last mark END_OF_THINKING, that object is read. When no
+    object starts after the last mark, the text before the mark is read.
+
+    Args:
+        text: The answer of a model.
+
+    Returns:
+        The start and the end of the object, or None when the answer has no brace or the
+        object that starts at the first brace is not complete.
+    """
+    offset = 0
+    before, mark, after = text.rpartition(END_OF_THINKING)
+    if mark and "{" in after:
+        offset, text = len(before) + len(mark), after
+    elif mark:
+        text = before
+    start = text.find("{")
+    if start < 0:
+        return None
+    try:
+        _, end = json.JSONDecoder(parse_constant=_no_constant).raw_decode(text, start)
+    except ValueError:
+        return None
+    return offset + start, offset + end
+
+
+def _scrub_text(text: str, known: list[str]) -> str:
+    """Scrub each part of text between two marks END_OF_THINKING, as scrubText does."""
+    return END_OF_THINKING.join(scrub(part, known) for part in text.split(END_OF_THINKING))
+
+
+def _unless_same(written: str, scrubbed: str) -> str:
+    """Return the JSON text of the model when the scrub changed no token, as unlessSame does."""
+    return written if _decode(written) == _decode(scrubbed) else scrubbed
+
+
+def scrub_answer(content: str, known: Iterable[str] = ()) -> str:
+    """Return an answer or the arguments of a tool call as scrubAnswer gives them in Go.
+
+    An answer that is one JSON value passes scrub_json whole. Otherwise the object that
+    firstObject reads passes scrub_json, and the text around it passes scrub, each part
+    between two marks END_OF_THINKING alone. JSON that holds no secret stays as it is.
+
+    Args:
+        content: The answer of the model, or the JSON text of the arguments of a tool call.
+        known: The secret values that the control plane registered with scrub.Add.
+    """
+    known = list(known)
+    try:
+        return _unless_same(content, scrub_json(content, known))
+    except ValueError:
+        pass
+    span = object_span(content)
+    if span is None:
+        return _scrub_text(content, known)
+    start, end = span
+    whole = content[start:end]
+    return (
+        _scrub_text(content[:start], known)
+        + _unless_same(whole, scrub_json(whole, known))
+        + _scrub_text(content[end:], known)
+    )
 
 
 # The characters that encoding/json escapes and json.dumps with ensure_ascii=False does not.
