@@ -40,11 +40,15 @@ resource "google_project_service" "required" {
 
 # Each write of a state makes a noncurrent version. The bucket keeps the 20 newest of each
 # object, the default of the module. The evidence and backup buckets keep every version.
+# The destroy of an environment with a TTL deletes the objects with the buckets, as on AWS:
+# the state bucket still holds the empty states of the layers and their old versions when
+# this layer goes. An environment with no TTL keeps them until a person empties the bucket.
 module "state_bucket" {
   source = "../../../modules/gcp/object-storage"
 
-  name     = var.state_location
-  location = var.region
+  name          = var.state_location
+  location      = var.region
+  force_destroy = var.ttl_hours > 0
 
   depends_on = [google_project_service.required]
 }
@@ -54,6 +58,7 @@ module "evidence_bucket" {
 
   name                = "${var.project_id}-${var.env_name}-evidence"
   location            = var.region
+  force_destroy       = var.ttl_hours > 0
   noncurrent_versions = null
 
   depends_on = [google_project_service.required]

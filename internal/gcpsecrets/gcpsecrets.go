@@ -9,6 +9,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"path"
 	"regexp"
 	"slices"
@@ -59,7 +61,10 @@ func Prefix(env string) string { return "clanker-" + env + "-" }
 
 // Load returns the settings of an environment: for the secret clanker-prod-CLANKER_ADMIN_EMAIL
 // and the environment prod, the setting CLANKER_ADMIN_EMAIL. It reads the latest version of
-// each such secret, and no other secret.
+// each such secret, and no other secret. A secret whose latest version is missing, disabled
+// or destroyed gives no setting: the home stack makes the secret of CLANKER_GCP_BOOTSTRAP
+// with no version, and the bootstrap of the layers adds it. The core then starts without
+// the setting, as when the secret does not exist, and logs the name of the secret.
 func Load(ctx context.Context, service *secretmanager.Service, project,
 	env string) (map[string]string, error) {
 	if !envPattern.MatchString(env) {
@@ -76,9 +81,14 @@ func Load(ctx context.Context, service *secretmanager.Service, project,
 	}
 	settings := map[string]string{}
 	for _, name := range names {
-		value, err := read(ctx, service, project, Prefix(env)+name)
+		value, found, err := read(ctx, service, project, Prefix(env)+name)
 		if err != nil {
 			return nil, err
+		}
+		if !found {
+			slog.Warn("the secret has no enabled version, so the core does not have the setting",
+				"secret", Prefix(env)+name, "setting", name)
+			continue
 		}
 		settings[name] = value
 	}
@@ -131,25 +141,39 @@ func allowed(name string) bool {
 	return false
 }
 
-// read returns the latest version of a secret of the project.
+// read returns the latest version of a secret of the project, and whether the secret has
+// one that is enabled.
 func read(ctx context.Context, service *secretmanager.Service, project,
-	id string) (string, error) {
+	id string) (string, bool, error) {
 	name := "projects/" + project + "/secrets/" + id + "/versions/latest"
 	answer, err := service.Projects.Secrets.Versions.Access(name).Context(ctx).Do()
+	if noEnabledVersion(err) {
+		return "", false, nil
+	}
 	if err != nil {
-		return "", fmt.Errorf("read the secret %s in the project %s: %w. %s", id, project,
-			err, advice(err, id))
+		return "", false, fmt.Errorf("read the secret %s in the project %s: %w. %s", id,
+			project, err, advice(err, id))
 	}
 	if answer.Payload == nil {
-		return "", fmt.Errorf("the secret %s in the project %s has no payload", id, project)
+		return "", false, fmt.Errorf("the secret %s in the project %s has no payload", id,
+			project)
 	}
 	data, err := base64.StdEncoding.DecodeString(answer.Payload.Data)
 	if err != nil {
 		if data, err = base64.URLEncoding.DecodeString(answer.Payload.Data); err != nil {
-			return "", fmt.Errorf("the payload of the secret %s is not base64: %w", id, err)
+			return "", false, fmt.Errorf("the payload of the secret %s is not base64: %w", id,
+				err)
 		}
 	}
-	return string(data), nil
+	return string(data), true, nil
+}
+
+// noEnabledVersion reports whether Secret Manager refused a read of the latest version of a
+// secret because the secret has no enabled version: it answers 404 for a secret with no
+// version, and 400 (FAILED_PRECONDITION) when the latest version is disabled or destroyed.
+func noEnabledVersion(err error) bool {
+	code := status(err)
+	return code == http.StatusNotFound || code == http.StatusBadRequest
 }
 
 // advice says what to check after a failed read: the permissions when Secret Manager

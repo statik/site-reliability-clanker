@@ -13,23 +13,17 @@ import (
 	secretmanager "google.golang.org/api/secretmanager/v1"
 )
 
-// readerRole lets the reader of a setting read the versions of its secret.
-const readerRole = "roles/secretmanager.secretAccessor"
+// destroyedState is the state of a version of a secret whose payload Secret Manager deleted.
+const destroyedState = "DESTROYED"
 
-// Setting is one setting of an environment in Secret Manager, as the home stack on Google
-// Cloud keeps the settings of the core: the secret clanker-<env>-<NAME>, with one replica in
-// the region of the environment, which only its reader can read.
+// Setting is one setting of an environment in Secret Manager whose secret the home stack on
+// Google Cloud makes with no version, and whose value a person adds: the secret
+// clanker-<env>-<NAME>, which only the core reads.
 type Setting struct {
 	Project string
-	Region  string
 	Env     string
 	// Name is the name of the setting, such as CLANKER_GCP_BOOTSTRAP.
 	Name string
-	// Reader is the only member that reads the secret, such as the service account of the
-	// core as serviceAccount:<email>.
-	Reader string
-	// Labels go on the secret when Write makes it.
-	Labels map[string]string
 }
 
 // ID returns the ID of the secret of the setting, such as clanker-prod-CLANKER_GCP_BOOTSTRAP.
@@ -53,31 +47,14 @@ func (s Setting) check() error {
 	return nil
 }
 
-// checkWrite refuses a setting that check refuses, and one with no region for the replica
-// or no reader.
-func (s Setting) checkWrite() error {
-	if err := s.check(); err != nil {
-		return err
-	}
-	if s.Region == "" || s.Reader == "" {
-		return fmt.Errorf("the setting %s names no region or no reader", s.Name)
-	}
-	return nil
-}
-
-// Write makes the secret of the setting when it does not exist, makes its reader the only
-// member of the policy of the secret, and adds value as a new version when the latest
-// version holds another value. It reports whether it added a version. It checks the setting
+// Write adds value as a new version of the secret of the setting when the latest version
+// holds another value, and reports whether it added one. The secret must exist: the home
+// stack makes it, with the core as its only reader, so a person needs only
+// secretmanager.versions.access and secretmanager.versions.add on it. It checks the setting
 // before any call.
 func Write(ctx context.Context, service *secretmanager.Service, s Setting,
 	value []byte) (bool, error) {
-	if err := s.checkWrite(); err != nil {
-		return false, err
-	}
-	if err := create(ctx, service, s); err != nil {
-		return false, err
-	}
-	if err := setReader(ctx, service, s); err != nil {
+	if err := s.check(); err != nil {
 		return false, err
 	}
 	same, err := holds(ctx, service, s, value)
@@ -87,46 +64,25 @@ func Write(ctx context.Context, service *secretmanager.Service, s Setting,
 	payload := &secretmanager.SecretPayload{Data: base64.StdEncoding.EncodeToString(value)}
 	_, err = service.Projects.Secrets.AddVersion(s.path(),
 		&secretmanager.AddSecretVersionRequest{Payload: payload}).Context(ctx).Do()
+	if status(err) == http.StatusNotFound {
+		return false, fmt.Errorf("the secret %s does not exist in the project %s: the home "+
+			"stack makes it. Install the home first with `clanker install --cloud gcp`, then "+
+			"run the command again", s.ID(), s.Project)
+	}
 	if err != nil {
 		return false, fmt.Errorf("add a version to the secret %s: %w", s.ID(), err)
 	}
 	return true, nil
 }
 
-// setReader makes the reader of the setting the only member of the policy of its secret.
-func setReader(ctx context.Context, service *secretmanager.Service, s Setting) error {
-	policy := &secretmanager.Policy{Bindings: []*secretmanager.Binding{
-		{Role: readerRole, Members: []string{s.Reader}}}}
-	_, err := service.Projects.Secrets.SetIamPolicy(s.path(),
-		&secretmanager.SetIamPolicyRequest{Policy: policy}).Context(ctx).Do()
-	if err != nil {
-		return fmt.Errorf("make %s the only reader of the secret %s: %w", s.Reader, s.ID(),
-			err)
-	}
-	return nil
-}
-
-// create makes the secret of the setting with no version. A secret that exists stays as it
-// is.
-func create(ctx context.Context, service *secretmanager.Service, s Setting) error {
-	secret := &secretmanager.Secret{Labels: s.Labels, Replication: &secretmanager.Replication{
-		UserManaged: &secretmanager.UserManaged{Replicas: []*secretmanager.Replica{
-			{Location: s.Region}}}}}
-	_, err := service.Projects.Secrets.Create("projects/"+s.Project, secret).
-		SecretId(s.ID()).Context(ctx).Do()
-	if err == nil || status(err) == http.StatusConflict {
-		return nil
-	}
-	return fmt.Errorf("make the secret %s in the project %s: %w", s.ID(), s.Project, err)
-}
-
 // holds reports whether the latest version of the secret holds value. A secret whose latest
-// version is missing, disabled or destroyed holds nothing.
+// version is missing, disabled or destroyed holds nothing, and so does a secret that does
+// not exist: AddVersion says so.
 func holds(ctx context.Context, service *secretmanager.Service, s Setting,
 	value []byte) (bool, error) {
 	answer, err := service.Projects.Secrets.Versions.Access(s.path() + "/versions/latest").
 		Context(ctx).Do()
-	if code := status(err); code == http.StatusNotFound || code == http.StatusBadRequest {
+	if noEnabledVersion(err) {
 		return false, nil
 	}
 	if err != nil {
@@ -142,21 +98,41 @@ func holds(ctx context.Context, service *secretmanager.Service, s Setting,
 	return bytes.Equal(data, value), nil
 }
 
-// Delete deletes the secret of the setting with its versions, and reports whether it did. A
-// secret that does not exist is not an error.
-func Delete(ctx context.Context, service *secretmanager.Service, s Setting) (bool, error) {
+// DestroyVersions destroys each version of the secret of the setting that is not destroyed,
+// so that the secret holds no value and the core starts without the setting. It returns how
+// many it destroyed. The secret stays for the destroy of the home stack, which made it; a
+// secret that does not exist has no version.
+func DestroyVersions(ctx context.Context, service *secretmanager.Service,
+	s Setting) (int, error) {
 	if err := s.check(); err != nil {
-		return false, err
+		return 0, err
 	}
-	_, err := service.Projects.Secrets.Delete(s.path()).Context(ctx).Do()
+	var names []string
+	err := service.Projects.Secrets.Versions.List(s.path()).Context(ctx).Pages(ctx,
+		func(page *secretmanager.ListSecretVersionsResponse) error {
+			for _, version := range page.Versions {
+				if version.State != destroyedState {
+					names = append(names, version.Name)
+				}
+			}
+			return nil
+		})
 	if status(err) == http.StatusNotFound {
-		return false, nil
+		return 0, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("delete the secret %s in the project %s: %w", s.ID(),
-			s.Project, err)
+		return 0, fmt.Errorf("list the versions of the secret %s in the project %s: %w",
+			s.ID(), s.Project, err)
 	}
-	return true, nil
+	for _, name := range names {
+		_, err := service.Projects.Secrets.Versions.Destroy(name,
+			&secretmanager.DestroySecretVersionRequest{}).Context(ctx).Do()
+		if err != nil {
+			return 0, fmt.Errorf("destroy the version %s of the secret %s: %w", name, s.ID(),
+				err)
+		}
+	}
+	return len(names), nil
 }
 
 // status returns the HTTP status of a refusal of Google, or 0.

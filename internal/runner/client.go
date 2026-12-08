@@ -3,12 +3,14 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -43,16 +45,25 @@ type Client struct {
 const (
 	logInterval       = 500 * time.Millisecond
 	heartbeatInterval = 10 * time.Second
-	// fetchAttempts is how many times the runner makes the first fetch of its job while the
-	// core answers 503 Service Unavailable: a Verifier answers so when it cannot check the
-	// proof of the runner yet, for example before Cloud Run named the execution. The waits
-	// between the attempts start at firstFetchWait and double: 2, 4, 8, 16 and 32 seconds,
-	// 62 seconds in all.
-	fetchAttempts = 6
+	// FirstFetchFor is the most time that the first fetch of the job takes. The runner asks
+	// again for that long after its first attempt while the core answers 503 Service
+	// Unavailable or no answer comes. A Verifier answers 503 when it cannot check the proof
+	// of the runner yet, for example before Cloud Run named the execution. No answer comes
+	// while the network of a new task does not connect yet: Google documents delays of a
+	// minute or more at the start of an instance with Direct VPC egress
+	// (https://docs.cloud.google.com/run/docs/configuring/vpc-direct-vpc). The waits between
+	// the attempts start at firstFetchWait and double up to 16 times it: 2, 4, 8, 16, 32, 32
+	// and 32 seconds, so the seventh attempt starts after 94 seconds. Each attempt ends when
+	// the time is over.
+	FirstFetchFor = 2 * time.Minute
 )
 
-// firstFetchWait is the wait before the second attempt of the first fetch. Tests shorten it.
-var firstFetchWait = 2 * time.Second
+// firstFetchWait is the wait before the second attempt of the first fetch, and
+// firstFetchTime the time of all its attempts. Tests shorten them.
+var (
+	firstFetchWait = 2 * time.Second
+	firstFetchTime = FirstFetchFor
+)
 
 // statusError is an answer of the core with a status of 300 or more.
 type statusError struct {
@@ -176,29 +187,67 @@ func (c *Client) fetch(ctx context.Context) (jobspec.Spec, error) {
 }
 
 // firstFetch asks the core for the job with the headers of identity. While the core answers
-// 503 Service Unavailable, it asks again with the same headers, fetchAttempts times in all.
-// Every other answer ends it.
+// 503 Service Unavailable, or no answer comes, it asks again with the same headers until
+// firstFetchTime is over. Every other answer ends it. When the time ends an attempt, the
+// error is that of the attempt before it, which says why the runner did not get the job.
 func (c *Client) firstFetch(ctx context.Context, identity http.Header) ([]byte, http.Header,
 	error) {
+	start := time.Now()
+	attempts, cancel := context.WithDeadline(ctx, start.Add(firstFetchTime))
+	defer cancel()
 	wait := firstFetchWait
+	var previous error
 	for attempt := 1; ; attempt++ {
-		raw, header, err := c.exchange(ctx, http.MethodGet, "job", nil, identity)
-		var answer *statusError
-		if !errors.As(err, &answer) || answer.status != http.StatusServiceUnavailable {
+		raw, header, err := c.exchange(attempts, http.MethodGet, "job", nil, identity)
+		if err == nil || !askAgain(err) || ctx.Err() != nil {
 			return raw, header, err
 		}
-		if attempt == fetchAttempts {
-			return nil, nil, fmt.Errorf("%w. The runner asked %d times", err, fetchAttempts)
+		err = causeOf(err, previous)
+		previous = err
+		if time.Since(start)+wait >= firstFetchTime {
+			return nil, nil, fmt.Errorf("%w. The runner asked %d times in %s", err, attempt,
+				time.Since(start).Round(time.Second))
 		}
-		slog.Warn("the core cannot give the job now, so the runner asks again",
-			"attempt", attempt, "wait", wait, "answer", answer.text)
+		slog.Warn(waitReason(err), "attempt", attempt, "wait", wait, "error", err.Error())
 		select {
 		case <-ctx.Done():
 			return nil, nil, fmt.Errorf("%w (last answer: %w)", ctx.Err(), err)
 		case <-time.After(wait):
 		}
-		wait *= 2
+		wait = min(wait*2, 16*firstFetchWait)
 	}
+}
+
+// causeOf returns the error of an attempt of the first fetch, or the error of the attempt
+// before it when the end of the time of the first fetch stopped this one.
+func causeOf(err, previous error) error {
+	if previous != nil && errors.Is(err, context.DeadlineExceeded) {
+		return previous
+	}
+	return err
+}
+
+// askAgain reports whether the first fetch asks again after err: the core answered 503, or
+// no answer came. Another status is a refusal of the core, and a certificate that the runner
+// does not trust stays the same after a wait: neither is asked again.
+func askAgain(err error) bool {
+	var answer *statusError
+	if errors.As(err, &answer) {
+		return answer.status == http.StatusServiceUnavailable
+	}
+	var noAnswer *url.Error
+	var certificate *tls.CertificateVerificationError
+	return errors.As(err, &noAnswer) && !errors.As(err, &certificate)
+}
+
+// waitReason is the line of the log of an attempt of the first fetch that the runner makes
+// again.
+func waitReason(err error) string {
+	var answer *statusError
+	if errors.As(err, &answer) {
+		return "the core cannot give the job now, so the runner asks again"
+	}
+	return "the runner does not reach the core now, so it asks again"
 }
 
 // Serve runs the one job of the token and reports its result. It returns an error only

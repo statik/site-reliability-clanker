@@ -88,7 +88,7 @@ func TestTheGCPInstallerRefusesARunnerImageWithoutAMD64(t *testing.T) {
 	s.installer.RunnerImage = arm64.Reference()
 	s.core.forgetWriters()
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 7 of 12 (Copy the runner image)") ||
+	if err == nil || !strings.Contains(err.Error(), "step 7 of 13 (Copy the runner image)") ||
 		!strings.Contains(err.Error(), "which Cloud Run runs as linux/amd64") ||
 		!strings.Contains(err.Error(), "is for linux/arm64 and not for linux/amd64") {
 		t.Fatalf("err = %v\n%s", err, s.log())
@@ -114,7 +114,7 @@ func TestTheGCPInstallerNeedsARunnerImageByItsDigest(t *testing.T) {
 		s := newGCPStage(t)
 		s.installer.RunnerImage = image
 		_, err := s.install(s.input())
-		if err == nil || !strings.Contains(err.Error(), "step 1 of 12") ||
+		if err == nil || !strings.Contains(err.Error(), "step 1 of 13") ||
 			!strings.Contains(err.Error(), want) {
 			t.Errorf("--runner-image %q: %v, want %q", image, err, want)
 		}

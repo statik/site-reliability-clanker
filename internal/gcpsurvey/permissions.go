@@ -14,40 +14,77 @@ import (
 // denyPermission lets a person create an IAM deny policy.
 const denyPermission = "iam.denypolicies.create"
 
-// needed are the permissions that the home stack needs on the project, by area.
-var needed = []struct{ area, name string }{
-	{"Compute", "compute.instances.create"},
-	{"Compute", "compute.instanceTemplates.create"},
-	{"Compute", "compute.instanceGroupManagers.create"},
-	{"Compute", "compute.images.create"},
-	{"Compute", "compute.subnetworks.use"},
-	{"Compute", "compute.firewalls.create"},
-	{"Compute", "compute.addresses.createInternal"},
-	{"Compute", "compute.regionHealthChecks.create"},
-	{"Compute", "compute.regionBackendServices.create"},
-	{"Compute", "compute.regionUrlMaps.create"},
-	{"Compute", "compute.regionTargetHttpsProxies.create"},
-	{"Compute", "compute.forwardingRules.create"},
-	{"IAM service accounts", "iam.serviceAccounts.create"},
-	{"IAM service accounts", "iam.serviceAccounts.actAs"},
-	{"IAM service accounts", "iam.serviceAccounts.getAccessToken"},
-	{"IAM service accounts", "resourcemanager.projects.setIamPolicy"},
-	{"Secret Manager", "secretmanager.secrets.create"},
-	{"Secret Manager", "secretmanager.versions.add"},
-	{"Cloud SQL", "cloudsql.instances.create"},
-	{"Certificate Manager", "certificatemanager.certs.create"},
-	{"Certificate Manager", "certificatemanager.dnsauthorizations.create"},
-	{"DNS", "dns.managedZones.create"},
-	{"DNS", "dns.changes.create"},
-	{"Artifact Registry", "artifactregistry.repositories.create"},
-	{"Artifact Registry", "artifactregistry.repositories.uploadArtifacts"},
-	{"Storage", "storage.buckets.create"},
-	{"Cloud Run", "run.jobs.create"},
-	{"Cloud Run", "run.jobs.setIamPolicy"},
-	{"Vertex AI", "aiplatform.endpoints.predict"},
-	{"Org Policy", "orgpolicy.policy.get"},
-	{"Asset Inventory", "cloudasset.assets.searchAllResources"},
-	{"Logging", "logging.logEntries.list"},
+// Use is a run of the installer that needs a permission: Install, Removal, or both.
+type Use int
+
+// The runs of the installer. A permission with neither is one that only the survey reports.
+const (
+	Install Use = 1 << iota
+	Removal
+)
+
+// needed are the permissions that the person needs on the project, by area, and the runs of
+// the installer that need each one: the home stack, the import of the image of the core and
+// the copy of the runner image, layer 00-bootstrap and its setting, and the removal, which
+// stops the core and the runners, destroys the layers and the home, and checks that nothing
+// is left. Google accepts at most 100 permissions in one test.
+var needed = []struct {
+	area, name string
+	uses       Use
+}{
+	{"Compute", "compute.instances.create", Install},
+	{"Compute", "compute.instanceTemplates.create", Install},
+	{"Compute", "compute.instanceGroupManagers.create", Install},
+	{"Compute", "compute.instanceGroupManagers.update", Removal},
+	{"Compute", "compute.images.create", Install},
+	{"Compute", "compute.subnetworks.use", Install},
+	{"Compute", "compute.firewalls.create", Install},
+	{"Compute", "compute.addresses.createInternal", Install},
+	{"Compute", "compute.addresses.deleteInternal", Removal},
+	{"Compute", "compute.regionHealthChecks.create", Install},
+	{"Compute", "compute.regionBackendServices.create", Install},
+	{"Compute", "compute.regionUrlMaps.create", Install},
+	{"Compute", "compute.regionTargetHttpsProxies.create", Install},
+	{"Compute", "compute.forwardingRules.create", Install},
+	{"IAM service accounts", "iam.serviceAccounts.create", Install},
+	{"IAM service accounts", "iam.serviceAccounts.delete", Removal},
+	{"IAM service accounts", "iam.serviceAccounts.actAs", Install},
+	{"IAM service accounts", "iam.serviceAccounts.setIamPolicy", Install},
+	{"IAM service accounts", "iam.serviceAccounts.getAccessToken", 0},
+	{"IAM service accounts", "resourcemanager.projects.setIamPolicy", Install | Removal},
+	{"IAM roles", "iam.roles.create", Install},
+	{"IAM roles", "iam.roles.delete", Removal},
+	{"Secret Manager", "secretmanager.secrets.create", Install},
+	{"Secret Manager", "secretmanager.secrets.setIamPolicy", Install},
+	{"Secret Manager", "secretmanager.secrets.delete", Removal},
+	{"Secret Manager", "secretmanager.versions.add", Install},
+	{"Secret Manager", "secretmanager.versions.access", Install},
+	{"Secret Manager", "secretmanager.versions.list", Removal},
+	{"Secret Manager", "secretmanager.versions.destroy", Removal},
+	{"Cloud SQL", "cloudsql.instances.create", Install},
+	{"Cloud SQL", "cloudsql.instances.update", Removal},
+	{"Cloud SQL", "cloudsql.instances.delete", Removal},
+	{"Certificate Manager", "certificatemanager.certs.create", Install},
+	{"Certificate Manager", "certificatemanager.dnsauthorizations.create", Install},
+	{"DNS", "dns.managedZones.create", Install},
+	{"DNS", "dns.changes.create", Install},
+	{"Artifact Registry", "artifactregistry.repositories.create", Install},
+	{"Artifact Registry", "artifactregistry.repositories.uploadArtifacts", Install},
+	{"Storage", "storage.buckets.create", Install},
+	{"Storage", "storage.buckets.get", Install | Removal},
+	{"Storage", "storage.buckets.setIamPolicy", Install},
+	{"Storage", "storage.buckets.delete", Removal},
+	{"Storage", "storage.objects.create", Install | Removal},
+	{"Storage", "storage.objects.delete", Removal},
+	{"Service Usage", "serviceusage.services.enable", Install},
+	{"Cloud Run", "run.jobs.create", Install},
+	{"Cloud Run", "run.jobs.setIamPolicy", Install},
+	{"Cloud Run", "run.executions.list", Removal},
+	{"Cloud Run", "run.executions.cancel", Removal},
+	{"Vertex AI", "aiplatform.endpoints.predict", 0},
+	{"Org Policy", "orgpolicy.policy.get", Install},
+	{"Asset Inventory", "cloudasset.assets.searchAllResources", Removal},
+	{"Logging", "logging.logEntries.list", 0},
 }
 
 // tester asks whether the person has permissions on one resource and returns the ones the
@@ -121,6 +158,31 @@ func hasEach(ctx context.Context, test tester, permissions []string) (map[string
 		}
 	}
 	return answers, refused, nil
+}
+
+// Lacking returns the permissions on the project that the run needs and that the person of
+// the sign-in of services does not have: each one that Google answers No for, in the order
+// of the survey. A name that Google does not accept on a project is Unknown, as in the
+// survey, and not lacking. The installer asks it before it changes anything.
+func Lacking(ctx context.Context, services Services, project string, run Use) ([]string,
+	error) {
+	names := []string{}
+	for _, permission := range needed {
+		if permission.uses&run != 0 {
+			names = append(names, permission.name)
+		}
+	}
+	answers, err := has(ctx, projectTester(services.ResourceManager, project), names)
+	if err != nil {
+		return nil, errors.New(explain(err))
+	}
+	lacking := []string{}
+	for _, name := range names {
+		if answers[name] == No {
+			lacking = append(lacking, name)
+		}
+	}
+	return lacking, nil
 }
 
 // checkPermissions fills the permissions of the report.

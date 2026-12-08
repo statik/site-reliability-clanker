@@ -151,6 +151,15 @@ func (p *Project) checkBucket(bucket string) error {
 		Message: "The specified bucket does not exist."}
 }
 
+// getBucket answers a bucket of Buckets, or 404.
+func (p *Project) getBucket(r *http.Request, _ []byte) (any, error) {
+	bucket := r.PathValue("bucket")
+	if err := p.checkBucket(bucket); err != nil {
+		return nil, err
+	}
+	return storage.Bucket{Name: bucket}, nil
+}
+
 // getObject answers the metadata of an object. A bucket or an object that does not exist
 // gives 404, as Cloud Storage answers.
 func (p *Project) getObject(r *http.Request, _ []byte) (any, error) {

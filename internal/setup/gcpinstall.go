@@ -22,8 +22,8 @@ import (
 )
 
 // GCPInstallSteps are the steps of an installation on Google Cloud, in order: phase 1 of the
-// home stack, then the core and the jobs of its runners in phase 2 (#388). The installer
-// does not apply 00-bootstrap yet: `clanker bootstrap --cloud gcp` does.
+// home stack, layer 00-bootstrap, then the core and the jobs of its runners in phase 2
+// (#388). The core reads the outputs of 00-bootstrap at its first start, as on AWS.
 var GCPInstallSteps = []string{
 	"Check this machine and the Google Cloud sign-in",
 	"Check the inputs",
@@ -33,6 +33,7 @@ var GCPInstallSteps = []string{
 	"Reach Keycloak through the load balancer",
 	"Copy the runner image",
 	"Make the image of the core",
+	"Apply layer 00-bootstrap",
 	"Take a backup of the database before the upgrade",
 	"Start the core (phase 2)",
 	"Reach the dashboard through the load balancer",
@@ -88,11 +89,13 @@ type GCPInstaller struct {
 	Downloads string
 	// IAP is the address of the TCP forwarding of Identity-Aware Proxy, or "" for Google.
 	IAP string
+	// Layers applies 00-bootstrap and destroys the layers with the sign-in of the person.
+	Layers GCPLayers
 	// delegationTime, certificateTime and proofTime are the waits for the delegation, the
 	// certificate and the proof of the removal, coreGrace the time that a new core has to be
-	// healthy, and reachTime the wait for the dashboard. Zero means the constants of the
-	// package.
-	delegationTime, certificateTime, proofTime, coreGrace, reachTime time.Duration
+	// healthy, reachTime the wait for the dashboard, and stopTime the wait for the core and
+	// the runners to stop in the removal. Zero means the constants of the package.
+	delegationTime, certificateTime, proofTime, coreGrace, reachTime, stopTime time.Duration
 }
 
 // GCPInstallInput is what the person chooses. An empty field takes the value of
@@ -294,8 +297,8 @@ func (i *GCPInstaller) Install(ctx context.Context, in GCPInstallInput, report R
 	r.record.FinalBackup = ""
 	err = r.steps(ctx, report, GCPInstallSteps, []func(context.Context) error{r.installPreflight,
 		r.checkInputs, r.phaseOne, r.delegate, r.waitCertificate, r.reachKeycloak,
-		r.copyRunner, r.makeImage, r.backupBeforeUpgrade, r.phaseTwo, r.reachDashboard,
-		r.pruneImages})
+		r.copyRunner, r.makeImage, r.bootstrapLayers, r.backupBeforeUpgrade, r.phaseTwo,
+		r.reachDashboard, r.pruneImages})
 	if err != nil {
 		return GCPInstallResult{}, err
 	}
@@ -305,9 +308,9 @@ func (i *GCPInstaller) Install(ctx context.Context, in GCPInstallInput, report R
 	}
 	result := r.result()
 	r.log("The control plane runs in the project %s: the dashboard at %s, Keycloak at %s. "+
-		"It starts its runners on Cloud Run. It plans no layer until clanker bootstrap "+
-		"--cloud gcp --env %s writes the setting CLANKER_GCP_BOOTSTRAP, which the core reads "+
-		"when it starts.", r.vars.Project, result.DashboardURL, result.KeycloakURL, r.in.Env)
+		"It plans the layers above 00-bootstrap with the agent identities of that layer and "+
+		"starts its runners on Cloud Run.", r.vars.Project, result.DashboardURL,
+		result.KeycloakURL)
 	if result.Access == AccessTunnel {
 		r.log("Open the dashboard through the tunnel: in the desktop app, choose Open "+
 			"Dashboard Through Tunnel… with the project %s, the zone %s, the group %s and the "+

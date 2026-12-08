@@ -2,6 +2,7 @@ package gcpsecrets_test
 
 import (
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -105,11 +106,27 @@ func TestLoadSaysWhatToCheckWhenAccessIsDenied(t *testing.T) {
 	}
 }
 
-func TestLoadFailsForASecretWithNoVersion(t *testing.T) {
-	p := &gcptest.Project{Secrets: map[string][]byte{"clanker-prod-CLANKER_ADMIN_EMAIL": nil}}
-	_, err := load(t, p, "prod")
-	if err == nil || !strings.Contains(err.Error(), "no enabled version") {
-		t.Fatalf("got %v", err)
+// The home stack makes the secret of CLANKER_GCP_BOOTSTRAP with no version, so the core
+// starts without that setting until the bootstrap adds it, and keeps the others.
+func TestLoadLeavesOutASecretWithNoEnabledVersion(t *testing.T) {
+	p := &gcptest.Project{Secrets: map[string][]byte{
+		"clanker-prod-CLANKER_GCP_BOOTSTRAP": nil,
+		"clanker-prod-CLANKER_ADMIN_EMAIL":   []byte("admin@example.test")}}
+	settings, err := load(t, p, "prod")
+	want := map[string]string{"CLANKER_ADMIN_EMAIL": "admin@example.test"}
+	if err != nil || !reflect.DeepEqual(settings, want) {
+		t.Fatalf("settings %v, error %v; want %v", settings, err, want)
+	}
+}
+
+// Secret Manager answers 404 for the latest version of a secret with no version at all.
+func TestLoadLeavesOutASecretWhoseLatestVersionIsNotFound(t *testing.T) {
+	p := &gcptest.Project{Secrets: map[string][]byte{"clanker-prod-CLANKER_GCP_BOOTSTRAP": nil}}
+	p.Fail("secretmanager.secrets.versions.access", gcptest.Error{Status: http.StatusNotFound,
+		Reason: "notFound", Message: "Secret Version [latest] not found."})
+	settings, err := load(t, p, "prod")
+	if err != nil || len(settings) != 0 {
+		t.Fatalf("settings %v, error %v; want none", settings, err)
 	}
 }
 

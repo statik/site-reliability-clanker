@@ -972,6 +972,19 @@ entries:
       it. The provider reads each version back.
   - layer: home
     roles: [person]
+    resource: setting CLANKER_GCP_BOOTSTRAP
+    phases: [create, delete]
+    permissions: [secretmanager.versions.access, secretmanager.versions.add,
+      secretmanager.versions.list, secretmanager.versions.destroy]
+    on: "//secretmanager.googleapis.com/projects/{project}/secrets/clanker-{env}-CLANKER_GCP_BOOTSTRAP"
+    source: [internal/gcpsecrets/write.go]
+    note: >-
+      The outputs of 00-bootstrap. The home stack makes the secret with no version. The
+      bootstrap reads the latest version and adds the outputs of the layer when they changed;
+      the destroy lists the versions and destroys each one. The installer and `clanker
+      bootstrap --cloud gcp` run the same code.
+  - layer: home
+    roles: [person]
     resource: registry
     phases: [create]
     permissions: [artifactregistry.repositories.create, artifactregistry.repositories.get]
@@ -1064,11 +1077,37 @@ entries:
       compute.instanceGroups.list, compute.instanceGroupManagers.list,
       compute.instanceTemplates.list, compute.images.list,
       secretmanager.secrets.list, cloudsql.instances.list,
-      resourcemanager.projects.getIamPolicy, run.jobs.list, artifactregistry.repositories.list]
+      resourcemanager.projects.getIamPolicy, run.jobs.list, artifactregistry.repositories.list,
+      storage.buckets.get]
     source: [internal/setup/gcpprove.go]
     note: >-
       The proof that nothing is left: Cloud Asset Inventory by the label clanker_env, and lists
-      of the types without labels.
+      of the types without labels, with the accounts and the buckets of 00-bootstrap by their
+      names.
+  - layer: home
+    roles: [person]
+    resource: removal stops the core and the runners
+    phases: [update]
+    permissions: [compute.instanceGroupManagers.get, compute.instanceGroupManagers.update,
+      compute.zoneOperations.get, run.jobs.list, run.executions.list, run.executions.cancel]
+    source: [internal/setup/gcpstop.go]
+    note: >-
+      `clanker uninstall --cloud gcp` resizes the group of the core to 0 and waits until it has
+      no VM, then cancels each execution of a runner job that has not ended.
+  - layer: home
+    roles: [person]
+    resource: removal of the layers
+    phases: [delete]
+    permissions: [storage.buckets.get, compute.addresses.deleteInternal, compute.addresses.get,
+      compute.zones.list, compute.subnetworks.get, compute.globalAddresses.get,
+      compute.regionOperations.get]
+    source: [internal/setup/gcplayers.go, platform/stacks/gcp/10-network]
+    note: >-
+      The removal checks whether the state bucket exists, then destroys each layer with state
+      in it with the sign-in of the person, the top one first. It refuses while 20-cluster or a
+      layer above it has resources, so only 10-network can have resources to destroy: its
+      internal address, and the data sources that its plan reads. The state calls are the
+      entries of the gcs backend of 00-bootstrap.
   - layer: home
     roles: [person]
     resource: removal of the core and the runners

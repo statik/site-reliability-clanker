@@ -1237,8 +1237,8 @@ function drawGcpCreate() {
       ? "Fix the cause that the log names, then press Create again. It goes on from the step that failed."
       : "This takes a while: the database and the certificate take the longest. When the log shows the 4 NS " +
         "records, add them in the parent zone of the domain; the installer waits for them. Then it copies the " +
-        "runner image, makes the image of the core, starts the core with a Cloud Run job for each runner and " +
-        "shows its serial port."),
+        "runner image, makes the image of the core, applies layer 00-bootstrap, starts the core with a Cloud " +
+        "Run job for each runner and shows its serial port."),
     jobSteps(view.job),
     plansBlock(view.job),
     jobBlock(),
@@ -1257,8 +1257,8 @@ function drawGcpDone() {
   return [
     el("h1", {}, "Your control plane runs in Google Cloud."),
     el("p", { class: "lead" }, "The dashboard and Keycloak answer behind the internal load balancer with its " +
-      "certificate. The core starts its runners on Cloud Run. It plans no layer until clanker bootstrap --cloud " +
-      "gcp writes the setting CLANKER_GCP_BOOTSTRAP, which the core reads when it starts."),
+      "certificate. The installer applied layer 00-bootstrap and wrote its outputs as the setting " +
+      "CLANKER_GCP_BOOTSTRAP. The core plans the layers above it and starts its runners on Cloud Run."),
     el("dl", { class: "facts" },
       el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, result.dashboard_url)),
       el("div", {}, el("dt", {}, "Keycloak"), el("dd", {}, result.keycloak_url)),
@@ -1268,7 +1268,9 @@ function drawGcpDone() {
     ...gcpOpening(result),
     notice(),
     el("h2", {}, "Remove"),
-    el("p", { class: "help" }, "Remove deletes everything that Create made and checks that nothing is left. Cloud " +
+    el("p", { class: "help" }, "Remove stops the core and its runners, destroys the layers of the environment " +
+      "and everything that Create made, and checks that nothing is left. It refuses while layer 20-cluster or a " +
+      "layer above it has resources. Cloud " +
       `SQL keeps a final backup of the database for 30 days unless you choose none. Type ${view.state.env} to ` +
       "confirm. Then delete the NS records in the parent zone."),
     el("label", { class: "check" },

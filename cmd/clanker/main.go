@@ -45,10 +45,10 @@ Usage:
   clanker bootstrap --cloud gcp --env NAME --project ID --region NAME [--deny-guard=false]
                                     apply layer 00-bootstrap on Google Cloud with the
                                     sign-in that clanker gcp survey uses, move its state into
-                                    the bucket ID-NAME-state that it creates, and write the
-                                    setting CLANKER_GCP_BOOTSTRAP to Secret Manager as the
-                                    secret clanker-NAME-CLANKER_GCP_BOOTSTRAP, which only the
-                                    service account of the core of the home stack reads.
+                                    the bucket ID-NAME-state that it creates, and add the
+                                    setting CLANKER_GCP_BOOTSTRAP as a version of the secret
+                                    clanker-NAME-CLANKER_GCP_BOOTSTRAP, which the home stack
+                                    makes. clanker install --cloud gcp runs it too.
                                     --deny-guard=false makes no IAM deny policy for the
                                     agent identities
   clanker install --cloud aws --env NAME [--profile NAME]
@@ -147,8 +147,9 @@ Usage:
                                     check the state of each layer of a Google Cloud
                                     environment, destroy each layer with resources from 50-app
                                     down, then move 00-bootstrap out of its bucket, destroy it
-                                    and delete the secret clanker-NAME-CLANKER_GCP_BOOTSTRAP.
-                                    It destroys nothing while 20-cluster has resources
+                                    and destroy the versions of the secret
+                                    clanker-NAME-CLANKER_GCP_BOOTSTRAP. It destroys nothing
+                                    while 20-cluster or a layer above it has resources
   clanker reset                     destroy the local environment and remove its history
                                     and its saved setup; the next start begins again
   clanker sink                      run the local webhook sink alone

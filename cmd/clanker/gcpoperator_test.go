@@ -3,19 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"golang.org/x/oauth2"
-	secretmanager "google.golang.org/api/secretmanager/v1"
 
 	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 	"github.com/statik/site-reliability-clanker/internal/gcpauth/gcpauthtest"
@@ -24,6 +21,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/gcptarget"
 	"github.com/statik/site-reliability-clanker/internal/gcptest"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/setup"
 )
 
 // The environment test-env on Google Cloud in the project of the stand-in: the bucket of its
@@ -83,7 +81,8 @@ const gcpPrintedOutputs = `{
 
 // gcpOperatorFake is operatorFake on Google Cloud: the stacks of Google Cloud with their
 // fixtures, the sign-in of the person, and a stand-in for the Google APIs of the project.
-// The state bucket does not exist until holdInBucket puts a state into it.
+// The state bucket does not exist until holdInBucket puts a state into it. The project has
+// the secret of the setting with no version, as the home stack makes it.
 type gcpOperatorFake struct {
 	*operatorFake
 	project *gcptest.Project
@@ -92,7 +91,8 @@ type gcpOperatorFake struct {
 func newGCPOperatorFake(t *testing.T) *gcpOperatorFake {
 	t.Helper()
 	f := &gcpOperatorFake{operatorFake: newOperatorFake(t),
-		project: &gcptest.Project{Token: gcpPersonToken}}
+		project: &gcptest.Project{Token: gcpPersonToken,
+			Secrets: map[string][]byte{gcpTestSetting: nil}}}
 	gcptest.Start(t, f.project)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(gcpauth.TestEndpointEnv, f.project.URL())
@@ -202,7 +202,7 @@ func TestBootstrapOnGCPMovesTheStateIntoTheBucketAndWritesTheSetting(t *testing.
 		t.Error("the local state file is left after the move into the bucket")
 	}
 	checkGCPSetting(t, f)
-	checkGCPSecretMade(t, f)
+	checkGCPOnlyAVersionAdded(t, f)
 	checkGCPSignIn(t, f)
 }
 
@@ -229,38 +229,36 @@ func checkGCPSetting(t *testing.T, f *gcpOperatorFake) {
 	}
 }
 
-// checkGCPSecretMade checks that the secret of the setting was made once, with its replica in
-// the region and the labels of the layer, and that only the core reads it.
-func checkGCPSecretMade(t *testing.T, f *gcpOperatorFake) {
+// checkGCPOnlyAVersionAdded checks that the bootstrap added one version to the secret that
+// the home stack made, and neither made a secret nor changed the policy of one: the person
+// needs no right to do either.
+func checkGCPOnlyAVersionAdded(t *testing.T, f *gcpOperatorFake) {
 	t.Helper()
-	var made secretmanager.Secret
-	creates := f.project.Calls("secretmanager.secrets.create")
-	if len(creates) != 1 || json.Unmarshal(creates[0].Body, &made) != nil ||
-		!strings.Contains(creates[0].Path, "secretId="+gcpTestSetting) {
-		t.Fatalf("create calls: %+v", creates)
+	added := f.project.Calls("secretmanager.secrets.addVersion")
+	if len(added) != 1 || !strings.Contains(added[0].Path, "/secrets/"+gcpTestSetting+
+		":addVersion") {
+		t.Errorf("addVersion calls: %+v", added)
 	}
-	want := &secretmanager.Replication{UserManaged: &secretmanager.UserManaged{
-		Replicas: []*secretmanager.Replica{{Location: "us-central1"}}}}
-	labels := map[string]string{"clanker_env": "test-env", "clanker_layer": "00-bootstrap"}
-	if !reflect.DeepEqual(made.Replication, want) || !reflect.DeepEqual(made.Labels, labels) {
-		t.Errorf("the secret was made with %s", creates[0].Body)
+	for _, method := range []string{"secretmanager.secrets.create",
+		"secretmanager.secrets.setIamPolicy"} {
+		if calls := f.project.Calls(method); len(calls) != 0 {
+			t.Errorf("the bootstrap called %s: %+v", method, calls)
+		}
 	}
-	checkGCPCoreReadsOnly(t, f)
 }
 
-// checkGCPCoreReadsOnly checks that the policy of the secret of the setting has one binding:
-// the service account of the core as its reader.
-func checkGCPCoreReadsOnly(t *testing.T, f *gcpOperatorFake) {
-	t.Helper()
-	var asked secretmanager.SetIamPolicyRequest
-	sets := f.project.Calls("secretmanager.secrets.setIamPolicy")
-	if len(sets) != 1 || json.Unmarshal(sets[0].Body, &asked) != nil || asked.Policy == nil {
-		t.Fatalf("setIamPolicy calls: %+v", sets)
+// Without the secret that the home stack makes, the bootstrap applies the layer and then
+// says to install the home first.
+func TestBootstrapOnGCPWithoutTheHomeSaysToInstallItFirst(t *testing.T) {
+	f := newGCPOperatorFake(t)
+	f.project.Update(func(p *gcptest.Project) { p.Secrets = nil })
+	err := bootstrapGCP(context.Background(), f.options(), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "the secret "+gcpTestSetting+" does not "+
+		"exist in the project fixture-project: the home stack makes it") {
+		t.Fatalf("error = %v, want one that says to install the home", err)
 	}
-	want := []*secretmanager.Binding{{Role: "roles/secretmanager.secretAccessor",
-		Members: []string{"serviceAccount:" + gcpTestCore}}}
-	if !reflect.DeepEqual(asked.Policy.Bindings, want) {
-		t.Errorf("the policy of the secret is %s", sets[0].Body)
+	if calls := f.project.Calls("secretmanager.secrets.create"); len(calls) != 0 {
+		t.Errorf("the bootstrap made the secret: %+v", calls)
 	}
 }
 
@@ -480,7 +478,7 @@ func withGCPLayerStates(f *gcpOperatorFake) {
 	})
 }
 
-func TestDestroyOnGCPDestroysTheLayersWithResourcesAndDeletesTheSetting(t *testing.T) {
+func TestDestroyOnGCPDestroysTheLayersWithResourcesAndTheVersionsOfTheSetting(t *testing.T) {
 	f := newGCPOperatorFake(t)
 	withGCPLayerStates(f)
 	var out bytes.Buffer
@@ -497,14 +495,28 @@ func TestDestroyOnGCPDestroysTheLayersWithResourcesAndDeletesTheSetting(t *testi
 	}
 	checkGCPNetworkDestroy(t, f)
 	checkBootstrapMovedOut(t, f.operatorFake)
-	if _, found := f.project.Secret(gcpTestSetting); found {
-		t.Error("the secret of the setting is left after the destroy of 00-bootstrap")
-	}
+	checkGCPSettingRemoved(t, f)
 	if !strings.Contains(out.String(), "Environment test-env is destroyed: each layer was "+
 		"checked") {
 		t.Errorf("the output does not end with the result: %s", out.String())
 	}
 	checkGCPSignIn(t, f)
+}
+
+// checkGCPSettingRemoved checks that the secret of the setting is left with no version for
+// the destroy of the home stack, so that a core that starts has no setting of 00-bootstrap.
+func checkGCPSettingRemoved(t *testing.T, f *gcpOperatorFake) {
+	t.Helper()
+	value, found := f.project.Secret(gcpTestSetting)
+	if !found || value != nil {
+		t.Errorf("the secret of the setting is there: %t, with the value %q", found, value)
+	}
+	if calls := f.project.Calls("secretmanager.secrets.versions.destroy"); len(calls) != 1 {
+		t.Errorf("versions destroyed: %+v", calls)
+	}
+	if calls := f.project.Calls("secretmanager.secrets.delete"); len(calls) != 0 {
+		t.Errorf("the destroy deleted the secret of the home stack: %+v", calls)
+	}
 }
 
 // checkGCPNetworkDestroy checks that 10-network was destroyed with its state in the gcs
@@ -525,23 +537,88 @@ func checkGCPNetworkDestroy(t *testing.T, f *gcpOperatorFake) {
 	}
 }
 
-func TestDestroyOnGCPDestroysNothingWhileTheClusterLayerHasResources(t *testing.T) {
-	f := newGCPOperatorFake(t)
-	withGCPLayerStates(f)
-	f.write(f.gcsPath("20-cluster"), gcpAppliedState)
-	err := destroyGCP(context.Background(), f.options(), io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "layer 20-cluster of test-env has 2 "+
-		"resources") || !strings.Contains(err.Error(), "Nothing was destroyed") {
-		t.Fatalf("error = %v, want the refusal of a destroy with a cluster", err)
+// The destroy refuses while 20-cluster or a layer above it has resources, and names each
+// one: the steps in the cluster around the destroy of 40-platform are not built yet.
+func TestDestroyOnGCPDestroysNothingWhileALayerFromTheClusterUpHasResources(t *testing.T) {
+	cases := map[string]struct {
+		layers []string
+		want   string
+	}{
+		"the cluster": {[]string{"20-cluster"}, "resources: 20-cluster has 2."},
+		"the platform without the cluster": {[]string{"40-platform"},
+			"resources: 40-platform has 2."},
+		"the cluster and the app": {[]string{"20-cluster", "50-app"},
+			"resources: 20-cluster has 2, 50-app has 2."},
 	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newGCPOperatorFake(t)
+			withGCPLayerStates(f)
+			for _, layer := range c.layers {
+				f.write(f.gcsPath(layer), gcpAppliedState)
+			}
+			err := destroyGCP(context.Background(), f.options(), io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "layers of test-env from "+
+				"20-cluster up have "+c.want) ||
+				!strings.Contains(err.Error(), "Nothing was destroyed") {
+				t.Fatalf("error = %v, want the refusal that names %v", err, c.layers)
+			}
+			checkNothingDestroyed(t, f)
+		})
+	}
+}
+
+// checkNothingDestroyed checks that no layer was destroyed or moved, and that the setting
+// keeps its value.
+func checkNothingDestroyed(t *testing.T, f *gcpOperatorFake) {
+	t.Helper()
 	for _, call := range f.calls() {
 		if strings.Contains(call, "-destroy") || strings.Contains(call, "-migrate-state") {
 			t.Errorf("the refusal was followed by %q", call)
 		}
 	}
-	if _, found := f.project.Secret(gcpTestSetting); !found {
-		t.Error("the secret of the setting was deleted")
+	if value, _ := f.project.Secret(gcpTestSetting); value == nil {
+		t.Error("the versions of the setting were destroyed")
 	}
+}
+
+// The installer runs the same code as `clanker bootstrap --cloud gcp` and `clanker destroy
+// --cloud gcp`, with the sign-in, the OpenTofu and the directory of its run.
+func TestTheLayersOfTheGCPInstallerAreTheBootstrapAndTheDestroy(t *testing.T) {
+	f := newGCPOperatorFake(t)
+	t.Setenv(gcpimage.AccessTokenEnv, "")
+	layers := gcpWizardInstaller(f.options()).Layers
+	request := setup.GCPLayerRequest{Env: "test-env", Project: gcptest.DefaultID,
+		Region: "us-central1", WithoutDenyGuard: true, APIs: f.project.URL(),
+		Tokens:  oauth2.StaticTokenSource(&oauth2.Token{AccessToken: gcpPersonToken}),
+		DataDir: f.dataDir, Log: io.Discard}
+	ctx := context.Background()
+	if err := layers.Bootstrap(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	plans := f.callsOf("00-bootstrap", "plan")
+	if len(plans) != 1 || !strings.Contains(plans[0], " -var=deny_guard=false ") {
+		t.Errorf("the plan was made with %q, want deny_guard=false", plans)
+	}
+	checkGCPSetting(t, f)
+	checkGCPOnlyAVersionAdded(t, f)
+	checkGCPSignIn(t, f)
+	f.clearCalls()
+	f.write(f.gcsPath("20-cluster"), gcpAppliedState)
+	if err := layers.Check(ctx, request); err == nil ||
+		!strings.Contains(err.Error(), "20-cluster has 2") {
+		t.Fatalf("check = %v, want the refusal of the cluster", err)
+	}
+	checkNothingDestroyed(t, f)
+	f.write(f.gcsPath("20-cluster"), `{"version":4,"resources":[]}`)
+	if err := layers.Check(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	if err := layers.Destroy(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	checkBootstrapMovedOut(t, f.operatorFake)
+	checkGCPSettingRemoved(t, f)
 }
 
 func TestDestroyOnGCPDeletesNothingOfAPlanThatTheGuardRefuses(t *testing.T) {
@@ -555,8 +632,8 @@ func TestDestroyOnGCPDeletesNothingOfAPlanThatTheGuardRefuses(t *testing.T) {
 		t.Fatalf("error = %v, want the refusal of the plan of 10-network", err)
 	}
 	checkNothingApplied(t, f.operatorFake)
-	if _, found := f.project.Secret(gcpTestSetting); !found {
-		t.Error("the secret of the setting was deleted after a refused plan")
+	if value, _ := f.project.Secret(gcpTestSetting); value == nil {
+		t.Error("the versions of the setting were destroyed after a refused plan")
 	}
 }
 

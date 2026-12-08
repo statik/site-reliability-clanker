@@ -10,11 +10,18 @@ import (
 	"strings"
 
 	sqladmin "google.golang.org/api/sqladmin/v1"
+
+	"github.com/statik/site-reliability-clanker/internal/gcpsurvey"
 )
 
-// GCPRemoveSteps are the steps of the removal on Google Cloud, in order.
+// GCPRemoveSteps are the steps of the removal on Google Cloud, in the order of the removal
+// on AWS: the core stops first, so that it starts no runner, and the layers go before the
+// home, whose core account they name.
 var GCPRemoveSteps = []string{
 	"Check this machine and the Google Cloud sign-in",
+	"Stop the control plane",
+	"Stop the runner jobs",
+	"Destroy the layers of the environment",
 	"Turn off the deletion protection of the database",
 	"Delete the backups of the upgrades of the database",
 	"Destroy the home of the control plane",
@@ -36,8 +43,8 @@ func (i *GCPInstaller) Uninstall(ctx context.Context, in GCPInstallInput, report
 			"machine, or its inputs are gone", in.Env, r.home.jsonVars())
 	}
 	err = r.steps(ctx, report, GCPRemoveSteps, []func(context.Context) error{
-		r.removalPreflight, r.unprotectDatabase, r.deleteUpgradeBackups, r.destroyHome,
-		r.deleteImages, r.findFinalBackup, r.prove})
+		r.removalPreflight, r.stopCore, r.stopRunners, r.destroyLayers, r.unprotectDatabase,
+		r.deleteUpgradeBackups, r.destroyHome, r.deleteImages, r.findFinalBackup, r.prove})
 	if err != nil {
 		return err
 	}
@@ -55,12 +62,26 @@ func (i *GCPInstaller) Uninstall(ctx context.Context, in GCPInstallInput, report
 	return nil
 }
 
-// removalPreflight checks the sign-in and OpenTofu, and reads the outputs of the home stack
-// from its state, which knows more than the record when a run stopped.
+// removalPreflight checks the sign-in, its permissions and OpenTofu, reads the outputs of the
+// home stack from its state, which knows more than the record when a run stopped, and reads
+// the state of each layer. A removal that the destroy of the layers would refuse stops
+// here, before the core stops.
 func (r *gcpRun) removalPreflight(ctx context.Context) error {
 	if err := r.preflight(ctx); err != nil {
 		return err
 	}
+	if err := r.checkRights(ctx, gcpsurvey.Removal); err != nil {
+		return err
+	}
+	if err := r.readHomeOutputs(ctx); err != nil {
+		return err
+	}
+	return r.checkLayers(ctx)
+}
+
+// readHomeOutputs reads the outputs of the home stack from its state into the record, when
+// the state holds resources.
+func (r *gcpRun) readHomeOutputs(ctx context.Context) error {
 	resources, err := r.homeResources(ctx)
 	if err != nil || len(resources) == 0 {
 		return err

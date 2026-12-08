@@ -181,6 +181,7 @@ changes them.
 | `CLANKER_RELAY_TARGET` | `<address of the load balancer>:443`: the one destination of the relay |
 | `CLANKER_T3_APPROVERS` | `t3_approvers`, only when it is set |
 | `CLANKER_GCP_RUNNER` | Phase 2: the project, the region, the container `runner`, and the job, the email and the unique ID of the account of each runner, as JSON (`tests/runner-setting.json`) |
+| `CLANKER_GCP_BOOTSTRAP` | The stack makes the secret with no version. Step 9 of the installer, and `clanker bootstrap --cloud gcp`, add the outputs of `00-bootstrap` as its version, so the person needs only `secretmanager.versions.add` on it. Until then the core leaves the setting out and has no runner. `clanker destroy --cloud gcp` destroys its versions, and the destroy of the stack deletes it |
 
 The core lists the secrets with the filter `name:clanker-<env>-` and reads each one whose
 rest is a setting name (`internal/gcpsecrets`). The rest of a secret of Keycloak starts with
@@ -228,6 +229,12 @@ the core reads neither.
    from a machine with a path into the network.
 
 ## Teardown
+
+`clanker uninstall --cloud gcp` runs these steps. Before them it stops the core (the group
+to size 0), cancels the executions of the runner jobs that run, and destroys the layers of
+the environment as `clanker destroy --cloud gcp` does, which also destroys the versions of
+`CLANKER_GCP_BOOTSTRAP`. It refuses before any change while `20-cluster` or a layer above
+it has resources.
 
 1. Apply with `database_deletion_protection = false` (and `database_final_backup = false`
    for no final backup), only for `google_sql_database_instance.core`.

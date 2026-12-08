@@ -707,6 +707,25 @@ run "each_setting_is_a_secret_that_only_the_core_reads" {
 
   assert {
     condition = (
+      google_secret_manager_secret.bootstrap.secret_id == "clanker-test-CLANKER_GCP_BOOTSTRAP" &&
+      tolist([for replica in google_secret_manager_secret.bootstrap.replication[0].user_managed[0].replicas : replica.location]) == tolist(["us-central1"]) &&
+      !contains(keys(google_secret_manager_secret_version.core), "CLANKER_GCP_BOOTSTRAP") &&
+      !contains(keys(google_secret_manager_secret.core), "CLANKER_GCP_BOOTSTRAP")
+    )
+    error_message = "Phase 1 must make the secret of CLANKER_GCP_BOOTSTRAP in the region with no version: the bootstrap of the layers adds it."
+  }
+
+  assert {
+    condition = (
+      google_secret_manager_secret_iam_member.bootstrap.secret_id == google_secret_manager_secret.bootstrap.id &&
+      google_secret_manager_secret_iam_member.bootstrap.role == "roles/secretmanager.secretAccessor" &&
+      google_secret_manager_secret_iam_member.bootstrap.member == "serviceAccount:clanker-test-core@test-project.iam.gserviceaccount.com"
+    )
+    error_message = "The core must be the reader of the secret of CLANKER_GCP_BOOTSTRAP."
+  }
+
+  assert {
+    condition = (
       google_project_iam_member.core_lists_secrets.role == "roles/secretmanager.viewer" &&
       google_project_iam_member.core_lists_secrets.member == "serviceAccount:clanker-test-core@test-project.iam.gserviceaccount.com"
     )
@@ -1267,6 +1286,7 @@ run "no_runner_account_has_a_role" {
       toset(concat(
         [google_project_iam_member.core_lists_secrets.member, google_project_iam_member.keycloak_writes_logs.member],
         [for binding in google_secret_manager_secret_iam_member.core : binding.member],
+        [google_secret_manager_secret_iam_member.bootstrap.member],
         [for binding in google_secret_manager_secret_iam_member.idp : binding.member],
         [google_artifact_registry_repository_iam_member.keycloak_pulls.member],
         [for binding in google_cloud_run_v2_job_iam_member.core : binding.member],

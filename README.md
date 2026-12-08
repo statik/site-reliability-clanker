@@ -273,6 +273,7 @@ On AWS, the installer, the wizard, the home stack, `clanker bootstrap --cloud aw
 one machine (see `scripts/verify/README.md`). They have not run in an AWS account yet. The
 owner runs the first installation.
 
-The `gcp` and `azure` stacks pass `tofu validate`. `clanker bootstrap --cloud gcp` and
-`clanker destroy --cloud gcp` ran only against stand-ins of OpenTofu and the Google APIs.
+The `gcp` and `azure` stacks pass `tofu validate`. `clanker bootstrap --cloud gcp`,
+`clanker destroy --cloud gcp`, and the installer and the removal on Google Cloud, which run
+them, ran only against stand-ins of OpenTofu and the Google APIs.
 `clanker bootstrap` refuses Azure.

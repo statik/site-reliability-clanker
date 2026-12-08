@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/dispatch"
@@ -82,9 +83,9 @@ func TestWithTheRunnerSettingRunnersStartOnCloudRun(t *testing.T) {
 	if !isCloudRun {
 		t.Fatalf("launcher = %T, want the launcher of Cloud Run", d.Launcher)
 	}
-	if d.StartGrace != cloudRunStartGrace || cloudRunStartGrace.Seconds() != 242 {
-		t.Errorf("start grace %s, want 4m2s: a cold start and the 62 s of retries",
-			d.StartGrace)
+	if d.StartGrace != cloudRunStartGrace || cloudRunStartGrace != 5*time.Minute {
+		t.Errorf("start grace %s, want 5m: a cold start of 3 minutes and the 2 minutes of the "+
+			"first fetch", d.StartGrace)
 	}
 	want := gcprunner.Config{Project: "fixture-project", Region: "us-central1",
 		CoreURL: "https://src-prod.example.test", Container: "runner",

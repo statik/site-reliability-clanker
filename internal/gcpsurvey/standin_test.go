@@ -275,3 +275,32 @@ func TestTheHomePoliciesAreTheConstraintsThatTheHomeDependsOn(t *testing.T) {
 	}
 	onlyRead(t, project)
 }
+
+// The installer asks only the permissions of its run. A permission that only the survey
+// reports is never lacking, and neither is a name that Google does not accept.
+func TestLackingNamesThePermissionsOfTheRunThatThePersonLacks(t *testing.T) {
+	_, services := standIn(t, func(s *gcptest.Survey) {
+		s.Lacking = []string{"run.jobs.create", "run.executions.cancel",
+			"logging.logEntries.list", "storage.buckets.get"}
+		s.Invalid = []string{"secretmanager.versions.destroy"}
+	})
+	for run, want := range map[Use][]string{
+		Install: {"storage.buckets.get", "run.jobs.create"},
+		Removal: {"storage.buckets.get", "run.executions.cancel"},
+	} {
+		lacking, err := Lacking(context.Background(), services, "alpha-project", run)
+		if err != nil || !slices.Equal(lacking, want) {
+			t.Errorf("run %d: lacking %v, error %v; want %v", run, lacking, err, want)
+		}
+	}
+}
+
+func TestLackingFailsWhenGoogleRefusesTheTest(t *testing.T) {
+	project, services := standIn(t, nil)
+	project.Fail("cloudresourcemanager.projects.testIamPermissions", gcptest.Error{
+		Status: 403, Reason: "forbidden", Message: "The caller does not have permission"})
+	if _, err := Lacking(context.Background(), services, "alpha-project", Install); err == nil ||
+		!strings.Contains(err.Error(), "The caller does not have permission") {
+		t.Fatalf("got %v", err)
+	}
+}
