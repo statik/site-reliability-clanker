@@ -1150,8 +1150,9 @@ This ran only against a fake CloudTrail in the tests, never against AWS.
   fails until a person brings the change of the release by hand.
 - The owner's AWS credentials come from a tool that needs an interactive shell. A session
   that is not interactive cannot renew them.
-- `clanker bootstrap` refuses Azure. On Google Cloud it applies `00-bootstrap` only against
-  stand-ins (see "Bootstrap and destroy on Google Cloud"). The Azure and Google Cloud stacks
+- `clanker bootstrap` refuses Azure. On Google Cloud it and step 9 of `clanker install
+  --cloud gcp` apply `00-bootstrap` only against stand-ins (see "Bootstrap and destroy on
+  Google Cloud"). The Azure and Google Cloud stacks
   only pass `tofu validate`, and the Google Cloud stacks also `tofu test` with a mock
   provider; their broker paths are not built (issue #10). No Google Cloud layer was ever
   applied. #385 made
@@ -1275,8 +1276,9 @@ Slice 6 of #388. It is built and tested offline against stand-ins. No runner ran
 Run, and no Google Cloud layer was planned or applied.
 
 - **The bootstrap setting.** `CLANKER_GCP_BOOTSTRAP` is what `tofu output -json` prints in
-  layer `00-bootstrap`. `clanker bootstrap --cloud gcp` writes it to Secret Manager (see
-  "Bootstrap and destroy on Google Cloud"). It must pass `gcptarget.ParseBootstrap`, or the
+  layer `00-bootstrap`. Step 9 of `clanker install --cloud gcp` and `clanker bootstrap
+  --cloud gcp` add it as a version of the secret that the home stack makes (see "Bootstrap
+  and destroy on Google Cloud"). It must pass `gcptarget.ParseBootstrap`, or the
   core does not start. The core records the outputs as those of `00-bootstrap`, gives the
   environment the backend `gcs` (bucket of `state_backend`, prefix `<env>/<layer>`), the
   project and the region, and gives the broker the issuer `gcptarget.Credentials`. The issuer
@@ -1304,9 +1306,9 @@ Run, and no Google Cloud layer was planned or applied.
   `CLANKER_PUBLIC_URL` without a trailing `/`: the name of the dashboard on the internal load
   balancer. It must be `https`. It is also the audience of the ID tokens, exactly as given.
 - **The launch.** The dispatcher runs the Cloud Run job of the identity of each job with the
-  core URL and the token of the job as overrides (`internal/gcprunner`). Its start grace is 4
-  minutes 2 seconds: about 3 minutes for a cold start of the task and the 62 seconds in which
-  the runner asks again while the core answers 503.
+  core URL and the token of the job as overrides (`internal/gcprunner`). Its start grace is 5
+  minutes: about 3 minutes for a cold start of the task and the 2 minutes in which the
+  first fetch of the runner asks again while the core answers 503 or cannot be reached.
 - **The runner.** When `CLOUD_RUN_EXECUTION` is set, `clanker runner` reads an ID token for
   the core URL from the metadata server (`instance/service-accounts/default/identity` with
   `audience` and `format=full`) and sends it, with the name of the execution, with its first
@@ -1349,8 +1351,8 @@ PR 9a of slice 6. Built and tested offline; no job was created or ran on Google 
   https://cloud.google.com/run/docs/execute/jobs). Each job: the runner index by its digest,
   gen2, 1 vCPU and 2 GiB, one task, `max_retries` 0, a task timeout of 75 minutes, the
   container `runner` with the entry point of the image, and Direct VPC egress into the subnet
-  with `PRIVATE_RANGES_ONLY`. Phase 2 writes `CLANKER_GCP_RUNNER`; the core starts with it
-  and without `CLANKER_GCP_BOOTSTRAP`, and then plans no layer (`gcpNoRunner`).
+  with `PRIVATE_RANGES_ONLY`. Phase 2 writes `CLANKER_GCP_RUNNER`. Since PR 9b the installer
+  applies `00-bootstrap` before phase 2, so the core starts with both settings.
 - **The egress of the runners.** The planner runs the code of a pull request, and no ingress
   rule protects the Private Service Connect endpoint of Cloud SQL. Each job has the network
   tag `clanker-<env>-core-runner`. At priority 10, the egress rule
@@ -1361,7 +1363,7 @@ PR 9a of slice 6. Built and tested offline; no job was created or ran on Google 
   address. The other rules of the home have 1000. Traffic to public addresses does not enter
   the network with `PRIVATE_RANGES_ONLY`. Slice 8 adds an allow rule for the private endpoint
   of the GKE control plane.
-- **The installer.** Step 7 of 12, "Copy the runner image", after Keycloak answers: the runner
+- **The installer.** Step 7 of 13, "Copy the runner image", after Keycloak answers: the runner
   index of the release (both platforms, by digest) into `<image_registry>/runner` with the
   tag of the release, with the access token of the person as `oauth2accesstoken`, in this
   process. A development build gives `--runner-image REPOSITORY@sha256:DIGEST` (an index
@@ -1385,8 +1387,8 @@ PR 9a of slice 6. Built and tested offline; no job was created or ran on Google 
 - **Not known before a live run.** That `roles/run.viewer` on the job lets the core read the
   executions of the job; that Cloud Run pulls the image of the home repository with its service
   agent and no grant; the time that Direct VPC egress takes to connect at the start of a task
-  (Google documents a minute or more): the first fetch of the runner asks again only on 503,
-  not when it cannot connect; that a job that runs for more than an hour keeps its connections
+  (Google documents a minute or more), against the 2 minutes in which the first fetch of the
+  runner asks again when it cannot connect; that a job that runs for more than an hour keeps its connections
   (Google documents breaks); whether the provider shows a change of `network` or `subnetwork`
   on each plan; whether `run.allowedBinaryAuthorizationPolicies` admits a job without a
   policy; that the egress rules of the runners admit only the load balancer: a runner must
@@ -1501,21 +1503,100 @@ Slice 6 of #388. It is built and tested offline. No Google Cloud layer was appli
   object `<env>/00-bootstrap/default.tfstate`. A later run asks the JSON API of Cloud Storage
   for that object and applies with the state in the bucket. `GuardGCPLayerPlan` checks each
   plan before its apply.
-- The outputs must pass `gcptarget.ParseBootstrap`. Then the command writes them to Secret
-  Manager as the secret `clanker-<env>-CLANKER_GCP_BOOTSTRAP`: one replica in the region, the
-  labels `clanker_env` and `clanker_layer`, and the service account `clanker-<env>-core` as
-  the only reader. It adds a version only when the value changed. The home stack must exist,
-  because the policy of the secret names its service account. The core reads the setting
-  (see "The runners on Cloud Run").
+- The outputs must pass `gcptarget.ParseBootstrap`. Then the command adds them as a version
+  of the secret `clanker-<env>-CLANKER_GCP_BOOTSTRAP`, which the home stack makes with the
+  service account `clanker-<env>-core` as its reader. It adds a version only when the value
+  changed. Without the home stack the secret does not exist, and the command says to install
+  the home first. The core reads the setting (see "The runners on Cloud Run").
 - `clanker destroy --cloud gcp` reads the state of each layer first, destroys each layer
   with resources from `50-app` down through the guard, moves `00-bootstrap` out of the
-  bucket, destroys it and deletes the secret. While `20-cluster` has resources, it destroys
-  nothing: the steps in a GKE cluster around `40-platform` are not built.
+  bucket, destroys it and destroys the versions of the secret. While `20-cluster` or a layer
+  above it has resources, it destroys nothing: the steps in a GKE cluster around
+  `40-platform` are not built.
 - `layerTarget` in `cmd/clanker/operator.go` is what the commands need to know of a cloud;
   `awsoperator.go` and `gcpoperator.go` implement it.
 - Tested with the stand-in for OpenTofu of the operator tests and `internal/gcptest`
   (`cmd/clanker/gcpoperator_test.go`, `internal/gcpsecrets/write_test.go`). Each new rule
   was broken once, and a test failed each time.
+
+### The layers in the installer and the removal
+
+PR 9b of slice 6. Built and tested offline; no layer was applied and no removal ran on
+Google Cloud.
+
+- **The installer.** Step 9 of 13, "Apply layer 00-bootstrap", runs after the image of the
+  core and before phase 2. It runs the code of `clanker bootstrap --cloud gcp` in this
+  process: `setup.GCPLayers` (`internal/setup/gcplayers.go`) with `gcpLayers` of
+  `cmd/clanker/gcpoperator.go`, which calls the same `operator` as the command. It gets the
+  sign-in, the OpenTofu and the deny guard of the run, and the directory
+  `~/.clanker/gcp/<env>/layers`. It applies the layer, moves the state to
+  `<env>/00-bootstrap` in the bucket `<project>-<env>-state` and adds the setting. A second
+  run applies the layer with its state in the bucket and adds no version for the same
+  outputs. So the core reads `CLANKER_GCP_BOOTSTRAP` at its first start in phase 2.
+- **The secret of the setting.** The home stack makes the secret
+  `clanker-<env>-CLANKER_GCP_BOOTSTRAP` with no version and the core as its reader
+  (`settings.tf`). The bootstrap only adds a version (`gcpsecrets.Write`), so the person
+  needs `secretmanager.versions.add` on that secret and no right to make a secret or to set
+  its policy. Without the secret the bootstrap stops and says to install the home first.
+  While the secret has no enabled version, the core leaves the setting out with a warning
+  (Secret Manager answers 404 or 400 for `versions/latest`), and `gcpNoRunner` names
+  `CLANKER_GCP_BOOTSTRAP`. `clanker destroy --cloud gcp` and the removal destroy each version
+  (`gcpsecrets.DestroyVersions`); the destroy of the home deletes the secret.
+- **The removal.** `clanker uninstall --cloud gcp` has 10 steps (`GCPRemoveSteps`), in the
+  order of AWS. Step 1 checks the sign-in, the permissions of the removal, the outputs of
+  the home, and the state of every layer as `clanker destroy --cloud gcp` does. It stops
+  there, before any change, where the destroy would refuse: while `20-cluster` or a layer
+  above it has resources, because the steps in a GKE cluster around `40-platform` are not
+  built. Then it stops the core (the group goes to size 0, and the step waits up to 5
+  minutes until it has no VM), cancels each execution of the runner jobs of the home that
+  has not ended and waits until they end, and destroys the layers from `50-app` down and then
+  `00-bootstrap` (its state moves out of the bucket first, and the versions of the setting
+  are destroyed). Only then does it turn off the protection of the database and destroy the
+  home. Without the state bucket and without a local state of `00-bootstrap`, no layer
+  exists: the removal says so and destroys none. The proof also lists the three buckets of
+  `00-bootstrap`, the agent accounts `clanker-<env>-<role>` and their members of the project
+  policy; the secrets `clanker-<env>-*` were in it before.
+- **The buckets of 00-bootstrap.** The state and the evidence bucket now get `force_destroy`
+  when `ttl_hours` is above 0, as the backup bucket did. The state bucket still holds the
+  empty states of the layers and their old versions when `00-bootstrap` goes, and Cloud
+  Storage refuses to delete a bucket with objects. `terraform.tfvars` sets `ttl_hours = 72`.
+- **The first fetch of a runner.** It asks again for up to 2 minutes
+  (`runner.FirstFetchFor`) after a 503 or a connection that fails, after 2, 4, 8, 16, 32, 32
+  and 32 seconds. It does not ask again after a 403, another refusal or a certificate that
+  does not verify. When the end of the time stops an attempt, the error is that of the
+  attempt before it, such as the refused connection. The start grace on Cloud Run is 5
+  minutes: 3 for a cold start and those 2.
+- **The permissions.** Step 2 of the installer and step 1 of the removal test the
+  permissions of the run on the project (`gcpsurvey.Lacking`: each entry of `needed` says
+  whether the installation, the removal or both need it) and stop before any change with
+  the names that the sign-in lacks. `permissions.yaml` has the entries of the setting, of
+  the stop of the core and the runners, and of the destroy of the layers.
+- **No setting of layer variables.** AWS has `CLANKER_AWS_LAYER_VARIABLES`. On Google Cloud
+  `10-network` needs six inputs that the installer does not find: `existing_network_id`,
+  `existing_subnet_id`, `pods_range_name`, `services_range_name`,
+  `private_services_range_name` and `image_registry`. The secondary ranges for GKE and the
+  range of private services access are not inputs of the home. A setting with the network
+  and the subnet alone would not make the layer plannable, and until slice 8 the core plans
+  only pushed changes. Slice 8 adds the setting with the layers above `10-network`.
+- **Tests.** `internal/setup/gcplayers_test.go`: the step before phase 2, a second run and
+  a failed bootstrap, the deny guard, a lacking permission of the installation and of the
+  removal, the order of the removal, the refusal before the core stops, no state bucket, a
+  local state of `00-bootstrap`, a core and runners that do not stop, and the proof. `cmd/clanker/gcpoperator_test.go`: only a version added,
+  no home, the versions destroyed, the refusal from `20-cluster` up, and the installer on
+  the code of the commands. `TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep`
+  starts the core with the secret with no version. Also `internal/gcpsecrets`,
+  `internal/runner/firstfetch_test.go`, `internal/gcpsurvey/standin_test.go`, the run
+  `each_setting_is_a_secret_that_only_the_core_reads` of `tests/home.tftest.hcl` and two
+  runs of the buckets in `00-bootstrap/tests/bootstrap.tftest.hcl`. Each new rule was broken
+  once, and a test failed each time.
+- **Not known before a live run.** What Secret Manager answers for a secret with no version
+  and for a latest version that was destroyed (the code takes 404 and 400); that a cancelled
+  execution gets `completionTime`, and what the cancel answers for an execution that ended;
+  the state lock that a cancelled apply leaves, on which the destroy of its layer fails;
+  the real cold start and the time that Direct VPC egress takes to connect, against the
+  grace of 5 minutes; that each permission of the check exists as Google tests it on the
+  project, because a name that Google answers No for stops the run. The removal destroys
+  the layers with the platform code of the binary that runs it.
 
 ## The home stack on Google Cloud
 
@@ -1744,7 +1825,8 @@ as the documentation says; the serial port of a VM of a group; the on-demand bac
 SQL on `db-g1-small`; the relay of the core to the load balancer inside the network; IAP to
 the VM of a group.
 
-The removal (`clanker uninstall --cloud gcp`) has seven steps now. After it turns off the
+The removal (`clanker uninstall --cloud gcp`) had seven steps then; it has 10 since PR 9b
+(see "The layers in the installer and the removal"). After it turns off the
 protection of the database, it deletes the backups of the upgrades (`clanker upgrade: ...`;
 an automatic backup, a backup of a person and the final backup stay), because Cloud SQL keeps
 on-demand backups after the deletion of the instance until someone deletes them. After the

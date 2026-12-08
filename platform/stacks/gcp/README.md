@@ -10,7 +10,7 @@ Each root takes `project_id` and `region` in addition to the contract inputs.
 
 | Layer | Resources |
 |---|---|
-| `00-bootstrap` | The service APIs. The state bucket, the evidence bucket and the backup bucket of `30-data` (versioned, uniform bucket-level access, no public access; with `ttl_hours` above 0 a destroy removes the backup bucket with its objects). The state bucket keeps the 20 newest noncurrent versions of each object, and the other two keep every version. The Secret Manager secret `clanker-<env>-postgres-admin` for the database password of `30-data`. Service accounts `clanker-<env>-observer`, `clanker-<env>-planner`, `clanker-<env>-debugger`, `clanker-<env>-apply-<number>` for each layer from 10 to 50, and `clanker-<env>-node`. The IAM bindings, and the IAM deny policy `clanker-<env>-agent-guard` unless `deny_guard` is `false` |
+| `00-bootstrap` | The service APIs. The state bucket, the evidence bucket and the backup bucket of `30-data` (versioned, uniform bucket-level access, no public access; with `ttl_hours` above 0 a destroy removes each of the three buckets with its objects). The state bucket keeps the 20 newest noncurrent versions of each object, and the other two keep every version. The Secret Manager secret `clanker-<env>-postgres-admin` for the database password of `30-data`. Service accounts `clanker-<env>-observer`, `clanker-<env>-planner`, `clanker-<env>-debugger`, `clanker-<env>-apply-<number>` for each layer from 10 to 50, and `clanker-<env>-node`. The IAM bindings, and the IAM deny policy `clanker-<env>-agent-guard` unless `deny_guard` is `false` |
 | `10-network` | Only the internal address `clanker-<env>-gateway` in the existing subnet, for the load balancer of the gateway. The layer uses the network, the subnet, its secondary ranges and the private services access range of the person, and makes none of them: no network, subnet, router, NAT gateway, external IP address or Artifact Registry repository. It reads the subnet and the range, and the plan stops when the subnet is not in the network or the region, has no secondary range `pods_range_name` or `services_range_name`, or has no Private Google Access, or when the range is not for private services access of the network |
 | `20-cluster` | A GKE Standard cluster with private nodes and a public control plane endpoint, GKE subsetting, Workload Identity and the Filestore CSI driver add-on. One node pool of Arm nodes (C4A or T2A), because every release image is arm64. C4A boots from Hyperdisk Balanced, T2A from Persistent Disk Balanced. The nodes do not get the taint `kubernetes.io/arch=arm64:NoSchedule`, because all nodes are Arm and the charts set no toleration. The cluster is zonal when `zone_count` in `10-network` is `1`, and regional when it is larger |
 | `30-data` | A Cloud SQL for PostgreSQL instance `clanker-<env>-30-postgres-<suffix>` (`db-f1-micro`, private IP only, daily backups). Cloud SQL sets the password of the `postgres` user when it creates the instance, and the layer writes it as a new version of the secret of `00-bootstrap`. A Filestore `BASIC_HDD` instance, the `StorageClass` `clanker-rwx` and one `ReadWriteMany` `PersistentVolume`. Its output `backup_bucket` is the backup bucket of `00-bootstrap` |
@@ -147,6 +147,14 @@ Google Cloud grants only on the organization. A person without that role can cho
 `deny_guard = false`. Then the layer makes no deny policy, `permission_guard` is empty, the
 output `deny_guard` is `false`, and the plan warns that only the allow bindings limit the
 agent identities. The installer records that choice.
+
+`clanker install --cloud gcp` applies `00-bootstrap` in its step 9, with the sign-in of the
+person, and `clanker bootstrap --cloud gcp` runs the same code. The first run applies with a
+local state and moves it to the prefix `<env_name>/00-bootstrap` of the state bucket. Then
+it adds the outputs as a version of the secret `clanker-<env>-CLANKER_GCP_BOOTSTRAP`, which
+the home stack makes. `clanker uninstall --cloud gcp` destroys the layers from `50-app`
+down and then `00-bootstrap` before the home, and refuses while `20-cluster` or a layer above
+it has resources.
 
 ## Sizes and cost estimate
 

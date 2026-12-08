@@ -95,11 +95,12 @@ func gcpInstaller(ctx context.Context, o options) (*setup.GCPInstaller, error) {
 }
 
 // gcpWizardInstaller is the installer on Google Cloud without its sign-in: the release of
-// this binary, or the disk image of the core and the runner image of a development build.
-// The wizard gives it the sign-in of the person.
+// this binary, or the disk image of the core and the runner image of a development build,
+// and the layers of this process. The wizard gives it the sign-in of the person.
 func gcpWizardInstaller(o options) setup.GCPInstaller {
 	return setup.GCPInstaller{Release: o.release, CoreImage: o.install.gcp.coreImage,
-		CoreImageInfo: o.install.gcp.coreImageInfo, RunnerImage: o.install.gcp.runnerImage}
+		CoreImageInfo: o.install.gcp.coreImageInfo, RunnerImage: o.install.gcp.runnerImage,
+		Layers: gcpLayers{o: o}}
 }
 
 // runGCPInstall runs `clanker install --cloud gcp`.

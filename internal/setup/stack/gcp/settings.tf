@@ -126,6 +126,31 @@ resource "google_secret_manager_secret_iam_member" "core" {
   member    = google_service_account.core.member
 }
 
+# The secret of CLANKER_GCP_BOOTSTRAP, the outputs of layer 00-bootstrap, has no version in
+# this stack. The bootstrap of the layers adds a version with the sign-in of the person (the
+# installer, or `clanker bootstrap --cloud gcp`), and the destroy of the layers destroys the
+# versions, so the person needs no right to make a secret. The core reads it with its other
+# settings, and starts without the setting while the secret has no enabled version.
+resource "google_secret_manager_secret" "bootstrap" {
+  secret_id = "clanker-${var.env_name}-CLANKER_GCP_BOOTSTRAP"
+
+  replication {
+    user_managed {
+      replicas {
+        location = var.region
+      }
+    }
+  }
+
+  depends_on = [google_project_service.home]
+}
+
+resource "google_secret_manager_secret_iam_member" "bootstrap" {
+  secret_id = google_secret_manager_secret.bootstrap.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.core.member
+}
+
 resource "google_secret_manager_secret" "idp" {
   for_each = local.idp_setting_names
 

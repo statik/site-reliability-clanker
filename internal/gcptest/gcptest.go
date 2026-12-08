@@ -34,6 +34,7 @@ import (
 	"google.golang.org/api/cloudasset/v1"
 	compute "google.golang.org/api/compute/v1"
 	"google.golang.org/api/option"
+	run "google.golang.org/api/run/v2"
 	sqladmin "google.golang.org/api/sqladmin/v1"
 	storage "google.golang.org/api/storage/v1"
 )
@@ -81,6 +82,9 @@ type Project struct {
 	// of each repository of Artifact Registry by the ID of the repository (removal.go).
 	Jobs         []string
 	Repositories map[string][]string
+	// Executions are the executions of each Cloud Run job by the name of the job. An
+	// execution without a completion time runs (removal.go).
+	Executions map[string][]*run.GoogleCloudRunV2Execution
 	// SQLInstances are the instances of Cloud SQL, and Backups their backups.
 	SQLInstances []*sqladmin.DatabaseInstance
 	Backups      []*sqladmin.Backup
@@ -89,6 +93,8 @@ type Project struct {
 	// ManagedInstances are the answers of the list of the VMs of each managed instance group
 	// by its name, in order; the last one repeats (core.go).
 	ManagedInstances map[string][][]*compute.ManagedInstance
+	// KeepVMs are the groups whose VMs a resize to 0 does not stop (core.go).
+	KeepVMs []string
 	// Serial is the output of the serial port of each instance by its name.
 	Serial map[string]string
 	// AccessTokens are the access tokens that IAM Credentials gives for each service account
@@ -104,6 +110,10 @@ type Project struct {
 	operations map[string]*operation
 	uploads    map[string]*upload
 	serial     int
+	// latest is the number of the latest version of each secret that a call added, and
+	// destroyed the names of the versions that a call destroyed.
+	latest    map[string]int
+	destroyed map[string][]string
 }
 
 // Call is one call that the project answered.
@@ -249,6 +259,7 @@ func (p *Project) routes() http.Handler {
 		p.answer("storage.objects.delete", p.deleteObject))
 	mux.HandleFunc("GET /storage/v1/b/{bucket}/o/{object}",
 		p.answer("storage.objects.get", p.getObject))
+	mux.HandleFunc("GET /storage/v1/b/{bucket}", p.answer("storage.buckets.get", p.getBucket))
 	mux.HandleFunc("POST /compute/v1/projects/{project}/global/images",
 		p.answer("compute.images.insert", p.insertImage))
 	mux.HandleFunc("GET /compute/v1/projects/{project}/global/images/{image}",

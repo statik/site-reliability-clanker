@@ -17,7 +17,9 @@ import (
 // Compute Engine answers "compute.instanceGroupManagers.listManagedInstances" from
 // Project.ManagedInstances by the name of the group, one answer after the other, the last one
 // repeating, as a group whose VM starts. A nil answer, or no answer, is a group that is not
-// there: 404.
+// there: 404. "compute.instanceGroupManagers.resize" to 0, in an operation that is done,
+// gives the next answer and then a group with no VM, as VMs that stop take a while; a group
+// of KeepVMs keeps its VMs. Another size is refused.
 // "compute.instances.getSerialPortOutput" answers Project.Serial by the name of the instance,
 // from the byte of the query start. "compute.images.list" answers Project.Images, with the
 // filter labels.<key>=<value>, and "compute.images.delete" deletes one.
@@ -31,6 +33,8 @@ func (p *Project) coreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /compute/v1/projects/{project}/zones/{zone}/instanceGroupManagers/"+
 		"{group}/listManagedInstances", p.answer("compute.instanceGroupManagers."+
 		"listManagedInstances", p.listManagedInstances))
+	mux.HandleFunc("POST /compute/v1/projects/{project}/zones/{zone}/instanceGroupManagers/"+
+		"{group}/resize", p.answer("compute.instanceGroupManagers.resize", p.resizeGroup))
 	mux.HandleFunc("GET /compute/v1/projects/{project}/zones/{zone}/instances/{instance}/"+
 		"serialPort", p.answer("compute.instances.getSerialPortOutput", p.serialPort))
 	mux.HandleFunc("GET /compute/v1/projects/{project}/global/images",
@@ -58,6 +62,23 @@ func (p *Project) listManagedInstances(r *http.Request, _ []byte) (any, error) {
 	}
 	return compute.InstanceGroupManagersListManagedInstancesResponse{
 		ManagedInstances: answers[0]}, nil
+}
+
+func (p *Project) resizeGroup(r *http.Request, _ []byte) (any, error) {
+	group := r.PathValue("group")
+	answers := p.ManagedInstances[group]
+	if len(answers) == 0 || answers[0] == nil {
+		return nil, notFound("projects/" + p.ID + "/zones/" + r.PathValue("zone") +
+			"/instanceGroupManagers/" + group)
+	}
+	if r.URL.Query().Get("size") != "0" {
+		return nil, Error{Reason: "invalid", Message: "gcptest resizes a group only to 0"}
+	}
+	if !slices.Contains(p.KeepVMs, group) {
+		p.ManagedInstances[group] = [][]*compute.ManagedInstance{answers[0], {}}
+	}
+	return compute.Operation{Name: "resize-" + group, Status: "DONE",
+		OperationType: "compute.instanceGroupManagers.resize"}, nil
 }
 
 func (p *Project) serialPort(r *http.Request, _ []byte) (any, error) {

@@ -279,13 +279,7 @@ func (op operator) destroy(ctx context.Context) (survey, error) {
 	if err != nil {
 		return survey{}, err
 	}
-	found, err := op.check(ctx, w)
-	if err != nil {
-		return survey{}, err
-	}
-	steps, err := op.target.teardownSteps(ctx, found, func(ctx context.Context) ([]byte, error) {
-		return op.printedOutputs(ctx, quiet(op.layerJob(clusterLayer, nil)))
-	})
+	found, steps, err := op.checkAndSteps(ctx, w)
 	if err != nil {
 		return survey{}, err
 	}
@@ -296,6 +290,31 @@ func (op operator) destroy(ctx context.Context) (survey, error) {
 		return survey{}, err
 	}
 	return found, nil
+}
+
+// checkAndSteps reads the state of each layer and returns what it found with the steps in
+// the cluster of the target, or the refusal of the target.
+func (op operator) checkAndSteps(ctx context.Context, w workCopy) (survey, clusterSteps,
+	error) {
+	found, err := op.check(ctx, w)
+	if err != nil {
+		return survey{}, clusterSteps{}, err
+	}
+	steps, err := op.target.teardownSteps(ctx, found, func(ctx context.Context) ([]byte, error) {
+		return op.printedOutputs(ctx, quiet(op.layerJob(clusterLayer, nil)))
+	})
+	return found, steps, err
+}
+
+// checkDestroy reads the state of each layer as destroy does, and fails where destroy would
+// refuse. It destroys nothing.
+func (op operator) checkDestroy(ctx context.Context) error {
+	w, err := newWorkCopy(op.r, op.o.source, op.o.env)
+	if err != nil {
+		return err
+	}
+	_, _, err = op.checkAndSteps(ctx, w)
+	return err
 }
 
 // result is the last line of a destroy that passed. It names the layers that were not

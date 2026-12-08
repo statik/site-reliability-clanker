@@ -126,7 +126,7 @@ func TestTheGCPRemovalDeletesTheRunnerImagesOfARepositoryThatIsLeft(t *testing.T
 	s.project.Repositories = map[string][]string{"clanker-test-core": {"runner", "paperboat"},
 		"other": {"runner"}}
 	err := s.uninstall(GCPInstallInput{Env: "test"})
-	if err == nil || !strings.Contains(err.Error(), "step 7 of 7 (Check that nothing is left)") ||
+	if err == nil || !strings.Contains(err.Error(), "step 10 of 10 (Check that nothing is left)") ||
 		!strings.Contains(err.Error(), "Artifact Registry repositories clanker-test-core") {
 		t.Fatalf("err = %v\n%s", err, s.log())
 	}
@@ -199,7 +199,7 @@ func TestTheGCPRemovalProvesThatNothingIsLeft(t *testing.T) {
 		{Name: "clanker-test-core2"}}
 	s.coreLeft()
 	err := s.uninstall(GCPInstallInput{Env: "test"})
-	if err == nil || !strings.Contains(err.Error(), "step 7 of 7 (Check that nothing is left)") {
+	if err == nil || !strings.Contains(err.Error(), "step 10 of 10 (Check that nothing is left)") {
 		t.Fatalf("err = %v", err)
 	}
 	for _, want := range []string{

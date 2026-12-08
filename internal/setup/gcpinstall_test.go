@@ -48,6 +48,7 @@ type gcpStage struct {
 	issuer    string
 	installer *GCPInstaller
 	core      *coreFixture
+	layers    *fakeGCPLayers
 }
 
 func newGCPStage(t *testing.T) *gcpStage {
@@ -89,7 +90,10 @@ func newGCPStage(t *testing.T) *gcpStage {
 		LookupNS:       func(context.Context, string) ([]string, error) { return s.servers, nil },
 		Now:            func() time.Time { return time.Date(2026, 12, 4, 9, 30, 0, 0, time.UTC) },
 		delegationTime: 20 * time.Millisecond, certificateTime: 20 * time.Millisecond,
-		coreGrace: time.Second, reachTime: 50 * time.Millisecond}
+		coreGrace: time.Second, reachTime: 50 * time.Millisecond,
+		stopTime: 50 * time.Millisecond}
+	s.layers = &fakeGCPLayers{project: s.project}
+	s.installer.Layers = s.layers
 	s.addCore()
 	return s
 }
@@ -308,7 +312,7 @@ func TestTheGCPInstallerChecksTheNetworkBeforeAnything(t *testing.T) {
 			c.change(s, &in)
 			_, err := s.install(in)
 			if err == nil || !strings.Contains(err.Error(), c.want) ||
-				!strings.Contains(err.Error(), "step 2 of 12 (Check the inputs)") {
+				!strings.Contains(err.Error(), "step 2 of 13 (Check the inputs)") {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 			if _, statErr := os.Stat(filepath.Join(s.state, "calls")); statErr == nil &&
@@ -354,7 +358,7 @@ func TestTheGCPInstallerWaitsForTheDelegation(t *testing.T) {
 	s := newGCPStage(t)
 	s.servers = []string{"ns-1.example.net."}
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 4 of 12 (Delegate the zone of the "+
+	if err == nil || !strings.Contains(err.Error(), "step 4 of 13 (Delegate the zone of the "+
 		"names)") || !strings.Contains(err.Error(), "it answers ns-1.example.net.") {
 		t.Fatalf("err = %v", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"path"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	run "google.golang.org/api/run/v2"
 	"google.golang.org/api/secretmanager/v1"
 	sqladmin "google.golang.org/api/sqladmin/v1"
+	storage "google.golang.org/api/storage/v1"
 )
 
 // proofTime is how long the proof of the removal waits for Cloud Asset Inventory, which
@@ -56,8 +58,8 @@ func (r *gcpRun) prove(ctx context.Context) error {
 			strings.Join(left, "; "))
 	}
 	r.log("Nothing of the environment %s is left: Cloud Asset Inventory finds no resource "+
-		"with the label clanker_env=%s, and %d lists find no resource named %s.", r.in.Env,
-		r.in.Env, len(lists)-1, r.homePrefix())
+		"with the label clanker_env=%s, and %d lists find no resource named %s, no account "+
+		"and no bucket of 00-bootstrap.", r.in.Env, r.in.Env, len(lists)-1, r.homePrefix())
 	return nil
 }
 
@@ -148,13 +150,35 @@ func (r *gcpRun) labeledLeft(service *cloudasset.Service) func(context.Context) 
 	}
 }
 
+// gcpAgentAccounts are the last parts of the names of the service accounts that 00-bootstrap
+// makes, clanker-<env>-<part> (platform/modules/gcp/agent-identities): the agent identities
+// and the account of the nodes of the cluster. No part of an environment name is core or two
+// digits, so these names are of one environment only.
+var gcpAgentAccounts = []string{"observer", "planner", "debugger", "apply-10", "apply-20",
+	"apply-30", "apply-40", "apply-50", "node"}
+
+// isEnvironmentAccount reports whether an email is of an account of the home, which starts
+// with clanker-<env>-core, or of an account of 00-bootstrap.
+func (r *gcpRun) isEnvironmentAccount(email string) bool {
+	id, _, _ := strings.Cut(email, "@")
+	if id == r.homePrefix() || strings.HasPrefix(id, r.homePrefix()+"-") {
+		return true
+	}
+	for _, part := range gcpAgentAccounts {
+		if id == "clanker-"+r.in.Env+"-"+part {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *gcpRun) accountsLeft(service *iam.Service) func(context.Context) ([]string, error) {
 	return func(ctx context.Context) ([]string, error) {
 		left := []string{}
 		err := service.Projects.ServiceAccounts.List("projects/"+r.vars.Project).Pages(ctx,
 			func(page *iam.ListServiceAccountsResponse) error {
 				for _, account := range page.Accounts {
-					if strings.HasPrefix(account.Email, r.homePrefix()) {
+					if r.isEnvironmentAccount(account.Email) {
 						left = append(left, account.Email)
 					}
 				}
@@ -296,10 +320,10 @@ func (r *gcpRun) homeNames(names []string) []string {
 	return kept
 }
 
-// otherLists are the lists of the secrets of the environment, the instances of Cloud SQL of
-// the home, the backups of its upgrades, the members of the project policy that are
-// accounts of the home, and the jobs of the runners and the repositories of the images,
-// which carry the label too.
+// otherLists are the lists of the secrets of the environment, the buckets of 00-bootstrap,
+// the instances of Cloud SQL of the home, the backups of its upgrades, the members of the
+// project policy that are accounts of the environment, and the jobs of the runners and the
+// repositories of the images, which carry the label too.
 func (r *gcpRun) otherLists(ctx context.Context) ([]gcpLeftoverList, error) {
 	secrets, err := secretmanager.NewService(ctx, r.options("/secretmanager/")...)
 	if err != nil {
@@ -321,7 +345,12 @@ func (r *gcpRun) otherLists(ctx context.Context) ([]gcpLeftoverList, error) {
 	if err != nil {
 		return nil, fmt.Errorf("make the client of Artifact Registry: %w", err)
 	}
+	buckets, err := storage.NewService(ctx, r.options("/storage/v1/")...)
+	if err != nil {
+		return nil, fmt.Errorf("make the client of Cloud Storage: %w", err)
+	}
 	return []gcpLeftoverList{{"secrets", r.secretsLeft(secrets)},
+		{"buckets of 00-bootstrap", r.bucketsLeft(buckets)},
 		{"Cloud SQL instances", r.instancesLeft(sql)},
 		{"backups of upgrades", r.upgradeBackupsLeft(sql)},
 		{"members of the IAM policy of the project", r.membersLeft(projects)},
@@ -387,7 +416,27 @@ func (r *gcpRun) upgradeBackupsLeft(service *sqladmin.Service) func(context.Cont
 	}
 }
 
-// secretsLeft lists the secrets clanker-<env>-*: the settings of the core and of Keycloak.
+// bucketsLeft lists the buckets of 00-bootstrap that exist: the state, the evidence and the
+// backup bucket. Their names do not start with clanker-, so the other lists miss them.
+func (r *gcpRun) bucketsLeft(service *storage.Service) func(context.Context) ([]string,
+	error) {
+	return func(ctx context.Context) ([]string, error) {
+		left := []string{}
+		for _, bucket := range gcpBootstrapBuckets(r.vars.Project, r.in.Env) {
+			_, err := service.Buckets.Get(bucket).Fields("name").Context(ctx).Do()
+			switch {
+			case err == nil:
+				left = append(left, bucket)
+			case googleStatus(err) != http.StatusNotFound:
+				return nil, err
+			}
+		}
+		return left, nil
+	}
+}
+
+// secretsLeft lists the secrets clanker-<env>-*: the settings of the core and of Keycloak,
+// the setting CLANKER_GCP_BOOTSTRAP and the database secret of 00-bootstrap.
 func (r *gcpRun) secretsLeft(service *secretmanager.Service) func(context.Context) ([]string,
 	error) {
 	return func(ctx context.Context) ([]string, error) {
@@ -423,7 +472,7 @@ func (r *gcpRun) instancesLeft(service *sqladmin.Service) func(context.Context) 
 }
 
 // membersLeft lists the members of the IAM policy of the project that are accounts of the
-// home, also as deleted accounts.
+// home or of 00-bootstrap, also as deleted accounts.
 func (r *gcpRun) membersLeft(service *crm.Service) func(context.Context) ([]string, error) {
 	return func(ctx context.Context) ([]string, error) {
 		// Version 3 shows the bindings with conditions too.
@@ -436,7 +485,8 @@ func (r *gcpRun) membersLeft(service *crm.Service) func(context.Context) ([]stri
 		left := []string{}
 		for _, binding := range policy.Bindings {
 			for _, member := range binding.Members {
-				if strings.Contains(member, "serviceAccount:"+r.homePrefix()) {
+				_, account, found := strings.Cut(member, "serviceAccount:")
+				if found && r.isEnvironmentAccount(account) {
 					left = append(left, binding.Role+" "+member)
 				}
 			}

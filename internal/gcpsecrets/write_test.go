@@ -1,9 +1,7 @@
 package gcpsecrets_test
 
 import (
-	"encoding/json"
 	"net/http"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -14,13 +12,9 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/gcptest"
 )
 
-const reader = "serviceAccount:clanker-prod-core@" + project + ".iam.gserviceaccount.com"
-
 // fixtureSetting is the setting of the outputs of 00-bootstrap of the environment prod.
 func fixtureSetting() gcpsecrets.Setting {
-	return gcpsecrets.Setting{Project: project, Region: "us-central1", Env: "prod",
-		Name: "CLANKER_GCP_BOOTSTRAP", Reader: reader,
-		Labels: map[string]string{"clanker_env": "prod"}}
+	return gcpsecrets.Setting{Project: project, Env: "prod", Name: "CLANKER_GCP_BOOTSTRAP"}
 }
 
 func service(t *testing.T, p *gcptest.Project) *secretmanager.Service {
@@ -34,8 +28,10 @@ func service(t *testing.T, p *gcptest.Project) *secretmanager.Service {
 	return service
 }
 
-func TestWriteMakesTheSecretThatLoadReadsWithOneReader(t *testing.T) {
-	p := &gcptest.Project{}
+// The person only adds a version to the secret that the home stack made: the write makes no
+// secret and sets no policy, and the core then reads the value.
+func TestWriteAddsAVersionThatLoadReadsAndMakesNoSecret(t *testing.T) {
+	p := &gcptest.Project{Secrets: map[string][]byte{"clanker-prod-CLANKER_GCP_BOOTSTRAP": nil}}
 	s := service(t, p)
 	added, err := gcpsecrets.Write(t.Context(), s, fixtureSetting(), []byte(`{"a":1}`))
 	if err != nil || !added {
@@ -45,39 +41,26 @@ func TestWriteMakesTheSecretThatLoadReadsWithOneReader(t *testing.T) {
 	if err != nil || settings["CLANKER_GCP_BOOTSTRAP"] != `{"a":1}` {
 		t.Fatalf("the core reads %v, error %v", settings, err)
 	}
-	checkMadeInTheRegion(t, p)
-	checkOnlyReader(t, p)
-}
-
-// checkMadeInTheRegion checks that the secret was made once, with its replica in the region
-// and the labels of the setting.
-func checkMadeInTheRegion(t *testing.T, p *gcptest.Project) {
-	t.Helper()
-	var made secretmanager.Secret
-	creates := p.Calls("secretmanager.secrets.create")
-	if len(creates) != 1 || json.Unmarshal(creates[0].Body, &made) != nil ||
-		!strings.Contains(creates[0].Path, "secretId=clanker-prod-CLANKER_GCP_BOOTSTRAP") {
-		t.Fatalf("create calls: %+v", creates)
-	}
-	replicas := made.Replication.UserManaged.Replicas
-	if len(replicas) != 1 || replicas[0].Location != "us-central1" ||
-		made.Labels["clanker_env"] != "prod" {
-		t.Errorf("the secret was made with %s", creates[0].Body)
+	for _, method := range []string{"secretmanager.secrets.create",
+		"secretmanager.secrets.setIamPolicy", "secretmanager.secrets.delete"} {
+		if calls := p.Calls(method); len(calls) != 0 {
+			t.Errorf("%s: %+v", method, calls)
+		}
 	}
 }
 
-// checkOnlyReader checks that the policy of the secret has one binding: the reader.
-func checkOnlyReader(t *testing.T, p *gcptest.Project) {
-	t.Helper()
-	sets := p.Calls("secretmanager.secrets.setIamPolicy")
-	var asked secretmanager.SetIamPolicyRequest
-	if len(sets) != 1 || json.Unmarshal(sets[0].Body, &asked) != nil {
-		t.Fatalf("setIamPolicy calls: %+v", sets)
+// Without the secret of the home stack the write fails with what to do, and makes nothing.
+func TestWriteFailsWithTheInstallWhenTheSecretDoesNotExist(t *testing.T) {
+	p := &gcptest.Project{}
+	_, err := gcpsecrets.Write(t.Context(), service(t, p), fixtureSetting(), []byte("v"))
+	if err == nil || !strings.Contains(err.Error(), "the secret "+
+		"clanker-prod-CLANKER_GCP_BOOTSTRAP does not exist in the project "+project+
+		": the home stack makes it. Install the home first with `clanker install --cloud "+
+		"gcp`") {
+		t.Fatalf("got %v", err)
 	}
-	want := []*secretmanager.Binding{{Role: "roles/secretmanager.secretAccessor",
-		Members: []string{reader}}}
-	if !reflect.DeepEqual(asked.Policy.Bindings, want) {
-		t.Errorf("the policy of the secret is %s", sets[0].Body)
+	if _, found := p.Secret("clanker-prod-CLANKER_GCP_BOOTSTRAP"); found {
+		t.Error("the write made the secret")
 	}
 }
 
@@ -107,34 +90,19 @@ func TestWriteGivesASecretWithNoVersionItsFirstVersion(t *testing.T) {
 	}
 }
 
-func TestWriteAddsNoVersionWhenTheReaderCannotBeSet(t *testing.T) {
-	p := &gcptest.Project{}
+func TestWriteFailsWithTheSecretWhenSecretManagerRefusesTheVersion(t *testing.T) {
+	p := &gcptest.Project{Secrets: map[string][]byte{"clanker-prod-CLANKER_GCP_BOOTSTRAP": nil}}
 	s := service(t, p)
-	p.Fail("secretmanager.secrets.setIamPolicy", gcptest.Error{Reason: "badRequest",
-		Message: "Service account clanker-prod-core does not exist."})
-	_, err := gcpsecrets.Write(t.Context(), s, fixtureSetting(), []byte("v"))
-	if err == nil || !strings.Contains(err.Error(), "make "+reader+" the only reader of the "+
-		"secret clanker-prod-CLANKER_GCP_BOOTSTRAP") {
-		t.Fatalf("got %v", err)
-	}
-	if adds := p.Calls("secretmanager.secrets.addVersion"); len(adds) != 0 {
-		t.Errorf("a version was added: %+v", adds)
-	}
-}
-
-func TestWriteFailsWithTheSecretWhenSecretManagerRefusesTheCreate(t *testing.T) {
-	p := &gcptest.Project{}
-	s := service(t, p)
-	p.Fail("secretmanager.secrets.create", gcptest.Error{Status: http.StatusForbidden,
+	p.Fail("secretmanager.secrets.addVersion", gcptest.Error{Status: http.StatusForbidden,
 		Reason: "forbidden", Message: "Permission denied"})
 	_, err := gcpsecrets.Write(t.Context(), s, fixtureSetting(), []byte("v"))
-	if err == nil || !strings.Contains(err.Error(), "make the secret "+
-		"clanker-prod-CLANKER_GCP_BOOTSTRAP in the project "+project) {
+	if err == nil || !strings.Contains(err.Error(), "add a version to the secret "+
+		"clanker-prod-CLANKER_GCP_BOOTSTRAP") {
 		t.Fatalf("got %v", err)
 	}
 }
 
-func TestWriteAndDeleteRefuseASettingThatLoadWouldNotReadBeforeAnyCall(t *testing.T) {
+func TestWriteAndDestroyVersionsRefuseASettingThatLoadWouldNotReadBeforeAnyCall(t *testing.T) {
 	cases := map[string]func(*gcpsecrets.Setting){
 		"an invalid environment":    func(s *gcpsecrets.Setting) { s.Env = "Prod" },
 		"a name that is no setting": func(s *gcpsecrets.Setting) { s.Name = "PATH" },
@@ -149,22 +117,8 @@ func TestWriteAndDeleteRefuseASettingThatLoadWouldNotReadBeforeAnyCall(t *testin
 		if _, err := gcpsecrets.Write(t.Context(), s, setting, []byte("v")); err == nil {
 			t.Errorf("%s: Write gave no error", name)
 		}
-		if _, err := gcpsecrets.Delete(t.Context(), s, setting); err == nil {
-			t.Errorf("%s: Delete gave no error", name)
-		}
-		if calls := p.Calls(""); len(calls) != 0 {
-			t.Errorf("%s: calls %+v", name, calls)
-		}
-	}
-	for name, change := range map[string]func(*gcpsecrets.Setting){
-		"no region": func(s *gcpsecrets.Setting) { s.Region = "" },
-		"no reader": func(s *gcpsecrets.Setting) { s.Reader = "" },
-	} {
-		p := &gcptest.Project{}
-		setting := fixtureSetting()
-		change(&setting)
-		if _, err := gcpsecrets.Write(t.Context(), service(t, p), setting, nil); err == nil {
-			t.Errorf("%s: Write gave no error", name)
+		if _, err := gcpsecrets.DestroyVersions(t.Context(), s, setting); err == nil {
+			t.Errorf("%s: DestroyVersions gave no error", name)
 		}
 		if calls := p.Calls(""); len(calls) != 0 {
 			t.Errorf("%s: calls %+v", name, calls)
@@ -172,20 +126,54 @@ func TestWriteAndDeleteRefuseASettingThatLoadWouldNotReadBeforeAnyCall(t *testin
 	}
 }
 
-func TestDeleteRemovesTheSecretAndAcceptsOneThatIsGone(t *testing.T) {
+// The removal destroys the value and keeps the secret for the destroy of the home stack.
+func TestDestroyVersionsLeavesTheSecretWithNoValue(t *testing.T) {
 	p := &gcptest.Project{Secrets: map[string][]byte{
 		"clanker-prod-CLANKER_GCP_BOOTSTRAP": []byte("v"),
 		"clanker-prod-CLANKER_ADMIN_EMAIL":   []byte("kept")}}
 	s := service(t, p)
-	for run, want := range []bool{true, false} {
-		deleted, err := gcpsecrets.Delete(t.Context(), s, fixtureSetting())
-		if err != nil || deleted != want {
-			t.Fatalf("delete %d: deleted %t, error %v", run+1, deleted, err)
+	destroyed, err := gcpsecrets.DestroyVersions(t.Context(), s, fixtureSetting())
+	if err != nil || destroyed != 1 {
+		t.Fatalf("destroyed %d, error %v; want 1", destroyed, err)
+	}
+	value, kept := p.Secret("clanker-prod-CLANKER_GCP_BOOTSTRAP")
+	other, _ := p.Secret("clanker-prod-CLANKER_ADMIN_EMAIL")
+	if !kept || value != nil || string(other) != "kept" {
+		t.Errorf("the secret is there: %t with %q, the other one holds %q", kept, value, other)
+	}
+	settings, err := gcpsecrets.Load(t.Context(), s, project, "prod")
+	if _, found := settings["CLANKER_GCP_BOOTSTRAP"]; err != nil || found {
+		t.Errorf("the core reads %v, error %v", settings, err)
+	}
+}
+
+// A second removal finds nothing to destroy, as does one where the secret is gone.
+func TestDestroyVersionsDestroysNothingASecondTimeOrWithoutTheSecret(t *testing.T) {
+	p := &gcptest.Project{Secrets: map[string][]byte{
+		"clanker-prod-CLANKER_GCP_BOOTSTRAP": []byte("v")}}
+	s := service(t, p)
+	for run, want := range []int{1, 0} {
+		destroyed, err := gcpsecrets.DestroyVersions(t.Context(), s, fixtureSetting())
+		if err != nil || destroyed != want {
+			t.Fatalf("run %d: destroyed %d, error %v; want %d", run+1, destroyed, err, want)
 		}
 	}
-	_, deleted := p.Secret("clanker-prod-CLANKER_GCP_BOOTSTRAP")
-	_, kept := p.Secret("clanker-prod-CLANKER_ADMIN_EMAIL")
-	if deleted || !kept {
-		t.Errorf("the deleted secret is there: %t, the other one: %t", deleted, kept)
+	gone := &gcptest.Project{}
+	if destroyed, err := gcpsecrets.DestroyVersions(t.Context(), service(t, gone),
+		fixtureSetting()); err != nil || destroyed != 0 {
+		t.Errorf("no secret: destroyed %d, error %v", destroyed, err)
+	}
+}
+
+func TestDestroyVersionsFailsWithTheVersionWhenSecretManagerRefuses(t *testing.T) {
+	p := &gcptest.Project{Secrets: map[string][]byte{
+		"clanker-prod-CLANKER_GCP_BOOTSTRAP": []byte("v")}}
+	s := service(t, p)
+	p.Fail("secretmanager.secrets.versions.destroy", gcptest.Error{Status: http.StatusForbidden,
+		Reason: "forbidden", Message: "Permission denied"})
+	_, err := gcpsecrets.DestroyVersions(t.Context(), s, fixtureSetting())
+	if err == nil || !strings.Contains(err.Error(), "destroy the version projects/") ||
+		!strings.Contains(err.Error(), "of the secret clanker-prod-CLANKER_GCP_BOOTSTRAP") {
+		t.Fatalf("got %v", err)
 	}
 }

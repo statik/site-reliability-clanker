@@ -49,6 +49,8 @@ func wizardOnGCP(t *testing.T) (*Server, http.Handler, *gcptest.Project) {
 		// The image of the core boots without UEFI, so a project that requires Shielded VM
 		// refuses it.
 		delete(p.Survey.Policies, "compute.requireShieldedVm")
+		// The person of the fixture lacks run.jobs.create, which the installation needs.
+		p.Survey.Lacking = nil
 		p.Resources = map[string][]any{"regions/us-central1/subnetworks": {
 			&compute.Subnetwork{Name: "apps", IpCidrRange: "10.20.0.0/20",
 				Network:               gcpComputeBase + "projects/beta-project/global/networks/net",
@@ -61,6 +63,7 @@ func wizardOnGCP(t *testing.T) (*Server, http.Handler, *gcptest.Project) {
 			return []string{"10.20.0.5"}, nil
 		},
 		LookupNS:  func(context.Context, string) ([]string, error) { return zoneServers, nil },
+		Layers:    &fakeGCPLayers{project: project},
 		proofTime: 20 * time.Millisecond, coreGrace: time.Second,
 		reachTime: 50 * time.Millisecond}
 	newCoreFixture(t, project, &server.cfg.GCP, "prod", "gcp.example.com")

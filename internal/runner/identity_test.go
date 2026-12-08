@@ -107,14 +107,24 @@ func serveWithCore(t *testing.T, core *fakeCore,
 		mode: 0o755})
 	server := httptest.NewServer(core)
 	defer server.Close()
+	printed, err := serveAt(t, server.URL, nil, identity)
+	return core.requests(), printed, err
+}
+
+// serveAt runs a client with identity and the HTTP client of the test, or the default one
+// when it is nil, against the core at coreURL. It returns what the runner wrote to the log
+// of the process and the error of Serve.
+func serveAt(t *testing.T, coreURL string, client *http.Client,
+	identity func(context.Context) (string, string, error)) (string, error) {
+	t.Helper()
 	var printed bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&printed, nil)))
 	defer slog.SetDefault(previous)
-	client := &Client{CoreURL: server.URL, Token: "job-token", Runner: newRunner(t),
-		Identity: identity}
-	err := client.Serve(context.Background())
-	return core.requests(), printed.String(), err
+	runner := &Client{CoreURL: coreURL, Token: "job-token", Runner: newRunner(t),
+		Identity: identity, HTTP: client}
+	err := runner.Serve(context.Background())
+	return printed.String(), err
 }
 
 func identityOfTheRunner(context.Context) (string, string, error) {

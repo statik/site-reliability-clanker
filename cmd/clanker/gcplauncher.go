@@ -22,23 +22,28 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/gcprunner"
 	"github.com/statik/site-reliability-clanker/internal/gcptarget"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/runner"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 // gcpRunnerEnv says where the runners run on Google Cloud, as JSON: the Cloud Run job and the
 // runner account of each identity (gcpRunnerSetting). The home stack writes it. The core
-// reads it from Secret Manager with its other settings, such as gcpBootstrapEnv, which
-// `clanker bootstrap --cloud gcp` writes. Neither of them is a secret.
+// reads it from Secret Manager with its other settings, such as gcpBootstrapEnv, which the
+// bootstrap of 00-bootstrap writes in `clanker install --cloud gcp` and `clanker bootstrap
+// --cloud gcp`. Neither of them is a secret.
 const gcpRunnerEnv = "CLANKER_GCP_RUNNER"
 
+// cloudRunColdStart is how long Cloud Run can take from a launch to the start of the runner:
+// it must start the task and pull the runner image, which takes up to about 3 minutes on a
+// cold start.
+const cloudRunColdStart = 3 * time.Minute
+
 // cloudRunStartGrace is how long a runner on Cloud Run has from its launch to a first fetch
-// that the core accepts. Cloud Run must start the task and pull the runner image, which
-// takes up to about 3 minutes on a cold start; the runner then reads its ID token from the
-// metadata server. While the core answers 503, because Cloud Run did not name the execution
-// yet or the keys of Google cannot be read, the runner asks again for 62 seconds (waits of
-// 2, 4, 8, 16 and 32 seconds, internal/runner). A refused fetch is no sign of life, so the
-// grace covers both: 4 minutes and 2 seconds.
-const cloudRunStartGrace = 3*time.Minute + 62*time.Second
+// that the core accepts: the cold start, then the 2 minutes in which the runner asks again
+// while the core answers 503 or the network of the task does not connect yet
+// (runner.FirstFetchFor). A refused fetch is no sign of life, so the grace covers both: 5
+// minutes.
+const cloudRunStartGrace = cloudRunColdStart + runner.FirstFetchFor
 
 // googleEndpoints are the roots of the Google APIs that the core calls for its runners: IAM
 // Credentials, Cloud Run and the keys of Google ID tokens. An empty root is Google's. Only

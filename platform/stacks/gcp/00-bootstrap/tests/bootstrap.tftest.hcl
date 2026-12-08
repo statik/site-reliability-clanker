@@ -91,6 +91,38 @@ run "the_state_bucket_keeps_the_20_newest_noncurrent_versions" {
   }
 }
 
+# The destroy of 00-bootstrap runs after the layers above it, whose empty states stay in the
+# state bucket.
+run "with_a_ttl_the_destroy_deletes_the_objects_of_the_buckets" {
+  command = plan
+
+  assert {
+    condition = (
+      module.state_bucket.force_destroy &&
+      module.evidence_bucket.force_destroy &&
+      module.backup_bucket.force_destroy
+    )
+    error_message = "With a TTL the destroy must delete the objects of the state, evidence and backup buckets."
+  }
+}
+
+run "without_a_ttl_the_buckets_keep_their_objects" {
+  command = plan
+
+  variables {
+    ttl_hours = 0
+  }
+
+  assert {
+    condition = (
+      !module.state_bucket.force_destroy &&
+      !module.evidence_bucket.force_destroy &&
+      !module.backup_bucket.force_destroy
+    )
+    error_message = "With no TTL no bucket may delete its objects in a destroy."
+  }
+}
+
 run "the_bucket_module_keeps_20_noncurrent_versions_by_default" {
   command = plan
 

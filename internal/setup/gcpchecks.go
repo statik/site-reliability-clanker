@@ -13,12 +13,35 @@ import (
 )
 
 // checkInputs checks the inputs against the project before anything is created: the
-// subnet, the proxy-only subnet and Cloud NAT of its region, the access mode, the domain
-// and the deny guard. It writes home.tfvars.json.
+// subnet, the proxy-only subnet and Cloud NAT of its region, the access mode, the domain,
+// the deny guard, and the permissions of the sign-in on the project. It writes
+// home.tfvars.json.
 func (r *gcpRun) checkInputs(ctx context.Context) error {
 	if err := r.checkNames(); err != nil {
 		return err
 	}
+	if err := r.checkNetwork(ctx); err != nil {
+		return err
+	}
+	if err := r.checkPolicies(ctx); err != nil {
+		return err
+	}
+	if err := r.checkDenyGuard(ctx); err != nil {
+		return err
+	}
+	if err := r.checkRights(ctx, gcpsurvey.Install); err != nil {
+		return err
+	}
+	if err := writeGCPVars(r.home.jsonVars(), r.vars); err != nil {
+		return err
+	}
+	r.record.Project = r.vars.Project
+	r.log("The inputs are in %s, which only you can read.", r.home.jsonVars())
+	return r.save()
+}
+
+// checkNetwork checks the subnet, and the proxy-only subnet and Cloud NAT of its region.
+func (r *gcpRun) checkNetwork(ctx context.Context) error {
 	service, err := r.compute(ctx)
 	if err != nil {
 		return err
@@ -29,21 +52,7 @@ func (r *gcpRun) checkInputs(ctx context.Context) error {
 	if err := r.checkProxySubnet(ctx, service); err != nil {
 		return err
 	}
-	if err := r.checkNAT(ctx, service); err != nil {
-		return err
-	}
-	if err := r.checkPolicies(ctx); err != nil {
-		return err
-	}
-	if err := r.checkDenyGuard(ctx); err != nil {
-		return err
-	}
-	if err := writeGCPVars(r.home.jsonVars(), r.vars); err != nil {
-		return err
-	}
-	r.record.Project = r.vars.Project
-	r.log("The inputs are in %s, which only you can read.", r.home.jsonVars())
-	return r.save()
+	return r.checkNAT(ctx, service)
 }
 
 // checkNames checks the forms of the inputs, and chooses the access mode.

@@ -102,9 +102,10 @@ func runGCPCore(t *testing.T, addr string, project *gcptest.Project, endpoints g
 }
 
 // The core on Google Cloud reads its settings from Secret Manager and starts: it serves the
-// dashboard and the API, with sign-in, and the relay of the tunnel from its settings. It has
-// no runner: the overview says so, and a first deployment fails with the reason, before
-// any grant or job.
+// dashboard and the API, with sign-in, and the relay of the tunnel from its settings. The
+// secret of CLANKER_GCP_BOOTSTRAP has no version, as the home stack makes it before the
+// bootstrap, so the core has no runner: the overview says so, and a first deployment fails
+// with the reason, before any grant or job.
 func TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep(t *testing.T) {
 	captureLog(t)
 	t.Setenv(gcpBootstrapEnv, "")
@@ -112,6 +113,7 @@ func TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep(t *testin
 	database := storetest.Database(t)
 	addr, relay := freeAddr(t), freeAddr(t)
 	secrets := gcpCoreSettings(t, database, "http://"+addr, relay, echoServer(t))
+	secrets["clanker-prod-"+gcpBootstrapEnv] = nil
 	runGCPCore(t, addr, gcptest.Start(t, &gcptest.Project{Token: "instance-token",
 		Secrets: secrets}), googleEndpoints{})
 	base := "http://" + addr
@@ -122,10 +124,20 @@ func TestTheCoreOnGoogleCloudStartsWithoutARunnerAndRefusesARunnerStep(t *testin
 		orchestrator.PlatformRepo)
 	environment := overviewEnvironment(t, base, "prod")
 	reason := gcpNoRunner(os.Getenv)
+	if !strings.Contains(reason, "set "+gcpBootstrapEnv+" and "+gcpRunnerEnv+" (") {
+		t.Errorf("no runner %q, want the reason that names both settings", reason)
+	}
 	if environment["cloud"] != "gcp" || environment["no_runner"] != reason ||
 		environment["start_blocker"] != reason {
 		t.Errorf("the overview shows %v, want the environment prod without a runner", environment)
 	}
+	checkARunnerStepFails(t, base, reason)
+}
+
+// checkARunnerStepFails checks that a first deployment by the API fails with the reason why
+// the environment has no runner, before any grant or plan.
+func checkARunnerStepFails(t *testing.T, base, reason string) {
+	t.Helper()
 	status, body := request(t, base, http.MethodPost, "/api/v1/environments/prod/blank-slate")
 	if status != http.StatusOK {
 		t.Fatalf("POST blank-slate = %d %s", status, body)

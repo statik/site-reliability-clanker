@@ -12,13 +12,17 @@ import (
 )
 
 // Secret Manager is below /secretmanager/. The project keeps the latest value of each secret
-// in Secrets, by secret ID. A secret with a nil value has no version.
+// in Secrets, by secret ID. A secret with a nil value has no enabled version.
 //
 // The methods are "secretmanager.secrets.list", "secretmanager.secrets.versions.access",
 // "secretmanager.secrets.create", "secretmanager.secrets.addVersion",
-// "secretmanager.secrets.setIamPolicy" and "secretmanager.secrets.delete". Fail makes each
-// of them fail, and the path and the body of each call are in Call. The project keeps no
-// labels, replication or IAM policy of a secret: a test reads them in the body of the call.
+// "secretmanager.secrets.setIamPolicy", "secretmanager.secrets.delete",
+// "secretmanager.secrets.versions.list" and "secretmanager.secrets.versions.destroy". Fail
+// makes each of them fail, and the path and the body of each call are in Call. The project
+// keeps no labels, replication or IAM policy of a secret: a test reads them in the body of
+// the call. It keeps no older version either: the list of the versions of a secret with a
+// value is its latest version, and the destroy of it leaves the secret with no value. The
+// list also has each version that a call destroyed, and its destroy answers 400.
 
 // secretRoutes adds the methods of Secret Manager to mux.
 func (p *Project) secretRoutes(mux *http.ServeMux) {
@@ -31,6 +35,61 @@ func (p *Project) secretRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /secretmanager/v1/projects/{project}/secrets/{call}", p.secretCall)
 	mux.HandleFunc("DELETE /secretmanager/v1/projects/{project}/secrets/{secret}",
 		p.answer("secretmanager.secrets.delete", p.deleteSecret))
+	mux.HandleFunc("GET /secretmanager/v1/projects/{project}/secrets/{secret}/versions",
+		p.answer("secretmanager.secrets.versions.list", p.listSecretVersions))
+	// The name of a version has the project number, as Secret Manager gives it.
+	mux.HandleFunc("POST /secretmanager/v1/projects/{owner}/secrets/{secret}/versions/{call}",
+		p.answer("secretmanager.secrets.versions.destroy", p.destroySecretVersion))
+}
+
+// versionName is the name of the latest version of a secret.
+func (p *Project) versionName(id string) string {
+	return "projects/" + number + "/secrets/" + id + "/versions/" +
+		strconv.Itoa(max(p.latest[id], 1))
+}
+
+// listSecretVersions answers the latest version of a secret with a value, and the versions
+// that were destroyed.
+func (p *Project) listSecretVersions(r *http.Request, _ []byte) (any, error) {
+	id := r.PathValue("secret")
+	value, found := p.Secrets[id]
+	if !found {
+		return nil, notFound("projects/" + p.ID + "/secrets/" + id)
+	}
+	answer := secretmanager.ListSecretVersionsResponse{}
+	if value != nil {
+		answer.Versions = []*secretmanager.SecretVersion{{Name: p.versionName(id),
+			State: "ENABLED"}}
+	}
+	for _, name := range p.destroyed[id] {
+		answer.Versions = append(answer.Versions, &secretmanager.SecretVersion{Name: name,
+			State: "DESTROYED"})
+	}
+	return answer, nil
+}
+
+// destroySecretVersion destroys the latest version of a secret: the secret keeps no value.
+func (p *Project) destroySecretVersion(r *http.Request, _ []byte) (any, error) {
+	id := r.PathValue("secret")
+	version, err := verb(r, "destroy")
+	if err != nil {
+		return nil, err
+	}
+	value, found := p.Secrets[id]
+	name := "projects/" + r.PathValue("owner") + "/secrets/" + id + "/versions/" + version
+	if slices.Contains(p.destroyed[id], name) {
+		return nil, Error{Reason: "failedPrecondition", Message: "Secret Version [" + name +
+			"] is in DESTROYED state."}
+	}
+	if !found || value == nil || name != p.versionName(id) {
+		return nil, notFound(name)
+	}
+	p.Secrets[id] = nil
+	if p.destroyed == nil {
+		p.destroyed = map[string][]string{}
+	}
+	p.destroyed[id] = append(p.destroyed[id], name)
+	return secretmanager.SecretVersion{Name: name, State: "DESTROYED"}, nil
 }
 
 // Secret returns the latest value of a secret and whether the secret exists.
@@ -93,8 +152,11 @@ func (p *Project) addSecretVersion(r *http.Request, body []byte) (any, error) {
 	}
 	p.Secrets[id] = value
 	p.serial++
-	return secretmanager.SecretVersion{State: "ENABLED", Name: "projects/" + number +
-		"/secrets/" + id + "/versions/" + strconv.Itoa(p.serial)}, nil
+	if p.latest == nil {
+		p.latest = map[string]int{}
+	}
+	p.latest[id] = p.serial
+	return secretmanager.SecretVersion{State: "ENABLED", Name: p.versionName(id)}, nil
 }
 
 // setSecretPolicy answers the policy of a secret that exists as it was given.

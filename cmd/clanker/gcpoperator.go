@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
+	"strings"
 
 	"golang.org/x/oauth2"
 	"google.golang.org/api/googleapi"
@@ -19,6 +21,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/gcpsecrets"
 	"github.com/statik/site-reliability-clanker/internal/gcptarget"
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
+	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/runner"
 	"github.com/statik/site-reliability-clanker/internal/setup"
@@ -77,7 +80,7 @@ func gcpTargetOf(o options, out io.Writer) (gcpTarget, error) {
 		return gcpTarget{}, err
 	}
 	return gcpTarget{o: o, project: project, region: o.region, withoutDenyGuard: without,
-		bucket: gcpStateBucket(project, o.env), out: out}, nil
+		bucket: setup.GCPStateBucket(project, o.env), out: out}, nil
 }
 
 // openGCPTarget checks the flags and the sign-in, and returns the target with the runner of
@@ -93,29 +96,32 @@ func openGCPTarget(ctx context.Context, o options, out io.Writer) (gcpTarget,
 		return gcpTarget{}, nil, fmt.Errorf("find the home directory for the Google Cloud "+
 			"sign-in: %w", err)
 	}
-	if t.tokens, err = gcpTokens(ctx, os.Getenv, home); err != nil {
+	tokens, err := gcpTokens(ctx, os.Getenv, home)
+	if err != nil {
 		return gcpTarget{}, nil, err
-	}
-	if _, err := t.tokens.Token(); err != nil {
-		return gcpTarget{}, nil, fmt.Errorf("the Google Cloud sign-in gives no access token: "+
-			"%w. Sign in with `clanker gcp login`, then run the command again", err)
 	}
 	google, err := gcpauth.New(home)
 	if err != nil {
 		return gcpTarget{}, nil, err
 	}
-	t.apis = google.Endpoints.APIs
-	r, err := jobRunner(ctx, o, out)
+	return t.signedIn(ctx, tokens, google.Endpoints.APIs)
+}
+
+// signedIn returns the target with a sign-in that gives an access token and the stand-in of
+// the Google APIs, or "", and the runner of its layers.
+func (t gcpTarget) signedIn(ctx context.Context, tokens oauth2.TokenSource,
+	apis string) (gcpTarget, *runner.Runner, error) {
+	if _, err := tokens.Token(); err != nil {
+		return gcpTarget{}, nil, fmt.Errorf("the Google Cloud sign-in gives no access token: "+
+			"%w. Sign in with `clanker gcp login`, then run the command again", err)
+	}
+	t.tokens, t.apis = tokens, apis
+	r, err := jobRunner(ctx, t.o, t.out)
 	if err != nil {
 		return gcpTarget{}, nil, err
 	}
 	return t, r, nil
 }
-
-// gcpStateBucket is the bucket that layer 00-bootstrap creates for the state of the layers.
-// Its name follows the evidence and the backup buckets of the layer,
-// <project>-<env>-evidence and <project>-<env>-backup.
-func gcpStateBucket(project, env string) string { return project + "-" + env + "-state" }
 
 // operator returns the steps of bootstrap and destroy on the target.
 func (t gcpTarget) operator(r *runner.Runner) operator {
@@ -125,7 +131,7 @@ func (t gcpTarget) operator(r *runner.Runner) operator {
 
 // coreAccount is the service account of the core, which the home stack names
 // clanker-<env>-core: the only member that mints tokens for the agent identities, and the
-// only reader of the setting.
+// reader of the setting.
 func (t gcpTarget) coreAccount() string {
 	return "clanker-" + t.o.env + "-core@" + t.project + ".iam.gserviceaccount.com"
 }
@@ -214,24 +220,30 @@ func (t gcpTarget) signIn(j runner.Job) (runner.Job, error) {
 	return j, nil
 }
 
-// teardownSteps refuses a destroy while layer 20-cluster has resources: the steps in a GKE
-// cluster around the destroy of 40-platform are not built (#388). Without a cluster, no
-// layer needs a step.
+// teardownSteps refuses a destroy while layer 20-cluster or a layer above it has
+// resources: the steps in a GKE cluster around the destroy of 40-platform are not built
+// (#388), and the layers above 20-cluster run in the cluster. Without them, no layer needs a
+// step, and 10-network is destroyed without one.
 func (t gcpTarget) teardownSteps(_ context.Context, found survey,
 	_ func(context.Context) ([]byte, error)) (clusterSteps, error) {
-	if count := found.resources[clusterLayer]; count > 0 {
-		return clusterSteps{}, fmt.Errorf("layer %s of %s has %d resources: `clanker destroy "+
-			"--cloud gcp` does not run the steps in a GKE cluster around the destroy of %s "+
-			"yet. Nothing was destroyed", clusterLayer, t.o.env, count, pack.TargetsLayer)
+	held := []string{}
+	for _, layer := range orchestrator.Layers[slices.Index(orchestrator.Layers, clusterLayer):] {
+		if found.resources[layer] > 0 {
+			held = append(held, fmt.Sprintf("%s has %d", layer, found.resources[layer]))
+		}
+	}
+	if len(held) > 0 {
+		return clusterSteps{}, fmt.Errorf("layers of %s from %s up have resources: %s. The "+
+			"destroy does not run the steps in a GKE cluster around the destroy of %s yet. "+
+			"Nothing was destroyed", t.o.env, clusterLayer, strings.Join(held, ", "),
+			pack.TargetsLayer)
 	}
 	return clusterSteps{out: t.out, timeout: teardownTimeout}, nil
 }
 
-// setting is CLANKER_GCP_BOOTSTRAP in Secret Manager, which only the core reads.
+// setting is CLANKER_GCP_BOOTSTRAP in Secret Manager, whose secret the home stack makes.
 func (t gcpTarget) setting() gcpsecrets.Setting {
-	return gcpsecrets.Setting{Project: t.project, Region: t.region, Env: t.o.env,
-		Name: gcpBootstrapEnv, Reader: "serviceAccount:" + t.coreAccount(),
-		Labels: map[string]string{gcpEnvLabel: t.o.env, "clanker_layer": bootstrapLayer}}
+	return gcpsecrets.Setting{Project: t.project, Env: t.o.env, Name: gcpBootstrapEnv}
 }
 
 func (t gcpTarget) secretManager(ctx context.Context) (*secretmanager.Service, error) {
@@ -242,10 +254,9 @@ func (t gcpTarget) secretManager(ctx context.Context) (*secretmanager.Service, e
 	return service, nil
 }
 
-// writeSetting prints the setting CLANKER_GCP_BOOTSTRAP and writes it to Secret Manager as
-// the home stack writes the settings of the core: the secret
-// clanker-<env>-CLANKER_GCP_BOOTSTRAP, with its replica in the region, which only the service
-// account of the core reads. A run that gives the same outputs adds no version.
+// writeSetting prints the setting CLANKER_GCP_BOOTSTRAP and adds it as a version of its
+// secret clanker-<env>-CLANKER_GCP_BOOTSTRAP, which the home stack makes with the service
+// account of the core as its reader. A run that gives the same outputs adds no version.
 func (t gcpTarget) writeSetting(ctx context.Context, setting []byte) error {
 	s := t.setting()
 	fmt.Fprintf(t.out, "\nThe setting %s of the control plane. It holds no secret:\n%s\n",
@@ -262,26 +273,28 @@ func (t gcpTarget) writeSetting(ctx context.Context, setting []byte) error {
 		fmt.Fprintf(t.out, "\nThe secret %s of Secret Manager holds it already.\n", s.ID())
 		return nil
 	}
-	fmt.Fprintf(t.out, "\nWritten to Secret Manager as the secret %s, which only %s reads.\n",
-		s.ID(), t.coreAccount())
+	fmt.Fprintf(t.out, "\nWritten to Secret Manager as a version of the secret %s, which %s "+
+		"reads when it starts.\n", s.ID(), t.coreAccount())
 	return nil
 }
 
-// removeSetting deletes the secret of CLANKER_GCP_BOOTSTRAP after the destroy of
-// 00-bootstrap, whose outputs it held.
+// removeSetting destroys the versions of the secret of CLANKER_GCP_BOOTSTRAP after the
+// destroy of 00-bootstrap, whose outputs they held, so that a core that starts has no
+// setting of the layer. The secret stays for the destroy of the home stack.
 func (t gcpTarget) removeSetting(ctx context.Context) error {
 	service, err := t.secretManager(ctx)
 	if err != nil {
 		return err
 	}
 	s := t.setting()
-	deleted, err := gcpsecrets.Delete(ctx, service, s)
+	destroyed, err := gcpsecrets.DestroyVersions(ctx, service, s)
 	if err != nil {
-		return fmt.Errorf("delete the setting %s: %w", gcpBootstrapEnv, err)
+		return fmt.Errorf("remove the setting %s: %w", gcpBootstrapEnv, err)
 	}
-	if deleted {
-		fmt.Fprintf(t.out, "\nDeleted the secret %s of Secret Manager, which held the outputs "+
-			"of %s.\n", s.ID(), bootstrapLayer)
+	if destroyed > 0 {
+		fmt.Fprintf(t.out, "\nDestroyed %d versions of the secret %s of Secret Manager, which "+
+			"held the outputs of %s. The secret stays until the home stack goes.\n", destroyed,
+			s.ID(), bootstrapLayer)
 	}
 	return nil
 }
@@ -299,13 +312,19 @@ func bootstrapGCP(ctx context.Context, o options, out io.Writer) error {
 
 // destroyGCP destroys each layer of an environment on Google Cloud that has resources, from
 // 50-app down to 10-network, while no cluster exists, then moves the state of 00-bootstrap
-// out of its bucket, destroys it and deletes the setting CLANKER_GCP_BOOTSTRAP. It reads the
-// state of every layer first, and destroys nothing when one cannot be read.
+// out of its bucket, destroys it and destroys the versions of the setting
+// CLANKER_GCP_BOOTSTRAP. It reads the state of every layer first, and destroys nothing when
+// one cannot be read.
 func destroyGCP(ctx context.Context, o options, out io.Writer) error {
 	t, r, err := openGCPTarget(ctx, o, out)
 	if err != nil {
 		return err
 	}
+	return t.destroy(ctx, r)
+}
+
+// destroy destroys the layers of the target and removes the setting of 00-bootstrap.
+func (t gcpTarget) destroy(ctx context.Context, r *runner.Runner) error {
 	found, err := t.operator(r).destroy(ctx)
 	if err != nil {
 		return err
@@ -313,6 +332,53 @@ func destroyGCP(ctx context.Context, o options, out io.Writer) error {
 	if err := t.removeSetting(ctx); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "\n%s\n", found.result(o.env))
+	fmt.Fprintf(t.out, "\n%s\n", found.result(t.o.env))
 	return nil
+}
+
+// gcpLayers runs `clanker bootstrap --cloud gcp` and `clanker destroy --cloud gcp` in this
+// process for the installer, with the sign-in of the installer.
+type gcpLayers struct {
+	o options
+}
+
+// open returns the target and the runner of the layers of the request.
+func (l gcpLayers) open(ctx context.Context, request setup.GCPLayerRequest) (gcpTarget,
+	*runner.Runner, error) {
+	o := l.o
+	o.env, o.cloud, o.region = request.Env, setup.TargetGCP, request.Region
+	o.install.gcp.project, o.install.gcp.denyGuard = request.Project, ""
+	if request.WithoutDenyGuard {
+		o.install.gcp.denyGuard = "false"
+	}
+	o.dataDir, o.tofu = request.DataDir, request.Tofu
+	t, err := gcpTargetOf(o, request.Log)
+	if err != nil {
+		return gcpTarget{}, nil, err
+	}
+	return t.signedIn(ctx, request.Tokens, request.APIs)
+}
+
+func (l gcpLayers) Bootstrap(ctx context.Context, request setup.GCPLayerRequest) error {
+	t, r, err := l.open(ctx, request)
+	if err != nil {
+		return err
+	}
+	return t.operator(r).bootstrap(ctx)
+}
+
+func (l gcpLayers) Check(ctx context.Context, request setup.GCPLayerRequest) error {
+	t, r, err := l.open(ctx, request)
+	if err != nil {
+		return err
+	}
+	return t.operator(r).checkDestroy(ctx)
+}
+
+func (l gcpLayers) Destroy(ctx context.Context, request setup.GCPLayerRequest) error {
+	t, r, err := l.open(ctx, request)
+	if err != nil {
+		return err
+	}
+	return t.destroy(ctx, r)
 }

@@ -24,7 +24,10 @@ import (
 // and "sqladmin.backups.list" Project.Backups. IAM lists the accounts of Audit.Accounts
 // ("iam.projects.serviceAccounts.list").
 //
-// Cloud Run is below /run/: "run.jobs.list" answers Project.Jobs in any location. Artifact
+// Cloud Run is below /run/: "run.jobs.list" answers Project.Jobs in any location,
+// "run.executions.list" the executions of a job of Project.Executions, and
+// "run.executions.cancel" gives an execution its completion time, in an operation that is
+// done. Artifact
 // Registry is below /artifactregistry/: "artifactregistry.repositories.list" and
 // "artifactregistry.repositories.get" answer the repositories of Project.Repositories in
 // any location, and "artifactregistry.packages.delete" removes a package of one, in an
@@ -42,6 +45,10 @@ func (p *Project) removalRoutes(mux *http.ServeMux) {
 		p.answer("iam.projects.serviceAccounts.list", p.listAccounts))
 	mux.HandleFunc("GET /run/v2/projects/{project}/locations/{location}/jobs",
 		p.answer("run.jobs.list", p.listJobs))
+	executions := "/run/v2/projects/{project}/locations/{location}/jobs/{job}/executions"
+	mux.HandleFunc("GET "+executions, p.answer("run.executions.list", p.listExecutions))
+	mux.HandleFunc("POST "+executions+"/{call}",
+		p.answer("run.executions.cancel", p.cancelExecution))
 	registry := "/artifactregistry/v1/projects/{project}/locations/{location}/"
 	mux.HandleFunc("GET "+registry+"repositories",
 		p.answer("artifactregistry.repositories.list", p.listRepositories))
@@ -65,6 +72,34 @@ func (p *Project) listJobs(r *http.Request, _ []byte) (any, error) {
 			Name: location(r) + "/jobs/" + job})
 	}
 	return answer, nil
+}
+
+func (p *Project) listExecutions(r *http.Request, _ []byte) (any, error) {
+	return run.GoogleCloudRunV2ListExecutionsResponse{
+		Executions: p.Executions[r.PathValue("job")]}, nil
+}
+
+// cancelExecution ends an execution of a job that has not ended, as Cloud Run does once its
+// tasks stopped.
+func (p *Project) cancelExecution(r *http.Request, _ []byte) (any, error) {
+	id, err := verb(r, "cancel")
+	if err != nil {
+		return nil, err
+	}
+	name := location(r) + "/jobs/" + r.PathValue("job") + "/executions/" + id
+	for _, execution := range p.Executions[r.PathValue("job")] {
+		if execution.Name != name {
+			continue
+		}
+		if execution.CompletionTime != "" {
+			return nil, Error{Reason: "failedPrecondition",
+				Message: "Execution " + id + " has already completed."}
+		}
+		execution.CompletionTime = "2026-12-04T09:30:00Z"
+		execution.CancelledCount = 1
+		return run.GoogleLongrunningOperation{Name: name, Done: true}, nil
+	}
+	return nil, notFound(name)
 }
 
 func (p *Project) listRepositories(r *http.Request, _ []byte) (any, error) {
