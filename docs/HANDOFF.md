@@ -1931,9 +1931,9 @@ The packs:
 |---|---|
 | `apps/paperboat` | The default pack and the scripted month |
 | `packs/nginx` | `pack_check.py --upgrade-to 1.30.6` (#187) |
-| `packs/keycloak` | Blank slate, upgrade 26.8.1 to 26.8.2, `--bad 26.8.3` ended `Failed` with `rollback.refused`; backup and restore drill; the admin console through the route in a browser (#196) |
+| `packs/keycloak` | Blank slate, upgrade 26.8.1 to 26.8.2, `--bad 26.8.3` ended `Failed` with `rollback.refused`; backup and restore drill; the admin console through the route in a browser (#196). The admin password is a generated input that the dashboard shows after a sign-in check (#387): ran in Docker only (`packs/keycloak/PACK.md`) |
 | `packs/jupyterhub` | Blank slate 5.5.4, upgrade to 5.5.5, `--bad 5.5.6` `RolledBack`; login, spawn and a kernel in a browser (#192). The shared password is a generated input that the dashboard shows (#382): a new install, and the move of an install with the random password through the platform update (`packs/jupyterhub/PACK.md`) |
-| `packs/coder` | Blank slate 2.38.10, upgrade to 2.38.11, `--bad 2.38.12` `Failed`; backup; a workspace in `coder-workloads` with `coder ssh` through the relay; an incident with the database down (#200) |
+| `packs/coder` | Blank slate 2.38.10, upgrade to 2.38.11, `--bad 2.38.12` `Failed`; backup; a workspace in `coder-workloads` with `coder ssh` through the relay; an incident with the database down (#200). The first-user password is a generated input that the dashboard shows after a sign-in check (#387): ran in Docker only (`packs/coder/PACK.md`) |
 | `packs/connect` | No real licence (#316). With no licence the core refused to start. With a licence file that is a random marker: blank slate 2026.11.0 `Failed` on the canary (402 without a valid licence) after the server connected to its database, migrated it and read the file from `connect-inputs`; the marker was in no plan log, state, log, text of the core database, audit event or Helm release, and a plan of the module with a marker had it neither in `tofu show -json` nor in the plan file; the incident ran `restart-component`; `db-backup`; upgrade to 2026.11.1 `Failed` with `rollback.refused`. #325: the start script `start.sh` stops Connect on SIGTERM, so a pod stops in under a second and the script of the image deactivates a licence key (seen in Docker with a stand-in for `license-manager`); `data-backup`, `restore` and `restore-drill` of the database and the data directory together, through the data pod `connect-data-0`, ran with the rights of the runbook identity. The first administrator `admin` gets a generated password (input kind `generated`, from the signing key) in a pre-install hook before the route has a backend: unlicensed, the hook failed on 402, the route answered 500 (`BackendNotFound`), the blank slate failed at the apply, and Run again installed the extras again (atomic); `clanker password --pack connect` printed the value of `connect-inputs`, which no log, state, Helm release or database held. A start with a renewed licence opens the work item `pack-inputs` for `40-platform` (plan limited to `connect-inputs`), `restart-component` on the server, then `50-app` (plan limited to the module of Connect). On kind, with a new marker file, the plans changed only `connect-inputs` and created the extras release, the restart ran between the two applies and the server used the new file; `50-app` then failed on the 402 of the marker, and Run again kept the pack. `packs/connect/PACK.md` lists what needs a licence |
 
 To run a pack: `clanker destroy --env local`, then
@@ -2058,6 +2058,26 @@ A destroy with pods that an application started on the claim of its pack (#191,
   - Not run on AWS: the update of the live installation, where JupyterHub runs with the
     random password. Until its platform update applies, the dashboard shows the new value
     while the hub accepts only the old one, so approve the update first.
+- The first-user password of Coder and the admin password of Keycloak (#387) are the
+  generated input `admin-password`. Each application keeps its random first password of
+  `deploy.secrets`; a hook Job of the extras chart of the pack (new for Keycloak) signs in
+  with it and sets the password of the core through the API of the application, and
+  changes nothing when the password of the core signs in or when neither does (a person
+  set it). The input has a `sign_in` in the manifest, and the core signs in with the value
+  at each read of `POST .../credentials` before it answers: a refusal answers 409 and a
+  status that it cannot read 502, both without the value (`docs/PACKS.md` D.1). Ran in
+  Docker with the pinned images of Coder 2.38.11 and Keycloak 26.8.2 on PostgreSQL 17, the
+  scripts as the Jobs run them:
+  - Coder: an empty database, the same Job again, a password that a person changed, and an
+    install made by the Job of `main` with a token of `admin`, which the change of the
+    password ended. Keycloak: a first start with the random password, the same Job again,
+    a password that a person changed, and a removed `admin`. Each ended as the pack notes
+    say (`packs/coder/PACK.md`, `packs/keycloak/PACK.md`).
+  - The handler of the core against those servers: the password of the core answered 200
+    with the value and the user, another password 409, and a closed port 502. Keycloak
+    answers a wrong password with 400 `invalid_grant`, not 401.
+  - Not run on kind or AWS: the Jobs as Helm hooks, the platform update of an install from
+    before #387, and the dashboard in a browser.
 
 The runtime on hosts (`docs/PACKS.md` part E), steps 1 to 4 of E.16:
 
@@ -2155,9 +2175,9 @@ Not done:
 - No form writes the input of a pack on Kubernetes; a person sets
   `CLANKER_PACK_<NAME>_<KEY>` (`docs/PACKS.md` part D). A host pack takes its licence
   with "Add" or "Give a licence" (E.12).
-- The dashboard does not show the first-user password of Coder or the admin password of
-  Keycloak: both are random values of `50-app` that each application stores in its
-  database at its first start (#382, `docs/PACKS.md` D.1).
+- The admin password of Coder and Keycloak (#387) did not run on kind or AWS. Posit
+  Connect has no `sign_in`: the dashboard shows the value of its first administrator
+  without a check, also after a person changed the password in Connect.
 
 ## Drift: reconcile, keep or delegate
 

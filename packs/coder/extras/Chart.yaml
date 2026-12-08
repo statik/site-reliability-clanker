@@ -1,5 +1,5 @@
 apiVersion: v2
 name: coder-extras
-description: The first user of Coder, which the Coder chart does not make. The layer installs it after the main chart.
+description: The first user of Coder, which the Coder chart does not make, with the password that the core makes. The layer installs it after the main chart.
 type: application
-version: 0.1.0
+version: 0.2.0

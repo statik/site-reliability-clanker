@@ -175,6 +175,9 @@ type Input struct {
 	// Group joins inputs that are alternatives: a value for one input of the group is
 	// enough. An input with no group needs its own value. A generated input has no group.
 	Group string `json:"group,omitempty"`
+	// SignIn says how the core checks that a generated value signs in to the application
+	// before the dashboard shows it. Without it the core shows the value unchecked.
+	SignIn *SignIn `json:"sign_in,omitempty"`
 }
 
 // OptionalGroup is a group of inputs that can have no value. Title names the choice

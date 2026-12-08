@@ -375,7 +375,7 @@ func (p Pack) Validate() error {
 		return fmt.Errorf("releases.repository %q is a repository of the core", p.Releases.Repository)
 	}
 	for _, validate := range []func() error{p.checkValues, p.checkLayerNames, p.checkDeploy,
-		p.checkPaths,
+		p.checkSignIns, p.checkPaths,
 		p.checkComponents, p.checkAppVersion, p.checkIncident, p.checkDiagnostics,
 		p.checkChecks, p.checkTopology} {
 		if err := validate(); err != nil {

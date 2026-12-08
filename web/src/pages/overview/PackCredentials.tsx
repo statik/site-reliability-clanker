@@ -18,7 +18,8 @@ export function readsCredentials(role: string | undefined): boolean {
 /**
  * The generated inputs of one pack, such as the password of its first administrator. The
  * values load only when the admin asks, and the server records each read in the audit log.
- * Each value is in a password field with Show, and Copy puts it on the clipboard.
+ * Each value is in a password field with Show, and Copy puts it on the clipboard. A value
+ * that the server checked with a sign-in shows the user that it signed in as.
  */
 export function PackCredentials({ env, pack }: { env: string; pack: InstalledPack }) {
   const [values, setValues] = useState<PackCredential[] | null>(null);
@@ -61,6 +62,8 @@ export function PackCredentials({ env, pack }: { env: string; pack: InstalledPac
         <div key={credential.key} className="app-row">
           <PasswordInput id={`${pack.name}-${credential.key}`} readOnly size="sm"
             labelText={`${pack.title}: ${credential.title}`} value={credential.value}
+            helperText={credential.user === undefined ? undefined :
+              `Sign in as ${credential.user}`}
             autoComplete="off" showPasswordLabel="Show" hidePasswordLabel="Hide" />
           <Button size="sm" kind="ghost" renderIcon={Copy} onClick={() => copy(credential)}>
             Copy
