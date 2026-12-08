@@ -49,10 +49,10 @@ const (
 
 // needed are the permissions that the person needs, by area, the runs of the installer that
 // need each one, and the resource on which a check tests it. The runs: the home stack, the
-// import of the image of the core and the copy of the runner image, layer 00-bootstrap and
-// its setting, and the removal, which stops the core and the runners, destroys the layers
-// and the home, and checks that nothing is left. Google accepts at most 100 permissions in
-// one test.
+// call of each model of the core on Vertex AI, the import of the image of the core and the
+// copy of the runner image, layer 00-bootstrap and its setting, and the removal, which
+// stops the core and the runners, destroys the layers and the home, and checks that nothing
+// is left. Google accepts at most 100 permissions in one test.
 var needed = []struct {
 	area, name string
 	uses       Use
@@ -108,7 +108,7 @@ var needed = []struct {
 	{"Cloud Run", "run.jobs.setIamPolicy", Install, onProject},
 	{"Cloud Run", "run.executions.list", Removal, onProject},
 	{"Cloud Run", "run.executions.cancel", Removal, onProject},
-	{"Vertex AI", "aiplatform.endpoints.predict", 0, onProject},
+	{"Vertex AI", "aiplatform.endpoints.predict", Install, onProject},
 	{"Org Policy", "orgpolicy.policy.get", Install, onProject},
 	{"Asset Inventory", "cloudasset.assets.searchAllResources", Removal, onProject},
 	{"Logging", "logging.logEntries.list", 0, onProject},

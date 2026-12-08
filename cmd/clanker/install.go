@@ -49,7 +49,7 @@ type installFlags struct {
 	gcp gcpInstallFlags
 }
 
-// roleModels collects --bedrock-model ROLE=ID.
+// roleModels collects --bedrock-model ROLE=ID and --vertex-model ROLE=ID.
 type roleModels map[string]string
 
 func (m *roleModels) String() string { return fmt.Sprintf("%d models", len(*m)) }
@@ -58,7 +58,7 @@ func (m *roleModels) Set(text string) error {
 	role, id, found := strings.Cut(text, "=")
 	if !found || strings.TrimSpace(role) == "" || id == "" {
 		return errors.New("give a model as ROLE=ID, for example " +
-			"author=us.anthropic.claude-sonnet-5-5")
+			"author=us.anthropic.claude-sonnet-5-5 or author=gemini-3.1-pro-preview")
 	}
 	if *m == nil {
 		*m = roleModels{}

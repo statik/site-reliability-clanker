@@ -29,6 +29,8 @@ type gcpInstallFlags struct {
 	coreImageInfo string
 	// runnerImage is the runner image of a development build, by its digest.
 	runnerImage string
+	// vertexModels are the Gemini models of some roles of the core, from --vertex-model.
+	vertexModels roleModels
 }
 
 // gcpInstallInput turns the flags into the input of the installer on Google Cloud.
@@ -40,7 +42,7 @@ func gcpInstallInput(o options) (setup.GCPInstallInput, error) {
 	in := setup.GCPInstallInput{Env: o.env, Project: flags.project, Region: o.region,
 		Network: flags.network, Subnet: flags.subnet, Domain: flags.dnsDomain,
 		ProxyRange: flags.proxyRange, Access: flags.access, DatabaseTier: flags.databaseTier,
-		NoFinalBackup: !o.install.finalSnapshot}
+		NoFinalBackup: !o.install.finalSnapshot, VertexModels: flags.vertexModels}
 	var err error
 	if in.WithoutDenyGuard, err = withoutDenyGuard(flags.denyGuard); err != nil {
 		return setup.GCPInstallInput{}, err
@@ -156,4 +158,6 @@ func gcpInstallFlagSet(flags *flag.FlagSet, f *gcpInstallFlags) {
 	flags.StringVar(&f.runnerImage, "runner-image", "", "install --cloud gcp and setup, a "+
 		"development build: the runner image as REPOSITORY@sha256:DIGEST, an index with "+
 		"linux/amd64 that its registry gives without a sign-in")
+	flags.Var(&f.vertexModels, "vertex-model", "install --cloud gcp: the Gemini model of a "+
+		"role, ROLE=ID; repeat it")
 }

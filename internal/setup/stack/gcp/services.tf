@@ -3,6 +3,8 @@
 
 locals {
   services = toset([
+    # The core calls Gemini on Vertex AI.
+    "aiplatform.googleapis.com",
     "artifactregistry.googleapis.com",
     # The proof of the removal searches the resources of the environment.
     "cloudasset.googleapis.com",

@@ -69,6 +69,13 @@ func clientOptions(source oauth2.TokenSource, project, standIn,
 	return options
 }
 
+// VertexClient returns an HTTP client for Vertex AI with the sign-in of source, for
+// CheckModel.
+func VertexClient(source oauth2.TokenSource) *http.Client {
+	return &http.Client{Transport: &oauth2.Transport{Source: source,
+		Base: gcpauth.NewHTTPClient(nil).Transport}}
+}
+
 // NewServices makes the clients of the survey with the sign-in of source. Each call names
 // the project as its quota project, so the APIs of the project answer it. vertex is an HTTP
 // client with the same sign-in. standIn is the address of a stand-in for the Google APIs, or
@@ -142,9 +149,7 @@ func Run(ctx context.Context, source oauth2.TokenSource, standIn string, r Reque
 	if _, err := source.Token(); err != nil {
 		return Report{}, err
 	}
-	vertex := &http.Client{Transport: &oauth2.Transport{Source: source,
-		Base: gcpauth.NewHTTPClient(nil).Transport}}
-	services, err := NewServices(ctx, source, vertex, r.Project, standIn)
+	services, err := NewServices(ctx, source, VertexClient(source), r.Project, standIn)
 	if err != nil {
 		return Report{}, err
 	}
@@ -199,7 +204,7 @@ func surveyModel(ctx context.Context, s Services, p plan, model, off string) Mod
 	case off != "":
 		return Model{Model: model, Detail: off}
 	}
-	return checkModel(ctx, s.Vertex, s.VertexURL, p, model)
+	return CheckModel(ctx, s.Vertex, s.VertexURL, p.project, model)
 }
 
 // explain says why a call failed, with what to do when Google says it.

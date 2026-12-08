@@ -35,12 +35,14 @@ func TestTheGCPGuardPassesTheRemovalOfTheHome(t *testing.T) {
 		changeOf("google_compute_instance.keycloak", `["delete"]`, labeled("vm")),
 		changeOf("google_compute_disk.keycloak_data", `["delete"]`, labeled("disk")),
 		changeOf("google_compute_instance_group.keycloak", `["delete"]`, `{"id":"group"}`),
-		changeOf("google_service_account.core", `["delete"]`, `{"id":"sa"}`))
+		changeOf("google_service_account.core", `["delete"]`, `{"id":"sa"}`),
+		changeOf("google_project_iam_custom_role.core_model", `["delete"]`,
+			`{"id":"projects/p/roles/clanker_prod_1_core_model"}`))
 	summary, err := guardGCPPlan(plan, "prod-1", removalTitle)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (PlanSummary{Title: removalTitle, Destroy: 9}); summary != want {
+	if want := (PlanSummary{Title: removalTitle, Destroy: 10}); summary != want {
 		t.Errorf("summary = %+v, want %+v", summary, want)
 	}
 }
@@ -310,6 +312,10 @@ func TestTheGCPLayerGuardRefusesWhatTheEnvironmentDidNotCreate(t *testing.T) {
 			"google_project_iam_custom_role.address_labels", `["delete"]`,
 			`{"id":"r","role_id":"clanker_prod_2_address_labels"}`)},
 			"whose role_id does not start with clanker_prod_1_"},
+		{"the role of the model of the core", []string{changeOf(
+			"google_project_iam_custom_role.x", `["update"]`,
+			`{"id":"r","role_id":"clanker_prod_1_core_model"}`)},
+			"(clanker_prod_1_core_model), which is a part of the home of the control plane"},
 		{"an API that the destroy disables", []string{changeOf(
 			"google_project_service.required", `["delete"]`,
 			`{"id":"p/sqladmin.googleapis.com","service":"sqladmin.googleapis.com",`+

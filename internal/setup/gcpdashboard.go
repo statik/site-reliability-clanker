@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	compute "google.golang.org/api/compute/v1"
 	"google.golang.org/api/serviceusage/v1"
 
+	"github.com/statik/site-reliability-clanker/internal/gcpsurvey"
 	"github.com/statik/site-reliability-clanker/internal/iaptunnel"
 )
 
@@ -238,19 +238,11 @@ func (r *gcpRun) checkIAPService(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("make the client of Service Usage: %w", err)
 	}
-	enabled := false
-	err = service.Services.List("projects/"+r.vars.Project).Filter("state:ENABLED").Pages(ctx,
-		func(page *serviceusage.ListServicesResponse) error {
-			enabled = enabled || slices.ContainsFunc(page.Services,
-				func(api *serviceusage.GoogleApiServiceusageV1Service) bool {
-					return path.Base(api.Name) == "iap.googleapis.com"
-				})
-			return nil
-		})
+	enabled, err := gcpsurvey.EnabledAPIs(ctx, service, r.vars.Project)
 	if err != nil {
 		return fmt.Errorf("list the enabled APIs of the project %s: %w", r.vars.Project, err)
 	}
-	if !enabled {
+	if !enabled["iap.googleapis.com"] {
 		return fmt.Errorf("the API of IAP (iap.googleapis.com) is not enabled in the project "+
 			"%s, and the tunnel needs it: phase 1 enables it. Run the installation from its "+
 			"first step", r.vars.Project)

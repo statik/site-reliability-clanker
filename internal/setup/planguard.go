@@ -72,7 +72,8 @@ var (
 		"google_compute_region_ssl_policy", "google_compute_region_target_https_proxy",
 		"google_compute_region_url_map",
 		"google_compute_router", "google_compute_router_nat", "google_compute_subnetwork",
-		"google_dns_record_set", "google_project_iam_member", "google_project_service",
+		"google_dns_record_set", "google_project_iam_custom_role", "google_project_iam_member",
+		"google_project_service",
 		"google_secret_manager_secret_iam_member", "google_secret_manager_secret_version",
 		"google_service_account", "google_sql_database", "google_sql_user", "random_password",
 		"tls_private_key"}

@@ -664,8 +664,9 @@ run "each_setting_is_a_secret_that_only_the_core_reads" {
       "CLANKER_DATABASE_URL", "CLANKER_SIGNING_KEY", "CLANKER_PUBLIC_URL", "CLANKER_OIDC_ISSUER",
       "CLANKER_OIDC_CLIENT_ID", "CLANKER_OIDC_CLIENT_SECRET", "CLANKER_ADMIN_EMAIL",
       "CLANKER_APPROVER_EMAILS", "CLANKER_RELAY_ADDR", "CLANKER_RELAY_TARGET",
+      "CLANKER_LLM_PROVIDER", "CLANKER_LLM_PROJECT", "CLANKER_LLM_REGION",
     ])
-    error_message = "Phase 1 must write these settings of the core, and no CLANKER_T3_APPROVERS without t3_approvers."
+    error_message = "Phase 1 must write these settings of the core, no CLANKER_T3_APPROVERS without t3_approvers and no model of a role without vertex_models."
   }
 
   assert {
@@ -776,6 +777,86 @@ run "the_number_of_t3_approvers_becomes_a_setting_of_the_core" {
     condition     = nonsensitive(google_secret_manager_secret_version.core["CLANKER_T3_APPROVERS"].secret_data) == "1"
     error_message = "t3_approvers must become CLANKER_T3_APPROVERS."
   }
+}
+
+run "the_core_calls_gemini_on_vertex_ai_in_its_project" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for name, value in {
+        CLANKER_LLM_PROVIDER = "vertex"
+        CLANKER_LLM_PROJECT  = "test-project"
+        CLANKER_LLM_REGION   = "global"
+      } : nonsensitive(google_secret_manager_secret_version.core[name].secret_data) == value
+    ])
+    error_message = "The core must call Gemini on Vertex AI in its project at the global endpoint (cmd/clanker/llm.go)."
+  }
+
+  assert {
+    condition     = contains(keys(google_project_service.home), "aiplatform.googleapis.com")
+    error_message = "The stack must enable Vertex AI, which the core calls."
+  }
+
+  assert {
+    condition = (
+      google_project_iam_custom_role.core_model.role_id == "clanker_test_core_model" &&
+      toset(google_project_iam_custom_role.core_model.permissions) == toset(["aiplatform.endpoints.predict"])
+    )
+    error_message = "The role of the model must hold aiplatform.endpoints.predict and nothing more."
+  }
+
+  assert {
+    condition = (
+      google_project_iam_member.core_calls_model.role == google_project_iam_custom_role.core_model.name &&
+      google_project_iam_member.core_calls_model.member == "serviceAccount:clanker-test-core@test-project.iam.gserviceaccount.com"
+    )
+    error_message = "Only the core may call the model."
+  }
+}
+
+run "a_model_of_a_role_becomes_a_setting_of_the_core" {
+  command = apply
+
+  variables {
+    env_name      = "test-2"
+    vertex_models = { author = "gemini-3.5-flash", triage = "gemini-3.8-flash" }
+  }
+
+  assert {
+    condition = (
+      nonsensitive(google_secret_manager_secret_version.core["CLANKER_LLM_MODEL_AUTHOR"].secret_data) == "gemini-3.5-flash" &&
+      nonsensitive(google_secret_manager_secret_version.core["CLANKER_LLM_MODEL_TRIAGE"].secret_data) == "gemini-3.8-flash" &&
+      !contains(keys(google_secret_manager_secret.core), "CLANKER_LLM_MODEL_REVIEWER") &&
+      !contains(keys(google_secret_manager_secret.core), "CLANKER_LLM_MODEL")
+    )
+    error_message = "Each model of vertex_models must become the setting of its role, and no other role may get one."
+  }
+
+  assert {
+    condition     = google_project_iam_custom_role.core_model.role_id == "clanker_test_2_core_model"
+    error_message = "The ID of a custom role has underscores in place of the hyphens of the environment."
+  }
+}
+
+run "a_model_of_a_role_that_does_not_exist_fails_the_plan" {
+  command = plan
+
+  variables {
+    vertex_models = { approver = "gemini-3.5-flash" }
+  }
+
+  expect_failures = [var.vertex_models]
+}
+
+run "a_model_with_the_prefix_of_the_route_fails_the_plan" {
+  command = plan
+
+  variables {
+    vertex_models = { author = "google/gemini-3.5-flash" }
+  }
+
+  expect_failures = [var.vertex_models]
 }
 
 run "a_third_t3_approver_fails_the_plan" {
@@ -1284,7 +1365,8 @@ run "no_runner_account_has_a_role" {
     condition = length(setintersection(
       toset([for account in google_service_account.runner : account.member]),
       toset(concat(
-        [google_project_iam_member.core_lists_secrets.member, google_project_iam_member.keycloak_writes_logs.member],
+        [google_project_iam_member.core_lists_secrets.member, google_project_iam_member.keycloak_writes_logs.member,
+        google_project_iam_member.core_calls_model.member],
         [for binding in google_secret_manager_secret_iam_member.core : binding.member],
         [google_secret_manager_secret_iam_member.bootstrap.member],
         [for binding in google_secret_manager_secret_iam_member.idp : binding.member],

@@ -87,7 +87,7 @@ func TestTheGCPInstallerAppliesTheBootstrapBeforeThePhaseTwo(t *testing.T) {
 		t.Fatalf("calls %v, phase 2 before the bootstrap: %t", s.layers.calls, phaseTwoBefore)
 	}
 	checkBootstrapRequest(t, s, s.layers.requests[0])
-	if !strings.Contains(s.log(), "== Step 9 of 13: Apply layer 00-bootstrap\n"+
+	if !strings.Contains(s.log(), "== Step 10 of 14: Apply layer 00-bootstrap\n"+
 		"The layers of test: bootstrap.") {
 		t.Errorf("the log lacks the step:\n%s", s.log())
 	}
@@ -120,7 +120,7 @@ func TestASecondGCPInstallationAppliesTheBootstrapAgainAndStopsAtItsFailure(t *t
 	}
 	s.layers.errs = map[string]error{"bootstrap": errors.New("the plan of 00-bootstrap failed")}
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 9 of 13 (Apply layer 00-bootstrap) "+
+	if err == nil || !strings.Contains(err.Error(), "step 10 of 14 (Apply layer 00-bootstrap) "+
 		"failed: the plan of 00-bootstrap failed. Run it again") {
 		t.Fatalf("err = %v", err)
 	}
@@ -155,7 +155,7 @@ func TestTheGCPInstallerChecksThePermissionsBeforeItChangesAnything(t *testing.T
 	s := newGCPStage(t)
 	s.project.Survey.Lacking = []string{"iam.roles.create", "run.executions.cancel"}
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 2 of 13 (Check the inputs) failed: "+
+	if err == nil || !strings.Contains(err.Error(), "step 2 of 14 (Check the inputs) failed: "+
 		"the sign-in lacks 1 permissions on the project fixture-project that the run needs: "+
 		"iam.roles.create.") {
 		t.Fatalf("err = %v", err)
@@ -191,7 +191,7 @@ func TestTheGCPInstallerTestsTheBucketPermissionsOnTheStateBucket(t *testing.T) 
 	}
 	s.project.Survey.BucketLacking = []string{"storage.objects.create"}
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 2 of 13 (Check the inputs) failed: "+
+	if err == nil || !strings.Contains(err.Error(), "step 2 of 14 (Check the inputs) failed: "+
 		"the sign-in lacks 1 permissions on the project fixture-project that the run needs: "+
 		"storage.objects.create.") {
 		t.Fatalf("err = %v", err)

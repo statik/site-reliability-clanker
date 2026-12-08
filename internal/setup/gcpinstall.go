@@ -22,8 +22,9 @@ import (
 )
 
 // GCPInstallSteps are the steps of an installation on Google Cloud, in order: phase 1 of the
-// home stack, layer 00-bootstrap, then the core and the jobs of its runners in phase 2
-// (#388). The core reads the outputs of 00-bootstrap at its first start, as on AWS.
+// home stack, the check of the models of the core, layer 00-bootstrap, then the core and the
+// jobs of its runners in phase 2 (#388). The core reads the outputs of 00-bootstrap at its
+// first start, as on AWS.
 var GCPInstallSteps = []string{
 	"Check this machine and the Google Cloud sign-in",
 	"Check the inputs",
@@ -31,6 +32,7 @@ var GCPInstallSteps = []string{
 	"Delegate the zone of the names",
 	"Wait for the certificate of the names",
 	"Reach Keycloak through the load balancer",
+	"Check the models of the core on Vertex AI",
 	"Copy the runner image",
 	"Make the image of the core",
 	"Apply layer 00-bootstrap",
@@ -123,6 +125,10 @@ type GCPInstallInput struct {
 	BackupDays   int
 	// NoFinalBackup says that the removal deletes the database without a final backup.
 	NoFinalBackup bool
+	// VertexModels are Gemini models for some roles of the core, by role, such as
+	// {"triage": "gemini-3.5-flash"}. A role without one keeps the model of an earlier run,
+	// else the default of the core.
+	VertexModels map[string]string
 }
 
 // GCPInstallResult is what the person needs after the installation. It holds no password.
@@ -236,6 +242,7 @@ func mergeGCP(in GCPInstallInput, saved GCPHomeVars) GCPHomeVars {
 	vars.DatabaseTier = cmp.Or(in.DatabaseTier, saved.DatabaseTier, DefaultDatabaseTier)
 	vars.BackupDays = cmp.Or(in.BackupDays, saved.BackupDays, DefaultBackupDays)
 	vars.T3Approvers = cmp.Or(in.T3Approvers, saved.T3Approvers, DefaultT3Approvers)
+	vars.VertexModels = vertexChoice(in.VertexModels, saved.VertexModels)
 	return vars
 }
 
@@ -297,8 +304,8 @@ func (i *GCPInstaller) Install(ctx context.Context, in GCPInstallInput, report R
 	r.record.FinalBackup = ""
 	err = r.steps(ctx, report, GCPInstallSteps, []func(context.Context) error{r.installPreflight,
 		r.checkInputs, r.phaseOne, r.delegate, r.waitCertificate, r.reachKeycloak,
-		r.copyRunner, r.makeImage, r.bootstrapLayers, r.backupBeforeUpgrade, r.phaseTwo,
-		r.reachDashboard, r.pruneImages})
+		r.checkVertex, r.copyRunner, r.makeImage, r.bootstrapLayers, r.backupBeforeUpgrade,
+		r.phaseTwo, r.reachDashboard, r.pruneImages})
 	if err != nil {
 		return GCPInstallResult{}, err
 	}

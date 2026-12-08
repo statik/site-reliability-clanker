@@ -225,6 +225,37 @@ waits 5 minutes for one answer. The cost of each call comes from the on-demand l
 of the default profiles and of their `global.` profiles. A call to another model records no
 cost, so the limit of 5 million tokens applies to it.
 
+The agent can also use Gemini on Vertex AI in a Google Cloud project, through the
+OpenAI-compatible route of Vertex AI. It needs no API key: each call carries the access token
+of the service account of the instance, which the agent reads from the metadata server. So
+this mode works only on Compute Engine.
+
+| Setting | Meaning |
+|---|---|
+| `CLANKER_LLM_PROVIDER` | `vertex` uses Gemini on Vertex AI. |
+| `CLANKER_LLM_PROJECT` | The project that Google bills for each call. Without it the agent uses `GOOGLE_CLOUD_PROJECT`. One of the two is necessary. |
+| `CLANKER_LLM_REGION` | The location of Vertex AI, `global` when it is not set. Another location, such as `us-central1`, uses its regional endpoint, which costs 10% more. |
+| `CLANKER_LLM_MODEL` | The ID of a Gemini model for every role, for example `gemini-3.5-flash`, without the prefix `google/`. |
+| `CLANKER_LLM_MODEL_<ROLE>` | The ID of a Gemini model for one role. |
+
+Without a model setting, the Triage role uses `gemini-3.5-flash-lite`, and the other roles
+use `gemini-3.1-pro-preview`. A preview model can stop to answer: Vertex AI then answers 404,
+and the agent says to set another model for the role.
+
+On Google Cloud, the home stack writes these settings to Secret Manager:
+`CLANKER_LLM_PROVIDER=vertex`, the project of the installation, and the location `global`. A
+model goes into the settings only for a role that `clanker install --cloud gcp --vertex-model
+ROLE=ID` names. The core calls Vertex AI with the token of its service account, which has the
+permission `aiplatform.endpoints.predict` on the project and no other right in Vertex AI.
+After phase 1, the installer calls each model of the core once with your sign-in, and stops
+with what to do when the Vertex AI API is off, a model is not in the project, or the
+sign-in lacks the permission.
+
+The dashboard and the audit log show this mode as `vertex`. A model of Gemini has no approval
+power: a mitigation of an incident that Gemini proposes does not run under the standing
+approval of its runbook. The incident waits for a person, who starts the runbook on the
+incident page or decides another step.
+
 Stop a running control plane before you start `make demo` again: `pkill -f "clanker up"`.
 
 ## What is in the repository

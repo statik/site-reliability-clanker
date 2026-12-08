@@ -65,6 +65,7 @@ Usage:
   clanker install --cloud gcp --env NAME --project ID --region NAME --network PATH
           --subnet PATH --dns-domain DOMAIN [--proxy-subnet-range RANGE]
           [--access network|tunnel] [--deny-guard=false] [--database-tier TIER]
+          [--vertex-model ROLE=ID]...
           [--core-image FILE --core-image-info FILE --runner-image REPOSITORY@DIGEST]
                                     create the control plane on Google Cloud. Phase 1 is the
                                     home stack (service accounts, Secret Manager, Cloud SQL
@@ -73,21 +74,28 @@ Usage:
                                     of DOMAIN, Cloud NAT, the firewall rules and Keycloak),
                                     then the 4 NS records to add in the parent zone of
                                     DOMAIN, a wait for the certificate and a request to
-                                    Keycloak through the load balancer. Then a copy of the
-                                    runner image of the release into Artifact Registry (a
-                                    development build gives it with --runner-image), the
-                                    image of the core from the x86-64 disk image of the
-                                    release (a development build gives it with --core-image
-                                    and --core-image-info), a backup of the database before
-                                    an upgrade, phase 2 (the core in a managed instance
-                                    group of one, whose serial port the run shows, and a
-                                    Cloud Run job for each runner), a request to the
-                                    dashboard through the load balancer (with --access
-                                    tunnel through the IAP tunnel) and the removal of old
-                                    images. Without the right to create the IAM deny policy
-                                    of the guard it stops, unless --deny-guard=false. It
-                                    signs in as clanker gcp survey does. The inputs that are
-                                    not given come from ~/.clanker/gcp/NAME/home.tfvars.json
+                                    Keycloak through the load balancer. Then one short call
+                                    of each Gemini model of the core on the global endpoint
+                                    of Vertex AI with the sign-in. --vertex-model ROLE=ID
+                                    gives a role (triage, explainer, author, investigator,
+                                    reviewer) another model; a role without one keeps the
+                                    model of home.tfvars.json, or gemini-3.5-flash-lite for
+                                    triage and gemini-3.1-pro-preview for the others. Then a
+                                    copy of the runner image of the release into Artifact
+                                    Registry (a development build gives it with
+                                    --runner-image), the image of the core from the x86-64
+                                    disk image of the release (a development build gives it
+                                    with --core-image and --core-image-info), a backup of
+                                    the database before an upgrade, phase 2 (the core in a
+                                    managed instance group of one, whose serial port the run
+                                    shows, and a Cloud Run job for each runner), a request
+                                    to the dashboard through the load balancer (with
+                                    --access tunnel through the IAP tunnel) and the removal
+                                    of old images. Without the right to create the IAM deny
+                                    policy of the guard it stops, unless --deny-guard=false.
+                                    It signs in as clanker gcp survey does. The inputs that
+                                    are not given come from
+                                    ~/.clanker/gcp/NAME/home.tfvars.json
   clanker uninstall --cloud aws --env NAME [--profile NAME] [--final-snapshot=false]
                                     remove all that install created, in the order of the
                                     teardown, and check that nothing is left. It first takes
