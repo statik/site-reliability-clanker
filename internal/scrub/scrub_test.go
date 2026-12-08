@@ -8,8 +8,8 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/scrub"
 )
 
-// The cases of Text, ReplaceValues and JSON are in testdata/vectors.json, which the tests of
-// the Python mirror of the scrubber read as well.
+// The cases of Text, ReplaceValues, JSON and Cut are in testdata/vectors.json, which the
+// tests of the Python mirror of the scrubber read as well.
 
 func TestAddAndTextRunConcurrently(t *testing.T) {
 	t.Cleanup(scrub.Forget)

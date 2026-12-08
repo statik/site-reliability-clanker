@@ -2,7 +2,7 @@
 
 import pytest
 
-from clanker_evals.author_tools import AuthorSession
+from clanker_evals.author_tools import AuthorSession, scrub_arguments
 from clanker_evals.repo import PLATFORM_REPO, load_repos
 
 APP = "platform/stacks/local/50-app/terraform.tfvars"
@@ -119,6 +119,36 @@ def test_open_pull_request_needs_an_edit_and_opens_once(session: AuthorSession) 
     assert session.pull["title"] == "T" * 120 + "..."
     assert session.pull["body"] == "token=[REDACTED] Rollback: revert."
     assert session.run("open_pull_request", pull) == "error: the pull request is already open"
+
+
+FORGE_TOKEN = "ghp_cnryForge4096ZyXwVuTsRqPoNmLkJiHgFe"
+
+
+@pytest.mark.parametrize(
+    ("value", "known"), [(FORGE_TOKEN, []), ("cnry-known-5582-tc", ["cnry-known-5582-tc"])]
+)
+def test_set_tfvar_reads_the_scrubbed_arguments(value: str, known: list[str]) -> None:
+    """Agent.complete scrubs the arguments, so a secret never reaches the tfvars file."""
+    session = AuthorSession(repos=load_repos(), finding_key="k", known=known)
+    args = {"layer": "50-app", "name": "paperboat_version", "value": value}
+    result = session.run("set_tfvar", args)
+    assert result == "error: name or value has characters that are not permitted"
+    assert session.branch_files == {}
+    assert session.calls[-1]["arguments"] == args
+
+
+def test_open_pull_request_reads_the_scrubbed_arguments(session: AuthorSession) -> None:
+    session.run("set_tfvar", {"layer": "50-app", "name": "paperboat_version", "value": "1.1.0"})
+    body = "Set ADMIN_KEY=cnry-key-4410-zu\nRollback: revert the pull request."
+    session.run("open_pull_request", {"title": "Upgrade", "body": body})
+    assert session.pull is not None
+    assert session.pull["body"] == "Set ADMIN_KEY=[REDACTED]\nRollback: revert the pull request."
+
+
+def test_scrub_arguments_keeps_what_is_not_an_object() -> None:
+    assert scrub_arguments(None) is None
+    assert scrub_arguments(["password=x"]) == ["password=x"]
+    assert scrub_arguments({"n": 1, "body": "token=abc"}) == {"n": 1, "body": "token=[REDACTED]"}
 
 
 @pytest.mark.parametrize("arguments", [None, "text", {"layer": 50}, {"value": None}, ["a"]])

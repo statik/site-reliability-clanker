@@ -1,0 +1,84 @@
+{
+  "about": [
+    "Cases of scrubAnswer in internal/agent/answer.go. internal/agent/scrub_answer_test.go",
+    "and evals/tests/test_scrub_answer.py run each case, so scrubAnswer and its Python",
+    "mirror scrub_answer in evals/src/clanker_evals/gotext.py give the same output.",
+    "scrubbed: the answer in and the answer that the role reads. clean: answers that stay."
+  ],
+  "scrubbed": [
+    {
+      "name": "prose",
+      "in": "The Redis password is cnry-arg-2290-vv and it is old.",
+      "want": "The Redis password is [REDACTED] and it is old."
+    },
+    {
+      "name": "quoted value in a sentence",
+      "in": "{\"evidence\":\"the password is \\\"cnry3abc\\\" in the note\"}",
+      "want": "{\"evidence\":\"the password is \\\"[REDACTED]\\\" in the note\"}"
+    },
+    {
+      "name": "quoted value under a key that names a secret",
+      "in": "{\"password\":\"\\\"cnry-q-1\\\" is the value\",\"n\":2}",
+      "want": "{\"password\":\"\\\"[REDACTED]\\\" is the value\",\"n\":2}"
+    },
+    {
+      "name": "quoted key of a log line in a string",
+      "in": "{\"evidence\":\"{\\\"msg\\\":\\\"x\\\",\\\"password\\\":\\\"cnry-6\\\"}\\n{\\\"ts\\\":\\\"1\\\"}\"}",
+      "want": "{\"evidence\":\"{\\\"msg\\\":\\\"x\\\",\\\"password\\\":\\\"[REDACTED]\\\"}\\n{\\\"ts\\\":\\\"1\\\"}\"}"
+    },
+    {
+      "name": "escaped line end after a named secret",
+      "in": "{\"diagnosis\":\"ADMIN_KEY=x\\nreplicas = 3 is the setting\"}",
+      "want": "{\"diagnosis\":\"ADMIN_KEY=[REDACTED]\\nreplicas = 3 is the setting\"}"
+    },
+    {
+      "name": "escaped tab after a named secret",
+      "in": "{\"diagnosis\":\"token: abc\\ttab then more\"}",
+      "want": "{\"diagnosis\":\"token: [REDACTED]\\ttab then more\"}"
+    },
+    {
+      "name": "concern of the Reviewer",
+      "in": "{\"tier\":\"T3\",\"concerns\":[\"variables.tf sets PGPASSWORD=cnry-8\\nin a comment\"]}",
+      "want": "{\"tier\":\"T3\",\"concerns\":[\"variables.tf sets PGPASSWORD=[REDACTED]\\nin a comment\"]}"
+    },
+    {
+      "name": "arguments of a tool call",
+      "in": "{\"title\":\"Rotate\",\"body\":\"ADMIN_KEY=x\\nRollback: revert the pull request\"}",
+      "want": "{\"title\":\"Rotate\",\"body\":\"ADMIN_KEY=[REDACTED]\\nRollback: revert the pull request\"}"
+    },
+    {
+      "name": "a replacement makes the JSON form compact",
+      "in": "{\n  \"sentence\": \"token is ab12cd & more\",\n  \"n\": 1.50\n}",
+      "want": "{\"sentence\":\"token is [REDACTED] \\u0026 more\",\"n\":1.50}"
+    },
+    {
+      "name": "text around the object",
+      "in": "Set password=cnry-p-2 first.\n```json\n{\"sentence\":\"token is ab12cd\"}\n```\nok",
+      "want": "Set password=[REDACTED] first.\n```json\n{\"sentence\":\"token is [REDACTED]\"}\n```\nok"
+    },
+    {
+      "name": "a draft before the mark of the end of thinking",
+      "in": "{\"diagnosis\":\"password is ab12cd\"} password=cnry-p-3</think>{\"diagnosis\":\"ok\"}",
+      "want": "{\"diagnosis\":\"password is [REDACTED]\"} password=[REDACTED]</think>{\"diagnosis\":\"ok\"}"
+    },
+    {
+      "name": "an object that is not complete",
+      "in": "{\"diagnosis\":\"token=ab12cd and the answer stops",
+      "want": "{\"diagnosis\":\"token=[REDACTED] and the answer stops"
+    },
+    {
+      "name": "a JSON string",
+      "in": "\"the password is \\\"ab12cd\\\"\"",
+      "want": "\"the password is \\\"[REDACTED]\\\"\""
+    }
+  ],
+  "clean": [
+    "",
+    "WI-0021 changes the image tag to 1.1.0.",
+    "{\"tier\":\"T2\",\"concerns\":[]}",
+    "{\n  \"sentence\": \"a < b & c\",\n  \"n\": 1.50\n}",
+    "Here:\n```json\n{\"concerns\": [\"x\"], \"tier\": \"T2\"}\n```",
+    "\"a string\"",
+    "{\"diagnosis\":\"a draft\"}</think>{\"diagnosis\":\"ok\"}"
+  ]
+}

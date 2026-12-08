@@ -6,7 +6,8 @@
     "text: scrub.Text, with the values of known registered by scrub.Add. secret is a text",
     "that the output must not have.",
     "values: scrub.ReplaceValues, with the replacement X.",
-    "json: scrub.JSON, with the values of known registered by scrub.Add."
+    "json: scrub.JSON, with the values of known registered by scrub.Add.",
+    "cut: scrub.Cut, with the limit in bytes."
   ],
   "text": [
     {
@@ -84,8 +85,44 @@
     {
       "name": "JSON key escaped two times",
       "in": "{\\\\\\\"password\\\\\\\":\\\\\\\"deepS3cret\\\\\\\"}",
-      "want": "{\\\\\\\"password\\\\\\\":\\\\\\\"[REDACTED]\\\"}",
+      "want": "{\\\\\\\"password\\\\\\\":\\\\\\\"[REDACTED]\\\\\\\"}",
       "secret": "deepS3cret"
+    },
+    {
+      "name": "a value that ends with an escaped backslash in JSON",
+      "in": "{\"password\":\"cnry-bs-1001\\\\\"}",
+      "want": "{\"password\":\"[REDACTED]\"}",
+      "secret": "cnry-bs-1001"
+    },
+    {
+      "name": "a value that ends with an escaped backslash, in JSON inside a JSON string",
+      "in": "{\\\"password\\\":\\\"cnry-bs-1002\\\\\\\\\\\"}",
+      "want": "{\\\"password\\\":\\\"[REDACTED]\\\"}",
+      "secret": "cnry-bs-1002"
+    },
+    {
+      "name": "a value with an escaped quote escaped two times after it",
+      "in": "log \\\\\\\"token\\\\\\\":\\\\\\\"cnry-bs-1003\\\\\\\", ok",
+      "want": "log \\\\\\\"token\\\\\\\":\\\\\\\"[REDACTED]\\\\\\\", ok",
+      "secret": "cnry-bs-1003"
+    },
+    {
+      "name": "a value with backslashes before a space",
+      "in": "password=cnry-bs-1004\\\\ next",
+      "want": "password=[REDACTED] next",
+      "secret": "cnry-bs-1004"
+    },
+    {
+      "name": "a value with backslashes at the end of the text",
+      "in": "password=cnry-bs-1005\\\\",
+      "want": "password=[REDACTED]",
+      "secret": "cnry-bs-1005"
+    },
+    {
+      "name": "a value with backslashes inside it",
+      "in": "secret=cnry\\\\bs\\\\\\1006 next",
+      "want": "secret=[REDACTED] next",
+      "secret": "1006"
     },
     {
       "name": "value with a backslash",
@@ -1123,6 +1160,107 @@
       ],
       "in": "{\"\":\"x\"}",
       "want": "{\"\":\"x\"}"
+    }
+  ],
+  "cut": [
+    {
+      "name": "short text",
+      "in": "password=hunter2",
+      "limit": 100,
+      "want": "password=[REDACTED]"
+    },
+    {
+      "name": "the limit is the length of the scrubbed text",
+      "in": "password=hunter2",
+      "limit": 19,
+      "want": "password=[REDACTED]"
+    },
+    {
+      "name": "the raw text is longer than the limit",
+      "in": "password=hunter2secretvalue",
+      "limit": 19,
+      "want": "password=[REDACTED]"
+    },
+    {
+      "name": "cut after a replacement",
+      "in": "password=hunter2 and more",
+      "limit": 20,
+      "want": "password=[REDACTED] ..."
+    },
+    {
+      "name": "cut inside a replacement",
+      "in": "password=hunter2 and more",
+      "limit": 15,
+      "want": "password=..."
+    },
+    {
+      "name": "cut at the start of a replacement",
+      "in": "key AKIAIOSFODNN7EXAMPLE x",
+      "limit": 4,
+      "want": "key ..."
+    },
+    {
+      "name": "cut at the end of a replacement",
+      "in": "key AKIAIOSFODNN7EXAMPLE x",
+      "limit": 22,
+      "want": "key [REDACTED-AWS-KEY]..."
+    },
+    {
+      "name": "cut inside a known value",
+      "known": [
+        "cnry-cut-7719-qk"
+      ],
+      "in": "relay | cnry-cut-7719-qk | done",
+      "limit": 14,
+      "want": "relay | ..."
+    },
+    {
+      "name": "cut inside a private key",
+      "in": "key -----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
+      "limit": 40,
+      "want": "key [REDACTED-PRIVATE-KEY]"
+    },
+    {
+      "name": "cut inside the replacement of a private key",
+      "in": "key -----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
+      "limit": 10,
+      "want": "key ..."
+    },
+    {
+      "name": "cut inside a character",
+      "in": "a\u00e9",
+      "limit": 2,
+      "want": "a..."
+    },
+    {
+      "name": "cut after a character",
+      "in": "a\u00e9b",
+      "limit": 3,
+      "want": "a\u00e9..."
+    },
+    {
+      "name": "cut inside a character of four bytes",
+      "in": "a\ud83d\ude00b",
+      "limit": 4,
+      "want": "a..."
+    },
+    {
+      "name": "limit zero",
+      "in": "text",
+      "limit": 0,
+      "want": "..."
+    },
+    {
+      "name": "empty text",
+      "in": "",
+      "limit": 0,
+      "want": ""
+    },
+    {
+      "name": "brackets that are not a replacement",
+      "in": "[REDACTED-x] text",
+      "limit": 5,
+      "want": "[REDA..."
     }
   ]
 }

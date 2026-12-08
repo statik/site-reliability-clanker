@@ -62,11 +62,15 @@ var rules = []rule{
 	{regexp.MustCompile(`(?i)https?://[^\s"']*(webhook|hooks)[^\s"']*`), "[REDACTED-WEBHOOK]"},
 	// A name that says it holds a secret, then = or :, then the value. The name can have a
 	// prefix or suffix (ADMIN_TOKEN, SMTP_PASS, PGPASSWORD, ADMIN_KEY, Pwd) and JSON quotes.
-	// The quotes can have a backslash before them: a JSON log line inside a JSON string.
-	// The value stops before an escaped quote, so the outer JSON stays correct.
+	// The quotes can have backslashes before them: JSON inside a JSON string, once or more.
+	// The value takes a backslash before another character, and it stops before the
+	// backslashes of an escaped quote (\" or \\\"), so the JSON around it stays correct.
+	// An escaped backslash at the end of the value goes with the value: \\ before a quote,
+	// a space or the end, and \\\\ before \" in a JSON string. $2 and $3 keep what follows.
 	{regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:password|passwd|_pass|pwd|secret|token|api[_-]?key|_key)` +
-		`[a-z0-9_.-]*(?:\\*")?\s*[=:]\s*(?:\\*")?)(?:\\[^"\s]|[^\s",}\\])+`),
-		"$1[REDACTED]"},
+		`[a-z0-9_.-]*(?:\\*")?\s*[=:]\s*(?:\\*")?)(?:\\+[^"\s\\]|[^\s",}\\])+` +
+		`(?:(?:\\\\)+(["\s]|$)|(?:\\\\\\\\)+(\\"))?`),
+		"$1[REDACTED]$2$3"},
 	// A long flag of a command line that names a secret, then a space, then the value. The
 	// rule above reads the form with =. A value that starts with - is the next flag.
 	{regexp.MustCompile(`(?i)(--[a-z0-9-]*(?:password|passwd|token|secret|api-?key) +"?)` +

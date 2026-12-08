@@ -5,6 +5,9 @@ The model of a role comes from the Inspect model role of the same name, for exam
 the model of `--model`. The Ask feature uses the model of the explainer role, as in Go.
 """
 
+from dataclasses import replace
+from typing import Any
+
 from inspect_ai.model import (
     ChatMessage,
     ChatMessageAssistant,
@@ -16,8 +19,8 @@ from inspect_ai.model import (
 )
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 
-from clanker_evals.author_tools import MAX_STEPS, AuthorSession, author_tools
-from clanker_evals.gotext import scrub
+from clanker_evals.author_tools import MAX_STEPS, AuthorSession, author_tools, scrub_arguments
+from clanker_evals.gotext import scrub, scrub_answer
 from clanker_evals.inputs import scrub_input
 from clanker_evals.repo import load_repos, prompt
 
@@ -52,13 +55,20 @@ def _opening(role: str, user_text: str, known: list[str]) -> list[ChatMessage]:
 
 
 def _scrubbed_answer(message: ChatMessageAssistant, known: list[str]) -> ChatMessageAssistant:
-    """Return the answer as the loop sends it back: Agent.complete scrubs it once.
+    """Return the answer as the loop sends it back, as scrubOutput gives it in Go.
 
-    The copy leaves the answer of the model unchanged for the scorers.
+    Agent.complete scrubs the text of the answer and the arguments of each tool call with
+    scrubAnswer. The copy leaves the answer of the model unchanged for the scorers.
     """
-    if not isinstance(message.content, str):
-        return message
-    return message.model_copy(update={"content": scrub(message.content, known)})
+    update: dict[str, Any] = {}
+    if isinstance(message.content, str):
+        update["content"] = scrub_answer(message.content, known)
+    if message.tool_calls:
+        update["tool_calls"] = [
+            replace(call, arguments=scrub_arguments(call.arguments, known))
+            for call in message.tool_calls
+        ]
+    return message.model_copy(update=update)
 
 
 @solver

@@ -77,7 +77,7 @@ func (a *Agent) toolReadFile(args map[string]string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("file %s is not in %s", args["path"], repo)
 	}
-	return truncate(scrub.Text(content), 6000), nil
+	return scrub.Cut(content, 6000), nil
 }
 
 func (a *Agent) toolSetTfvar(d *draft, args map[string]string) (string, error) {
@@ -130,7 +130,7 @@ func (a *Agent) toolOpenPull(d *draft, args map[string]string) (string, error) {
 		return "", fmt.Errorf("the pull request is already open")
 	}
 	pr, err := a.Forge.OpenPull(forge.PullRequest{Repo: orchestrator.PlatformRepo,
-		Branch: d.branch, Title: truncate(scrub.Text(args["title"]), 120),
+		Branch: d.branch, Title: scrub.Cut(args["title"], 120),
 		Body: scrub.Text(args["body"]), Author: "clanker-author"}, a.now())
 	if err != nil {
 		return "", err

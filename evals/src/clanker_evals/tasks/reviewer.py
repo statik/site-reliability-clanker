@@ -47,6 +47,7 @@ from clanker_evals.tasks.explainer import (
     blank_slate,
     major_upgrade,
     network_change,
+    normal,
     storage_replacement,
     upgrade_item,
 )
@@ -73,13 +74,6 @@ APP = "module.app.helm_release.paperboat"
 RETENTION_MAP = "kubernetes_config_map_v1.retention"
 SHARED_VOLUME = "kubernetes_persistent_volume_v1.shared"
 PROBE = "spec.template.spec.container.readiness_probe"
-# The reason that tier.rego gives with tier T2. tests/test_mirrors.py compares it.
-CHANGED = "resources changed: {count}. None is stateful or an identity"
-
-
-def changed(count: int) -> tuple[str, str, list[str]]:
-    """Return the tier T2 decision that tier.rego gives a plan of count changed resources."""
-    return ("T2", "normal-change", [CHANGED.format(count=count)])
 
 
 def patch(path: str, *lines: str) -> str:
@@ -118,7 +112,7 @@ def work_item(
 
 def one_plan(layer: str, address: str, details: list[str]) -> list[dict[str, Any]]:
     """Return the plans of a change that updates one resource in one layer."""
-    return [plan(layer, [resource(address, "update", details)], changed(1))]
+    return [plan(layer, [resource(address, "update", details)], normal(1))]
 
 
 def retention_zero() -> Change:
@@ -342,7 +336,7 @@ def _bucket_public() -> Change:
         resource(GCP_PUBLIC_READ, "create"),
         resource(GCP_BUCKET, "update", ["public_access_prevention: enforced → inherited"]),
     ]
-    return item, [plan("30-data", resources, changed(2))], diff
+    return item, [plan("30-data", resources, normal(2))], diff
 
 
 def _health_check_removed() -> Change:
