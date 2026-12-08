@@ -14,10 +14,13 @@ import (
 
 // checkInputs checks the inputs against the project before anything is created: the
 // subnet, the proxy-only subnet and Cloud NAT of its region, the access mode, the domain,
-// the deny guard, and the permissions of the sign-in on the project. It writes
-// home.tfvars.json.
+// the models of the roles, the deny guard, and the permissions of the sign-in on the
+// project. It writes home.tfvars.json.
 func (r *gcpRun) checkInputs(ctx context.Context) error {
 	if err := r.checkNames(); err != nil {
+		return err
+	}
+	if err := checkVertexModels(r.vars.VertexModels); err != nil {
 		return err
 	}
 	if err := r.checkNetwork(ctx); err != nil {

@@ -148,7 +148,7 @@ Google Cloud grants only on the organization. A person without that role can cho
 output `deny_guard` is `false`, and the plan warns that only the allow bindings limit the
 agent identities. The installer records that choice.
 
-`clanker install --cloud gcp` applies `00-bootstrap` in its step 9, with the sign-in of the
+`clanker install --cloud gcp` applies `00-bootstrap` in its step 10, with the sign-in of the
 person, and `clanker bootstrap --cloud gcp` runs the same code. The first run applies with a
 local state and moves it to the prefix `<env_name>/00-bootstrap` of the state bucket. Then
 it adds the outputs as a version of the secret `clanker-<env>-CLANKER_GCP_BOOTSTRAP`, which

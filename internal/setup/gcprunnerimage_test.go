@@ -30,12 +30,12 @@ func installedRunner(t *testing.T) (*gcpStage, string, string) {
 }
 
 // The installer copies the runner index of a development build into the image registry of
-// the home with the token of the person, after the step that reaches Keycloak, and phase 2
-// gives its digest to the jobs of the runners.
+// the home with the token of the person, after the steps that reach Keycloak and check the
+// models, and phase 2 gives its digest to the jobs of the runners.
 func TestTheGCPInstallerCopiesTheRunnerImageForPhaseTwo(t *testing.T) {
 	s, digest, tag := installedRunner(t)
 	keycloak := slices.Index(s.steps, "Reach Keycloak through the load balancer")
-	if keycloak < 0 || slices.Index(s.steps, "Copy the runner image") != keycloak+1 {
+	if keycloak < 0 || slices.Index(s.steps, "Copy the runner image") != keycloak+2 {
 		t.Errorf("steps = %v", s.steps)
 	}
 	if got := s.core.registry.digestOf(t, stageRunners, tag); got != digest {
@@ -88,7 +88,7 @@ func TestTheGCPInstallerRefusesARunnerImageWithoutAMD64(t *testing.T) {
 	s.installer.RunnerImage = arm64.Reference()
 	s.core.forgetWriters()
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 7 of 13 (Copy the runner image)") ||
+	if err == nil || !strings.Contains(err.Error(), "step 8 of 14 (Copy the runner image)") ||
 		!strings.Contains(err.Error(), "which Cloud Run runs as linux/amd64") ||
 		!strings.Contains(err.Error(), "is for linux/arm64 and not for linux/amd64") {
 		t.Fatalf("err = %v\n%s", err, s.log())
@@ -114,7 +114,7 @@ func TestTheGCPInstallerNeedsARunnerImageByItsDigest(t *testing.T) {
 		s := newGCPStage(t)
 		s.installer.RunnerImage = image
 		_, err := s.install(s.input())
-		if err == nil || !strings.Contains(err.Error(), "step 1 of 13") ||
+		if err == nil || !strings.Contains(err.Error(), "step 1 of 14") ||
 			!strings.Contains(err.Error(), want) {
 			t.Errorf("--runner-image %q: %v, want %q", image, err, want)
 		}

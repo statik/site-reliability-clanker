@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -75,7 +76,8 @@ func newGCPStage(t *testing.T) *gcpStage {
 	t.Setenv("SRC_FIXTURE_IDP_URL", s.keycloak.URL)
 	t.Setenv("SRC_FIXTURE_CORE_URL", "https://src-test.gcp.example.com")
 	s.project = gcptest.Start(t, &gcptest.Project{ID: "fixture-project", Token: "fixture-token",
-		Survey:    &gcptest.Survey{},
+		Survey: &gcptest.Survey{Enabled: []string{vertexAPI},
+			Models: []string{"gemini-3.1-pro-preview", "gemini-3.5-flash-lite"}},
 		Resources: map[string][]any{"regions/us-central1/subnetworks": {appsSubnet(true)}}})
 	name := s.project.CertificateName("us-central1", "clanker-test-core")
 	s.project.Certificates = map[string][]*certificatemanager.Certificate{name: {
@@ -163,7 +165,7 @@ func TestTheGCPInstallerCreatesPhaseOne(t *testing.T) {
 	want := GCPHomeVars{Env: "test", Project: "fixture-project", Region: "us-central1",
 		Network: gcpNetworkPath, Subnet: gcpSubnetPath, ProxyRange: "10.129.0.0/23",
 		Domain: "gcp.example.com", DatabaseTier: "db-g1-small", BackupDays: 7, T3Approvers: 1}
-	if got := s.vars(); got != want {
+	if got := s.vars(); !reflect.DeepEqual(got, want) {
 		t.Errorf("home.tfvars.json = %+v, want %+v", got, want)
 	}
 	record := s.record()
@@ -312,7 +314,7 @@ func TestTheGCPInstallerChecksTheNetworkBeforeAnything(t *testing.T) {
 			c.change(s, &in)
 			_, err := s.install(in)
 			if err == nil || !strings.Contains(err.Error(), c.want) ||
-				!strings.Contains(err.Error(), "step 2 of 13 (Check the inputs)") {
+				!strings.Contains(err.Error(), "step 2 of 14 (Check the inputs)") {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 			if _, statErr := os.Stat(filepath.Join(s.state, "calls")); statErr == nil &&
@@ -327,8 +329,9 @@ func TestTheGCPInstallerChecksTheNetworkBeforeAnything(t *testing.T) {
 // run without it. The record keeps the choice, and a later run keeps it.
 func TestTheGCPInstallerRecordsTheChoiceToRunWithoutTheDenyGuard(t *testing.T) {
 	s := newGCPStage(t)
-	s.project.Survey = &gcptest.Survey{Lacking: []string{"iam.denypolicies.create"},
-		Organization: "123", OrganizationLacking: []string{"iam.denypolicies.create"}}
+	s.project.Survey.Lacking = []string{"iam.denypolicies.create"}
+	s.project.Survey.Organization = "123"
+	s.project.Survey.OrganizationLacking = []string{"iam.denypolicies.create"}
 	_, err := s.install(s.input())
 	if err == nil || !strings.Contains(err.Error(), "--deny-guard=false") ||
 		!strings.Contains(err.Error(), "roles/iam.denyAdmin") {
@@ -358,7 +361,7 @@ func TestTheGCPInstallerWaitsForTheDelegation(t *testing.T) {
 	s := newGCPStage(t)
 	s.servers = []string{"ns-1.example.net."}
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 4 of 13 (Delegate the zone of the "+
+	if err == nil || !strings.Contains(err.Error(), "step 4 of 14 (Delegate the zone of the "+
 		"names)") || !strings.Contains(err.Error(), "it answers ns-1.example.net.") {
 		t.Fatalf("err = %v", err)
 	}

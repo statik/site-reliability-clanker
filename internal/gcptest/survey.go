@@ -239,8 +239,14 @@ func (p *Project) machineTypes(r *http.Request, _ []byte) (any, error) {
 }
 
 // chat answers a chat call of the OpenAI-compatible route of Vertex AI for a model of
-// Models. The model is named google/<id>.
+// Models. The model is named google/<id>. A project that has not enabled the API refuses
+// the call as Google does: 403 with the detail SERVICE_DISABLED.
 func (p *Project) chat(_ *http.Request, body []byte) (any, error) {
+	if !slices.Contains(p.survey().Enabled, "aiplatform.googleapis.com") {
+		return nil, Error{Status: http.StatusForbidden, Reason: "forbidden",
+			Message: "Vertex AI API has not been used in project " + p.ID + " before or it " +
+				"is disabled.", Info: "SERVICE_DISABLED"}
+	}
 	var asked struct {
 		Model     string `json:"model"`
 		MaxTokens int    `json:"max_tokens"`
@@ -254,8 +260,9 @@ func (p *Project) chat(_ *http.Request, body []byte) (any, error) {
 		return nil, Error{Status: http.StatusNotFound, Reason: "notFound",
 			Message: "Publisher Model " + asked.Model + " was not found"}
 	}
-	return map[string]any{"model": asked.Model, "choices": []map[string]any{{"message": map[string]string{
-		"role": "assistant", "content": "{}"}, "finish_reason": "length"}},
+	return map[string]any{"model": asked.Model, "choices": []map[string]any{{
+		"message":       map[string]string{"role": "assistant", "content": "{}"},
+		"finish_reason": "length"}},
 		"usage": map[string]int{"prompt_tokens": 1, "completion_tokens": asked.MaxTokens}}, nil
 }
 
@@ -267,7 +274,8 @@ func notFound(resource string) Error {
 // FixtureSurvey is a project as the survey reads it in the tests and in the browser walk:
 // Cloud Run is not enabled, the person lacks run.jobs.create, the organization 1234 does
 // not let the person create deny policies, the trusted image projects leave out the project,
-// Shielded VM is enforced, and us-central1 has C4A machines in two zones and T2A in one.
+// Shielded VM is enforced, us-central1 has C4A machines in two zones and T2A in one, and
+// the two default Gemini models of the core answer on Vertex AI.
 func FixtureSurvey() *Survey {
 	return &Survey{
 		Lacking: []string{"run.jobs.create"}, Organization: "1234",
@@ -296,6 +304,6 @@ func FixtureSurvey() *Survey {
 			"us-central1-a": {"c4a-standard-1", "t2a-standard-1", "e2-small"},
 			"us-central1-b": {"c4a-standard-1", "e2-small"},
 			"us-central1-c": {"e2-small"}},
-		Models: []string{"gemini-3.1-pro-preview"},
+		Models: []string{"gemini-3.1-pro-preview", "gemini-3.5-flash-lite"},
 	}
 }
