@@ -76,6 +76,13 @@ func (a *Agent) templateDiagnosis() diagnosis {
 	return d
 }
 
+// isFinishedChange reports whether a work item is a change of the environment that is not an
+// incident and has a tier above T0.
+func isFinishedChange(wi orchestrator.WorkItem, env string) bool {
+	return wi.Env == env && wi.Kind != orchestrator.KindIncident && wi.Tier != "" &&
+		wi.Tier != "T0"
+}
+
 // recentChanges lists the last finished changes of an environment with their age, so the
 // Investigator can tell a fresh release from one that ran for weeks.
 func (a *Agent) recentChanges(env string) (string, error) {
@@ -85,8 +92,7 @@ func (a *Agent) recentChanges(env string) (string, error) {
 	}
 	var lines []string
 	for _, wi := range items {
-		if wi.Env != env || wi.Kind == orchestrator.KindIncident || wi.Tier == "" ||
-			wi.Tier == "T0" {
+		if !isFinishedChange(wi, env) {
 			continue
 		}
 		age := a.Clock.Now().Sub(store.ParseTime(wi.UpdatedAt)).Round(time.Minute)
