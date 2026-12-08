@@ -1272,9 +1272,32 @@ layers instead.
 
 ### The runners on Cloud Run
 
-Slice 6 of #388. It is built and tested offline against stand-ins. On 2026-12-08 the first
-plan of `10-network` ran in the Cloud Run job of the planner and failed at `tofu init` (see
-"The empty states of the layers"). No runner has planned or applied a layer yet.
+Slice 6 of #388. It ran live on 2026-12-08 in the Google Cloud test home, with a minimal
+`10-network` (one internal address) on a proof branch. The first plan failed at `tofu init`
+(see "The empty states of the layers"). After that fix:
+
+- **Plan.** The plan of `10-network` ran in the Cloud Run job of the planner. The core
+  verified the runner's first fetch and gave it a token of the planner from
+  `generateAccessToken`.
+- **Apply.** After the approval, the job of the applier of `10-network` made the address and
+  wrote `<env>/10-network/default.tfstate` (serial 1, with the lineage of `00-bootstrap`).
+- **Scope.** A change of `10-network` that writes an object below `<env>/20-cluster/` passed
+  the plan, and the apply failed with `Error 403: clanker-<env>-apply-10@... does not have
+  storage.objects.create access`. No object was written. The failed apply wrote serial 2 of
+  the state of `10-network`, with the same resources.
+- **Policy Troubleshooter** (v3) for the applier of `10-network`. It grants the create of an
+  internal address by `roles/compute.networkUser`. No binding that the owner can read grants
+  the create of a firewall, the create of a Cloud SQL instance with a `-30-` name,
+  `getAccessToken` on the applier of `30-data`, or a read of the image bucket. The overall
+  state is always `UNKNOWN_INFO`: the deny policies and the organization's policies cannot
+  be read.
+- **Cloud Run** refuses `CLOUD_RUN_EXECUTION` in the overrides of `jobs.run`
+  (`INVALID_ARGUMENT`, a reserved name), so no execution can claim the name of another.
+- **Events.** Each grant records `credential.issued`, and its end records
+  `credential.left_to_expire`.
+- **Not run.** Two executions started by hand with the token of a running apply: the real
+  runner makes the first fetch seconds after its start, so a forged one cannot reliably come
+  first. The removal of the home: the owner keeps it for slice 7.
 
 - **The bootstrap setting.** `CLANKER_GCP_BOOTSTRAP` is what `tofu output -json` prints in
   layer `00-bootstrap`. Step 9 of `clanker install --cloud gcp` and `clanker bootstrap
@@ -1617,7 +1640,7 @@ Google Cloud.
 
 ### The empty states of the layers
 
-Slice 6 of #388. Built and tested offline; no object was written on Google Cloud.
+Slice 6 of #388. Applied live on 2026-12-08 (see the end of this section).
 
 - **The live failure.** On 2026-12-08 the first plan of `10-network` ran in the Cloud Run
   job of the planner and failed at `tofu init`: `Error loading state: Failed to upload state
@@ -1656,8 +1679,10 @@ Slice 6 of #388. Built and tested offline; no object was written on Google Cloud
   state wrote nothing; an apply kept the lineage and wrote `serial` 1; after an outside
   write a plan showed no change with `ignore_changes = all` and an update with
   `[content, detect_md5hash]`; a destroy with `ABANDON` left the object.
-- **Not known before a live run.** That the plan of the planner now passes `tofu init`;
-  that the list of the buckets answers for an owner of the project as the reference says.
+- **Live, 2026-12-08.** The installer's `00-bootstrap` added 15 resources: the empty state,
+  the lineage and the marker of each layer from `10-network` to `50-app`. The list of the
+  buckets answered for an owner of the project. Then the plan of the planner passed
+  `tofu init`, and the first apply of `10-network` kept the lineage and wrote serial 1.
 
 ## The home stack on Google Cloud
 
