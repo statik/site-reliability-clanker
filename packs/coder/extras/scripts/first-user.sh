@@ -55,7 +55,7 @@ make_first_user() {
   answer="$({
     printf '{"email":"%s","username":"%s",' "${FIRST_USER_EMAIL}" "${FIRST_USER_NAME}"
     printf '"name":"Coder admin","password":"%s","trial":false}' "${FIRST_PASSWORD}"
-  } | curl -s -w ' %{http_code}' -X POST -H 'Content-Type: application/json' \
+  } | curl -sS -w ' %{http_code}' -X POST -H 'Content-Type: application/json' \
     --data-binary @- "${first}")"
   status="${answer##* }"
   case "${status}" in
@@ -69,7 +69,7 @@ make_first_user() {
 # prints nothing when Coder refuses the password; another answer stops the Job.
 session() {
   answer="$(printf '{"email":"%s","password":"%s"}' "${FIRST_USER_EMAIL}" "$1" |
-    curl -s -w ' %{http_code}' -X POST -H 'Content-Type: application/json' \
+    curl -sS -w ' %{http_code}' -X POST -H 'Content-Type: application/json' \
       --data-binary @- "${login}")"
   status="${answer##* }"
   case "${status}" in
@@ -88,7 +88,7 @@ change_password() {
   export CODER_SESSION_TOKEN
   answer="$(printf '{"old_password":"%s","password":"%s"}' "${FIRST_PASSWORD}" \
     "${ADMIN_PASSWORD}" |
-    curl -s -w ' %{http_code}' -X PUT -H 'Content-Type: application/json' \
+    curl -sS -w ' %{http_code}' -X PUT -H 'Content-Type: application/json' \
       --variable %CODER_SESSION_TOKEN \
       --expand-header 'Coder-Session-Token: {{CODER_SESSION_TOKEN}}' \
       --data-binary @- "${CODER_URL}/api/v2/users/me/password")"

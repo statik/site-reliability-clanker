@@ -57,7 +57,7 @@ access_token() {
 
 # user_id prints the ID of ADMIN_USER, with the access token in KEYCLOAK_TOKEN.
 user_id() {
-  answer="$(curl -s -w ' %{http_code}' --variable %KEYCLOAK_TOKEN \
+  answer="$(curl -sS -w ' %{http_code}' --variable %KEYCLOAK_TOKEN \
     --expand-header 'Authorization: Bearer {{KEYCLOAK_TOKEN}}' \
     "${admin}/users?username=${ADMIN_USER}&exact=true&briefRepresentation=true")"
   status="${answer##* }"
@@ -75,7 +75,7 @@ user_id() {
 # in KEYCLOAK_TOKEN.
 reset_password() {
   answer="$(printf '{"type":"password","value":"%s","temporary":false}' "${ADMIN_PASSWORD}" |
-    curl -s -w ' %{http_code}' -X PUT -H 'Content-Type: application/json' \
+    curl -sS -w ' %{http_code}' -X PUT -H 'Content-Type: application/json' \
       --variable %KEYCLOAK_TOKEN \
       --expand-header 'Authorization: Bearer {{KEYCLOAK_TOKEN}}' \
       --data-binary @- "${admin}/users/$1/reset-password")"
