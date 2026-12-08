@@ -84,8 +84,44 @@
     {
       "name": "JSON key escaped two times",
       "in": "{\\\\\\\"password\\\\\\\":\\\\\\\"deepS3cret\\\\\\\"}",
-      "want": "{\\\\\\\"password\\\\\\\":\\\\\\\"[REDACTED]\\\"}",
+      "want": "{\\\\\\\"password\\\\\\\":\\\\\\\"[REDACTED]\\\\\\\"}",
       "secret": "deepS3cret"
+    },
+    {
+      "name": "a value that ends with an escaped backslash in JSON",
+      "in": "{\"password\":\"cnry-bs-1001\\\\\"}",
+      "want": "{\"password\":\"[REDACTED]\"}",
+      "secret": "cnry-bs-1001"
+    },
+    {
+      "name": "a value that ends with an escaped backslash, in JSON inside a JSON string",
+      "in": "{\\\"password\\\":\\\"cnry-bs-1002\\\\\\\\\\\"}",
+      "want": "{\\\"password\\\":\\\"[REDACTED]\\\"}",
+      "secret": "cnry-bs-1002"
+    },
+    {
+      "name": "a value with an escaped quote escaped two times after it",
+      "in": "log \\\\\\\"token\\\\\\\":\\\\\\\"cnry-bs-1003\\\\\\\", ok",
+      "want": "log \\\\\\\"token\\\\\\\":\\\\\\\"[REDACTED]\\\\\\\", ok",
+      "secret": "cnry-bs-1003"
+    },
+    {
+      "name": "a value with backslashes before a space",
+      "in": "password=cnry-bs-1004\\\\ next",
+      "want": "password=[REDACTED] next",
+      "secret": "cnry-bs-1004"
+    },
+    {
+      "name": "a value with backslashes at the end of the text",
+      "in": "password=cnry-bs-1005\\\\",
+      "want": "password=[REDACTED]",
+      "secret": "cnry-bs-1005"
+    },
+    {
+      "name": "a value with backslashes inside it",
+      "in": "secret=cnry\\\\bs\\\\\\1006 next",
+      "want": "secret=[REDACTED] next",
+      "secret": "1006"
     },
     {
       "name": "value with a backslash",
