@@ -206,6 +206,9 @@ jobs:
           working-directory: evals
           enable-cache: true
           cache-dependency-glob: evals/uv.lock
+      - uses: open-policy-agent/setup-opa@b2b258e089860efaadaaf71bf6e3aecb4a3eeff1 # v2.4.0
+        with:
+          version: 1.22.4
       - name: Check, type-check and test the evals offline
         working-directory: evals
         run: |
