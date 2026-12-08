@@ -45,7 +45,8 @@ class VertexAPI(OpenAICompatibleAPI):
             if message["role"] != "assistant":
                 continue
             for call in message.get("tool_calls") or []:
-                call["extra_content"] = {  # type: ignore[typeddict-unknown-key]
+                # Vertex reads extra_content on a tool call, which the OpenAI types lack.
+                call["extra_content"] = {  # ty: ignore[invalid-typed-dict-key]
                     "google": {"thought_signature": SKIP_SIGNATURE}
                 }
         return messages
