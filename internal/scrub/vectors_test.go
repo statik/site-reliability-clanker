@@ -57,6 +57,9 @@ func TestTextGivesTheOutputOfEachVector(t *testing.T) {
 		if v.Secret != "" && strings.Contains(got, v.Secret) {
 			t.Errorf("%s: the secret is still in the output: %s", v.Name, got)
 		}
+		if json.Valid([]byte(v.In)) && !json.Valid([]byte(got)) {
+			t.Errorf("%s: the input is JSON and the output is not: %s", v.Name, got)
+		}
 	}
 }
 

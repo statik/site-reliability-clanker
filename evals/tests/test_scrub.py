@@ -131,8 +131,9 @@ def test_a_framed_input_is_scrubbed_string_by_string() -> None:
     review = review_input(item, [], "T2", diff=LEAKY)
     assert unframe(scrub_input(review))["diff"] == SCRUBBED
     assert unframe(scrub_input(investigator_input({"id": 1}, LEAKY)))["debug_session"] == SCRUBBED
-    # A scrub of the JSON text leaves the quoted value, as Agent.complete did before #51.
-    assert "cnry-pw-5521-qq" in scrub(go_json({"diff": LEAKY}))
+    # A scrub of the JSON text takes the start of the next line, as Agent.complete did
+    # before #51.
+    assert "+replicas" not in scrub(go_json({"diff": LEAKY}))
 
 
 def test_a_text_that_go_cuts_passes_the_scrubber_before_the_cut() -> None:
