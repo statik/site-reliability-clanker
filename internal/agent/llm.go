@@ -221,7 +221,8 @@ func (c *Chat) statusError(status int, model string, raw []byte) error {
 	hint := "Check the key and the model name"
 	if c.vertex {
 		hint = "Check the model name, the project and the location, and that the service " +
-			"account of the instance has the role Vertex AI User"
+			"account of the instance has the permission aiplatform.endpoints.predict on the " +
+			"project, which the home stack grants"
 		if status == http.StatusNotFound {
 			hint = "This model is not available in this project: set another model for the " +
 				"role (CLANKER_LLM_MODEL_<ROLE>)"
