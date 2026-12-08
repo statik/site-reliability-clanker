@@ -25,10 +25,29 @@ var formUnreliable = []string{"eks"}
 // scopeDir is the module with the scope policies of the agent roles.
 var scopeDir = filepath.Join("..", "..", "platform", "modules", "aws", "agent-identities")
 
+// workloadDocuments are the policy documents of the module whose policies the roles of
+// 20-cluster have: the boundary and their scope. The agent roles have each other document.
+var workloadDocuments = []string{"boundary", "scope_workload"}
+
+// ofAgentRoles tells whether the agent roles have the policy of a document of the module.
+func ofAgentRoles(document string) bool { return document != "scope_workload" }
+
+// ofWorkloadRoles tells whether the roles of 20-cluster have the policy of a document.
+func ofWorkloadRoles(document string) bool { return slices.Contains(workloadDocuments, document) }
+
 // notResourceDenies returns the action patterns of each Deny statement with a not_resources
-// list in the configuration of a directory: such a statement refuses every call on a
-// resource that it does not list.
-func notResourceDenies(t *testing.T, dir string) []string {
+// list in the configuration of a directory, in the policy documents that keep tells: such a
+// statement refuses every call on a resource that it does not list.
+func notResourceDenies(t *testing.T, dir string, keep func(document string) bool) []string {
+	t.Helper()
+	return denyActions(t, dir, keep, true)
+}
+
+// denyActions returns the action patterns of the Deny statements in the configuration of a
+// directory, in the policy documents that keep tells. With onlyNotResources, it returns only
+// those of the statements with a not_resources list.
+func denyActions(t *testing.T, dir string, keep func(document string) bool,
+	onlyNotResources bool) []string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(dir, "*.tf"))
 	if err != nil || len(files) == 0 {
@@ -44,20 +63,30 @@ func notResourceDenies(t *testing.T, dir string) []string {
 		if diags.HasErrors() {
 			t.Fatalf("read %s: %s", file, diags)
 		}
-		patterns = append(patterns, denyPatterns(t, parsed.Body.(*hclsyntax.Body))...)
+		for _, block := range parsed.Body.(*hclsyntax.Body).Blocks {
+			if isPolicyDocument(block) && !keep(block.Labels[1]) {
+				continue
+			}
+			patterns = append(patterns, denyPatterns(t, block.Body, onlyNotResources)...)
+		}
 	}
 	return patterns
 }
 
-// denyPatterns collects the actions of the statements of the body and of its blocks.
-func denyPatterns(t *testing.T, body *hclsyntax.Body) []string {
+func isPolicyDocument(block *hclsyntax.Block) bool {
+	return block.Type == "data" && len(block.Labels) == 2 &&
+		block.Labels[0] == "aws_iam_policy_document"
+}
+
+// denyPatterns collects the actions of the Deny statements of the body and of its blocks.
+func denyPatterns(t *testing.T, body *hclsyntax.Body, onlyNotResources bool) []string {
 	t.Helper()
 	var patterns []string
 	for _, block := range body.Blocks {
-		patterns = append(patterns, denyPatterns(t, block.Body)...)
+		patterns = append(patterns, denyPatterns(t, block.Body, onlyNotResources)...)
 		_, notResources := block.Body.Attributes["not_resources"]
 		effect, hasEffect := block.Body.Attributes["effect"]
-		if block.Type != "statement" || !notResources || !hasEffect {
+		if block.Type != "statement" || (onlyNotResources && !notResources) || !hasEffect {
 			continue
 		}
 		if value, _ := effect.Expr.Value(nil); !value.RawEquals(cty.StringVal("Deny")) {
@@ -65,7 +94,7 @@ func denyPatterns(t *testing.T, body *hclsyntax.Body) []string {
 		}
 		actions, diags := block.Body.Attributes["actions"].Expr.Value(nil)
 		if diags.HasErrors() {
-			t.Fatalf("%s: the actions of a Deny with not_resources are not literal: %s",
+			t.Fatalf("%s: the actions of a Deny statement are not literal: %s",
 				block.Range(), diags)
 		}
 		for _, action := range actions.AsValueSlice() {
@@ -85,9 +114,9 @@ func matchesAny(action string, patterns []string) bool {
 	return false
 }
 
-// seenLive tells whether a live call showed the form of the entry.
-func seenLive(entry permtable.Entry) bool {
-	return slices.ContainsFunc(entry.Source, func(source string) bool {
+// seenLiveSource tells whether the sources of an entry say that a live call showed its form.
+func seenLiveSource(sources []string) bool {
+	return slices.ContainsFunc(sources, func(source string) bool {
 		return strings.HasPrefix(source, "seen live")
 	})
 }
@@ -98,7 +127,7 @@ func seenLive(entry permtable.Entry) bool {
 func unverifiedForms(table permtable.Table, denied []string) []string {
 	var problems []string
 	for _, entry := range table.Entries {
-		if seenLive(entry) || entry.Form == permtable.FormGuessed {
+		if seenLiveSource(entry.Source) || entry.Form == permtable.FormGuessed {
 			continue
 		}
 		for _, action := range entry.Actions {
@@ -117,7 +146,7 @@ func unverifiedForms(table permtable.Table, denied []string) []string {
 // entry of such a call must show its form: a live call (source "seen live"), or form:
 // guessed, which the rehearsal reports as not rehearsed in full.
 func TestEachEntryOfACallThatTheScopeRefusesOnOtherARNsShowsHowItsFormIsKnown(t *testing.T) {
-	denied := notResourceDenies(t, scopeDir)
+	denied := notResourceDenies(t, scopeDir, ofAgentRoles)
 	if !matchesAny("eks:UpdateClusterConfig", denied) || !matchesAny("eks:CreateAddon", denied) {
 		t.Fatalf("the scope policies' Deny with not_resources has %v; it must refuse eks:Update*"+
 			" and eks:Create*, or this guard reads the wrong statements", denied)

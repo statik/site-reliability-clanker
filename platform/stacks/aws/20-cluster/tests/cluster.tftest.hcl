@@ -6,6 +6,10 @@ mock_provider "aws" {
     defaults = { partition = "aws" }
   }
 
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "000000000000" }
+  }
+
   mock_data "aws_default_tags" {
     defaults = {
       tags = { clanker_env = "test-env", clanker_layer = "20-cluster", clanker_ttl = "168" }
@@ -85,6 +89,21 @@ run "graviton_nodes_by_default" {
   assert {
     condition     = var.node_ami_type == "AL2023_ARM_64_STANDARD" && var.node_size == "t4g.medium"
     error_message = "The defaults must be Graviton nodes: AL2023_ARM_64_STANDARD on t4g.medium."
+  }
+}
+
+# applier-20-cluster may attach only this ARN of the policies of 00-bootstrap
+# (OnlyThePoliciesOfTheCluster), so the name must be the one that 00-bootstrap gives it.
+# node_group.tftest.hcl checks that the module attaches it to each role.
+run "the_roles_get_the_scope_policy_of_00_bootstrap" {
+  command = plan
+
+  assert {
+    condition = (
+      local.workload_scope_arn ==
+      "arn:aws:iam::000000000000:policy/clanker-test-env-scope-workload"
+    )
+    error_message = "The roles of the cluster must get clanker-<env>-scope-workload of 00-bootstrap."
   }
 }
 

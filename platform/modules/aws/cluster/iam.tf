@@ -2,8 +2,9 @@ data "aws_partition" "current" {}
 
 # The roles of EKS, the nodes and the EFS CSI driver. They carry the permission boundary of
 # the environment and the AWS managed policies below, which act on every resource of the
-# account. The trust of the role of the EFS CSI driver is kept to this environment; see
-# "The scope of the agent roles" in platform/stacks/aws/README.md (#212, #356).
+# account. The scope policy of 00-bootstrap keeps their EKS calls to this cluster, and the
+# trust of the role of the EFS CSI driver is kept to this environment; see "The scope of the
+# agent roles" in platform/stacks/aws/README.md (#212, #356).
 locals {
   managed_policy_prefix = "arn:${data.aws_partition.current.partition}:iam::aws:policy"
 
@@ -77,4 +78,11 @@ resource "aws_iam_role_policy_attachment" "this" {
 
   role       = aws_iam_role.this[each.value.role].name
   policy_arn = "${local.managed_policy_prefix}/${each.value.policy}"
+}
+
+resource "aws_iam_role_policy_attachment" "scope" {
+  for_each = local.service_trust
+
+  role       = aws_iam_role.this[each.key].name
+  policy_arn = var.scope_policy_arn
 }

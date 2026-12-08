@@ -114,6 +114,11 @@ x-anchors:
     iam:PermissionsBoundary: ["arn:{partition}:iam::{account}:policy/clanker-{env}-boundary"]
   via-service: &via_service
     aws:ViaAWSService: ["true"]
+  # The attachment of the scope of the roles of the cluster to one of them (20-cluster).
+  scope-workload-attachment: &scope_workload_attachment
+    aws:ResourceTag/clanker_env: ["{env}"]
+    iam:PermissionsBoundary: ["arn:{partition}:iam::{account}:policy/clanker-{env}-boundary"]
+    iam:PolicyARN: ["arn:{partition}:iam::{account}:policy/clanker-{env}-scope-workload"]
 
 entries:
   # ---------------------------------------------------------------------------------------
@@ -850,6 +855,31 @@ entries:
       iam:PermissionsBoundary: ["arn:{partition}:iam::{account}:policy/clanker-{env}-boundary"]
       iam:PolicyARN: ["arn:{partition}:iam::aws:policy/service-role/AmazonEFSCSIDriverPolicy"]
     source: [provider iam/role_policy_attachment.go]
+  # The scope of the roles of the cluster, which 00-bootstrap makes (scope_workload.tf).
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_iam_role_policy_attachment
+    phases: [create, delete]
+    actions: [iam:AttachRolePolicy, iam:DetachRolePolicy]
+    arn: "arn:{partition}:iam::{account}:role/clanker-workload/{env}/clanker-{env}-cluster"
+    context: *scope_workload_attachment
+    source: [provider iam/role_policy_attachment.go, SAR iam AttachRolePolicy]
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_iam_role_policy_attachment
+    phases: [create, delete]
+    actions: [iam:AttachRolePolicy, iam:DetachRolePolicy]
+    arn: "arn:{partition}:iam::{account}:role/clanker-workload/{env}/clanker-{env}-node"
+    context: *scope_workload_attachment
+    source: [provider iam/role_policy_attachment.go, SAR iam AttachRolePolicy]
+  - layer: 20-cluster
+    roles: [applier]
+    resource: aws_iam_role_policy_attachment
+    phases: [create, delete]
+    actions: [iam:AttachRolePolicy, iam:DetachRolePolicy]
+    arn: "arn:{partition}:iam::{account}:role/clanker-workload/{env}/clanker-{env}-efs-csi"
+    context: *scope_workload_attachment
+    source: [provider iam/role_policy_attachment.go, SAR iam AttachRolePolicy]
   - layer: 20-cluster
     roles: [planner, applier]
     resource: aws_iam_role_policy_attachment

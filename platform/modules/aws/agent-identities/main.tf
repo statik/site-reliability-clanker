@@ -26,6 +26,11 @@ locals {
     for name in values(local.scope_policy_names) : "${local.iam_arn_prefix}:policy/${name}"
   ]
 
+  # The policy that keeps the roles of 20-cluster to the cluster of this environment
+  # (scope_workload.tf). 20-cluster attaches it by this name.
+  workload_scope_name = "${local.name_prefix}-scope-workload"
+  workload_scope_arn  = "${local.iam_arn_prefix}:policy/${local.workload_scope_name}"
+
   standing_roles = toset(["observer", "planner"])
 
   applier_roles = { for layer in var.applier_layers : "applier-${layer}" => layer }
@@ -146,8 +151,9 @@ resource "aws_iam_role_policy" "applier" {
   policy = data.aws_iam_policy_document.applier[each.value].json
 }
 
-# Every agent role gets both scope policies. The roles that 20-cluster creates for EKS, the
-# nodes and the EFS CSI driver get the boundary only: see scope.tf.
+# Every agent role gets the three scope policies. The roles that 20-cluster creates for EKS,
+# the nodes and the EFS CSI driver get the boundary and clanker-<env>-scope-workload, which
+# 20-cluster attaches: see scope.tf and scope_workload.tf.
 resource "aws_iam_role_policy_attachment" "scope" {
   for_each = {
     for pair in setproduct(

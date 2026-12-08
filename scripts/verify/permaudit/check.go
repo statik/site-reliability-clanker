@@ -238,6 +238,78 @@ func reason(entry permtable.Entry, verdict Verdict) string {
 	return verdict.Result.Describe()
 }
 
+// CheckWorkload evaluates each call of a role of 20-cluster against the policies of
+// 00-bootstrap that the role has. Its AWS managed policies give the Allow and are not in the
+// plan, so a call passes when no Deny refuses it and the boundary allows it.
+func CheckWorkload(requests []permtable.Request, roles RenderedRoles) ([]Verdict, error) {
+	verdicts := make([]Verdict, 0, len(requests))
+	for _, request := range requests {
+		policies, found := roles[request.Role]
+		if !found {
+			return nil, fmt.Errorf("the rendered policies have no role of 20-cluster %s",
+				request.Role)
+		}
+		result, err := iampolicy.Evaluate(policies, iampolicy.NewCall(request.Action,
+			request.Resource, request.Context, request.Absent))
+		if err != nil {
+			return nil, fmt.Errorf("%s %s on %s: %w", request.Role, request.Action,
+				request.Resource, err)
+		}
+		verdict := Verdict{Request: request, Result: result, Outcome: permtable.Fail}
+		switch {
+		case len(result.Unmodeled) > 0:
+			verdict.Outcome = Unmodeled
+		case result.Decision != iampolicy.ExplicitDeny && result.BoundaryAllows:
+			verdict.Outcome = permtable.Pass
+		}
+		verdicts = append(verdicts, verdict)
+	}
+	return verdicts, nil
+}
+
+// WriteWorkloadReport writes the verdicts of the roles of 20-cluster by role. It returns the
+// number of verdicts that fail the check.
+func WriteWorkloadReport(w io.Writer, table permtable.WorkloadTable, verdicts []Verdict) int {
+	failures := 0
+	for _, role := range permtable.WorkloadRoles {
+		passed, failed := 0, 0
+		var lines []string
+		for _, verdict := range verdicts {
+			if verdict.Request.Role != role {
+				continue
+			}
+			if verdict.Outcome == permtable.Pass {
+				passed++
+				continue
+			}
+			failed++
+			entry := table.Entries[verdict.Request.Entry]
+			lines = append(lines, fmt.Sprintf("%-5s %s on %s\n      entry: %s (%s)\n      %s\n",
+				verdict.Outcome, verdict.Request.Action, verdict.Request.Resource, entry.Title(),
+				strings.Join(entry.Source, "; "), workloadReason(verdict)))
+		}
+		if passed+failed == 0 {
+			continue
+		}
+		fmt.Fprintf(w, "\n== 20-cluster, role %s: %d not refused, %d failures\n", role, passed,
+			failed)
+		fmt.Fprint(w, strings.Join(lines, ""))
+		failures += failed
+	}
+	return failures
+}
+
+func workloadReason(verdict Verdict) string {
+	if verdict.Outcome == Unmodeled {
+		return "the decision depends on a key that the entry neither sets nor lists in " +
+			"absent: " + strings.Join(verdict.Result.Unmodeled, "; ")
+	}
+	if verdict.Result.Decision == iampolicy.ExplicitDeny {
+		return verdict.Result.Describe()
+	}
+	return "the boundary does not allow it: " + verdict.Result.Describe()
+}
+
 type verdictGroup struct {
 	layer    string
 	role     string

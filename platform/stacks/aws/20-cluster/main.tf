@@ -6,6 +6,11 @@ locals {
 
   cluster_admin = "AmazonEKSClusterAdminPolicy"
 
+  # 00-bootstrap makes this policy for the roles of the cluster (scope_workload.tf of
+  # modules/aws/agent-identities), and only then may applier-20-cluster attach it.
+  workload_scope_arn = format("arn:%s:iam::%s:policy/clanker-%s-scope-workload",
+  data.aws_partition.current.partition, data.aws_caller_identity.current.account_id, var.env_name)
+
   # The provider puts these tags on each resource of this layer. A clanker_* tag wins over a
   # required tag with the same key.
   default_tags = merge(var.required_tags, {
@@ -67,6 +72,10 @@ locals {
   }
 }
 
+data "aws_caller_identity" "current" {}
+
+data "aws_partition" "current" {}
+
 data "terraform_remote_state" "bootstrap" {
   backend = "s3"
 
@@ -108,6 +117,7 @@ module "cluster" {
   endpoint_public_access   = false
   role_path                = local.bootstrap.workload_role_path
   permissions_boundary_arn = local.bootstrap.permission_guard
+  scope_policy_arn         = local.workload_scope_arn
   access_entries           = merge(local.access_entries, local.operator_entry)
 }
 

@@ -68,6 +68,7 @@ run "every_agent_role_gets_the_three_scope_policies" {
         "arn:aws:iam::000000000000:policy/clanker-test-env-scope",
         "arn:aws:iam::000000000000:policy/clanker-test-env-scope-tags",
         "arn:aws:iam::000000000000:policy/clanker-test-env-scope-hosts",
+        "arn:aws:iam::000000000000:policy/clanker-test-env-scope-workload",
       ])
     ])
     error_message = "No agent role may edit the boundary or a scope policy."
@@ -408,6 +409,42 @@ run "the_tag_decides_for_ec2_and_the_other_tagged_services" {
   }
 }
 
+# The roles of 20-cluster: EKS and EKS Auth only on the cluster of this environment and what is
+# below it (#356). The policy has no other statement until a live run shows the calls of the
+# VPC CNI, EKS and the controllers.
+run "the_roles_of_the_cluster_keep_to_its_cluster" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.scope_workload.statement) == 1 &&
+      anytrue([
+        for s in data.aws_iam_policy_document.scope_workload.statement :
+        s.sid == "TheClusterOfThisEnvironmentOnly" && s.effect == "Deny" &&
+        toset(s.actions) == toset(["eks:*", "eks-auth:*"]) &&
+        length(coalesce(s.condition, [])) == 0 &&
+        toset(s.not_resources) == toset([
+          "arn:aws:eks:*:000000000000:cluster/clanker-test-env",
+          "arn:aws:eks:*:000000000000:cluster/clanker-test-env/*",
+        ])
+      ])
+    )
+    error_message = "The roles of the cluster must keep EKS and EKS Auth to cluster/clanker-<env>."
+  }
+
+  assert {
+    condition = (
+      aws_iam_policy.scope_workload.name == "clanker-test-env-scope-workload" &&
+      aws_iam_policy.scope_workload.policy == data.aws_iam_policy_document.scope_workload.json
+    )
+    error_message = "20-cluster attaches clanker-<env>-scope-workload: the name must not change."
+  }
+}
+
 run "secrets_and_keys" {
   command = plan
 
@@ -502,7 +539,7 @@ run "the_planner_reads_configuration_and_the_state_only" {
   }
 }
 
-run "applier_20_cluster_attaches_only_the_managed_policies_of_the_cluster" {
+run "applier_20_cluster_attaches_only_the_policies_of_the_cluster" {
   command = plan
 
   module {
@@ -516,11 +553,17 @@ run "applier_20_cluster_attaches_only_the_managed_policies_of_the_cluster" {
       toset(s.resources) == toset(["arn:aws:iam::000000000000:role/clanker-workload/test-env/*"]) &&
       anytrue([
         for c in s.condition : c.test == "ArnEquals" && c.variable == "iam:PolicyARN" &&
-        contains(c.values, "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy") &&
-        length(c.values) == 5
+        toset(c.values) == toset([
+          "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy",
+          "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
+          "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
+          "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly",
+          "arn:aws:iam::aws:policy/service-role/AmazonEFSCSIDriverPolicy",
+          "arn:aws:iam::000000000000:policy/clanker-test-env-scope-workload",
+        ])
       ])
     ])
-    error_message = "applier-20-cluster may attach only the five managed policies of the cluster."
+    error_message = "applier-20-cluster may attach only the policies of the cluster and its scope."
   }
 
   assert {

@@ -36,6 +36,7 @@ variables {
   endpoint_public_access   = false
   role_path                = "/clanker-workload/"
   permissions_boundary_arn = "arn:aws:iam::000000000000:policy/test-boundary"
+  scope_policy_arn         = "arn:aws:iam::000000000000:policy/clanker-test-env-scope-workload"
   access_entries = {
     viewer = {
       principal_arn = "arn:aws:iam::000000000000:role/clanker/test-viewer"

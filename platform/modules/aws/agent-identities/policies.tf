@@ -30,7 +30,7 @@ locals {
   rds_secret_owner_tag = "aws:ResourceTag/aws:rds:primaryDBInstanceArn"
 
   # The AWS managed policies that the cluster module attaches to the roles of the cluster, the
-  # nodes and the EFS CSI driver. applier-20-cluster can attach no other policy.
+  # nodes and the EFS CSI driver.
   cluster_managed_policies = [
     for name in [
       "AmazonEKSClusterPolicy",
@@ -40,6 +40,8 @@ locals {
       "service-role/AmazonEFSCSIDriverPolicy",
     ] : "arn:${local.partition}:iam::aws:policy/${name}"
   ]
+  # applier-20-cluster can attach no other policy to those roles than these and their scope.
+  cluster_role_policies = concat(local.cluster_managed_policies, [local.workload_scope_arn])
   # The documents of the hosts, from the provider (ssm/document.go).
   document_edit = [
     "ssm:AddTagsToResource", "ssm:CreateDocument", "ssm:DeleteDocument",
@@ -355,7 +357,7 @@ data "aws_iam_policy_document" "layer_20_cluster" {
   }
 
   statement {
-    sid       = "OnlyTheManagedPoliciesOfTheCluster"
+    sid       = "OnlyThePoliciesOfTheCluster"
     effect    = "Allow"
     actions   = ["iam:AttachRolePolicy"]
     resources = [local.workload_role_arn]
@@ -363,7 +365,7 @@ data "aws_iam_policy_document" "layer_20_cluster" {
     condition {
       test     = "ArnEquals"
       variable = "iam:PolicyARN"
-      values   = local.cluster_managed_policies
+      values   = local.cluster_role_policies
     }
   }
 

@@ -32,7 +32,7 @@ resource "aws_eks_cluster" "this" {
     support_type = "STANDARD"
   }
 
-  depends_on = [aws_iam_role_policy_attachment.this]
+  depends_on = [aws_iam_role_policy_attachment.this, aws_iam_role_policy_attachment.scope]
 }
 
 # Provider default tags do not reach tag_specifications, so the template reads them here:
@@ -112,7 +112,7 @@ resource "aws_eks_node_group" "default" {
     max_unavailable = 1
   }
 
-  depends_on = [aws_iam_role_policy_attachment.this]
+  depends_on = [aws_iam_role_policy_attachment.this, aws_iam_role_policy_attachment.scope]
 }
 
 resource "aws_eks_addon" "pod_identity_agent" {

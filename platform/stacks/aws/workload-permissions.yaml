@@ -1,0 +1,60 @@
+# The AWS calls that AWS and the controllers in the cluster make with the roles that 20-cluster
+# makes below /clanker-workload/<env>/:
+#
+# - clanker-<env>-cluster: EKS and its service controller.
+# - clanker-<env>-node: the node, the VPC CNI and the agent of EKS Pod Identity, with the
+#   credentials of the instance metadata.
+# - clanker-<env>-efs-csi: the controller of the EFS CSI driver, through EKS Pod Identity.
+#
+# No layer makes these calls, so they are not in permissions.yaml, and the core does not read
+# this file. The AWS managed policies of modules/aws/cluster allow them. Those policies are not
+# in the repository, so scripts/verify/aws-permissions-check.sh (`permaudit check`) checks the
+# rest offline: no Deny of the boundary or of clanker-<env>-scope-workload refuses an entry,
+# and the boundary allows it. A Deny that refuses one of these calls stops the cluster: pods
+# get no network, no volume or no credentials.
+#
+# Each entry is a group of actions that one caller makes with one role, on one resource with
+# one request context:
+#
+# role      cluster, node or efs-csi.
+# caller    What makes the call with the role.
+# actions   IAM actions, each on the resource of `arn`.
+# arn       The resource that IAM tests. Placeholders: {partition}, {account}, {region}, {env}.
+# context   The context keys that the policies test, with their values. Every call has
+#           aws:ViaAWSService; the check gives it false unless the entry sets it.
+# absent    Context keys that the request does not have.
+# form      Empty, or guessed: no live call showed the resource that AWS tests. Each entry with
+#           an action that a Deny with not_resources of clanker-<env>-scope-workload refuses
+#           needs the source "seen live #N" or form: guessed (a Go test checks it).
+# source    "seen live #N" (CloudTrail showed the call), "SAR SERVICE OPERATION" (the Service
+#           Authorization Reference), "doc URL".
+# note      Free text.
+#
+# `permaudit workload-calls` reads the calls of the three roles from the event history of
+# CloudTrail (docs/HANDOFF.md, "The calls of the roles of the cluster"). A tag statement of
+# the scope needs those calls here first, with the tags of their resources.
+
+entries:
+  - role: node
+    caller: the agent of EKS Pod Identity (add-on eks-pod-identity-agent, host network)
+    actions: [eks-auth:AssumeRoleForPodIdentity]
+    arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
+    form: guessed
+    source:
+      - SAR eks-auth AssumeRoleForPodIdentity
+      - "doc https://docs.aws.amazon.com/eks/latest/userguide/pod-id-agent-setup.html"
+    note: >-
+      The agent makes the call for each pod with a pod identity association: the controller of
+      the EFS CSI driver. Without it the controller gets no credentials and makes no access
+      point for a new volume.
+  - role: node
+    caller: the node (nodeadm)
+    actions: [eks:DescribeCluster]
+    arn: "arn:{partition}:eks:{region}:{account}:cluster/clanker-{env}"
+    form: guessed
+    source:
+      - SAR eks DescribeCluster
+      - "doc https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonEKSWorkerNodePolicy.html"
+    note: >-
+      AmazonEKSWorkerNodePolicy allows it. A node of a managed node group gets the endpoint and
+      the certificate of the cluster in its user data, so the node may never make the call.

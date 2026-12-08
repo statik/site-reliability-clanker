@@ -59,6 +59,14 @@ variable "permissions_boundary_arn" {
   type        = string
 }
 
+variable "scope_policy_arn" {
+  description = <<-EOT
+    ARN of the policy of Deny statements that keeps the cluster, node and pod roles to this
+    cluster: clanker-<env>-scope-workload of 00-bootstrap. Each role of this module gets it.
+  EOT
+  type        = string
+}
+
 variable "access_entries" {
   description = <<-EOT
     Kubernetes access for IAM principals. The key is a static label. `policy` is the name of an

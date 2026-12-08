@@ -5,8 +5,8 @@
 # boundary, because the roles that 20-cluster creates for EKS, the nodes and the EFS CSI
 # driver carry the boundary too: AWS and the controllers in the cluster use those roles, and
 # the network interfaces, security group rules, load balancers and access points that they
-# make carry no tag of the environment. Those roles have only the AWS managed policies in
-# cluster_managed_policies (policies.tf).
+# make carry no tag of the environment. Those roles have the AWS managed policies in
+# cluster_managed_policies (policies.tf) and a scope of their own (scope_workload.tf).
 #
 # - scope: S3, IAM, EKS, RDS and CloudWatch Logs by name or path, Secrets Manager by the tag
 #   that RDS puts on its secret, and KMS through AWS services only.
