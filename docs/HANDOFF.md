@@ -34,7 +34,8 @@ now:
   local stand-in for the AWS APIs. It applies the home stack, `00-bootstrap`, `10-network`
   and `20-cluster`, and removes everything again.
 - The owner set a spend cap of 300 USD for the AWS test, and everything must be removed by
-  Friday 2026-12-04 (#133, 2026-11-25).
+  Friday 2026-12-04 (#133, 2026-11-25). The owner later moved the removal to
+  2026-12-25.
 - No pull request was open when this file was written.
 - The release v0.4.0 (2026-11-20) is older than the AWS installer, the home stack and the
   packs. Build from the main branch. The first release with images comes from the steps of
@@ -67,8 +68,8 @@ ran on the local target.
 | iOS app | `ios/build.sh`: 105 tests passed and the app ran in the simulator with the device flow (2026-11-17). Never run on a real phone |
 | Site and video | https://statik.github.io/site-reliability-clanker/, built from the main branch. The video uses the owner's ElevenLabs voice |
 | Platform code of a new release | A start whose platform code differs from the branch `upstream` of the forge opens the pull request "Update the platform code to release X" and its work item (#258). See "Platform code of a new release" |
-| Core on Google Cloud | Built offline (#388, slice 1a): the disk image `clanker-core-gcp-arm64.tar.gz`, `clanker gcp import-image` and the core with `--cloud gcp`, which stands by, or (slice 1b) reads its settings from Secret Manager and stops at the missing GCP parts. Tested with `internal/gcptest` and under QEMU. Not booted on Compute Engine yet. See "The core on Google Cloud" |
-| Home stack on Google Cloud | Phase 1 (#388, slice 3) was applied live on 2026-12-04. Phase 2 (slice 4) is built offline: the core in a managed instance group of one from the x86-64 image of the release, the upgrade backup of the database, the watch of the serial port, the request to the dashboard through the IAP tunnel and the pruning of the images. Tested with mock providers, `internal/gcptest`, the fake IAP relay and a stand-in for OpenTofu; phase 2 was not applied. See "The home stack on Google Cloud" and "Phase 2: the core" |
+| Core on Google Cloud | Runs in the test home since 2026-12-07 (#388, slice 4): the x86-64 image on an `e2-small` of Compute Engine with virtio-net, with its settings from Secret Manager (slice 1b). The Arm image of slice 1a gets no network on C4A or T2A: the gVNIC driver of Nanos 0.1.55 brings up none (nanovms/nanos#2209). Since 2026-12-08 the core calls Gemini on Vertex AI (slice 5). See "The core on Google Cloud" |
+| Home stack on Google Cloud | Phase 1 (#388, slice 3) was applied live on 2026-12-04, and phase 2 (slice 4) on 2026-12-07: the core in a managed instance group of one, the dashboard through the IAP tunnel, the admin sign-in through `clanker tunnel`, and autohealing after a stop of the VM. Since slice 6 (2026-12-08) the installer also applies `00-bootstrap` and makes the runner jobs on Cloud Run, and a plan and an apply of a minimal `10-network` ran in them. No removal ran on Google Cloud. See "The home stack on Google Cloud", "Phase 2: the core" and "The runners on Cloud Run" |
 | Drift: reconcile, keep or delegate | `scripts/verify/drift_check.py --secret-pack gatehouse` passed on kind with real OpenTofu plans on 2026-12-03 (#394). See "Drift: reconcile, keep or delegate" |
 | MCP server | `/mcp` on the core (#427, `docs/MCP.md`): eleven tools that read, six that start work as the routes of the dashboard do, and `decide_work_item`, which approves, rejects or requests changes. Each tool calls one route with the token of the person; each call records `mcp.tool_called`. Since #432 an approval through MCP counts for the tiers of `mcp_approve_tiers` in `policy/approvals.json` (by default T1, T2 and T3; `[]` for none), under the rules of the dashboard, and is refused for work that the same person asked for through MCP (`requested_via` of `workitem.created`), with the page where the person approves. Settings and `GET /settings/approvals` show the list. The tier rules give a change of the file that widens the list to T2 or T3 tier T3, and since #378 a person proposes such a change with git (`docs/GIT.md`, "Change a policy"). #432 was tested with the Go tests of `internal/policy`, `internal/orchestrator`, `internal/agent` and `internal/api` (an MCP client over HTTP), `opa test` and the dashboard tests on 2026-12-04. Before #432, `scripts/verify/mcp_check.py` passed twice on 2026-12-04 on its own local environment with the sign-in (the fake identity provider): the refused approval of the T3 blank slate, its deployment after two approvals in the dashboard, the T1 run of `restart-component` to `Done`, the refused run of a viewer, a revoked token, and the addition of nginx through MCP, refused for approval and rejected. The check now expects the rule of #432 and did not run again. Claude Code 2.1.336 (revision 2026-07-28), Codex 0.160.1 (2025-06-18), opencode 1.16.2 and pi 1.3.0 (2025-11-25) each connected with a token, listed the tools and called a tool; Claude Code ran against a local stand-in for the model. Claude Desktop is not supported: its connectors reach only a public address. Not run behind the load balancer on AWS |
 | Token scopes | Each token has the scope `api` (the API and git) or `mcp` (only `/mcp`), chosen when it is made and never changed (#433, `docs/MCP.md`). The gate checks the scope of each request before its route, on every path but `/mcp`, and records `token.refused`; the tokens of a database from before the scope get `api`. On 2026-12-04 a token made by the core of the main branch kept working after the new core started on the same database, with the scope `api`; with the new core on a local PostgreSQL and the fake identity provider, a token of scope `mcp` listed the tools and called one through MCP, and got 403 with its scope on `GET /api/v1/me`, the decision route, the stream of events, `git ls-remote` and `git push --dry-run`; the revoked tokens got 401 on both. The form in Settings made a token of scope `mcp` by default, and the list showed where each token works. `scripts/verify/mcp_check.py` with the new check of the scope did not run yet. Not run behind the load balancer on AWS |
@@ -1150,12 +1151,12 @@ This ran only against a fake CloudTrail in the tests, never against AWS.
   fails until a person brings the change of the release by hand.
 - The owner's AWS credentials come from a tool that needs an interactive shell. A session
   that is not interactive cannot renew them.
-- `clanker bootstrap` refuses Azure. On Google Cloud it and step 10 of `clanker install
-  --cloud gcp` apply `00-bootstrap` only against stand-ins (see "Bootstrap and destroy on
-  Google Cloud"). The Azure and Google Cloud stacks
-  only pass `tofu validate`, and the Google Cloud stacks also `tofu test` with a mock
-  provider; their broker paths are not built (issue #10). No Google Cloud layer was ever
-  applied. #385 made
+- `clanker bootstrap` refuses Azure. On Google Cloud, step 10 of `clanker install --cloud
+  gcp` applied `00-bootstrap` in the test home on 2026-12-08, and the runners there planned
+  and applied a minimal proof `10-network` (see "The runners on Cloud Run"). The layers
+  `20-cluster` to `50-app` on Google Cloud and the Azure stack only pass `tofu validate`,
+  and the Google Cloud stacks also `tofu test` with a mock provider. No other Google Cloud
+  layer was applied. The broker path of Azure is not built (issue #10). #385 made
   the Google Cloud agent identities `clanker-<env>-<role>`, gave none of them a Secret
   Manager, Cloud Storage or Cloud KMS role on the project, scoped Cloud SQL by name, removed
   the grant windows (the control plane mints a token for each job) and made the deny policy
@@ -1166,10 +1167,12 @@ This ran only against a fake CloudTrail in the tests, never against AWS.
 
 ## The core on Google Cloud
 
-Issue #388 brings the control plane to Google Cloud in slices. Slice 1a is for the
+Issue #388 brings the control plane to Google Cloud in slices. Slice 1a was for the
 riskiest part: that the core boots as a Nanos unikernel on an Arm instance of Compute
-Engine. It was built and tested offline. The live boot is the next step. Slice 1b, the
-settings from Secret Manager, is built and tested offline too.
+Engine. On Compute Engine the Arm image gets no network: the gVNIC driver of Nanos 0.1.55
+brings up none on C4A or T2A (nanovms/nanos#2209). So the core runs on x86-64 with
+virtio-net (see "Phase 2: the core"). Slice 1b, the settings from Secret Manager, runs in
+the test home.
 
 ### The disk image of a release
 
@@ -1553,16 +1556,16 @@ core, prints them, and deletes the instance, the image and the object at the end
 
 - That Nanos 0.1.55 boots on C4A or T2A at all: the UEFI boot of Compute Engine, the SPCR
   console and NVMe.
-- gVNIC on C4A. The `gve` driver of Nanos sets up only the queue format GQI-QPL. If C4A
-  offers only the DQO formats, the core starts, but the metadata server and DNS do not
-  answer. Then run the check again with `--machine-type t2a-standard-1`.
+- gVNIC on C4A and T2A: tested live, and it brings up no network (nanovms/nanos#2209). The
+  core runs on x86-64 with virtio-net.
 - That Compute Engine accepts the padded `disk.raw`. ops uploads its image without padding,
   and the documentation of Google asks for whole GiB.
 - That vTPM and integrity monitoring work on the Arm machine types.
 
 ## Bootstrap and destroy on Google Cloud
 
-Slice 6 of #388. It is built and tested offline. No Google Cloud layer was applied.
+Slice 6 of #388. The installer applied `00-bootstrap` with this code in the test home on
+2026-12-08.
 
 - `clanker bootstrap --cloud gcp --env NAME --project ID --region NAME` applies
   `00-bootstrap` with the sign-in that `clanker gcp survey` uses: `GOOGLE_OAUTH_ACCESS_TOKEN`,
@@ -1592,8 +1595,8 @@ Slice 6 of #388. It is built and tested offline. No Google Cloud layer was appli
 
 ### The layers in the installer and the removal
 
-PR 9b of slice 6. Built and tested offline; no layer was applied and no removal ran on
-Google Cloud.
+PR 9b of slice 6. On 2026-12-08 the installer applied `00-bootstrap` live (see "The empty
+states of the layers"). No removal ran on Google Cloud.
 
 - **The installer.** Step 10 of 14, "Apply layer 00-bootstrap", runs after the image of the
   core and before phase 2. It runs the code of `clanker bootstrap --cloud gcp` in this
@@ -1734,7 +1737,7 @@ Slice 6 of #388. Applied live on 2026-12-08 (see the end of this section).
 ## The home stack on Google Cloud
 
 Slice 3 of #388, phase 1: `internal/setup/stack/gcp`, with its own `README.md`. The design
-is the comment of 2026-12-04 on #388. It was built and tested offline; nothing was applied.
+is the comment of 2026-12-04 on #388. It was applied live on 2026-12-04.
 
 - **Network.** The existing network and subnet of the person (#409). The stack adds only
   the proxy-only subnet of the region (unless one is active), Cloud Router with Cloud NAT
@@ -2489,8 +2492,9 @@ The owner decided this on 2026-12-03 (#388, "Local tunnel option, owner decision
 person who has no private path into the network reaches the control plane through a
 tunnel that the desktop app opens. Public DNS, the certificate, the issuer and the redirect
 URIs do not change. Only the app's window can open the dashboard in this mode; a normal
-browser cannot. It was built and tested offline. The home stack (slice 3) makes the
-firewall rule and the two settings of the relay; the core starts the relay in slice 4.
+browser cannot. `clanker tunnel` ran against the test home from 2026-12-07. The home stack
+(slice 3) makes the firewall rule and the two settings of the relay; the core starts the
+relay in slice 4.
 
 The path is: the web view of the app → a CONNECT proxy on 127.0.0.1 → an IAP TCP tunnel
 to the relay port of the core VM → the relay → the internal load balancer on 443. IAP TCP

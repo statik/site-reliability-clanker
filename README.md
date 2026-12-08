@@ -297,14 +297,20 @@ make lint
 
 ## Status of the cloud targets
 
-Only the `local` target was applied and tested in a real environment.
+The `local` target runs the whole scripted month on one Mac.
 
-On AWS, the installer, the wizard, the home stack, `clanker bootstrap --cloud aws`,
-`clanker destroy --cloud aws` and the core in AWS mode ran only against stand-ins of AWS on
-one machine (see `scripts/verify/README.md`). They have not run in an AWS account yet. The
-owner runs the first installation.
+On AWS, a test environment has run in a real account since 2026-11-30: the installer and
+the wizard with their upgrades, the home stack, `00-bootstrap`, the layers `10-network` to
+`50-app`, and the packs Paperboat, JupyterHub and Coder. The removal of an environment ran
+only against stand-ins of AWS on one machine (see `scripts/verify/README.md`).
 
-The `gcp` and `azure` stacks pass `tofu validate`. `clanker bootstrap --cloud gcp`,
-`clanker destroy --cloud gcp`, and the installer and the removal on Google Cloud, which run
-them, ran only against stand-ins of OpenTofu and the Google APIs.
-`clanker bootstrap` refuses Azure.
+On Google Cloud, a test home has run in a real project since 2026-12-04: phase 1 of the home
+stack, the core on Compute Engine (phase 2), `00-bootstrap`, the runners as Cloud Run jobs,
+which planned and applied a minimal `10-network`, and Gemini on Vertex AI for the model
+roles. The layers `20-cluster` to `50-app` of the `gcp` stack pass `tofu validate` and were
+never applied. No removal ran in a real project.
+
+The `azure` stack passes `tofu validate`. `clanker bootstrap` refuses Azure.
+
+See "The AWS installer and the live run" and "The core on Google Cloud" in
+`docs/HANDOFF.md`.
