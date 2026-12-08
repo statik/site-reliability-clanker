@@ -1165,7 +1165,7 @@ run "each_job_reaches_only_private_ranges_through_the_subnet" {
   }
 }
 
-run "the_runners_reach_only_the_load_balancer_in_the_network" {
+run "the_runners_reach_only_the_load_balancer_and_the_google_apis_in_the_network" {
   command = apply
 
   variables {
@@ -1203,8 +1203,31 @@ run "the_runners_reach_only_the_load_balancer_in_the_network" {
   }
 
   assert {
-    condition     = google_compute_firewall.runner_deny.priority == google_compute_firewall.runner_core.priority + 1
-    error_message = "The deny rule must come right after the allow rule of the load balancer."
+    condition = (
+      google_compute_firewall.runner_apis.direction == "EGRESS" &&
+      google_compute_firewall.runner_apis.network == var.network &&
+      tolist(google_compute_firewall.runner_apis.target_tags) == tolist(["clanker-test-core-runner"]) &&
+      toset(google_compute_firewall.runner_apis.destination_ranges) == toset(["199.36.153.8/30", "199.36.153.4/30"]) &&
+      length(google_compute_firewall.runner_apis.allow) == 1 &&
+      one(google_compute_firewall.runner_apis.allow).protocol == "tcp" &&
+      tolist(one(google_compute_firewall.runner_apis.allow).ports) == tolist(["443"]) &&
+      length(google_compute_firewall.runner_apis.deny) == 0 &&
+      google_compute_firewall.runner_apis.target_service_accounts == null
+    )
+    error_message = "The runners may reach the ranges of Private Google Access (199.36.153.8/30, 199.36.153.4/30) on 443 only, by the tag of the jobs."
+  }
+
+  assert {
+    condition = (
+      google_compute_firewall.runner_core.priority == 10 &&
+      google_compute_firewall.runner_apis.priority == 10 &&
+      google_compute_firewall.runner_deny.priority == 11 &&
+      alltrue([
+        for rule in [google_compute_firewall.relay, google_compute_firewall.load_balancer, google_compute_firewall.keycloak] :
+        rule.priority > google_compute_firewall.runner_deny.priority
+      ])
+    )
+    error_message = "The allow rules of the runners must have priority 10 and the deny 11, before every other rule of the home."
   }
 }
 

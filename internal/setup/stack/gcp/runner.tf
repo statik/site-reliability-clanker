@@ -23,6 +23,14 @@ locals {
   # The network tag of the jobs, which the egress rules of the runners target.
   runner_tag = "${local.name}-runner"
 
+  # The egress rules of the runners come before every other rule of the home, which has
+  # priority 1000: the allow rules at 10 and the deny at 11.
+  runner_allow_priority = 10
+  runner_deny_priority  = 11
+
+  # private.googleapis.com and restricted.googleapis.com, the ranges of Private Google Access.
+  google_api_ranges = ["199.36.153.8/30", "199.36.153.4/30"]
+
   # The name of the runner container: the setting gives it to the core, which sets the
   # address of the core and the token of the job in this container only.
   runner_container = "runner"
@@ -123,6 +131,7 @@ resource "google_cloud_run_v2_job" "runner" {
   depends_on = [
     google_project_service.home,
     google_compute_firewall.runner_core,
+    google_compute_firewall.runner_apis,
     google_compute_firewall.runner_deny,
   ]
 }
@@ -131,28 +140,52 @@ resource "google_cloud_run_v2_job" "runner" {
 # open a connection to any address that the task reaches. In the subnet that is every
 # private address of the home, also the Private Service Connect endpoint of Cloud SQL, which
 # no ingress rule protects. On AWS the security group of the database admits only the core;
-# here the runners may reach the load balancer on 443, the core, and nothing else of the
-# network. Slice 8 adds an allow rule for the private endpoint of the GKE control plane.
+# here the runners may reach the load balancer on 443, and through it the core, and nothing
+# else of the network. Slice 8 adds an allow rule for the private endpoint of the GKE control
+# plane.
 #
 # Egress rules can target the network tags of a Cloud Run job, and an execution has the tags
 # that its job had when it started; an override of the core cannot change them
 # (https://cloud.google.com/run/docs/configuring/vpc-direct-vpc). With PRIVATE_RANGES_ONLY the
-# traffic to public addresses, the Google APIs and the registries, does not enter the network,
-# so these rules do not touch it. VPC firewall rules do not apply to the packets to and from
+# traffic to public addresses, the registries and the Google APIs at their public addresses,
+# does not enter the network, so these rules do not touch it. VPC firewall rules do not apply to the packets to and from
 # the metadata server, where the runner gets its ID token ("Always allowed traffic",
 # https://cloud.google.com/firewall/docs/firewalls). That page says it of VMs; the pages of
 # Cloud Run say nothing of the metadata server and Direct VPC egress, so the live run checks it.
 #
-# The deny comes right after the allow, so that only a rule of the network that comes before
-# both can open more.
+# The allow rules have priority 10 and the deny 11, so that only a rule of the network with a
+# priority below 10 can open more. A hierarchical firewall policy of the organization or of
+# a folder comes before every rule of the network.
 resource "google_compute_firewall" "runner_core" {
   name        = "${local.name}-runner-lb"
   network     = var.network
   description = "The runners of the S.R.C. environment ${var.env_name} to the load balancer of the core"
   direction   = "EGRESS"
-  priority    = 1000
+  priority    = local.runner_allow_priority
 
   destination_ranges = ["${google_compute_address.load_balancer.address}/32"]
+  target_tags        = [local.runner_tag]
+
+  allow {
+    protocol = "tcp"
+    ports    = ["443"]
+  }
+
+  depends_on = [google_project_service.home]
+}
+
+# Only the Google APIs answer in the ranges of Private Google Access. When the network of the
+# person resolves googleapis.com to them, the calls of the runner to the Google APIs enter the
+# network, and without this rule the deny would block them. An endpoint of Private Service
+# Connect for the Google APIs at an address of the network is not covered.
+resource "google_compute_firewall" "runner_apis" {
+  name        = "${local.name}-runner-apis"
+  network     = var.network
+  description = "The runners of the S.R.C. environment ${var.env_name} to the Google APIs through Private Google Access"
+  direction   = "EGRESS"
+  priority    = local.runner_allow_priority
+
+  destination_ranges = local.google_api_ranges
   target_tags        = [local.runner_tag]
 
   allow {
@@ -168,7 +201,7 @@ resource "google_compute_firewall" "runner_deny" {
   network     = var.network
   description = "No other address of the network for the runners of the S.R.C. environment ${var.env_name}"
   direction   = "EGRESS"
-  priority    = 1001
+  priority    = local.runner_deny_priority
 
   destination_ranges = ["0.0.0.0/0"]
   target_tags        = [local.runner_tag]

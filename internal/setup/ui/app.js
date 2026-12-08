@@ -1179,8 +1179,8 @@ function drawGcpPlace() {
     el("p", { class: "lead" }, `The control plane uses a network and a subnet of yours in ${region}, with Private ` +
       "Google Access. The installer adds a proxy-only subnet when the network has none in the region, Cloud NAT " +
       "when no NAT covers the subnet, firewall rules that admit IAP and the load balancer to the core and the load " +
-      "balancer to Keycloak, and egress rules that let the runners reach only the load balancer. Nothing gets an " +
-      "external address."),
+      "balancer to Keycloak, and egress rules that let the runners reach only the load balancer and the Google " +
+      "APIs. Nothing gets an external address."),
     gcpField("Network", "network", "projects/PROJECT/global/networks/NAME"),
     gcpField("Subnet", "subnet", `projects/PROJECT/regions/${region}/subnetworks/NAME`),
     gcpField("Range of the proxy-only subnet", "proxy_subnet_range", "Only when the network has no proxy-only " +

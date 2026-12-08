@@ -1353,11 +1353,14 @@ PR 9a of slice 6. Built and tested offline; no job was created or ran on Google 
   and without `CLANKER_GCP_BOOTSTRAP`, and then plans no layer (`gcpNoRunner`).
 - **The egress of the runners.** The planner runs the code of a pull request, and no ingress
   rule protects the Private Service Connect endpoint of Cloud SQL. Each job has the network
-  tag `clanker-<env>-core-runner`; the egress rule `clanker-<env>-core-runner-lb` (priority
-  1000) allows TCP 443 to the address of the load balancer only, and
-  `clanker-<env>-core-runner-deny` (priority 1001) denies every other address. Traffic to
-  public addresses does not enter the network with `PRIVATE_RANGES_ONLY`. Slice 8 adds an
-  allow rule for the private endpoint of the GKE control plane.
+  tag `clanker-<env>-core-runner`. At priority 10, the egress rule
+  `clanker-<env>-core-runner-lb` allows TCP 443 to the address of the load balancer only, and
+  `clanker-<env>-core-runner-apis` allows TCP 443 to `199.36.153.8/30` and `199.36.153.4/30`,
+  where only the Google APIs answer, for a network that resolves `googleapis.com` to the
+  ranges of Private Google Access. At 11, `clanker-<env>-core-runner-deny` denies every other
+  address. The other rules of the home have 1000. Traffic to public addresses does not enter
+  the network with `PRIVATE_RANGES_ONLY`. Slice 8 adds an allow rule for the private endpoint
+  of the GKE control plane.
 - **The installer.** Step 7 of 12, "Copy the runner image", after Keycloak answers: the runner
   index of the release (both platforms, by digest) into `<image_registry>/runner` with the
   tag of the release, with the access token of the person as `oauth2accesstoken`, in this
@@ -1390,10 +1393,11 @@ PR 9a of slice 6. Built and tested offline; no job was created or ran on Google 
   reach the core, and a connection to the address of the database from a plan job must fail;
   that the runner gets its ID token from the metadata server with the deny rule in place
   (Google documents for VMs that firewall rules do not apply to the metadata server); that
-  the Google APIs stay reachable when the network resolves `googleapis.com` to the ranges of
-  Private Google Access (199.36.153.8/30, 199.36.153.4/30) or to an endpoint for Google APIs,
-  which the deny rule would block; that no egress rule or firewall policy of the network with
-  a priority before 1001 lets a runner through.
+  the Google APIs stay reachable through the ranges of Private Google Access when the network
+  resolves `googleapis.com` to them; a network that resolves `googleapis.com` to an endpoint of
+  Private Service Connect for the Google APIs at an address of the network, which the deny
+  rule blocks; that no egress rule of the network with a priority below 10, and no
+  hierarchical firewall policy, lets a runner through.
 
 Tests use `internal/gcptest`: `Metadata` is a stand-in for the metadata server (the header,
 a token, 404 for an instance with no service account, 503 for the first calls), and the

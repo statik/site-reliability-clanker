@@ -111,8 +111,9 @@ func (s *Server) reviewGCP(state State) (any, error) {
 		{Action: "Add", ID: name + "/runner", Type: "Runner image, copied from the release"},
 		{Action: "Add", ID: name + "-<identity>", Type: "Cloud Run job of each runner, with " +
 			"a service account that has no role"},
-		{Action: "Add", ID: name + "-runner-lb, " + name + "-runner-deny", Type: "Egress " +
-			"firewall rules of the runners: the load balancer on 443 and nothing else of the network"},
+		{Action: "Add", ID: name + "-runner-lb, " + name + "-runner-apis, " + name +
+			"-runner-deny", Type: "Egress firewall rules of the runners: the load balancer " +
+			"and Private Google Access on 443, and nothing else of the network"},
 	}
 	if place.WithoutDenyGuard {
 		review = append(review, Change{Action: "Keep", ID: "deny guard",

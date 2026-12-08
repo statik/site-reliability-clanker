@@ -899,8 +899,8 @@ entries:
     note: >-
       The relay port from the IAP range, and the port of the core from the health checks
       and the proxy-only subnet, for the account of the core only; the port of Keycloak for
-      its account; and two egress rules for the tag of the runner jobs, which allow the
-      load balancer and deny the rest of the network.
+      its account; and three egress rules for the tag of the runner jobs, which allow the
+      load balancer and the ranges of Private Google Access and deny the rest of the network.
   - layer: home
     roles: [person]
     resource: egress
