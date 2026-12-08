@@ -57,6 +57,8 @@ var intents = []intent{
 	{"patches", []string{"patch", "behind", "cve", "advisor", "vulnerab"}, (*Agent).gatherPatches},
 	{"changes", []string{"changed", "last 30", "who approved", "what happened"}, (*Agent).gatherChanges},
 	{"restore", []string{"restore", "backup"}, (*Agent).gatherRestore},
+	{"approval", []string{"approval", "approve", "tier", "without a person", "allowed to run",
+		"why no ", "needed no"}, (*Agent).gatherApproval},
 	{"failure", []string{"fail", "error", "went wrong", "broke", "refused", "denied"},
 		(*Agent).gatherFailure},
 	{"duration", []string{"longer", "how long", "why did"}, (*Agent).gatherDuration},
