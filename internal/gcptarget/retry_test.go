@@ -3,8 +3,10 @@ package gcptarget
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,15 +98,35 @@ func TestTheIssuerDoesNotAskAgainAfterARefusal(t *testing.T) {
 	}
 }
 
-// waitForACall waits until the issuer made a call of IAM Credentials.
-func waitForACall(t *testing.T, project *gcptest.Project) {
+// waitLog is a log handler that closes waiting when the issuer logs the start of a wait
+// before a new call. The issuer logs it after it read the answer of the call before.
+type waitLog struct {
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (w *waitLog) Enabled(context.Context, slog.Level) bool { return true }
+
+func (w *waitLog) Handle(_ context.Context, record slog.Record) error {
+	if strings.Contains(record.Message, "so the issuer asks again") {
+		w.once.Do(func() { close(w.waiting) })
+	}
+	return nil
+}
+
+func (w *waitLog) WithAttrs([]slog.Attr) slog.Handler { return w }
+
+func (w *waitLog) WithGroup(string) slog.Handler { return w }
+
+// waitForTheWait waits until the issuer starts its wait before a new call. A wait for the
+// call alone is not enough: the stand-in counts the call before the issuer reads the answer,
+// and an end of the context in that time ends the call and not the wait.
+func waitForTheWait(t *testing.T, waiting <-chan struct{}) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(project.Calls(gcptest.MethodGenerateAccessToken)) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the issuer made no call")
-		}
-		time.Sleep(time.Millisecond)
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the issuer did not start a wait before a new call")
 	}
 }
 
@@ -116,6 +138,10 @@ func TestTheWaitBetweenTwoCallsEndsWithTheContext(t *testing.T) {
 	shortWaits(t, time.Hour)
 	project := standIn(t)
 	project.Fail(gcptest.MethodGenerateAccessToken, googleAnswer(http.StatusServiceUnavailable))
+	logged := &waitLog{waiting: make(chan struct{})}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(logged))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -123,7 +149,7 @@ func TestTheWaitBetweenTwoCallsEndsWithTheContext(t *testing.T) {
 			&recorder{}).Issue(ctx, applyGrant(), time.Hour)
 		done <- err
 	}()
-	waitForACall(t, project)
+	waitForTheWait(t, logged.waiting)
 	cancel()
 	select {
 	case err := <-done:
