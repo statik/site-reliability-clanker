@@ -43,12 +43,14 @@ type Permissions struct {
 	Error string       `json:"error,omitempty"`
 }
 
-// Permission is one permission. Has is Yes, No, or Unknown when Google did not accept its
-// name for the project.
+// Permission is one permission. Has is Yes, No or Unknown. Why says why it is Unknown: Google
+// did not accept its name for the project, or it is a permission of a bucket, which a test
+// of the project cannot answer.
 type Permission struct {
 	Name string `json:"name"`
 	Area string `json:"area"`
 	Has  string `json:"has"`
+	Why  string `json:"why,omitempty"`
 }
 
 // DenyGuard says whether the person can create the IAM deny policy of the guard

@@ -143,7 +143,9 @@ entries:
     resource: google_storage_bucket_iam_member
     phases: [create, read, update, delete]
     permissions: [storage.buckets.getIamPolicy, storage.buckets.setIamPolicy]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}"
     source: [map storage.buckets.setIamPolicy]
+    note: The bindings of the agent identities on the state bucket (agent-identities).
   - layer: 00-bootstrap
     roles: [person]
     resource: google_iam_deny_policy
@@ -1098,9 +1100,16 @@ entries:
     roles: [person]
     resource: removal of the layers
     phases: [delete]
-    permissions: [storage.buckets.get, compute.addresses.deleteInternal, compute.addresses.get,
-      compute.zones.list, compute.subnetworks.get, compute.globalAddresses.get,
-      compute.regionOperations.get]
+    permissions: [storage.buckets.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}"
+    source: [internal/setup/gcplayers.go]
+    note: The removal reads the state bucket to know whether a layer can have state.
+  - layer: home
+    roles: [person]
+    resource: removal of the layers
+    phases: [delete]
+    permissions: [compute.addresses.deleteInternal, compute.addresses.get, compute.zones.list,
+      compute.subnetworks.get, compute.globalAddresses.get, compute.regionOperations.get]
     source: [internal/setup/gcplayers.go, platform/stacks/gcp/10-network]
     note: >-
       The removal checks whether the state bucket exists, then destroys each layer with state

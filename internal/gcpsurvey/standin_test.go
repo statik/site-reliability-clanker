@@ -3,6 +3,8 @@ package gcpsurvey
 import (
 	"context"
 	"encoding/json"
+	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -66,17 +68,62 @@ func TestASurveyReadsTheAPIsAndThePermissions(t *testing.T) {
 	if !slices.Equal(report.APIs.Missing, []string{"run.googleapis.com"}) {
 		t.Errorf("missing APIs %v, %s", report.APIs.Missing, report.APIs.Error)
 	}
-	lacking := []string{}
+	answers := map[string][]string{}
 	for _, permission := range report.Permissions.List {
-		if permission.Has != Yes {
-			lacking = append(lacking, permission.Name)
+		answers[permission.Has] = append(answers[permission.Has], permission.Name)
+		if permission.Has == Unknown && permission.Why != bucketWhy {
+			t.Errorf("%s is unknown because %q", permission.Name, permission.Why)
 		}
 	}
-	if !slices.Equal(lacking, []string{"run.jobs.create"}) ||
+	if !slices.Equal(answers[No], []string{"run.jobs.create"}) ||
+		!slices.Equal(answers[Unknown], bucketPermissions) ||
 		len(report.Permissions.List) != len(needed) {
-		t.Errorf("lacking %v of %d", lacking, len(report.Permissions.List))
+		t.Errorf("answers %v of %d", answers, len(report.Permissions.List))
+	}
+	for _, name := range askedOfTheProject(t, project) {
+		if slices.Contains(bucketPermissions, name) {
+			t.Errorf("the survey tested %s on the project", name)
+		}
 	}
 	onlyRead(t, project)
+}
+
+// bucketPermissions are the permissions of needed that a test of the project cannot answer,
+// in their order: Google answers No for them to an owner of the project, who gets them from
+// the policy of each bucket.
+var bucketPermissions = []string{"storage.buckets.get", "storage.buckets.setIamPolicy",
+	"storage.objects.create", "storage.objects.delete"}
+
+// askedOfTheProject returns each permission that a test of the project asked.
+func askedOfTheProject(t *testing.T, project *gcptest.Project) []string {
+	t.Helper()
+	asked := []string{}
+	for _, call := range project.Calls("cloudresourcemanager.projects.testIamPermissions") {
+		var body struct{ Permissions []string }
+		if err := json.Unmarshal(call.Body, &body); err != nil {
+			t.Fatal(err)
+		}
+		asked = append(asked, body.Permissions...)
+	}
+	return asked
+}
+
+// askedOfTheBucket returns the permissions that each test of the bucket asked, and fails the
+// test when a test asked another bucket.
+func askedOfTheBucket(t *testing.T, project *gcptest.Project, bucket string) [][]string {
+	t.Helper()
+	asked := [][]string{}
+	for _, call := range project.Calls("storage.buckets.testIamPermissions") {
+		address, err := url.Parse(call.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if address.Path != "/storage/v1/b/"+bucket+"/iam/testPermissions" {
+			t.Errorf("a test of %s", address.Path)
+		}
+		asked = append(asked, address.Query()["permissions"])
+	}
+	return asked
 }
 
 func TestASurveyReadsTheGuardAndThePoliciesAndChangesNothing(t *testing.T) {
@@ -119,21 +166,24 @@ func TestAPermissionNameThatGoogleRefusesIsUnknown(t *testing.T) {
 	project, services := standIn(t, func(s *gcptest.Survey) { s.Invalid = []string{refused} })
 	report := survey(t, services, "")
 	for _, permission := range report.Permissions.List {
-		want := Yes
-		switch permission.Name {
-		case refused:
-			want = Unknown
-		case "run.jobs.create":
+		want, why := Yes, ""
+		switch {
+		case permission.Name == refused:
+			want, why = Unknown, refusedWhy
+		case permission.Name == "run.jobs.create":
 			want = No
+		case slices.Contains(bucketPermissions, permission.Name):
+			want, why = Unknown, bucketWhy
 		}
-		if permission.Has != want {
-			t.Errorf("%s: %s, want %s", permission.Name, permission.Has, want)
+		if permission.Has != want || permission.Why != why {
+			t.Errorf("%s: %s (%s), want %s (%s)", permission.Name, permission.Has,
+				permission.Why, want, why)
 		}
 	}
 	tests := project.Calls("cloudresourcemanager.projects.testIamPermissions")
-	if len(tests) != 1+len(needed)+1 {
-		t.Errorf("%d tests of permissions, want the batch, each one alone, and the guard",
-			len(tests))
+	if len(tests) != 1+len(needed)-len(bucketPermissions)+1 {
+		t.Errorf("%d tests of permissions, want the batch, each one of the project alone, and "+
+			"the guard", len(tests))
 	}
 }
 
@@ -276,22 +326,97 @@ func TestTheHomePoliciesAreTheConstraintsThatTheHomeDependsOn(t *testing.T) {
 	onlyRead(t, project)
 }
 
+// stateBucket is the state bucket of the environment test of alpha-project.
+const stateBucket = "alpha-project-test-state"
+
+// lacking asks Lacking for the run on the state bucket.
+func lacking(t *testing.T, services Services, run Use) (Rights, error) {
+	t.Helper()
+	return Lacking(context.Background(), services, "alpha-project", stateBucket, run)
+}
+
 // The installer asks only the permissions of its run. A permission that only the survey
 // reports is never lacking, and neither is a name that Google does not accept.
 func TestLackingNamesThePermissionsOfTheRunThatThePersonLacks(t *testing.T) {
 	_, services := standIn(t, func(s *gcptest.Survey) {
 		s.Lacking = []string{"run.jobs.create", "run.executions.cancel",
-			"logging.logEntries.list", "storage.buckets.get"}
+			"logging.logEntries.list", "iam.roles.create", "iam.roles.delete"}
 		s.Invalid = []string{"secretmanager.versions.destroy"}
 	})
 	for run, want := range map[Use][]string{
-		Install: {"storage.buckets.get", "run.jobs.create"},
-		Removal: {"storage.buckets.get", "run.executions.cancel"},
+		Install: {"iam.roles.create", "run.jobs.create"},
+		Removal: {"iam.roles.delete", "run.executions.cancel"},
 	} {
-		lacking, err := Lacking(context.Background(), services, "alpha-project", run)
-		if err != nil || !slices.Equal(lacking, want) {
-			t.Errorf("run %d: lacking %v, error %v; want %v", run, lacking, err, want)
+		rights, err := lacking(t, services, run)
+		if err != nil || !slices.Equal(rights.Lacking, want) {
+			t.Errorf("run %d: lacking %v, error %v; want %v", run, rights.Lacking, err, want)
 		}
+	}
+}
+
+// A first installation has no state bucket yet. The project test does not ask for the
+// permissions of a bucket, which Google answers No for to an owner of the project, and the
+// test of the bucket that does not exist leaves them not tested.
+func TestLackingDoesNotTestTheBucketPermissionsBeforeTheStateBucketExists(t *testing.T) {
+	project, services := standIn(t, func(s *gcptest.Survey) {
+		s.Lacking = slices.Clone(bucketPermissions)
+	})
+	rights, err := lacking(t, services, Install)
+	want := Rights{Lacking: []string{}, NotTested: []string{"storage.buckets.get",
+		"storage.buckets.setIamPolicy", "storage.objects.create"}}
+	if err != nil || !reflect.DeepEqual(rights, want) {
+		t.Fatalf("rights %+v, error %v; want %+v", rights, err, want)
+	}
+	for _, name := range askedOfTheProject(t, project) {
+		if slices.Contains(bucketPermissions, name) {
+			t.Errorf("the project test asked %s", name)
+		}
+	}
+	if asked := askedOfTheBucket(t, project, stateBucket); len(asked) != 1 {
+		t.Errorf("tests of the bucket %v, want the one that found no bucket", asked)
+	}
+}
+
+// With the state bucket, Lacking tests the permissions of a bucket that the run needs on it,
+// and a permission that the person lacks there blocks the run.
+func TestLackingTestsTheBucketPermissionsOnTheStateBucket(t *testing.T) {
+	project, services := standIn(t, func(s *gcptest.Survey) {
+		s.Lacking = slices.Clone(bucketPermissions)
+		s.BucketLacking = []string{"storage.objects.create"}
+	})
+	project.Update(func(p *gcptest.Project) { p.Buckets = []string{stateBucket} })
+	want := Rights{Lacking: []string{"storage.objects.create"}, NotTested: []string{}}
+	for _, run := range []Use{Install, Removal} {
+		rights, err := lacking(t, services, run)
+		if err != nil || !reflect.DeepEqual(rights, want) {
+			t.Errorf("run %d: rights %+v, error %v; want %+v", run, rights, err, want)
+		}
+	}
+	asked := [][]string{{"storage.buckets.get", "storage.buckets.setIamPolicy",
+		"storage.objects.create"}, {"storage.buckets.get", "storage.objects.create",
+		"storage.objects.delete"}}
+	if got := askedOfTheBucket(t, project, stateBucket); !reflect.DeepEqual(got, asked) {
+		t.Errorf("the tests of the bucket asked %v, want %v", got, asked)
+	}
+}
+
+// A refusal of the test of the bucket is No for each permission of the bucket; another
+// failure stops the check with the bucket in its message.
+func TestLackingAnswersARefusalOfTheBucketTestWithNo(t *testing.T) {
+	project, services := standIn(t, nil)
+	project.Update(func(p *gcptest.Project) { p.Buckets = []string{stateBucket} })
+	project.FailOnce("storage.buckets.testIamPermissions", gcptest.Error{Status: 403,
+		Reason: "forbidden", Message: "The caller does not have access to the bucket"})
+	rights, err := lacking(t, services, Removal)
+	want := []string{"storage.buckets.get", "storage.objects.create", "storage.objects.delete"}
+	if err != nil || !slices.Equal(rights.Lacking, want) {
+		t.Errorf("lacking %v, error %v; want %v", rights.Lacking, err, want)
+	}
+	project.FailOnce("storage.buckets.testIamPermissions", gcptest.Error{Status: 503,
+		Reason: "backendError", Message: "Backend Error"})
+	if _, err := lacking(t, services, Removal); err == nil || !strings.Contains(err.Error(),
+		"the test on the bucket "+stateBucket+" failed: HTTP 503 Backend Error") {
+		t.Errorf("a failed test of the bucket gave %v", err)
 	}
 }
 
@@ -299,7 +424,7 @@ func TestLackingFailsWhenGoogleRefusesTheTest(t *testing.T) {
 	project, services := standIn(t, nil)
 	project.Fail("cloudresourcemanager.projects.testIamPermissions", gcptest.Error{
 		Status: 403, Reason: "forbidden", Message: "The caller does not have permission"})
-	if _, err := Lacking(context.Background(), services, "alpha-project", Install); err == nil ||
+	if _, err := lacking(t, services, Install); err == nil ||
 		!strings.Contains(err.Error(), "The caller does not have permission") {
 		t.Fatalf("got %v", err)
 	}

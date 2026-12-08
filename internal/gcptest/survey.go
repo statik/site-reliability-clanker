@@ -18,6 +18,9 @@ type Survey struct {
 	// Lacking are the permissions that the person lacks on the project. The person has
 	// every other one.
 	Lacking []string
+	// BucketLacking are the permissions that the person lacks on each bucket of
+	// Project.Buckets. The person has every other permission of a bucket.
+	BucketLacking []string
 	// Invalid are the permission names that Google does not accept: a test of permissions
 	// that names one fails with HTTP 400.
 	Invalid []string
@@ -52,6 +55,8 @@ func (p *Project) surveyRoutes(mux *http.ServeMux) {
 			p.testOrganization))
 	mux.HandleFunc("POST /cloudresourcemanager/v1/projects/{call}",
 		p.answer("cloudresourcemanager.projects.getAncestry", p.ancestry))
+	mux.HandleFunc("GET /storage/v1/b/{bucket}/iam/testPermissions",
+		p.answer("storage.buckets.testIamPermissions", p.testBucket))
 	mux.HandleFunc("GET /orgpolicy/v2/projects/{project}/policies/{call}",
 		p.answer("orgpolicy.projects.policies.getEffectivePolicy", p.effectivePolicy))
 	mux.HandleFunc("GET /serviceusage/v1/projects/{project}/services",
@@ -104,15 +109,25 @@ func (p *Project) testOrganization(r *http.Request, body []byte) (any, error) {
 	return p.test(body, p.survey().OrganizationLacking)
 }
 
-// test answers testIamPermissions: the asked permissions that the person does not lack, or
-// HTTP 400 for a name that Google does not accept.
+// test answers testIamPermissions of Cloud Resource Manager, whose body names the
+// permissions.
 func (p *Project) test(body []byte, lacking []string) (any, error) {
 	var asked struct{ Permissions []string }
 	if err := json.Unmarshal(body, &asked); err != nil {
 		return nil, Error{Reason: "badRequest", Message: err.Error()}
 	}
+	has, err := p.granted(asked.Permissions, lacking)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"permissions": has}, nil
+}
+
+// granted returns the asked permissions that the person does not lack, or HTTP 400 for a
+// name that Google does not accept.
+func (p *Project) granted(asked, lacking []string) ([]string, error) {
 	has := []string{}
-	for _, permission := range asked.Permissions {
+	for _, permission := range asked {
 		if slices.Contains(p.survey().Invalid, permission) {
 			return nil, Error{Reason: "badRequest", Message: fmt.Sprintf(
 				"Permission %s is not valid for this resource.", permission)}
@@ -121,8 +136,40 @@ func (p *Project) test(body []byte, lacking []string) (any, error) {
 			has = append(has, permission)
 		}
 	}
-	return map[string]any{"permissions": has}, nil
+	return has, nil
 }
+
+// testBucket answers buckets.testIamPermissions of Cloud Storage for a bucket of Buckets,
+// whose query names the permissions, and 404 for another bucket. As Cloud Storage does, it
+// refuses with HTTP 400 a permission that is not one of a bucket or of its objects, such as
+// storage.buckets.create and storage.buckets.list, which are permissions of the project.
+func (p *Project) testBucket(r *http.Request, _ []byte) (any, error) {
+	if err := p.checkBucket(r.PathValue("bucket")); err != nil {
+		return nil, err
+	}
+	asked := r.URL.Query()["permissions"]
+	if len(asked) == 0 {
+		return nil, Error{Reason: "required", Message: "Required parameter: permissions"}
+	}
+	for _, permission := range asked {
+		if !strings.HasPrefix(permission, "storage.") ||
+			slices.Contains(projectStoragePermissions, permission) {
+			return nil, Error{Reason: "invalid", Message: fmt.Sprintf(
+				"Permission %s is not valid for a bucket.", permission)}
+		}
+	}
+	has, err := p.granted(asked, p.survey().BucketLacking)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"kind": "storage#testIamPermissionsResponse",
+		"permissions": has}, nil
+}
+
+// projectStoragePermissions are the permissions of Cloud Storage that a test on a bucket
+// does not accept:
+// https://cloud.google.com/storage/docs/json_api/v1/buckets/testIamPermissions.
+var projectStoragePermissions = []string{"storage.buckets.create", "storage.buckets.list"}
 
 func (p *Project) ancestry(r *http.Request, _ []byte) (any, error) {
 	project, err := verb(r, "getAncestry")

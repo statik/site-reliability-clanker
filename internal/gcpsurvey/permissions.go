@@ -3,12 +3,15 @@ package gcpsurvey
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 
 	crmv1 "google.golang.org/api/cloudresourcemanager/v1"
 	crm "google.golang.org/api/cloudresourcemanager/v3"
 	"google.golang.org/api/googleapi"
+	storage "google.golang.org/api/storage/v1"
 )
 
 // denyPermission lets a person create an IAM deny policy.
@@ -23,68 +26,91 @@ const (
 	Removal
 )
 
-// needed are the permissions that the person needs on the project, by area, and the runs of
-// the installer that need each one: the home stack, the import of the image of the core and
-// the copy of the runner image, layer 00-bootstrap and its setting, and the removal, which
-// stops the core and the runners, destroys the layers and the home, and checks that nothing
-// is left. Google accepts at most 100 permissions in one test.
+// testedOn is the resource on which a check tests a permission of needed.
+type testedOn int
+
+const (
+	// onProject: the test of the project answers for the permission. A grant on the project
+	// holds for each resource of the project, as IAM policies are inherited down the
+	// hierarchy (https://cloud.google.com/iam/docs/resource-hierarchy-access-control).
+	onProject testedOn = iota
+	// onBucket: the permission is one of a bucket or of its objects that a test of the
+	// project cannot answer. The basic roles Owner and Editor do not hold it. A person with
+	// one of them gets it on each bucket with uniform bucket-level access from the policy of
+	// the bucket, through the convenience values, as roles/storage.legacyBucketOwner
+	// (https://cloud.google.com/storage/docs/access-control/iam-roles, "Basic roles"). The
+	// test of the project returns the permissions that the caller has on the project
+	// (https://cloud.google.com/resource-manager/reference/rest/v3/projects/testIamPermissions),
+	// and a policy of a bucket does not reach up to the project. So it answers No for such a
+	// person; on 2026-12-08 it did so for an owner and did not refuse the names. Lacking tests
+	// these on the state bucket (bucketTester), and the survey reports them as Unknown.
+	onBucket
+)
+
+// needed are the permissions that the person needs, by area, the runs of the installer that
+// need each one, and the resource on which a check tests it. The runs: the home stack, the
+// import of the image of the core and the copy of the runner image, layer 00-bootstrap and
+// its setting, and the removal, which stops the core and the runners, destroys the layers
+// and the home, and checks that nothing is left. Google accepts at most 100 permissions in
+// one test.
 var needed = []struct {
 	area, name string
 	uses       Use
+	on         testedOn
 }{
-	{"Compute", "compute.instances.create", Install},
-	{"Compute", "compute.instanceTemplates.create", Install},
-	{"Compute", "compute.instanceGroupManagers.create", Install},
-	{"Compute", "compute.instanceGroupManagers.update", Removal},
-	{"Compute", "compute.images.create", Install},
-	{"Compute", "compute.subnetworks.use", Install},
-	{"Compute", "compute.firewalls.create", Install},
-	{"Compute", "compute.addresses.createInternal", Install},
-	{"Compute", "compute.addresses.deleteInternal", Removal},
-	{"Compute", "compute.regionHealthChecks.create", Install},
-	{"Compute", "compute.regionBackendServices.create", Install},
-	{"Compute", "compute.regionUrlMaps.create", Install},
-	{"Compute", "compute.regionTargetHttpsProxies.create", Install},
-	{"Compute", "compute.forwardingRules.create", Install},
-	{"IAM service accounts", "iam.serviceAccounts.create", Install},
-	{"IAM service accounts", "iam.serviceAccounts.delete", Removal},
-	{"IAM service accounts", "iam.serviceAccounts.actAs", Install},
-	{"IAM service accounts", "iam.serviceAccounts.setIamPolicy", Install},
-	{"IAM service accounts", "iam.serviceAccounts.getAccessToken", 0},
-	{"IAM service accounts", "resourcemanager.projects.setIamPolicy", Install | Removal},
-	{"IAM roles", "iam.roles.create", Install},
-	{"IAM roles", "iam.roles.delete", Removal},
-	{"Secret Manager", "secretmanager.secrets.create", Install},
-	{"Secret Manager", "secretmanager.secrets.setIamPolicy", Install},
-	{"Secret Manager", "secretmanager.secrets.delete", Removal},
-	{"Secret Manager", "secretmanager.versions.add", Install},
-	{"Secret Manager", "secretmanager.versions.access", Install},
-	{"Secret Manager", "secretmanager.versions.list", Removal},
-	{"Secret Manager", "secretmanager.versions.destroy", Removal},
-	{"Cloud SQL", "cloudsql.instances.create", Install},
-	{"Cloud SQL", "cloudsql.instances.update", Removal},
-	{"Cloud SQL", "cloudsql.instances.delete", Removal},
-	{"Certificate Manager", "certificatemanager.certs.create", Install},
-	{"Certificate Manager", "certificatemanager.dnsauthorizations.create", Install},
-	{"DNS", "dns.managedZones.create", Install},
-	{"DNS", "dns.changes.create", Install},
-	{"Artifact Registry", "artifactregistry.repositories.create", Install},
-	{"Artifact Registry", "artifactregistry.repositories.uploadArtifacts", Install},
-	{"Storage", "storage.buckets.create", Install},
-	{"Storage", "storage.buckets.get", Install | Removal},
-	{"Storage", "storage.buckets.setIamPolicy", Install},
-	{"Storage", "storage.buckets.delete", Removal},
-	{"Storage", "storage.objects.create", Install | Removal},
-	{"Storage", "storage.objects.delete", Removal},
-	{"Service Usage", "serviceusage.services.enable", Install},
-	{"Cloud Run", "run.jobs.create", Install},
-	{"Cloud Run", "run.jobs.setIamPolicy", Install},
-	{"Cloud Run", "run.executions.list", Removal},
-	{"Cloud Run", "run.executions.cancel", Removal},
-	{"Vertex AI", "aiplatform.endpoints.predict", 0},
-	{"Org Policy", "orgpolicy.policy.get", Install},
-	{"Asset Inventory", "cloudasset.assets.searchAllResources", Removal},
-	{"Logging", "logging.logEntries.list", 0},
+	{"Compute", "compute.instances.create", Install, onProject},
+	{"Compute", "compute.instanceTemplates.create", Install, onProject},
+	{"Compute", "compute.instanceGroupManagers.create", Install, onProject},
+	{"Compute", "compute.instanceGroupManagers.update", Removal, onProject},
+	{"Compute", "compute.images.create", Install, onProject},
+	{"Compute", "compute.subnetworks.use", Install, onProject},
+	{"Compute", "compute.firewalls.create", Install, onProject},
+	{"Compute", "compute.addresses.createInternal", Install, onProject},
+	{"Compute", "compute.addresses.deleteInternal", Removal, onProject},
+	{"Compute", "compute.regionHealthChecks.create", Install, onProject},
+	{"Compute", "compute.regionBackendServices.create", Install, onProject},
+	{"Compute", "compute.regionUrlMaps.create", Install, onProject},
+	{"Compute", "compute.regionTargetHttpsProxies.create", Install, onProject},
+	{"Compute", "compute.forwardingRules.create", Install, onProject},
+	{"IAM service accounts", "iam.serviceAccounts.create", Install, onProject},
+	{"IAM service accounts", "iam.serviceAccounts.delete", Removal, onProject},
+	{"IAM service accounts", "iam.serviceAccounts.actAs", Install, onProject},
+	{"IAM service accounts", "iam.serviceAccounts.setIamPolicy", Install, onProject},
+	{"IAM service accounts", "iam.serviceAccounts.getAccessToken", 0, onProject},
+	{"IAM service accounts", "resourcemanager.projects.setIamPolicy", Install | Removal, onProject},
+	{"IAM roles", "iam.roles.create", Install, onProject},
+	{"IAM roles", "iam.roles.delete", Removal, onProject},
+	{"Secret Manager", "secretmanager.secrets.create", Install, onProject},
+	{"Secret Manager", "secretmanager.secrets.setIamPolicy", Install, onProject},
+	{"Secret Manager", "secretmanager.secrets.delete", Removal, onProject},
+	{"Secret Manager", "secretmanager.versions.add", Install, onProject},
+	{"Secret Manager", "secretmanager.versions.access", Install, onProject},
+	{"Secret Manager", "secretmanager.versions.list", Removal, onProject},
+	{"Secret Manager", "secretmanager.versions.destroy", Removal, onProject},
+	{"Cloud SQL", "cloudsql.instances.create", Install, onProject},
+	{"Cloud SQL", "cloudsql.instances.update", Removal, onProject},
+	{"Cloud SQL", "cloudsql.instances.delete", Removal, onProject},
+	{"Certificate Manager", "certificatemanager.certs.create", Install, onProject},
+	{"Certificate Manager", "certificatemanager.dnsauthorizations.create", Install, onProject},
+	{"DNS", "dns.managedZones.create", Install, onProject},
+	{"DNS", "dns.changes.create", Install, onProject},
+	{"Artifact Registry", "artifactregistry.repositories.create", Install, onProject},
+	{"Artifact Registry", "artifactregistry.repositories.uploadArtifacts", Install, onProject},
+	{"Storage", "storage.buckets.create", Install, onProject},
+	{"Storage", "storage.buckets.get", Install | Removal, onBucket},
+	{"Storage", "storage.buckets.setIamPolicy", Install, onBucket},
+	{"Storage", "storage.buckets.delete", Removal, onProject},
+	{"Storage", "storage.objects.create", Install | Removal, onBucket},
+	{"Storage", "storage.objects.delete", Removal, onBucket},
+	{"Service Usage", "serviceusage.services.enable", Install, onProject},
+	{"Cloud Run", "run.jobs.create", Install, onProject},
+	{"Cloud Run", "run.jobs.setIamPolicy", Install, onProject},
+	{"Cloud Run", "run.executions.list", Removal, onProject},
+	{"Cloud Run", "run.executions.cancel", Removal, onProject},
+	{"Vertex AI", "aiplatform.endpoints.predict", 0, onProject},
+	{"Org Policy", "orgpolicy.policy.get", Install, onProject},
+	{"Asset Inventory", "cloudasset.assets.searchAllResources", Removal, onProject},
+	{"Logging", "logging.logEntries.list", 0, onProject},
 }
 
 // tester asks whether the person has permissions on one resource and returns the ones the
@@ -160,36 +186,115 @@ func hasEach(ctx context.Context, test tester, permissions []string) (map[string
 	return answers, refused, nil
 }
 
-// Lacking returns the permissions on the project that the run needs and that the person of
-// the sign-in of services does not have: each one that Google answers No for, in the order
-// of the survey. A name that Google does not accept on a project is Unknown, as in the
-// survey, and not lacking. The installer asks it before it changes anything.
-func Lacking(ctx context.Context, services Services, project string, run Use) ([]string,
-	error) {
-	names := []string{}
-	for _, permission := range needed {
-		if permission.uses&run != 0 {
-			names = append(names, permission.name)
+// bucketTester tests permissions on a bucket of Cloud Storage with the JSON API method
+// buckets.testIamPermissions, which needs no permission of its own and does not accept a
+// permission of the project, such as storage.buckets.create
+// (https://cloud.google.com/storage/docs/json_api/v1/buckets/testIamPermissions). It answers
+// from the policy of the bucket and from the policy of the project, whose grants hold for
+// each bucket of the project (https://cloud.google.com/storage/docs/access-control/iam).
+func bucketTester(service *storage.Service, bucket string) tester {
+	return func(ctx context.Context, permissions []string) ([]string, error) {
+		answer, err := service.Buckets.TestIamPermissions(bucket, permissions).Context(ctx).Do()
+		if err != nil {
+			return nil, err
 		}
+		return answer.Permissions, nil
 	}
-	answers, err := has(ctx, projectTester(services.ResourceManager, project), names)
-	if err != nil {
-		return nil, errors.New(explain(err))
-	}
-	lacking := []string{}
-	for _, name := range names {
-		if answers[name] == No {
-			lacking = append(lacking, name)
-		}
-	}
-	return lacking, nil
 }
 
-// checkPermissions fills the permissions of the report.
+// errNoBucket says that the bucket of a test does not exist.
+var errNoBucket = errors.New("the bucket does not exist")
+
+// hasOnBucket tests permissions on a bucket as has does. A bucket that does not exist, which
+// Cloud Storage answers with HTTP 404, is errNoBucket. A refusal of the test, HTTP 403, is
+// No for each permission.
+func hasOnBucket(ctx context.Context, test tester, permissions []string) (map[string]string,
+	error) {
+	if len(permissions) == 0 {
+		return map[string]string{}, nil
+	}
+	answers, err := has(ctx, test, permissions)
+	switch statusOf(err) {
+	case http.StatusNotFound:
+		return nil, errNoBucket
+	case http.StatusForbidden:
+		answers = map[string]string{}
+		for _, name := range permissions {
+			answers[name] = No
+		}
+		return answers, nil
+	}
+	return answers, err
+}
+
+// Rights is the answer of Lacking.
+type Rights struct {
+	// Lacking are the permissions of the run that the person does not have, in the order of
+	// the survey: each one that Google answers No for.
+	Lacking []string
+	// NotTested are the permissions of the run on the state bucket, which Lacking does not
+	// test when the bucket does not exist.
+	NotTested []string
+}
+
+// Lacking tests the permissions that the run needs for the person of the sign-in of
+// services. The installer asks it before it changes anything. It tests each permission of
+// the project on the project, and each permission of a bucket (onBucket) on bucket, the
+// state bucket of the environment, when that bucket exists. A name that Google does not
+// accept is Unknown, as in the survey, and not lacking.
+func Lacking(ctx context.Context, services Services, project, bucket string, run Use) (Rights,
+	error) {
+	names := namesOf(run)
+	answers, err := has(ctx, projectTester(services.ResourceManager, project), names[onProject])
+	if err != nil {
+		return Rights{}, errors.New(explain(err))
+	}
+	rights := Rights{Lacking: []string{}, NotTested: []string{}}
+	onTheBucket, err := hasOnBucket(ctx, bucketTester(services.Storage, bucket),
+		names[onBucket])
+	switch {
+	case errors.Is(err, errNoBucket):
+		rights.NotTested = names[onBucket]
+	case err != nil:
+		return Rights{}, fmt.Errorf("the test on the bucket %s failed: %s", bucket, explain(err))
+	}
+	maps.Copy(answers, onTheBucket)
+	for _, permission := range needed {
+		if answers[permission.name] == No {
+			rights.Lacking = append(rights.Lacking, permission.name)
+		}
+	}
+	return rights, nil
+}
+
+// namesOf returns the permissions that the run needs, by the resource that tests them.
+func namesOf(run Use) map[testedOn][]string {
+	names := map[testedOn][]string{}
+	for _, permission := range needed {
+		if permission.uses&run != 0 {
+			names[permission.on] = append(names[permission.on], permission.name)
+		}
+	}
+	return names
+}
+
+// Why an answer of the survey is Unknown.
+const (
+	refusedWhy = "Google did not accept the name for the project"
+	bucketWhy  = "a test of the project cannot answer it: an owner or an editor of the " +
+		"project gets it from the policy of each bucket. The installer tests it on the state " +
+		"bucket"
+)
+
+// checkPermissions fills the permissions of the report. It tests each permission of the
+// project on the project. It reports each permission of a bucket as Unknown: the survey
+// names no environment, so it has no state bucket to test them on.
 func checkPermissions(ctx context.Context, test tester) Permissions {
 	names := []string{}
 	for _, permission := range needed {
-		names = append(names, permission.name)
+		if permission.on == onProject {
+			names = append(names, permission.name)
+		}
 	}
 	answers, err := has(ctx, test, names)
 	if err != nil {
@@ -197,8 +302,15 @@ func checkPermissions(ctx context.Context, test tester) Permissions {
 	}
 	list := []Permission{}
 	for _, permission := range needed {
-		list = append(list, Permission{Name: permission.name, Area: permission.area,
-			Has: answers[permission.name]})
+		entry := Permission{Name: permission.name, Area: permission.area,
+			Has: answers[permission.name]}
+		switch {
+		case permission.on == onBucket:
+			entry.Has, entry.Why = Unknown, bucketWhy
+		case entry.Has == Unknown:
+			entry.Why = refusedWhy
+		}
+		list = append(list, entry)
 	}
 	return Permissions{List: list}
 }
@@ -276,8 +388,16 @@ func yesNo(value bool) string {
 // badRequest reports whether Google refused a request as not valid, as it does for a
 // permission name that does not exist for the resource.
 func badRequest(err error) bool {
+	return statusOf(err) == http.StatusBadRequest
+}
+
+// statusOf is the HTTP status of a refusal of Google, or 0.
+func statusOf(err error) int {
 	var answer *googleapi.Error
-	return errors.As(err, &answer) && answer.Code == http.StatusBadRequest
+	if errors.As(err, &answer) {
+		return answer.Code
+	}
+	return 0
 }
 
 func joinErrors(first, second string) string {
