@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -95,5 +96,72 @@ func TestUntarRejectsInputThatIsNotAnArchive(t *testing.T) {
 	_ = zipped.Close()
 	if err := untar(buf.Bytes(), t.TempDir()); err == nil {
 		t.Error("no error for gzip that is not a tar archive")
+	}
+}
+
+// untarFails unpacks the entries into a directory "out" below a new directory, and checks
+// that untar refuses them and that no file "evil" was written next to "out".
+func untarFails(t *testing.T, entries []tar.Header, contents []string) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "outside"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := untar(buildArchive(t, entries, contents), filepath.Join(root, "out"))
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "evil")); statErr == nil {
+		t.Fatal("a file was written outside the directory")
+	}
+	return err.Error()
+}
+
+func TestUntarWritesNothingThroughALinkThatLeadsOutOfTheDirectory(t *testing.T) {
+	untarFails(t, []tar.Header{
+		{Name: "up", Typeflag: tar.TypeSymlink, Linkname: ".."},
+		{Name: "up/evil", Typeflag: tar.TypeReg, Mode: 0o644},
+	}, []string{"", "evil"})
+}
+
+func TestUntarRefusesALinkThatLeadsOutOfTheDirectory(t *testing.T) {
+	for _, target := range []string{"../../outside", "/etc/hosts"} {
+		message := untarFails(t, []tar.Header{
+			{Name: "ok.txt", Typeflag: tar.TypeReg, Mode: 0o644},
+			{Name: "dir/up", Typeflag: tar.TypeSymlink, Linkname: target},
+		}, []string{"ok", ""})
+		if !strings.Contains(message, "dir/up") {
+			t.Errorf("%q: the error %q does not name the link", target, message)
+		}
+	}
+}
+
+// A chain of links can lead out although each link alone looks as if it stays inside.
+func TestUntarRefusesAChainOfLinksThatLeadsOutOfTheDirectory(t *testing.T) {
+	untarFails(t, []tar.Header{
+		{Name: "b/file", Typeflag: tar.TypeReg, Mode: 0o644},
+		{Name: "a/y", Typeflag: tar.TypeSymlink, Linkname: "../b"},
+		{Name: "a/x", Typeflag: tar.TypeSymlink, Linkname: "y/../.."},
+	}, []string{"file", "", ""})
+}
+
+func TestUntarRefusesALinkThatLeadsToNothing(t *testing.T) {
+	untarFails(t, []tar.Header{
+		{Name: "gone", Typeflag: tar.TypeSymlink, Linkname: "missing"},
+	}, []string{""})
+}
+
+func TestUntarKeepsALinkToADirectoryInsideTheDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "out")
+	archive := buildArchive(t, []tar.Header{
+		{Name: "modules/net/main.tf", Typeflag: tar.TypeReg, Mode: 0o644},
+		{Name: "layer/net", Typeflag: tar.TypeSymlink, Linkname: "../modules/net"},
+	}, []string{"# net", ""})
+	if err := untar(archive, dir); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "layer", "net", "main.tf"))
+	if err != nil || string(content) != "# net" {
+		t.Fatalf("layer/net/main.tf = %q, %v", content, err)
 	}
 }
