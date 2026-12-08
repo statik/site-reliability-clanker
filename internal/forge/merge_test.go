@@ -189,3 +189,28 @@ func TestMergeModeMergesTheExecutableBitApartFromTheContent(t *testing.T) {
 		}
 	}
 }
+
+func TestMergeFilesUsesTheContentMergeOnlyForAFileBothSidesChanged(t *testing.T) {
+	regular := func(id byte) file { return file{Mode: 0o100644, Hash: [20]byte{id}} }
+	base := map[string]file{"a": regular(1), "b": regular(1)}
+	ours := map[string]file{"a": regular(2), "b": regular(2)}
+	theirs := map[string]file{"a": regular(3), "b": regular(3)}
+	clean := func(b, o, t file) (file, bool, error) {
+		if b != regular(1) || o != regular(2) || t != regular(3) {
+			return file{}, false, errors.New("wrong inputs")
+		}
+		return regular(9), true, nil
+	}
+	merged, conflicts, err := mergeFiles(base, ours, theirs, clean)
+	if err != nil || len(conflicts) != 0 || merged["a"] != regular(9) || merged["b"] != regular(9) {
+		t.Fatalf("merged = %v, conflicts = %v, err = %v", merged, conflicts, err)
+	}
+	failing := func(file, file, file) (file, bool, error) {
+		return file{}, false, errors.New("disk full")
+	}
+	_, _, err = mergeFiles(base, ours, theirs, failing)
+	if err == nil || !strings.Contains(err.Error(), "disk full") ||
+		!strings.HasPrefix(err.Error(), "merge ") {
+		t.Fatalf("err = %v, want a wrapped merge error", err)
+	}
+}

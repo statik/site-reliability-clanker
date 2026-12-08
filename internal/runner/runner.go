@@ -190,6 +190,43 @@ func (r *Runner) checkoutDir(c Checkout) (string, error) {
 	return dir, nil
 }
 
+// entryPath returns the path in dir of an archive entry. It refuses a name outside dir: an
+// absolute name, or a name that leads out of dir with "..".
+func entryPath(dir, entryName string) (string, error) {
+	name := filepath.Clean(entryName)
+	if filepath.IsAbs(name) || name == ".." ||
+		strings.HasPrefix(name, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("the archive has an entry outside its directory: %q", entryName)
+	}
+	return filepath.Join(dir, name), nil
+}
+
+// extractEntry writes one entry of the archive to path. It writes a file or a link, and
+// skips each other type of entry.
+func extractEntry(reader *tar.Reader, header *tar.Header, path string) error {
+	switch header.Typeflag {
+	case tar.TypeReg:
+		content, err := io.ReadAll(reader)
+		if err != nil {
+			return fmt.Errorf("read %s from the archive: %w", header.Name, err)
+		}
+		mode := os.FileMode(0o644)
+		if header.Mode&0o111 != 0 {
+			mode = 0o755
+		}
+		if err := os.WriteFile(path, content, mode); err != nil {
+			return fmt.Errorf("write %s: %w", path, err)
+		}
+	case tar.TypeSymlink:
+		if err := os.Symlink(header.Linkname, path); err != nil {
+			return fmt.Errorf("link %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// untar unpacks a gzip-compressed tar archive into dir. It checks the name of each entry
+// before it creates anything for that entry.
 func untar(archive []byte, dir string) error {
 	unzipped, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
@@ -204,31 +241,15 @@ func untar(archive []byte, dir string) error {
 		if err != nil {
 			return fmt.Errorf("read the archive: %w", err)
 		}
-		name := filepath.Clean(header.Name)
-		if filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
-			return fmt.Errorf("the archive has an entry outside its directory: %q", header.Name)
+		path, err := entryPath(dir, header.Name)
+		if err != nil {
+			return err
 		}
-		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 		}
-		switch header.Typeflag {
-		case tar.TypeReg:
-			content, err := io.ReadAll(reader)
-			if err != nil {
-				return fmt.Errorf("read %s from the archive: %w", header.Name, err)
-			}
-			mode := os.FileMode(0o644)
-			if header.Mode&0o111 != 0 {
-				mode = 0o755
-			}
-			if err := os.WriteFile(path, content, mode); err != nil {
-				return fmt.Errorf("write %s: %w", path, err)
-			}
-		case tar.TypeSymlink:
-			if err := os.Symlink(header.Linkname, path); err != nil {
-				return fmt.Errorf("link %s: %w", path, err)
-			}
+		if err := extractEntry(reader, header, path); err != nil {
+			return err
 		}
 	}
 }
@@ -276,7 +297,8 @@ func (r *Runner) prepare(j Job) (run, func(), error) {
 	}
 	stack := filepath.Join(checkout, "platform", "stacks", j.Cloud, j.Layer)
 	if _, err := os.Stat(stack); err != nil {
-		return run{}, nil, fmt.Errorf("find stack for %s/%s in the checkout: %w", j.Env, j.Layer, err)
+		return run{}, nil, fmt.Errorf("find stack for %s/%s in the checkout: %w",
+			j.Env, j.Layer, err)
 	}
 	backend, err := r.backendConfig(j)
 	if err != nil {
@@ -562,7 +584,8 @@ func (r *Runner) Plan(ctx context.Context, j Job) (PlanResult, error) {
 
 // Apply applies a saved plan and returns the outputs of the layer. It checks first that
 // the plan has the approved hash. It never makes a new plan.
-func (r *Runner) Apply(ctx context.Context, j Job, plan []byte, wantSHA256 string) (map[string]any, error) {
+func (r *Runner) Apply(ctx context.Context, j Job, plan []byte,
+	wantSHA256 string) (map[string]any, error) {
 	if sum := jobspec.SHA256(plan); sum != wantSHA256 {
 		return nil, fmt.Errorf("apply %s/%s: plan hash %s is not the approved hash %s",
 			j.Env, j.Layer, sum, wantSHA256)

@@ -26,57 +26,93 @@ func (e *ConflictError) Error() string {
 	return "both sides changed " + strings.Join(e.Paths, ", ") + " in ways that conflict"
 }
 
-// mergeFiles combines two sets of files that come from the same base. mergeContent merges
-// the content of one file that both sides changed. A path that both sides changed in ways
-// that do not combine keeps the version of ours, and is in the sorted list of conflicts.
-func mergeFiles(base, ours, theirs map[string]file,
-	mergeContent func(base, ours, theirs file) (file, bool, error)) (map[string]file, []string,
-	error) {
+// versions is one path as each side has it. A side that does not have the path has false
+// in its in-field.
+type versions struct {
+	base, ours, theirs       file
+	inBase, inOurs, inTheirs bool
+}
+
+// outcome says how far the rules by path got with one path.
+type outcome int
+
+const (
+	resolved     outcome = iota // the rules have the answer
+	needsContent                // both sides changed the file: merge its content
+	conflicting                 // the changes do not combine
+)
+
+// versionsOf returns the three versions of a path.
+func versionsOf(path string, base, ours, theirs map[string]file) versions {
+	var v versions
+	v.base, v.inBase = base[path]
+	v.ours, v.inOurs = ours[path]
+	v.theirs, v.inTheirs = theirs[path]
+	return v
+}
+
+// mergePaths returns every path that one of the three sets has.
+func mergePaths(base, ours, theirs map[string]file) map[string]bool {
 	paths := map[string]bool{}
 	for _, side := range []map[string]file{base, ours, theirs} {
 		for path := range side {
 			paths[path] = true
 		}
 	}
+	return paths
+}
+
+// same reports if two versions of a path are equal: both are absent, or both are the same
+// file.
+func same(inA bool, a file, inB bool, b file) bool { return inA == inB && a == b }
+
+// resolve applies the rules by path. The file and keep say what the merged set has for the
+// path: the file of the path when keep is true. For a conflict they are the version of ours.
+func resolve(v versions) (merged file, keep bool, result outcome) {
+	switch {
+	case same(v.inOurs, v.ours, v.inTheirs, v.theirs):
+		// Both sides agree, also when both deleted the file.
+		return v.ours, v.inOurs, resolved
+	case same(v.inOurs, v.ours, v.inBase, v.base):
+		// Only their side changed the file.
+		return v.theirs, v.inTheirs, resolved
+	case same(v.inTheirs, v.theirs, v.inBase, v.base):
+		// Only our side changed the file.
+		return v.ours, v.inOurs, resolved
+	case v.inBase && v.inOurs && v.inTheirs:
+		return file{}, false, needsContent
+	default:
+		// One side deleted or added the file and the other side changed it.
+		return v.ours, v.inOurs, conflicting
+	}
+}
+
+// mergeFiles combines two sets of files that come from the same base. mergeContent merges
+// the content of one file that both sides changed. A path that both sides changed in ways
+// that do not combine keeps the version of ours, and is in the sorted list of conflicts.
+func mergeFiles(base, ours, theirs map[string]file,
+	mergeContent func(base, ours, theirs file) (file, bool, error)) (map[string]file, []string,
+	error) {
 	merged := map[string]file{}
 	conflicts := []string{}
-	for path := range paths {
-		b, inBase := base[path]
-		o, inOurs := ours[path]
-		t, inTheirs := theirs[path]
-		switch {
-		case inOurs == inTheirs && o == t:
-			// Both sides agree, also when both deleted the file.
-			if inOurs {
-				merged[path] = o
-			}
-		case inOurs == inBase && o == b:
-			// Only their side changed the file.
-			if inTheirs {
-				merged[path] = t
-			}
-		case inTheirs == inBase && t == b:
-			// Only our side changed the file.
-			if inOurs {
-				merged[path] = o
-			}
-		case inBase && inOurs && inTheirs:
-			result, clean, err := mergeContent(b, o, t)
+	for path := range mergePaths(base, ours, theirs) {
+		v := versionsOf(path, base, ours, theirs)
+		result, keep, state := resolve(v)
+		if state == needsContent {
+			content, clean, err := mergeContent(v.base, v.ours, v.theirs)
 			if err != nil {
 				return nil, nil, fmt.Errorf("merge %s: %w", path, err)
 			}
+			result, keep = content, true
 			if !clean {
-				conflicts = append(conflicts, path)
-				merged[path] = o
-				continue
+				result, state = v.ours, conflicting
 			}
-			merged[path] = result
-		default:
-			// One side deleted or added the file and the other side changed it.
+		}
+		if state == conflicting {
 			conflicts = append(conflicts, path)
-			if inOurs {
-				merged[path] = o
-			}
+		}
+		if keep {
+			merged[path] = result
 		}
 	}
 	sort.Strings(conflicts)
@@ -184,6 +220,42 @@ func equalLines(a, b []string) bool {
 	return true
 }
 
+// lineMerge is the three versions of a text as lines, with the match of each base line in
+// the lines of ours and of theirs.
+type lineMerge struct {
+	base, ours, theirs []string
+	inOurs, inTheirs   []int
+}
+
+// stable reports if the next line of all three versions is the same base line.
+func (m *lineMerge) stable(b, o, t int) bool {
+	return b < len(m.base) && m.inOurs[b] == o && m.inTheirs[b] == t
+}
+
+// regionEnd returns where the region that is not stable ends: at the next base line that
+// both sides kept, or at the end of each version.
+func (m *lineMerge) regionEnd(b, o, t int) (endBase, endOurs, endTheirs int) {
+	for i := b; i < len(m.base); i++ {
+		if m.inOurs[i] >= o && m.inTheirs[i] >= t {
+			return i, m.inOurs[i], m.inTheirs[i]
+		}
+	}
+	return len(m.base), len(m.ours), len(m.theirs)
+}
+
+// pickRegion returns the lines of the side that changed a region, and false when both sides
+// changed it in different ways.
+func pickRegion(baseRegion, oursRegion, theirsRegion []string) ([]string, bool) {
+	switch {
+	case equalLines(oursRegion, baseRegion):
+		return theirsRegion, true
+	case equalLines(theirsRegion, baseRegion), equalLines(oursRegion, theirsRegion):
+		return oursRegion, true
+	default:
+		return nil, false
+	}
+}
+
 // mergeLines is a diff3 merge of three versions of a text. It returns false when both
 // sides changed the same region in different ways.
 func mergeLines(baseText, oursText, theirsText string) (string, bool) {
@@ -193,33 +265,23 @@ func mergeLines(baseText, oursText, theirsText string) (string, bool) {
 	if len(base)*len(ours) > lineLimit || len(base)*len(theirs) > lineLimit {
 		return "", false
 	}
-	inOurs, inTheirs := matches(base, ours), matches(base, theirs)
+	m := &lineMerge{base: base, ours: ours, theirs: theirs,
+		inOurs: matches(base, ours), inTheirs: matches(base, theirs)}
 	var merged []string
 	b, o, t := 0, 0, 0
 	for b < len(base) || o < len(ours) || t < len(theirs) {
 		// A stable line is the next line of all three versions.
-		if b < len(base) && inOurs[b] == o && inTheirs[b] == t {
+		if m.stable(b, o, t) {
 			merged = append(merged, base[b])
 			b, o, t = b+1, o+1, t+1
 			continue
 		}
-		// The region is not stable. It ends at the next base line that both sides kept.
-		endBase, endOurs, endTheirs := len(base), len(ours), len(theirs)
-		for i := b; i < len(base); i++ {
-			if inOurs[i] >= o && inTheirs[i] >= t {
-				endBase, endOurs, endTheirs = i, inOurs[i], inTheirs[i]
-				break
-			}
-		}
-		baseRegion, oursRegion, theirsRegion := base[b:endBase], ours[o:endOurs], theirs[t:endTheirs]
-		switch {
-		case equalLines(oursRegion, baseRegion):
-			merged = append(merged, theirsRegion...)
-		case equalLines(theirsRegion, baseRegion), equalLines(oursRegion, theirsRegion):
-			merged = append(merged, oursRegion...)
-		default:
+		endBase, endOurs, endTheirs := m.regionEnd(b, o, t)
+		region, ok := pickRegion(base[b:endBase], ours[o:endOurs], theirs[t:endTheirs])
+		if !ok {
 			return "", false
 		}
+		merged = append(merged, region...)
 		b, o, t = endBase, endOurs, endTheirs
 	}
 	return strings.Join(merged, ""), true
