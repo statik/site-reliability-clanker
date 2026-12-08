@@ -120,7 +120,8 @@ func (r *gcpRun) leftoverLists(ctx context.Context) ([]gcpLeftoverList, error) {
 		return nil, fmt.Errorf("make the client of IAM: %w", err)
 	}
 	lists := []gcpLeftoverList{{"resources with the label", r.labeledLeft(assets)},
-		{"service accounts", r.accountsLeft(accounts)}}
+		{"service accounts", r.accountsLeft(accounts)},
+		{"custom roles", r.rolesLeft(accounts)}}
 	lists = append(lists, r.computeLists(service)...)
 	others, err := r.otherLists(ctx)
 	if err != nil {
@@ -180,6 +181,27 @@ func (r *gcpRun) accountsLeft(service *iam.Service) func(context.Context) ([]str
 				for _, account := range page.Accounts {
 					if r.isEnvironmentAccount(account.Email) {
 						left = append(left, account.Email)
+					}
+				}
+				return nil
+			})
+		return left, err
+	}
+}
+
+// rolesLeft lists the custom roles of the home, clanker_<env>_core_*, which carry no labels.
+// A role that was deleted stays in the project for some days with deleted set, and the
+// provider undeletes it when the environment is installed again, so it is not left.
+func (r *gcpRun) rolesLeft(service *iam.Service) func(context.Context) ([]string, error) {
+	prefix := "clanker_" + strings.ReplaceAll(r.in.Env, "-", "_") + "_core"
+	return func(ctx context.Context) ([]string, error) {
+		left := []string{}
+		err := service.Projects.Roles.List("projects/"+r.vars.Project).ShowDeleted(true).
+			Pages(ctx, func(page *iam.ListRolesResponse) error {
+				for _, role := range page.Roles {
+					id := path.Base(role.Name)
+					if !role.Deleted && (id == prefix || strings.HasPrefix(id, prefix+"_")) {
+						left = append(left, role.Name)
 					}
 				}
 				return nil

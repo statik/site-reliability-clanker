@@ -3,6 +3,7 @@ package gcptest
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 
 	iam "google.golang.org/api/iam/v1"
@@ -14,6 +15,8 @@ import (
 func (p *Project) customRoleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /iam/v1/projects/{project}/roles",
 		p.answer("iam.projects.roles.create", p.createRole))
+	mux.HandleFunc("GET /iam/v1/projects/{project}/roles",
+		p.answer("iam.projects.roles.list", p.listRoles))
 	mux.HandleFunc("GET /iam/v1/projects/{project}/roles/{role}",
 		p.answer("iam.projects.roles.get", p.getCustomRole))
 	mux.HandleFunc("PATCH /iam/v1/projects/{project}/roles/{role}",
@@ -47,6 +50,24 @@ func (p *Project) createRole(_ *http.Request, body []byte) (any, error) {
 	}
 	p.audit().CustomRoles[name] = role
 	return role, nil
+}
+
+// listRoles answers the custom roles by name. As in Google Cloud, a deleted role is in the list
+// only when the call asks for it with showDeleted.
+func (p *Project) listRoles(r *http.Request, _ []byte) (any, error) {
+	showDeleted := r.URL.Query().Get("showDeleted") == "true"
+	names := []string{}
+	for name, role := range p.audit().CustomRoles {
+		if showDeleted || !role.Deleted {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	answer := iam.ListRolesResponse{Roles: []*iam.Role{}}
+	for _, name := range names {
+		answer.Roles = append(answer.Roles, p.audit().CustomRoles[name])
+	}
+	return answer, nil
 }
 
 func (p *Project) getCustomRole(r *http.Request, _ []byte) (any, error) {
