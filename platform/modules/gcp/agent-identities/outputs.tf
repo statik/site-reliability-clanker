@@ -1,3 +1,8 @@
+output "layers" {
+  description = "The layers above 00-bootstrap. Each has an applier and a state."
+  value       = local.layers
+}
+
 output "identities" {
   description = "Service account email of each agent identity."
   value       = { for name, account in google_service_account.agent : name => account.email }

@@ -53,6 +53,99 @@ module "state_bucket" {
   depends_on = [google_project_service.required]
 }
 
+# The empty state of each layer above this one. The gcs backend keeps the state of a layer in
+# <env_name>/<layer>/default.tfstate. When that object does not exist, `tofu init` writes an
+# empty state, also for the default workspace (OpenTofu 1.13.11,
+# internal/backend/remote-state/gcs/backend_state.go, func (b *Backend) StateMgr). The
+# planner runs the code of a pull request and may write only lock files, so its init fails
+# there. This layer, which the person applies, writes the empty state before the first plan.
+locals {
+  layer_states = {
+    for layer in module.agent_identities.layers :
+    layer => "${var.env_name}/${layer}/default.tfstate"
+  }
+
+  state_bucket_exists = contains(
+    data.google_storage_buckets.state.buckets[*].name, var.state_location,
+  )
+  states_in_bucket = flatten(
+    data.google_storage_bucket_objects.layer_states[*].bucket_objects[*].name,
+  )
+}
+
+# The states in the bucket. Before the first apply the bucket does not exist, and a list of
+# its objects fails; a list of the buckets of the project does not. The plan must know which
+# objects to write, so the reads have no depends_on: OpenTofu would defer them to the apply
+# while the bucket or an API of the project has a change.
+data "google_storage_buckets" "state" {
+  project = var.project_id
+  prefix  = var.state_location
+}
+
+data "google_storage_bucket_objects" "layer_states" {
+  count = local.state_bucket_exists ? 1 : 0
+
+  bucket     = var.state_location
+  match_glob = "${var.env_name}/*/default.tfstate"
+}
+
+# Whether the bucket held the state of the layer when this layer first ran with this code. A
+# state that a person or an applier wrote before then is theirs: this layer writes no object
+# for that layer. ignore_changes keeps the first answer, because at each later run the bucket
+# holds the state that this layer wrote. No job writes the state of a layer that has none
+# between the plan and the apply of this layer: a job applies only a plan of the planner,
+# and that plan needs the state.
+resource "terraform_data" "layer_state_found" {
+  for_each = local.layer_states
+
+  input = contains(local.states_in_bucket, each.value)
+
+  lifecycle {
+    ignore_changes = [input]
+  }
+}
+
+resource "random_uuid" "layer_state_lineage" {
+  for_each = toset([
+    for layer, found in terraform_data.layer_state_found : layer if !found.input
+  ])
+}
+
+# An empty state of format version 4. OpenTofu needs the version, and terraform_version must
+# be a version string (internal/states/statefile/version4.go, prepareStateV4); 1.10.0 is
+# the oldest OpenTofu that the layers accept. The first write of an applier keeps the
+# lineage and sets serial 1.
+#
+# After the first apply the applier of the layer owns the content, and this layer must not
+# write the object again. After an applier writes, the provider (8.11.0,
+# storage/resource_storage_bucket_object.go, resourceStorageBucketObjectCustomizeDiff) finds
+# that the MD5 of content differs from the object, and plans an update of md5hash, crc32c and
+# generation, also with content and detect_md5hash in ignore_changes. OpenTofu warns when
+# ignore_changes names a computed attribute, and all puts the prior value of every attribute
+# back over the plan of a provider with the legacy type system, as this one
+# (internal/tofu/node_resource_abstract_instance.go). With all, a run after an applier wrote
+# plans no change. ABANDON: a destroy of this layer deletes no state; force_destroy of the
+# bucket deletes them with it.
+resource "google_storage_bucket_object" "layer_state" {
+  for_each = random_uuid.layer_state_lineage
+
+  bucket = module.state_bucket.name
+  name   = local.layer_states[each.key]
+  content = jsonencode({
+    version           = 4
+    terraform_version = "1.10.0"
+    serial            = 0
+    lineage           = each.value.result
+    outputs           = {}
+    resources         = []
+  })
+  deletion_policy = "ABANDON"
+
+  lifecycle {
+    ignore_changes = all
+  }
+}
+
 module "evidence_bucket" {
   source = "../../../modules/gcp/object-storage"
 
