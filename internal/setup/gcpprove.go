@@ -189,18 +189,33 @@ func (r *gcpRun) accountsLeft(service *iam.Service) func(context.Context) ([]str
 	}
 }
 
-// rolesLeft lists the custom roles of the home, clanker_<env>_core_*, which carry no labels.
+// gcpCustomRoleSuffixes are the ends of the IDs of the custom roles that the home stack and
+// 00-bootstrap make, clanker_<env>_<suffix> with the hyphens of the environment as
+// underscores. The names of two environments can give the same prefix, so the proof names
+// each role by its whole ID. A test reads the .tf files and fails for a role not named here.
+var gcpCustomRoleSuffixes = []string{"core_model", "address_labels"}
+
+// customRoleIDs are the IDs of the custom roles of the environment.
+func (r *gcpRun) customRoleIDs() []string {
+	base := "clanker_" + strings.ReplaceAll(r.in.Env, "-", "_") + "_"
+	ids := []string{}
+	for _, suffix := range gcpCustomRoleSuffixes {
+		ids = append(ids, base+suffix)
+	}
+	return ids
+}
+
+// rolesLeft lists the custom roles of the home and of 00-bootstrap, which carry no labels.
 // A role that was deleted stays in the project for some days with deleted set, and the
 // provider undeletes it when the environment is installed again, so it is not left.
 func (r *gcpRun) rolesLeft(service *iam.Service) func(context.Context) ([]string, error) {
-	prefix := "clanker_" + strings.ReplaceAll(r.in.Env, "-", "_") + "_core"
+	ids := r.customRoleIDs()
 	return func(ctx context.Context) ([]string, error) {
 		left := []string{}
 		err := service.Projects.Roles.List("projects/"+r.vars.Project).ShowDeleted(true).
 			Pages(ctx, func(page *iam.ListRolesResponse) error {
 				for _, role := range page.Roles {
-					id := path.Base(role.Name)
-					if !role.Deleted && (id == prefix || strings.HasPrefix(id, prefix+"_")) {
+					if !role.Deleted && slices.Contains(ids, path.Base(role.Name)) {
 						left = append(left, role.Name)
 					}
 				}
