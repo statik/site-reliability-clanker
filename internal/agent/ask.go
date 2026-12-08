@@ -59,6 +59,8 @@ var intents = []intent{
 	{"restore", []string{"restore", "backup"}, (*Agent).gatherRestore},
 	{"failure", []string{"fail", "error", "went wrong", "broke", "refused", "denied"},
 		(*Agent).gatherFailure},
+	{"approval", []string{"approval", "approve", "tier", "without a person", "allowed to run",
+		"why no ", "needed no"}, (*Agent).gatherApproval},
 	{"duration", []string{"longer", "how long", "why did"}, (*Agent).gatherDuration},
 	{"upcoming", []string{"next month", "upcoming", "maintenance look", "scheduled"}, (*Agent).gatherUpcoming},
 	{"access", []string{"access", "permission", "credential"}, (*Agent).gatherAccess},
