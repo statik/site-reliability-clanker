@@ -847,7 +847,9 @@ entries:
     phases: [data]
     permissions: [aiplatform.endpoints.predict]
     source: [survey]
-    note: Only `clanker gcp survey --check-model` calls the model.
+    note: >-
+      `clanker gcp survey --check-model` calls the model, and step 7 of `clanker install
+      --cloud gcp` calls each model of the core once.
   - layer: home
     roles: [person]
     resource: core image import
@@ -885,6 +887,17 @@ entries:
     note: >-
       The accounts of the core and of Keycloak, roles/secretmanager.viewer of the core on the
       project, and roles/logging.logWriter of Keycloak on the project.
+  - layer: home
+    roles: [person]
+    resource: google_project_iam_custom_role
+    phases: [create, read, update, delete]
+    permissions: [iam.roles.create, iam.roles.get, iam.roles.update, iam.roles.undelete,
+      iam.roles.delete]
+    source: [internal/setup/stack/gcp, "map iam.projects.roles.create"]
+    note: >-
+      The role clanker_<env>_core_model with aiplatform.endpoints.predict, which the core has
+      on the project to call Gemini on Vertex AI. The provider undeletes a role that a removal
+      deleted some days before.
   - layer: home
     roles: [person]
     resource: applier tokens

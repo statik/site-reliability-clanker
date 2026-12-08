@@ -27,6 +27,30 @@ resource "google_project_iam_member" "core_lists_secrets" {
   member  = google_service_account.core.member
 }
 
+# The core calls Gemini through the OpenAI-compatible route of Vertex AI,
+# projects/<project>/locations/global/endpoints/openapi/chat/completions, which needs
+# aiplatform.endpoints.predict on the endpoint:
+# https://cloud.google.com/vertex-ai/docs/reference/rest/v1beta1/projects.locations.endpoints.chat/completions
+# The route has no resource of its own to bind a role on, so the role is on the project. It
+# holds that one permission and not the role Vertex AI User, which can also create and deploy
+# models, endpoints and jobs that cost money. A deleted custom role keeps its ID for some
+# days; the provider undeletes it when a new installation of the environment makes it again.
+resource "google_project_iam_custom_role" "core_model" {
+  project     = var.project_id
+  role_id     = "clanker_${replace(var.env_name, "-", "_")}_core_model"
+  title       = "S.R.C. core ${var.env_name} model"
+  description = "Calls a Gemini model on Vertex AI: the agent roles of the core ${var.env_name}."
+  permissions = ["aiplatform.endpoints.predict"]
+
+  depends_on = [google_project_service.home]
+}
+
+resource "google_project_iam_member" "core_calls_model" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.core_model.name
+  member  = google_service_account.core.member
+}
+
 # Container-Optimized OS ships the output of the containers to Cloud Logging as the account of the
 # VM (google-logging-enabled in keycloak.tf). The role writes entries and nothing else. COS
 # starts its logging agent without a metric writer, so roles/monitoring.metricWriter is not

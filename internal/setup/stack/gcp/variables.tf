@@ -251,3 +251,30 @@ variable "t3_approvers" {
     error_message = "t3_approvers must be 1 or 2."
   }
 }
+
+variable "vertex_models" {
+  description = <<-EOT
+    The Gemini model on Vertex AI of a role of the agent (triage, explainer, author,
+    investigator, reviewer), by its ID without google/, for example gemini-3.5-flash. Each
+    becomes the setting CLANKER_LLM_MODEL_<ROLE>. A role that is not here gets the default
+    model of the core. A preview ID can stop answering, and this replaces it.
+  EOT
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for role in keys(var.vertex_models) :
+      contains(["triage", "explainer", "author", "investigator", "reviewer"], role)
+    ])
+    error_message = "Each key of vertex_models must be a role: triage, explainer, author, investigator or reviewer."
+  }
+
+  validation {
+    condition = alltrue([
+      for model in values(var.vertex_models) : can(regex("^[a-z0-9][a-z0-9.-]{0,62}$", model))
+    ])
+    error_message = "Each model of vertex_models must be the ID of a Gemini model without google/, for example gemini-3.5-flash."
+  }
+}

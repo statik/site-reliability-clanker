@@ -48,8 +48,17 @@ locals {
 
   # CLANKER_RELAY_ADDR and CLANKER_RELAY_TARGET turn on the relay port of the core, which
   # forwards each connection of the IAP tunnel to the load balancer, and to nothing else.
-  # CLANKER_GCP_RUNNER names the runner jobs of phase 2 (runner.tf).
-  core_settings = {
+  # CLANKER_GCP_RUNNER names the runner jobs of phase 2 (runner.tf). The agent roles call
+  # Gemini on Vertex AI in the project at the global endpoint, with the token of the service
+  # account of the core (iam.tf). A role without a model setting gets the default model of
+  # the core.
+  model_settings = {
+    for role, model in var.vertex_models : "CLANKER_LLM_MODEL_${upper(role)}" => model
+  }
+  core_settings = merge(local.model_settings, {
+    CLANKER_LLM_PROVIDER       = "vertex"
+    CLANKER_LLM_PROJECT        = var.project_id
+    CLANKER_LLM_REGION         = "global"
     CLANKER_DATABASE_URL       = local.database_url
     CLANKER_SIGNING_KEY        = local.signing_key
     CLANKER_PUBLIC_URL         = local.core_url
@@ -62,14 +71,16 @@ locals {
     CLANKER_RELAY_TARGET       = "${google_compute_address.load_balancer.address}:443"
     CLANKER_T3_APPROVERS       = tostring(var.t3_approvers)
     CLANKER_GCP_RUNNER         = local.runner_setting
-  }
+  })
   # A for_each key cannot come from a map with secret values, so the names are a list.
   core_setting_names = toset(concat(
     [
       "CLANKER_DATABASE_URL", "CLANKER_SIGNING_KEY", "CLANKER_PUBLIC_URL", "CLANKER_OIDC_ISSUER",
       "CLANKER_OIDC_CLIENT_ID", "CLANKER_OIDC_CLIENT_SECRET", "CLANKER_ADMIN_EMAIL",
       "CLANKER_APPROVER_EMAILS", "CLANKER_RELAY_ADDR", "CLANKER_RELAY_TARGET",
+      "CLANKER_LLM_PROVIDER", "CLANKER_LLM_PROJECT", "CLANKER_LLM_REGION",
     ],
+    keys(local.model_settings),
     var.t3_approvers == null ? [] : ["CLANKER_T3_APPROVERS"],
     var.runner_image_digest == null ? [] : ["CLANKER_GCP_RUNNER"],
   ))
