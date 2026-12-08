@@ -211,21 +211,33 @@ func (l *Launcher) fetchKeys(ctx context.Context) (map[string]*rsa.PublicKey, er
 	if err := json.NewDecoder(io.LimitReader(response.Body, maxKeys)).Decode(&set); err != nil {
 		return nil, fmt.Errorf("the answer is not a JSON Web Key Set: %w", err)
 	}
+	keys := signingKeys(set.Keys)
+	if len(keys) == 0 {
+		return nil, errors.New("the answer holds no RSA signing key")
+	}
+	return keys, nil
+}
+
+// signingKeys returns the RSA signing keys of a JSON Web Key Set by key ID.
+func signingKeys(set []json.RawMessage) map[string]*rsa.PublicKey {
 	keys := map[string]*rsa.PublicKey{}
-	for _, raw := range set.Keys {
+	for _, raw := range set {
 		var key jose.JSONWebKey
 		// A key of a kind that this program does not know is left out.
 		if json.Unmarshal(raw, &key) != nil {
 			continue
 		}
-		public, isRSA := key.Key.(*rsa.PublicKey)
-		if isRSA && key.KeyID != "" && (key.Use == "" || key.Use == "sig") &&
-			(key.Algorithm == "" || key.Algorithm == string(jose.RS256)) {
+		if public, isSigning := signingKey(key); isSigning {
 			keys[key.KeyID] = public
 		}
 	}
-	if len(keys) == 0 {
-		return nil, errors.New("the answer holds no RSA signing key")
-	}
-	return keys, nil
+	return keys
+}
+
+// signingKey returns the RSA public key of a JSON Web Key, and reports whether the key is
+// an RSA key with a key ID that can sign with RS256.
+func signingKey(key jose.JSONWebKey) (*rsa.PublicKey, bool) {
+	public, isRSA := key.Key.(*rsa.PublicKey)
+	return public, isRSA && key.KeyID != "" && (key.Use == "" || key.Use == "sig") &&
+		(key.Algorithm == "" || key.Algorithm == string(jose.RS256))
 }

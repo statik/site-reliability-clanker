@@ -18,6 +18,7 @@ type vector struct {
 	In     string   `json:"in"`
 	Want   string   `json:"want"`
 	Secret string   `json:"secret"`
+	Limit  int      `json:"limit"`
 }
 
 func readVectors(t *testing.T) map[string][]vector {
@@ -30,11 +31,13 @@ func readVectors(t *testing.T) map[string][]vector {
 		Text   []vector `json:"text"`
 		Values []vector `json:"values"`
 		JSON   []vector `json:"json"`
+		Cut    []vector `json:"cut"`
 	}
 	if err := json.Unmarshal(raw, &file); err != nil {
 		t.Fatalf("testdata/vectors.json: %v", err)
 	}
-	return map[string][]vector{"text": file.Text, "values": file.Values, "json": file.JSON}
+	return map[string][]vector{"text": file.Text, "values": file.Values, "json": file.JSON,
+		"cut": file.Cut}
 }
 
 // withKnown registers the known values of a case for one call and removes them after it.
@@ -53,6 +56,9 @@ func TestTextGivesTheOutputOfEachVector(t *testing.T) {
 		}
 		if v.Secret != "" && strings.Contains(got, v.Secret) {
 			t.Errorf("%s: the secret is still in the output: %s", v.Name, got)
+		}
+		if json.Valid([]byte(v.In)) && !json.Valid([]byte(got)) {
+			t.Errorf("%s: the input is JSON and the output is not: %s", v.Name, got)
 		}
 	}
 }
@@ -80,6 +86,16 @@ func TestJSONGivesTheOutputOfEachVector(t *testing.T) {
 		}
 		if !json.Valid([]byte(got)) {
 			t.Errorf("%s: the output is not JSON: %s", v.Name, got)
+		}
+	}
+}
+
+func TestCutGivesTheOutputOfEachVector(t *testing.T) {
+	t.Cleanup(scrub.Forget)
+	for _, v := range readVectors(t)["cut"] {
+		got := withKnown(v.Known, func() string { return scrub.Cut(v.In, v.Limit) })
+		if got != v.Want {
+			t.Errorf("%s: got %q, want %q", v.Name, got, v.Want)
 		}
 	}
 }

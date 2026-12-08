@@ -62,30 +62,45 @@ var rules = []rule{
 	{regexp.MustCompile(`(?i)https?://[^\s"']*(webhook|hooks)[^\s"']*`), "[REDACTED-WEBHOOK]"},
 	// A name that says it holds a secret, then = or :, then the value. The name can have a
 	// prefix or suffix (ADMIN_TOKEN, SMTP_PASS, PGPASSWORD, ADMIN_KEY, Pwd) and JSON quotes.
-	// The quotes can have a backslash before them: a JSON log line inside a JSON string.
-	// The value stops before an escaped quote, so the outer JSON stays correct.
-	{regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:password|passwd|_pass|pwd|secret|token|api[_-]?key|_key)` +
-		`[a-z0-9_.-]*(?:\\*")?\s*[=:]\s*(?:\\*")?)(?:\\[^"\s]|[^\s",}\\])+`),
-		"$1[REDACTED]"},
+	// The quotes can have backslashes before them: JSON inside a JSON string, once or more.
+	// The value takes a backslash before another character, and it stops before the
+	// backslashes of an escaped quote (\" or \\\"), so the JSON around it stays correct.
+	// An escaped backslash at the end of the value goes with the value: \\ before a quote,
+	// a space or the end, and \\\\ before \" in a JSON string. $2 and $3 keep what follows.
+	{regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:password|passwd|_pass|pwd|secret|token|api[_-]?key` +
+		`|_key)[a-z0-9_.-]*(?:\\*")?\s*[=:]\s*(?:\\*")?)(?:\\+[^"\s\\]|[^\s",}\\])+` +
+		`(?:(?:\\\\)+(["\s]|$)|(?:\\\\\\\\)+(\\"))?`),
+		"$1[REDACTED]$2$3"},
+	// The four rules below read a value as the rule above does. A quote before the value can
+	// have backslashes before it, and the value stops before an escaped quote, so a quoted
+	// value in a JSON log line goes and the escaped quote after it stays.
+	//
 	// A long flag of a command line that names a secret, then a space, then the value. The
 	// rule above reads the form with =. A value that starts with - is the next flag.
-	{regexp.MustCompile(`(?i)(--[a-z0-9-]*(?:password|passwd|token|secret|api-?key) +"?)` +
-		`[^\s",}-][^\s",}]*`), "$1[REDACTED]"},
+	{regexp.MustCompile(`(?i)(--[a-z0-9-]*(?:password|passwd|token|secret|api-?key) +(?:\\*")?)` +
+		`(?:\\+[^"\s\\]|[^\s",}\\-])(?:\\+[^"\s\\]|[^\s",}\\])*` +
+		`(?:(?:\\\\)+(["\s]|$)|(?:\\\\\\\\)+(\\"))?`), "$1[REDACTED]$2$3"},
 	// The password flag -a of redis-cli. The rule names the program, because -a is an
-	// ordinary flag of grep, tar and cp. The command ends at a pipe or a separator.
-	{regexp.MustCompile(`(\bredis-cli\b[^\n|;&\\]*?\s(?:-a|--pass)[ =]"?)[^\s",}]+`),
-		"$1[REDACTED]"},
+	// ordinary flag of grep, tar and cp. The command ends at a pipe, a separator or a
+	// backslash that is not before a quote: \n is a line end in a JSON string.
+	{regexp.MustCompile(`(\bredis-cli\b(?:[^\n|;&\\]|\\+")*?\s(?:-a|--pass)[ =](?:\\*")?)` +
+		`(?:\\+[^"\s\\]|[^\s",}\\])+(?:(?:\\\\)+(["\s]|$)|(?:\\\\\\\\)+(\\"))?`),
+		"$1[REDACTED]$2$3"},
 	// The password flag -p of the programs that take a password there. The rule names the
 	// programs, because -p is a port or a process for ssh, ps and mkdir. It reads the case
-	// of the flag: -P is the port of mysql.
+	// of the flag: -P is the port of mysql. The command ends as for redis-cli.
 	{regexp.MustCompile(`(\b(?:sshpass|mysql|mysqldump|mysqladmin|mariadb|mongosh|mongodump)\b` +
-		`[^\n|;&\\]*?\s-p ?"?)[^\s",}]+`), "$1[REDACTED]"},
+		`(?:[^\n|;&\\]|\\+")*?\s-p ?(?:\\*")?)` +
+		`(?:\\+[^"\s\\]|[^\s",}\\])+(?:(?:\\\\)+(["\s]|$)|(?:\\\\\\\\)+(\\"))?`),
+		"$1[REDACTED]$2$3"},
 	// A sentence that tells a secret: "the password is X", "the credential was X". The
 	// value must have a letter and a digit, so "the password is required" and "the token
 	// is 5 minutes old" stay. A value of only letters or only digits passes this rule.
 	{regexp.MustCompile(`(?i)((?:password|passwd|passphrase|credential|secret|token|api[ _-]?key)` +
-		`s?\s+(?:is|was)\s+(?:now\s+)?"?)[^\s",}]*(?:[a-z][^\s",}]*[0-9]|[0-9][^\s",}]*[a-z])` +
-		`[^\s",}]*`), "$1[REDACTED]"},
+		`s?\s+(?:is|was)\s+(?:now\s+)?(?:\\*")?)(?:\\+[^"\s\\]|[^\s",}\\])*` +
+		`(?:[a-z](?:\\+[^"\s\\]|[^\s",}\\])*[0-9]|[0-9](?:\\+[^"\s\\]|[^\s",}\\])*[a-z])` +
+		`(?:\\+[^"\s\\]|[^\s",}\\])*(?:(?:\\\\)+(["\s]|$)|(?:\\\\\\\\)+(\\"))?`),
+		"$1[REDACTED]$2$3"},
 	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`),
 		"[REDACTED-PRIVATE-KEY]"},
 }

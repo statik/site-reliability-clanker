@@ -136,6 +136,9 @@ type Error struct {
 	// Reason is the reason of the error, such as "forbidden" or "notFound".
 	Reason  string
 	Message string
+	// Info is the reason of the ErrorInfo detail of the answer, such as SERVICE_DISABLED for
+	// an API that the project has not enabled, or "" for no detail.
+	Info string
 }
 
 func (e Error) status() int {
@@ -368,8 +371,13 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 
 // writeError writes the error body of Google APIs, which googleapi.CheckResponse reads.
 func writeError(w http.ResponseWriter, e Error) {
-	writeJSON(w, e.status(), map[string]any{"error": map[string]any{
-		"code": e.status(), "message": e.Message,
+	body := map[string]any{"code": e.status(), "message": e.Message,
 		"errors": []map[string]string{{"reason": e.Reason, "message": e.Message,
-			"domain": "global"}}}})
+			"domain": "global"}}}
+	if e.Info != "" {
+		body["details"] = []map[string]string{{
+			"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": e.Info,
+			"domain": "googleapis.com"}}
+	}
+	writeJSON(w, e.status(), map[string]any{"error": body})
 }

@@ -200,7 +200,7 @@ func TestVertexTokenErrorsNameTheRole(t *testing.T) {
 	})
 	_, err := client.Complete(context.Background(), oneMessage("gemini-3.5-flash"))
 	if err == nil || !strings.Contains(err.Error(), "metadata server down") ||
-		!strings.Contains(err.Error(), "Vertex AI User") {
+		!strings.Contains(err.Error(), "aiplatform.endpoints.predict") {
 		t.Errorf("error %v", err)
 	}
 	client = NewVertex("a-project", "global", func(context.Context) (string, error) {

@@ -30,15 +30,18 @@ var (
 		"google_secret_manager_secret_version": {field: "secret",
 			owner: "google_secret_manager_secret"},
 		"google_storage_bucket_iam_member": {field: "bucket", owner: "google_storage_bucket"},
+		// The empty states of the layers that 00-bootstrap writes in the state bucket.
+		"google_storage_bucket_object": {field: "bucket", owner: "google_storage_bucket"},
 	}
 	// gcpLayerNamedTypes carry no label and are of the environment by their name: the
 	// service accounts clanker-<env>-<role> and what grants a role to them or on them, the
 	// custom roles clanker_<env>_<name> and the deny policy clanker-<env>-agent-guard. The
-	// names clanker-<env>-core* are of the home, which no layer changes.
+	// names clanker-<env>-core* and clanker_<env>_core* are of the home, which no layer
+	// changes.
 	gcpLayerNamedTypes = map[string]namedBy{
 		"google_iam_deny_policy": {field: "name", prefix: "clanker-%s-", base: true},
 		"google_project_iam_custom_role": {field: "role_id", prefix: "clanker_%s_",
-			underscores: true},
+			underscores: true, home: "clanker_%s_core"},
 		"google_project_iam_member": {field: "member", prefix: "serviceaccount:clanker-%s-",
 			home: "serviceaccount:clanker-%s-core"},
 		"google_service_account": {field: "account_id", prefix: "clanker-%s-",
@@ -55,7 +58,7 @@ var (
 	// gcpLayerOutsideTypes have no object in the project. The resources of Kubernetes and
 	// Helm are in the cluster of the environment.
 	gcpLayerOutsideTypes = []string{"helm_release", "random_id", "random_password",
-		"terraform_data"}
+		"random_uuid", "terraform_data"}
 )
 
 // gcpLayerRules guard the plans of the layers on Google Cloud.

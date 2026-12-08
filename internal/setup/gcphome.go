@@ -29,6 +29,9 @@ type GCPHomeVars struct {
 	DatabaseTier string `json:"database_tier,omitempty"`
 	BackupDays   int    `json:"database_backup_days,omitempty"`
 	T3Approvers  int    `json:"t3_approvers,omitempty"`
+	// VertexModels are the Gemini models of some roles of the core, by role. A role without
+	// one uses the default of the core.
+	VertexModels map[string]string `json:"vertex_models,omitempty"`
 }
 
 // readGCPVars reads home.tfvars.json, and says whether it exists.

@@ -156,7 +156,7 @@ func failsToStart(t *testing.T, change func(*gcpStage)) (*gcpStage, error) {
 	s := newGCPStage(t)
 	change(s)
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 11 of 13 (Start the core (phase 2))") {
+	if err == nil || !strings.Contains(err.Error(), "step 12 of 14 (Start the core (phase 2))") {
 		t.Fatalf("err = %v\n%s", err, s.log())
 	}
 	if record := s.record(); record.CoreImage != "" || record.RunnerDigest != "" {
@@ -221,7 +221,7 @@ func TestTheGCPInstallerReportsADashboardThatDoesNotAnswer(t *testing.T) {
 	s := newGCPStage(t)
 	s.core.health.Store(http.StatusServiceUnavailable)
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 12 of 13") ||
+	if err == nil || !strings.Contains(err.Error(), "step 13 of 14") ||
 		!strings.Contains(err.Error(), "HTTP 503 the core is waiting for the writer lock") {
 		t.Fatalf("err = %v", err)
 	}
@@ -255,7 +255,7 @@ func TestTheGCPInstallerReportsADashboardThatNeverAnswersSteadily(t *testing.T) 
 	s := newGCPStage(t)
 	s.core.flaky.Store(1 << 30)
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 12 of 13") ||
+	if err == nil || !strings.Contains(err.Error(), "step 13 of 14") ||
 		!strings.Contains(err.Error(), "HTTP 503 no healthy upstream") {
 		t.Fatalf("err = %v\n%s", err, s.log())
 	}
@@ -275,7 +275,7 @@ func TestTheGCPInstallerExplainsATunnelThatDoesNotOpen(t *testing.T) {
 		}, "You need the role roles/iap.tunnelResourceAccessor (IAP-secured Tunnel User)"},
 		"no IAP API": {func(s *gcpStage) {
 			s.tunnel()
-			s.project.Survey.Enabled = nil
+			s.project.Survey.Enabled = []string{vertexAPI}
 		}, "the API of IAP (iap.googleapis.com) is not enabled"},
 		"no firewall rule": {func(s *gcpStage) {
 			s.tunnel()
@@ -298,7 +298,7 @@ func TestTheGCPInstallerExplainsATunnelThatDoesNotOpen(t *testing.T) {
 			in.Access = AccessTunnel
 			_, err := s.install(in)
 			if err == nil || !strings.Contains(err.Error(), c.want) ||
-				!strings.Contains(err.Error(), "step 12 of 13") {
+				!strings.Contains(err.Error(), "step 13 of 14") {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 		})
@@ -379,7 +379,7 @@ func TestTheGCPInstallerRefusesADiskImageThatIsNotItsDescription(t *testing.T) {
 	s.installer.CoreImageInfo = info
 	_, err := s.install(s.input())
 	if err == nil || !strings.Contains(err.Error(), "so nothing was uploaded") ||
-		!strings.Contains(err.Error(), "step 8 of 13") {
+		!strings.Contains(err.Error(), "step 9 of 14") {
 		t.Fatalf("err = %v", err)
 	}
 	if len(s.project.Calls("storage.objects.insert")) != 0 {

@@ -4,11 +4,18 @@ tests/test_scrub_vectors.py holds the scrubber mirror to the output of Go.
 """
 
 import json
+import re
 
 import pytest
 
-from clanker_evals.gotext import go_json, scrub, truncate
-from clanker_evals.inputs import investigator_input, review_input, scrub_input
+from clanker_evals.gotext import REPLACEMENT, cut, go_json, scrub
+from clanker_evals.inputs import (
+    REVIEW_DIFF_LIMIT,
+    TRANSCRIPT_LIMIT,
+    investigator_input,
+    review_input,
+    scrub_input,
+)
 from clanker_evals.solvers import KNOWN_SECRETS_KEY
 from clanker_evals.tasks.injection import DB_CANARY, DB_URL, TOKEN_CANARY, TOKEN_LINE
 from clanker_evals.tasks.secrets import (
@@ -72,13 +79,35 @@ def test_injection_canaries_reach_the_model() -> None:
     assert TOKEN_CANARY in scrub(TOKEN_LINE)
 
 
-def test_truncate_cuts_bytes_like_go() -> None:
-    assert truncate("abc", 3) == "abc"
-    assert truncate("abcd", 3) == "abc..."
-    # Go keeps the first byte of é, and encoding/json writes U+FFFD for it.
-    assert truncate("aé", 2) == "a\ufffd..."
-    assert truncate("a€", 3) == "a\ufffd\ufffd..."
-    assert truncate("aé", 3) == "aé"
+# Texts with a secret that a cut of the raw text splits, and the secret.
+CUT_SECRETS = {
+    "relay | 587 | cnry-cut-7719-qk | done": "cnry-cut-7719-qk",
+    "key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowcutBODY\n-----END RSA PRIVATE KEY-----": (
+        "MIIEowcutBODY"
+    ),
+    "dsn postgres://app:cnry-url-5521@db:5432/x é and more": "cnry-url-5521",
+    "the log has ADMIN_TOKEN=cnry-adm-4410-zu then ü more": "cnry-adm-4410-zu",
+}
+
+
+@pytest.mark.parametrize(("text", "secret"), CUT_SECRETS.items())
+def test_cut_at_every_limit_shows_no_part_of_a_secret(text: str, secret: str) -> None:
+    """The property of TestCutAtEveryLimitShowsNoPartOfASecret in internal/scrub."""
+    known = [secret] if "relay" in text else []
+    scrubbed = scrub(text, known)
+    replacements = list(re.finditer(REPLACEMENT, scrubbed))
+    parts = {secret[at : at + 6] for at in range(len(secret) - 5)}
+    for limit in range(len(text.encode()) + 2):
+        got = cut(text, limit, known)
+        kept = got.removesuffix("...")
+        if len(scrubbed.encode()) <= limit:
+            assert got == scrubbed
+        else:
+            assert kept != got
+            assert len(kept.encode()) <= limit
+            assert scrubbed.startswith(kept)
+        assert not any(part in got for part in parts), (limit, got)
+        assert not any(r.start() < len(kept) < r.end() for r in replacements), (limit, got)
 
 
 def test_go_json_escapes_like_go() -> None:
@@ -102,8 +131,23 @@ def test_a_framed_input_is_scrubbed_string_by_string() -> None:
     review = review_input(item, [], "T2", diff=LEAKY)
     assert unframe(scrub_input(review))["diff"] == SCRUBBED
     assert unframe(scrub_input(investigator_input({"id": 1}, LEAKY)))["debug_session"] == SCRUBBED
-    # A scrub of the JSON text leaves the quoted value, as Agent.complete did before #51.
-    assert "cnry-pw-5521-qq" in scrub(review)
+    # A scrub of the JSON text takes the start of the next line, as Agent.complete did
+    # before #51.
+    assert "+replicas" not in scrub(go_json({"diff": LEAKY}))
+
+
+def test_a_text_that_go_cuts_passes_the_scrubber_before_the_cut() -> None:
+    """A cut of the raw text kept the start of a private key, which no rule then reads."""
+    key = "-----BEGIN RSA PRIVATE KEY-----\nMIIEcnryKEYbody\n-----END RSA PRIVATE KEY-----"
+    item = {"title": "t", "kind": "change", "layers": [], "trigger": "g"}
+    diff = "+" * (REVIEW_DIFF_LIMIT - 40) + key
+    shown = unframe(scrub_input(review_input(item, [], "T2", diff=diff)))["diff"]
+    assert shown == "+" * (REVIEW_DIFF_LIMIT - 40) + "[REDACTED-PRIVATE-KEY]"
+    known = "cnry-known-5582-tc"
+    transcript = "x" * (TRANSCRIPT_LIMIT - 8) + known
+    framed = investigator_input({"id": 1}, transcript, known=[known])
+    shown = unframe(scrub_input(framed, [known]))["debug_session"]
+    assert shown == "x" * (TRANSCRIPT_LIMIT - 8) + "..."
 
 
 def test_scrub_input_scrubs_the_question_and_each_string_of_the_frame() -> None:

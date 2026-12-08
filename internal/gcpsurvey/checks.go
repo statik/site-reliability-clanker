@@ -31,14 +31,7 @@ var neededAPIs = []string{"artifactregistry.googleapis.com", "aiplatform.googlea
 func checkAPIs(ctx context.Context, service *serviceusage.Service, project string) (APIs,
 	map[string]bool) {
 	report := APIs{Needed: neededAPIs, Missing: []string{}}
-	enabled := map[string]bool{}
-	err := service.Services.List("projects/"+project).Filter("state:ENABLED").Pages(ctx,
-		func(page *serviceusage.ListServicesResponse) error {
-			for _, api := range page.Services {
-				enabled[path.Base(api.Name)] = true
-			}
-			return nil
-		})
+	enabled, err := EnabledAPIs(ctx, service, project)
 	if err != nil {
 		report.Error = explain(err)
 		return report, nil
@@ -49,6 +42,24 @@ func checkAPIs(ctx context.Context, service *serviceusage.Service, project strin
 		}
 	}
 	return report, enabled
+}
+
+// EnabledAPIs returns the set of the enabled APIs of the project, such as
+// aiplatform.googleapis.com. It needs the permission serviceusage.services.list.
+func EnabledAPIs(ctx context.Context, service *serviceusage.Service,
+	project string) (map[string]bool, error) {
+	enabled := map[string]bool{}
+	err := service.Services.List("projects/"+project).Filter("state:ENABLED").Pages(ctx,
+		func(page *serviceusage.ListServicesResponse) error {
+			for _, api := range page.Services {
+				enabled[path.Base(api.Name)] = true
+			}
+			return nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	return enabled, nil
 }
 
 // checkPolicies reads the effective policy of each constraint on the project.
@@ -129,13 +140,14 @@ func armZone(ctx context.Context, service *compute.Service, project, name string
 // roles Author, Investigator and Reviewer.
 const DefaultModel = "gemini-3.1-pro-preview"
 
-// checkModel makes one chat call with a very short answer to the model, through the
-// OpenAI-compatible route on the global endpoint of Vertex AI. It is the route that the core
-// uses.
-func checkModel(ctx context.Context, client *http.Client, base string, p plan,
+// CheckModel makes one chat call with a very short answer to a Gemini model, through the
+// OpenAI-compatible route on the global endpoint of Vertex AI at base: the route that the
+// core uses. client carries the sign-in. When the model does not answer, Detail says why
+// and what to do.
+func CheckModel(ctx context.Context, client *http.Client, base, project,
 	model string) Model {
 	address := fmt.Sprintf("%s/v1/projects/%s/locations/global/endpoints/openapi/"+
-		"chat/completions", strings.TrimSuffix(base, "/"), p.project)
+		"chat/completions", strings.TrimSuffix(base, "/"), project)
 	body, err := json.Marshal(map[string]any{"model": "google/" + model, "max_tokens": 8,
 		"messages":        []map[string]string{{"role": "user", "content": "Hi"}},
 		"response_format": map[string]string{"type": "json_object"}})
@@ -155,22 +167,70 @@ func checkModel(ctx context.Context, client *http.Client, base string, p plan,
 	defer response.Body.Close()
 	answer, _ := io.ReadAll(io.LimitReader(response.Body, 1<<16))
 	if response.StatusCode != http.StatusOK {
-		return Model{Model: model, Answers: No, Detail: modelError(response.StatusCode, answer)}
+		return Model{Model: model, Answers: No, Status: response.StatusCode,
+			Detail: modelError(response.StatusCode, answer)}
 	}
-	return Model{Model: model, Answers: Yes, Detail: "It answered on the global endpoint."}
+	return Model{Model: model, Answers: Yes, Status: http.StatusOK,
+		Detail: "It answered on the global endpoint."}
 }
 
-// modelError says why a call of the model failed.
+// googleError is the error body of a Google API. The OpenAI-compatible route of Vertex AI
+// can send it as a list of one.
+type googleError struct {
+	Error struct {
+		Message string `json:"message"`
+		Details []struct {
+			Reason string `json:"reason"`
+		} `json:"details"`
+	} `json:"error"`
+}
+
+// readGoogleError reads the error body of a refused call, or returns an empty one.
+func readGoogleError(body []byte) googleError {
+	var answer googleError
+	if json.Unmarshal(body, &answer) == nil {
+		return answer
+	}
+	var list []googleError
+	if json.Unmarshal(body, &list) == nil && len(list) > 0 {
+		return list[0]
+	}
+	return googleError{}
+}
+
+// infoAdvice says what to do for the reason of the ErrorInfo detail of a refused call of the
+// model, a google.rpc.ErrorInfo.
+var infoAdvice = map[string]string{
+	"SERVICE_DISABLED": "the Vertex AI API (aiplatform.googleapis.com) is not enabled in " +
+		"the project: enable it, and give Google a few minutes after it is enabled",
+	"BILLING_DISABLED": "the project has no active billing account, which Vertex AI needs: " +
+		"link one to the project",
+}
+
+// statusAdvice says what to do for the HTTP status of a refused call of the model that has
+// no detail of infoAdvice.
+var statusAdvice = map[int]string{
+	http.StatusUnauthorized: "the sign-in has ended: sign in again with `clanker gcp login`",
+	http.StatusForbidden: "the sign-in needs the permission aiplatform.endpoints.predict on " +
+		"the project, as in the role Vertex AI User",
+	http.StatusNotFound: "this model is not available in this project; set another model " +
+		"for the role. The core calls the global endpoint, so a model that only a regional " +
+		"endpoint serves does not answer it",
+	http.StatusTooManyRequests: "the project has no quota left for this model now: try " +
+		"again in a minute, or ask for more quota of the model on the global endpoint",
+}
+
+// modelError says why a call of the model failed, with what to do when the answer says it.
 func modelError(status int, body []byte) string {
-	var answer struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
+	answer := readGoogleError(body).Error
+	text := strings.TrimSpace(fmt.Sprintf("HTTP %d %s", status, answer.Message))
+	for _, detail := range answer.Details {
+		if advice, known := infoAdvice[detail.Reason]; known {
+			return text + ": " + advice
+		}
 	}
-	_ = json.Unmarshal(body, &answer)
-	text := fmt.Sprintf("HTTP %d %s", status, answer.Error.Message)
-	if status == http.StatusNotFound {
-		text += ": this model is not available in this project; set another model for the role"
+	if advice, known := statusAdvice[status]; known {
+		return text + ": " + advice
 	}
-	return strings.TrimSpace(text)
+	return text
 }

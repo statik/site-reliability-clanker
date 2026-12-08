@@ -195,8 +195,8 @@ func seedForge(f *forge.Forge, source fs.FS, packs []applayer.Installed,
 	if err != nil {
 		return err
 	}
-	if err := f.SeedRelease(orchestrator.PlatformRepo, platform,
-		"Seed platform code and the deploy files of "+strings.Join(titles(packs), ", ")); err != nil {
+	message := "Seed platform code and the deploy files of " + strings.Join(titles(packs), ", ")
+	if err := f.SeedRelease(orchestrator.PlatformRepo, platform, message); err != nil {
 		return err
 	}
 	if err := seedRunbooks(f, source, manifests(packs), approvals); err != nil {
@@ -291,13 +291,50 @@ func firstRelease(app pack.Pack) (map[string]fs.FS, error) {
 // adapters returns the channels of the notifier. It also builds the chat apps, which are
 // the adapters of their platforms.
 func adapters(c *components, o options) ([]notify.Adapter, error) {
-	db := c.db
 	var err error
 	if c.chat, err = buildChat(c, o); err != nil {
 		return nil, err
 	}
 	where := channelTargets(o.cloud, o.sinkAddr, os.Getenv)
-	recipients := func(audience string) []string {
+	if o.demo && where.email != "" {
+		if err := ensureMailpit(where.email); err != nil {
+			return nil, err
+		}
+	}
+	return channelAdapters(c, where), nil
+}
+
+// channelAdapters builds the channels of the notifier for the targets: the email, the Slack
+// and Teams adapters of the chat apps, and Discord.
+func channelAdapters(c *components, where targets) []notify.Adapter {
+	var slack, teams notify.Adapter
+	if where.slack != "" {
+		slack = notify.Slack{WebhookURL: where.slack}
+	}
+	if where.teams != "" {
+		teams = notify.Teams{WebhookURL: where.teams}
+	}
+	slack, teams = c.chat.adapters(slack, teams)
+	channels := []notify.Adapter{}
+	if where.email != "" {
+		channels = append(channels, notify.Email{Addr: where.email, From: "clanker@example.com",
+			Recipients: emailRecipients(c.db)})
+	}
+	for _, adapter := range []notify.Adapter{slack, teams} {
+		if adapter != nil {
+			channels = append(channels, adapter)
+		}
+	}
+	if where.discord != "" {
+		channels = append(channels, notify.Discord{WebhookURL: where.discord})
+	}
+	return channels
+}
+
+// emailRecipients returns the function that reads the email addresses of an audience from
+// the users table: the approvers, the admins, or both.
+func emailRecipients(db *sql.DB) func(audience string) []string {
+	return func(audience string) []string {
 		role := map[string]string{"approvers": "approver", "admins": "admin"}[audience]
 		query := `SELECT email FROM users WHERE role IN ('approver', 'admin')`
 		args := []any{}
@@ -318,33 +355,6 @@ func adapters(c *components, o options) ([]notify.Adapter, error) {
 		}
 		return emails
 	}
-	if o.demo && where.email != "" {
-		if err := ensureMailpit(where.email); err != nil {
-			return nil, err
-		}
-	}
-	var slack, teams notify.Adapter
-	if where.slack != "" {
-		slack = notify.Slack{WebhookURL: where.slack}
-	}
-	if where.teams != "" {
-		teams = notify.Teams{WebhookURL: where.teams}
-	}
-	slack, teams = c.chat.adapters(slack, teams)
-	channels := []notify.Adapter{}
-	if where.email != "" {
-		channels = append(channels, notify.Email{Addr: where.email, From: "clanker@example.com",
-			Recipients: recipients})
-	}
-	for _, adapter := range []notify.Adapter{slack, teams} {
-		if adapter != nil {
-			channels = append(channels, adapter)
-		}
-	}
-	if where.discord != "" {
-		channels = append(channels, notify.Discord{WebhookURL: where.discord})
-	}
-	return channels, nil
 }
 
 // targets are where the channels of the notifier send: the SMTP address of the email and

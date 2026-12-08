@@ -298,32 +298,53 @@ func (r *installRun) taggedLeft(ctx context.Context) ([]string, error) {
 // deleted, or an instance that is terminated, which EC2 shows for about an hour.
 func (r *installRun) goingAway(ctx context.Context, arn string) (bool, error) {
 	switch {
-	case strings.Contains(arn, ":ecs:") && (strings.Contains(arn, ":cluster/") ||
-		strings.Contains(arn, ":service/")):
+	case isECSClusterOrService(arn):
 		return r.ecsGoingAway(ctx, arn)
 	case strings.Contains(arn, ":ec2:") && strings.Contains(arn, ":instance/"):
-		states, err := r.aws.instanceStates(ctx, []string{arn[strings.LastIndex(arn, "/")+1:]})
-		if err != nil {
-			return false, fmt.Errorf("read the state of the instance %s: %w", arn, err)
-		}
-		return len(states) == 1 && states[0].State == "terminated", nil
+		return r.instanceGoingAway(ctx, arn)
 	case strings.Contains(arn, ":kms:") && strings.Contains(arn, ":key/"):
-		state, err := r.aws.keyState(ctx, arn)
-		if err != nil {
-			return false, fmt.Errorf("read the state of the key %s: %w", arn, err)
-		}
-		return state == "PendingDeletion", nil
+		return r.keyGoingAway(ctx, arn)
 	case strings.Contains(arn, ":task-definition/"):
-		status, err := r.aws.taskDefinitionStatus(ctx, arn)
-		if apiCode(err) == "ClientException" {
-			return true, nil
-		}
-		if err != nil {
-			return false, fmt.Errorf("read the state of %s: %w", arn, err)
-		}
-		return status == "DELETE_IN_PROGRESS", nil
+		return r.taskDefinitionGoingAway(ctx, arn)
 	}
 	return false, nil
+}
+
+// isECSClusterOrService reports whether the ARN names an ECS cluster or an ECS service.
+func isECSClusterOrService(arn string) bool {
+	return strings.Contains(arn, ":ecs:") && (strings.Contains(arn, ":cluster/") ||
+		strings.Contains(arn, ":service/"))
+}
+
+// instanceGoingAway reports whether an EC2 instance is terminated.
+func (r *installRun) instanceGoingAway(ctx context.Context, arn string) (bool, error) {
+	states, err := r.aws.instanceStates(ctx, []string{arn[strings.LastIndex(arn, "/")+1:]})
+	if err != nil {
+		return false, fmt.Errorf("read the state of the instance %s: %w", arn, err)
+	}
+	return len(states) == 1 && states[0].State == "terminated", nil
+}
+
+// keyGoingAway reports whether a KMS key is in its waiting period before deletion.
+func (r *installRun) keyGoingAway(ctx context.Context, arn string) (bool, error) {
+	state, err := r.aws.keyState(ctx, arn)
+	if err != nil {
+		return false, fmt.Errorf("read the state of the key %s: %w", arn, err)
+	}
+	return state == "PendingDeletion", nil
+}
+
+// taskDefinitionGoingAway reports whether ECS deletes a task definition. One that ECS no
+// longer knows is gone.
+func (r *installRun) taskDefinitionGoingAway(ctx context.Context, arn string) (bool, error) {
+	status, err := r.aws.taskDefinitionStatus(ctx, arn)
+	if apiCode(err) == "ClientException" {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the state of %s: %w", arn, err)
+	}
+	return status == "DELETE_IN_PROGRESS", nil
 }
 
 // ecsGoingAway reports whether an ECS cluster or service is deleted. ECS keeps a deleted

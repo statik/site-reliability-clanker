@@ -35,12 +35,14 @@ func TestTheGCPGuardPassesTheRemovalOfTheHome(t *testing.T) {
 		changeOf("google_compute_instance.keycloak", `["delete"]`, labeled("vm")),
 		changeOf("google_compute_disk.keycloak_data", `["delete"]`, labeled("disk")),
 		changeOf("google_compute_instance_group.keycloak", `["delete"]`, `{"id":"group"}`),
-		changeOf("google_service_account.core", `["delete"]`, `{"id":"sa"}`))
+		changeOf("google_service_account.core", `["delete"]`, `{"id":"sa"}`),
+		changeOf("google_project_iam_custom_role.core_model", `["delete"]`,
+			`{"id":"projects/p/roles/clanker_prod_1_core_model"}`))
 	summary, err := guardGCPPlan(plan, "prod-1", removalTitle)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (PlanSummary{Title: removalTitle, Destroy: 9}); summary != want {
+	if want := (PlanSummary{Title: removalTitle, Destroy: 10}); summary != want {
 		t.Errorf("summary = %+v, want %+v", summary, want)
 	}
 }
@@ -246,6 +248,11 @@ func TestTheGCPLayerGuardPassesTheRemovalOfTheEnvironment(t *testing.T) {
 		changeOf("google_storage_bucket.this", `["delete"]`, labeled("p-prod-1-backup")),
 		changeOf("google_storage_bucket_iam_member.state", `["delete"]`,
 			`{"id":"b","bucket":"b/p-prod-1-backup"}`),
+		changeOf("google_storage_bucket.state", `["delete"]`, labeled("p-prod-1-state")),
+		changeOf("google_storage_bucket_object.layer_state", `["delete"]`,
+			`{"id":"p-prod-1-state-prod-1/10-network/default.tfstate",`+
+				`"bucket":"p-prod-1-state"}`),
+		changeOf("random_uuid.layer_state_lineage", `["delete"]`, `{"id":"u"}`),
 		changeOf("google_secret_manager_secret.postgres_admin", `["delete"]`,
 			labeled("projects/p/secrets/clanker-prod-1-postgres-admin")),
 		changeOf("google_secret_manager_secret_iam_member.postgres_admin", `["delete"]`,
@@ -273,7 +280,7 @@ func TestTheGCPLayerGuardPassesTheRemovalOfTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if summary.Destroy != 16 {
+	if summary.Destroy != 19 {
 		t.Errorf("summary = %+v", summary)
 	}
 }
@@ -305,6 +312,10 @@ func TestTheGCPLayerGuardRefusesWhatTheEnvironmentDidNotCreate(t *testing.T) {
 			"google_project_iam_custom_role.address_labels", `["delete"]`,
 			`{"id":"r","role_id":"clanker_prod_2_address_labels"}`)},
 			"whose role_id does not start with clanker_prod_1_"},
+		{"the role of the model of the core", []string{changeOf(
+			"google_project_iam_custom_role.x", `["update"]`,
+			`{"id":"r","role_id":"clanker_prod_1_core_model"}`)},
+			"(clanker_prod_1_core_model), which is a part of the home of the control plane"},
 		{"an API that the destroy disables", []string{changeOf(
 			"google_project_service.required", `["delete"]`,
 			`{"id":"p/sqladmin.googleapis.com","service":"sqladmin.googleapis.com",`+
@@ -323,6 +334,17 @@ func TestTheGCPLayerGuardRefusesWhatTheEnvironmentDidNotCreate(t *testing.T) {
 		{"a bucket without the label", []string{changeOf("google_storage_bucket.other",
 			`["delete"]`, `{"id":"b","effective_labels":{}}`)},
 			"which does not carry the label clanker_env"},
+		{"a state object in a bucket that is not in the plan", []string{changeOf(
+			"google_storage_bucket_object.layer_state", `["delete"]`,
+			`{"id":"o","bucket":"p-prod-1-state"}`)},
+			"and the plan holds no google_storage_bucket with that ID"},
+		{"a state object in a bucket of another environment", []string{
+			changeOf("google_storage_bucket.state", `["no-op"]`,
+				`{"id":"p-prod-2-state","effective_labels":{"clanker_env":"prod-2"}}`),
+			changeOf("google_storage_bucket_object.layer_state", `["delete"]`,
+				`{"id":"o","bucket":"p-prod-2-state"}`)},
+			"which belongs to the google_storage_bucket p-prod-2-state, which carries " +
+				"clanker_env=prod-2"},
 	}
 	for _, c := range cases {
 		_, err := GuardGCPLayerPlan(planOf(c.changes...), "prod-1", "00-bootstrap",

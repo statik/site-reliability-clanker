@@ -28,8 +28,9 @@ with `clanker-<env>-core`. The agent identities of `00-bootstrap` can touch no s
 
 | Part | Resources |
 |---|---|
-| APIs | Artifact Registry, Cloud Asset, Certificate Manager, Compute Engine, Cloud DNS, IAM, IAP, Cloud Run (for the runners), Secret Manager and Cloud SQL Admin. A removal leaves them enabled |
+| APIs | Vertex AI (for the models of the core), Artifact Registry, Cloud Asset, Certificate Manager, Compute Engine, Cloud DNS, IAM, IAP, Cloud Run (for the runners), Secret Manager and Cloud SQL Admin. A removal leaves them enabled |
 | Service accounts | `clanker-<env>-core`, the core and the broker principal of `00-bootstrap`. `clanker-<env>-core-idp`, Keycloak. In phase 2, a runner account for each runner, with no role (see "The runners"). None has a key |
+| Model | The custom role `clanker_<env>_core_model` with the one permission `aiplatform.endpoints.predict`, which the core has on the project, to call Gemini on the OpenAI-compatible route of Vertex AI. Not the role Vertex AI User, which can also create and deploy models, endpoints and jobs that cost money. A role that a removal deleted keeps its ID for some days, and the provider undeletes it when the environment is installed again |
 | Settings | One Secret Manager secret for each setting of the core, `clanker-<env>-<NAME>` (see below), and three for Keycloak, `clanker-<env>-core-idp-<NAME>`. The replicas are in the region. Each secret has one accessor: the core, or Keycloak. The core also has `roles/secretmanager.viewer` on the project, because Secret Manager checks the list of secrets on the project: it shows names and metadata, never a value |
 | Database | Cloud SQL for PostgreSQL 18, edition `ENTERPRISE`, `database_tier` (`db-g1-small` for a test environment, `db-custom-1-3840` for production), one zone, 10 GB SSD that grows by itself up to 100 GB. No IPv4 address and no private services access: a Private Service Connect endpoint (an internal address and a forwarding rule `clanker-<env>-core-db` in the subnet) to the service attachment of the instance, which allows this project only. TLS is required (`ENCRYPTED_ONLY`). `database_backup_days` daily backups (7 by default) and 7 days of the log for point-in-time recovery. Deletion protection in Cloud SQL and in OpenTofu. A final backup at the deletion, kept for 30 days. The flags of the parameter group on AWS (see `database.tf`) |
 | Registry | Artifact Registry `clanker-<env>-core` for the release images (`image_registry`), with the runner index in `<image_registry>/runner`, which removes an image one day after it lost its tag. The images that a tagged index lists stay: a cleanup policy does not delete an image that a parent manifest names. A remote repository `clanker-<env>-core-quay` of `https://quay.io`, through which the VM of Keycloak pulls its image. Only the service account of Keycloak may read it |
@@ -169,6 +170,10 @@ changes them.
 
 | Secret `clanker-<env>-<NAME>` | Value |
 |---|---|
+| `CLANKER_LLM_PROVIDER` | `vertex`: the agent roles call Gemini on Vertex AI with the token of the service account of the core |
+| `CLANKER_LLM_PROJECT` | `project_id`, the project that Vertex AI bills |
+| `CLANKER_LLM_REGION` | `global`: the global endpoint of Vertex AI. A regional endpoint costs 10% more |
+| `CLANKER_LLM_MODEL_<ROLE>` | The model of a role of `vertex_models`, only for a role that it names. A role without one uses the default of the core: `gemini-3.5-flash-lite` for triage, `gemini-3.1-pro-preview` for the others |
 | `CLANKER_DATABASE_URL` | `postgres://clanker:<password>@<address of the endpoint>:5432/clanker?sslmode=require&options=-c%20statement_timeout%3D5min` |
 | `CLANKER_SIGNING_KEY` | An Ed25519 private key of the broker in base64, as on AWS |
 | `CLANKER_PUBLIC_URL` | `https://src-<env>.<dns_domain>` |
@@ -181,7 +186,7 @@ changes them.
 | `CLANKER_RELAY_TARGET` | `<address of the load balancer>:443`: the one destination of the relay |
 | `CLANKER_T3_APPROVERS` | `t3_approvers`, only when it is set |
 | `CLANKER_GCP_RUNNER` | Phase 2: the project, the region, the container `runner`, and the job, the email and the unique ID of the account of each runner, as JSON (`tests/runner-setting.json`) |
-| `CLANKER_GCP_BOOTSTRAP` | The stack makes the secret with no version. Step 9 of the installer, and `clanker bootstrap --cloud gcp`, add the outputs of `00-bootstrap` as its version, so the person needs only `secretmanager.versions.add` on it. Until then the core leaves the setting out and has no runner. `clanker destroy --cloud gcp` destroys its versions, and the destroy of the stack deletes it |
+| `CLANKER_GCP_BOOTSTRAP` | The stack makes the secret with no version. Step 10 of the installer, and `clanker bootstrap --cloud gcp`, add the outputs of `00-bootstrap` as its version, so the person needs only `secretmanager.versions.add` on it. Until then the core leaves the setting out and has no runner. `clanker destroy --cloud gcp` destroys its versions, and the destroy of the stack deletes it |
 
 The core lists the secrets with the filter `name:clanker-<env>-` and reads each one whose
 rest is a setting name (`internal/gcpsecrets`). The rest of a secret of Keycloak starts with
@@ -211,6 +216,7 @@ the core reads neither.
 | `core_image` | The image of the core, `projects/<project>/global/images/<name>`, or `null` (default) for phase 1 |
 | `runner_image_digest` | The digest of the runner index in `<image_registry>/runner`, `sha256:<hex>`, or `null` (default) for no runner |
 | `core_update_type` | `PROACTIVE` (default) or `OPPORTUNISTIC`: how the group of the core takes a new template |
+| `vertex_models` | The Gemini model of some roles of the core (`triage`, `explainer`, `author`, `investigator`, `reviewer`), by the ID without `google/`, such as `{"triage": "gemini-3.8-flash"}`. Default `{}`: each role uses the default of the core. `clanker install --cloud gcp --vertex-model ROLE=ID` sets it |
 
 ## Order
 
@@ -282,7 +288,10 @@ Validated, with no Google Cloud credentials:
   and the NAT, made or not; the certificate, its authorizations and the records; the URL map;
   the VM of Keycloak (no external address, Shielded VM, OS Login, Cloud Logging and its log writer role, labels, its disk), its group,
   health check and firewall rule, the image, the variables and the secrets of Keycloak; each secret and its one accessor; the
-  values of the settings; the plan failures for a wrong tier, too few backups, a small proxy
+  values of the settings; the settings of Gemini on Vertex AI, the API, the custom role with
+  its one permission and its binding to the core, a model of a role as a setting; the plan
+  failures for a model of a role that does not exist and a model with the prefix `google/`;
+  the plan failures for a wrong tier, too few backups, a small proxy
   range, a third approver, a long environment name, a subnet of another network, a subnet
   without Private Google Access and a missing realm variable. Phase 2: no core in phase 1;
   the bucket of the images; the template (machine type, disk, virtio-net, no external

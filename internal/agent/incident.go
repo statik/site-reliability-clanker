@@ -12,6 +12,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/detect"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/runbook"
+	"github.com/statik/site-reliability-clanker/internal/scrub"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
@@ -30,7 +31,7 @@ func (a *Agent) diagnose(ctx context.Context, wi orchestrator.WorkItem, f detect
 		return diagnosis{}, "", err
 	}
 	evidence := map[string]any{"alert": f, "change_history": strings.Split(history, "\n"),
-		"debug_session": truncate(transcript, 14000)}
+		"debug_session": scrub.Cut(transcript, 14000)}
 	denials, err := a.recentDenials(wi.Env)
 	if err != nil {
 		return diagnosis{}, "", err
@@ -75,6 +76,13 @@ func (a *Agent) templateDiagnosis() diagnosis {
 	return d
 }
 
+// isFinishedChange reports whether a work item is a change of the environment that is not an
+// incident and has a tier above T0.
+func isFinishedChange(wi orchestrator.WorkItem, env string) bool {
+	return wi.Env == env && wi.Kind != orchestrator.KindIncident && wi.Tier != "" &&
+		wi.Tier != "T0"
+}
+
 // recentChanges lists the last finished changes of an environment with their age, so the
 // Investigator can tell a fresh release from one that ran for weeks.
 func (a *Agent) recentChanges(env string) (string, error) {
@@ -84,8 +92,7 @@ func (a *Agent) recentChanges(env string) (string, error) {
 	}
 	var lines []string
 	for _, wi := range items {
-		if wi.Env != env || wi.Kind == orchestrator.KindIncident || wi.Tier == "" ||
-			wi.Tier == "T0" {
+		if !isFinishedChange(wi, env) {
 			continue
 		}
 		age := a.Clock.Now().Sub(store.ParseTime(wi.UpdatedAt)).Round(time.Minute)
@@ -239,18 +246,21 @@ func (a *Agent) HandleIncident(ctx context.Context, f detect.Finding) error {
 
 // mitigate runs the mitigation that the diagnosis proposes and writes the incident up when
 // the environment recovers. A mitigation that is not a routine runbook goes to a person, and
-// so does one that fails or does not help.
+// so does one that fails or does not help, and each one of a model that may not act alone.
 func (a *Agent) mitigate(ctx context.Context, wi orchestrator.WorkItem, f detect.Finding,
 	end incidentEnd) error {
 	d := end.diagnosis
 	tried := attempt{tried: fmt.Sprintf("the mitigation runbook %s on %s", d.ProposedRunbook,
 		d.Component), diagnosis: d, model: end.model}
 	definition, err := a.checkMitigation(d)
-	if errors.Is(err, orchestrator.ErrInvalid) {
+	switch {
+	case errors.Is(err, orchestrator.ErrInvalid):
 		return a.escalate(wi, f, d, end.model)
-	} else if err != nil {
+	case err != nil:
 		tried.cause = err
 		return a.handOver(wi, f, tried)
+	case !actsAlone(a.LLM.Mode()):
+		return a.proposeMitigation(wi, f, end, definition)
 	}
 	mitigation, err := a.Orch.RunRunbook(ctx, orchestrator.RunbookRequest{Env: f.Env,
 		Pack: a.App.Name, Name: d.ProposedRunbook, Params: mitigationParams(d),
@@ -268,6 +278,37 @@ func (a *Agent) mitigate(ctx context.Context, wi orchestrator.WorkItem, f detect
 	}
 	end.runbook, end.mitigation, end.tried = definition.Name, mitigation.ID, tried
 	return a.resolve(ctx, wi, f, end)
+}
+
+// actsAlone says whether the verdict of the models of a mode may start an action without a
+// person: the mitigation of an incident under the standing approval of its runbook is the
+// one such action. Gemini on Vertex AI may not: the owner gives it no approval power until
+// the owner decides (#388).
+func actsAlone(mode string) bool { return mode != ModeVertex }
+
+// proposeMitigation hands an incident to a person with the routine runbook that the
+// Investigator proposes, for a model that may not start it (actsAlone). The person starts
+// the runbook on the incident page, under its standing approval, or decides another step.
+func (a *Agent) proposeMitigation(wi orchestrator.WorkItem, f detect.Finding, end incidentEnd,
+	definition runbook.Definition) error {
+	d := end.diagnosis
+	proposal := fmt.Sprintf("the routine runbook %s on %s", definition.Name, d.Component)
+	a.emit(audit.Event{Type: "incident.escalated", Actor: RoleInvestigator, Env: f.Env,
+		WorkItem: wi.ID, Summary: "Incident needs a human: the Investigator proposes " +
+			proposal,
+		Data: map[string]any{"proposed_runbook": definition.Name, "component": d.Component,
+			"evidence": d.Evidence, "mode": a.LLM.Mode()}})
+	explanation := orchestrator.Explanation{Sentence: d.Diagnosis, Why: d.WriteUp,
+		UserEffect: f.Title, IfDeferred: "Evidence: " + d.Evidence, Source: end.model,
+		Rollback: "The Investigator proposes " + proposal + ". Its model starts no action " +
+			"without a person: start the runbook on this incident, or decide another step."}
+	if err := a.Orch.SetExplanation(wi.ID, explanation); err != nil {
+		return err
+	}
+	_, err := a.Orch.Transition(wi.ID, orchestrator.StateNeedsHuman, RoleInvestigator,
+		fmt.Sprintf("the Investigator proposes %s; a model of the mode %s starts no action "+
+			"without a person, so a person decides the next step", proposal, a.LLM.Mode()))
+	return err
 }
 
 // incidentEnd is what the write-up of a mitigated incident needs.

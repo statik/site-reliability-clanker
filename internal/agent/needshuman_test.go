@@ -313,3 +313,69 @@ func TestAnIncidentWhoseDebugSessionFailedNeedsAHuman(t *testing.T) {
 		t.Errorf("explanation = %+v, want %q", incident.Explanation, want)
 	}
 }
+
+// geminiModel answers as Replay does, in the mode of Gemini on Vertex AI.
+type geminiModel struct{ Replay }
+
+func (geminiModel) Mode() string { return ModeVertex }
+
+// Gemini on Vertex AI has no approval power (#388): the routine runbook that its diagnosis
+// proposes does not run under the standing approval. The incident waits for a person with
+// the proposal, and the person can start it.
+func TestAGeminiDiagnosisStartsNoMitigationWithoutAPerson(t *testing.T) {
+	a := mitigatingAgent(t)
+	a.LLM = geminiModel{}
+	wi, err := a.Orch.Get("WI-0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := diagnosis{Diagnosis: "The api is stuck", Evidence: "no ready pod",
+		ProposedRunbook: "restart-component", Component: "api"}
+	err = a.mitigate(context.Background(), wi, detect.Finding{Env: "local", Title: "errors"},
+		incidentEnd{diagnosis: d, model: "gemini-3.1-pro-preview"})
+	if err != nil {
+		t.Fatalf("mitigate = %v, want no error: the incident waits for a person", err)
+	}
+	incident, err := a.Orch.Get("WI-0001")
+	if err != nil || incident.State != orchestrator.StateNeedsHuman {
+		t.Fatalf("state = %s, %v; want NeedsHuman", incident.State, err)
+	}
+	if started := incidentEvents(t, a, "incident.runbook_started"); len(started) != 0 {
+		t.Errorf("the mitigation started without a person: %+v", started)
+	}
+	if run, err := a.Orch.Get("WI-0002"); err == nil {
+		t.Errorf("the mitigation has the work item %s in %s", run.ID, run.State)
+	}
+	escalated := incidentEvents(t, a, "incident.escalated")
+	if len(escalated) != 1 || escalated[0].Data["proposed_runbook"] != "restart-component" ||
+		escalated[0].Data["component"] != "api" || escalated[0].Data["mode"] != ModeVertex {
+		t.Fatalf("incident.escalated = %+v, want the proposal", escalated)
+	}
+	outcome, err := a.Orch.Outcome(incident)
+	if err != nil || outcome.By != RoleInvestigator || !strings.Contains(outcome.Reason,
+		"proposes the routine runbook restart-component on api; a model of the mode "+
+			"vertex starts no action without a person") {
+		t.Errorf("outcome = %+v, %v", outcome, err)
+	}
+	if !strings.Contains(incident.Explanation.Rollback, "start the runbook on this incident") ||
+		incident.Explanation.Source != "gemini-3.1-pro-preview" {
+		t.Errorf("explanation = %+v", incident.Explanation)
+	}
+	carol := orchestrator.User{Name: "carol", Display: "Carol Reyes", Role: "admin"}
+	if _, err := a.Orch.CheckIncidentRunbook("WI-0001", carol, "restart-component",
+		mitigationParams(d)); err != nil {
+		t.Errorf("the person cannot start the proposal: %v", err)
+	}
+}
+
+// Each other mode keeps the mitigation of use case 17 under the standing approval.
+func TestOnlyGeminiOnVertexAIMayNotActAlone(t *testing.T) {
+	for _, mode := range []string{"replay", "openrouter", "local", ModeBedrock, "test"} {
+		if !actsAlone(mode) {
+			t.Errorf("the mode %s may not act alone", mode)
+		}
+	}
+	if actsAlone(ModeVertex) {
+		t.Error("Gemini on Vertex AI may act alone")
+	}
+}

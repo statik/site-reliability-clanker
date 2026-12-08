@@ -51,7 +51,8 @@ func (a *vertexAuth) bearer(ctx context.Context, refresh bool) (string, error) {
 	token, err := a.source(ctx)
 	if err != nil {
 		return "", fmt.Errorf("get an access token for Gemini on Vertex AI: %w. The service "+
-			"account of the instance needs the role Vertex AI User", err)
+			"account of the instance needs the permission aiplatform.endpoints.predict on the "+
+			"project, which the home stack grants", err)
 	}
 	if token == "" {
 		return "", fmt.Errorf("the token source of Gemini on Vertex AI gave an empty token")
@@ -92,7 +93,8 @@ func vertexModel(model string) string {
 // DefaultVertexModels are the Gemini models for each role, with the split of the AWS
 // defaults: the Pro class for the roles that write, judge and explain, a lighter model for
 // the triage. The Explainer and Ask answer from text that an attacker can write, and
-// gemini-3.5-flash-lite leaked a canary and followed an injection in the evals. The IDs are settings: a preview ID can return 404.
+// gemini-3.5-flash-lite leaked a canary and followed an injection in the evals. The IDs are
+// settings: a preview ID can return 404.
 func DefaultVertexModels() map[string]string {
 	return map[string]string{
 		RoleTriage:       "gemini-3.5-flash-lite",

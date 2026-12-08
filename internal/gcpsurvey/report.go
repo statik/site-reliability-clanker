@@ -102,9 +102,11 @@ type Quota struct {
 }
 
 // Model is the check of a Gemini model on Vertex AI. Answers is Yes or No when the survey
-// called the model, and "" when it did not.
+// called the model, and "" when it did not. Status is the HTTP status of the answer, or 0
+// when no answer came; the report leaves it out, as Detail names it.
 type Model struct {
 	Model   string `json:"model"`
 	Answers string `json:"answers,omitempty"`
 	Detail  string `json:"detail,omitempty"`
+	Status  int    `json:"-"`
 }

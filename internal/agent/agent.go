@@ -340,7 +340,7 @@ func (a *Agent) Explain(ctx context.Context, wi orchestrator.WorkItem,
 		"plans": plans, "deferred_layers": deferred}
 	note, err := a.Forge.ReadFile(a.App.Releases.Repository, "main", a.App.ReleaseNote(detail))
 	if err == nil {
-		input["release_note"] = truncate(note, 4000)
+		input["release_note"] = scrub.Cut(note, 4000)
 	}
 	key := "explain_" + wi.Kind
 	if detail != "" {

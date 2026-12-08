@@ -148,6 +148,33 @@ entries:
     note: The bindings of the agent identities on the state bucket (agent-identities).
   - layer: 00-bootstrap
     roles: [person]
+    resource: google_storage_bucket_object
+    phases: [create, read]
+    permissions: [storage.objects.create, storage.objects.get]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}/objects/{env}/*"
+    source: [provider storage/resource_storage_bucket_object.go, map storage.objects.insert]
+    note: >-
+      The empty state of each layer above 00-bootstrap, written only where none exists. With
+      ignore_changes = all a later run plans no update, and with deletion_policy ABANDON a
+      destroy calls nothing.
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: data.google_storage_buckets
+    phases: [data]
+    permissions: [storage.buckets.list]
+    source: [provider storage/data_source_google_storage_buckets.go,
+      "doc https://cloud.google.com/storage/docs/json_api/v1/buckets/list"]
+    note: Whether the state bucket exists, before the list of its objects.
+  - layer: 00-bootstrap
+    roles: [person]
+    resource: data.google_storage_bucket_objects
+    phases: [data]
+    permissions: [storage.objects.list]
+    on: "//storage.googleapis.com/projects/_/buckets/{state_bucket}"
+    source: [provider storage/data_source_google_storage_bucket_objects.go]
+    note: The states of the layers that the state bucket holds.
+  - layer: 00-bootstrap
+    roles: [person]
     resource: google_iam_deny_policy
     phases: [create, read, update, delete]
     permissions: [iam.denypolicies.create, iam.denypolicies.get, iam.denypolicies.update,
@@ -820,7 +847,9 @@ entries:
     phases: [data]
     permissions: [aiplatform.endpoints.predict]
     source: [survey]
-    note: Only `clanker gcp survey --check-model` calls the model.
+    note: >-
+      `clanker gcp survey --check-model` calls the model, and step 7 of `clanker install
+      --cloud gcp` calls each model of the core once.
   - layer: home
     roles: [person]
     resource: core image import
@@ -858,6 +887,17 @@ entries:
     note: >-
       The accounts of the core and of Keycloak, roles/secretmanager.viewer of the core on the
       project, and roles/logging.logWriter of Keycloak on the project.
+  - layer: home
+    roles: [person]
+    resource: google_project_iam_custom_role
+    phases: [create, read, update, delete]
+    permissions: [iam.roles.create, iam.roles.get, iam.roles.update, iam.roles.undelete,
+      iam.roles.delete]
+    source: [internal/setup/stack/gcp, "map iam.projects.roles.create"]
+    note: >-
+      The role clanker_<env>_core_model with aiplatform.endpoints.predict, which the core has
+      on the project to call Gemini on Vertex AI. The provider undeletes a role that a removal
+      deleted some days before.
   - layer: home
     roles: [person]
     resource: applier tokens

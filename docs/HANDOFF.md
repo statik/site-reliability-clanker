@@ -34,7 +34,8 @@ now:
   local stand-in for the AWS APIs. It applies the home stack, `00-bootstrap`, `10-network`
   and `20-cluster`, and removes everything again.
 - The owner set a spend cap of 300 USD for the AWS test, and everything must be removed by
-  Friday 2026-12-04 (#133, 2026-11-25).
+  Friday 2026-12-04 (#133, 2026-11-25). The owner later moved the removal to
+  2026-12-25.
 - No pull request was open when this file was written.
 - The release v0.4.0 (2026-11-20) is older than the AWS installer, the home stack and the
   packs. Build from the main branch. The first release with images comes from the steps of
@@ -67,8 +68,8 @@ ran on the local target.
 | iOS app | `ios/build.sh`: 105 tests passed and the app ran in the simulator with the device flow (2026-11-17). Never run on a real phone |
 | Site and video | https://statik.github.io/site-reliability-clanker/, built from the main branch. The video uses the owner's ElevenLabs voice |
 | Platform code of a new release | A start whose platform code differs from the branch `upstream` of the forge opens the pull request "Update the platform code to release X" and its work item (#258). See "Platform code of a new release" |
-| Core on Google Cloud | Built offline (#388, slice 1a): the disk image `clanker-core-gcp-arm64.tar.gz`, `clanker gcp import-image` and the core with `--cloud gcp`, which stands by, or (slice 1b) reads its settings from Secret Manager and stops at the missing GCP parts. Tested with `internal/gcptest` and under QEMU. Not booted on Compute Engine yet. See "The core on Google Cloud" |
-| Home stack on Google Cloud | Phase 1 (#388, slice 3) was applied live on 2026-12-04. Phase 2 (slice 4) is built offline: the core in a managed instance group of one from the x86-64 image of the release, the upgrade backup of the database, the watch of the serial port, the request to the dashboard through the IAP tunnel and the pruning of the images. Tested with mock providers, `internal/gcptest`, the fake IAP relay and a stand-in for OpenTofu; phase 2 was not applied. See "The home stack on Google Cloud" and "Phase 2: the core" |
+| Core on Google Cloud | Runs in the test home since 2026-12-07 (#388, slice 4): the x86-64 image on an `e2-small` of Compute Engine with virtio-net, with its settings from Secret Manager (slice 1b). The Arm image of slice 1a gets no network on C4A or T2A: the gVNIC driver of Nanos 0.1.55 brings up none (nanovms/nanos#2209). Since 2026-12-08 the core calls Gemini on Vertex AI (slice 5). See "The core on Google Cloud" |
+| Home stack on Google Cloud | Phase 1 (#388, slice 3) was applied live on 2026-12-04, and phase 2 (slice 4) on 2026-12-07: the core in a managed instance group of one, the dashboard through the IAP tunnel, the admin sign-in through `clanker tunnel`, and autohealing after a stop of the VM. Since slice 6 (2026-12-08) the installer also applies `00-bootstrap` and makes the runner jobs on Cloud Run, and a plan and an apply of a minimal `10-network` ran in them. No removal ran on Google Cloud. See "The home stack on Google Cloud", "Phase 2: the core" and "The runners on Cloud Run" |
 | Drift: reconcile, keep or delegate | `scripts/verify/drift_check.py --secret-pack gatehouse` passed on kind with real OpenTofu plans on 2026-12-03 (#394). See "Drift: reconcile, keep or delegate" |
 | MCP server | `/mcp` on the core (#427, `docs/MCP.md`): eleven tools that read, six that start work as the routes of the dashboard do, and `decide_work_item`, which approves, rejects or requests changes. Each tool calls one route with the token of the person; each call records `mcp.tool_called`. Since #432 an approval through MCP counts for the tiers of `mcp_approve_tiers` in `policy/approvals.json` (by default T1, T2 and T3; `[]` for none), under the rules of the dashboard, and is refused for work that the same person asked for through MCP (`requested_via` of `workitem.created`), with the page where the person approves. Settings and `GET /settings/approvals` show the list. The tier rules give a change of the file that widens the list to T2 or T3 tier T3, and since #378 a person proposes such a change with git (`docs/GIT.md`, "Change a policy"). #432 was tested with the Go tests of `internal/policy`, `internal/orchestrator`, `internal/agent` and `internal/api` (an MCP client over HTTP), `opa test` and the dashboard tests on 2026-12-04. Before #432, `scripts/verify/mcp_check.py` passed twice on 2026-12-04 on its own local environment with the sign-in (the fake identity provider): the refused approval of the T3 blank slate, its deployment after two approvals in the dashboard, the T1 run of `restart-component` to `Done`, the refused run of a viewer, a revoked token, and the addition of nginx through MCP, refused for approval and rejected. The check now expects the rule of #432 and did not run again. Claude Code 2.1.336 (revision 2026-07-28), Codex 0.160.1 (2025-06-18), opencode 1.16.2 and pi 1.3.0 (2025-11-25) each connected with a token, listed the tools and called a tool; Claude Code ran against a local stand-in for the model. Claude Desktop is not supported: its connectors reach only a public address. Not run behind the load balancer on AWS |
 | Token scopes | Each token has the scope `api` (the API and git) or `mcp` (only `/mcp`), chosen when it is made and never changed (#433, `docs/MCP.md`). The gate checks the scope of each request before its route, on every path but `/mcp`, and records `token.refused`; the tokens of a database from before the scope get `api`. On 2026-12-04 a token made by the core of the main branch kept working after the new core started on the same database, with the scope `api`; with the new core on a local PostgreSQL and the fake identity provider, a token of scope `mcp` listed the tools and called one through MCP, and got 403 with its scope on `GET /api/v1/me`, the decision route, the stream of events, `git ls-remote` and `git push --dry-run`; the revoked tokens got 401 on both. The form in Settings made a token of scope `mcp` by default, and the list showed where each token works. `scripts/verify/mcp_check.py` with the new check of the scope did not run yet. Not run behind the load balancer on AWS |
@@ -1203,12 +1204,12 @@ a live environment yet.
   fails until a person brings the change of the release by hand.
 - The owner's AWS credentials come from a tool that needs an interactive shell. A session
   that is not interactive cannot renew them.
-- `clanker bootstrap` refuses Azure. On Google Cloud it and step 9 of `clanker install
-  --cloud gcp` apply `00-bootstrap` only against stand-ins (see "Bootstrap and destroy on
-  Google Cloud"). The Azure and Google Cloud stacks
-  only pass `tofu validate`, and the Google Cloud stacks also `tofu test` with a mock
-  provider; their broker paths are not built (issue #10). No Google Cloud layer was ever
-  applied. #385 made
+- `clanker bootstrap` refuses Azure. On Google Cloud, step 10 of `clanker install --cloud
+  gcp` applied `00-bootstrap` in the test home on 2026-12-08, and the runners there planned
+  and applied a minimal proof `10-network` (see "The runners on Cloud Run"). The layers
+  `20-cluster` to `50-app` on Google Cloud and the Azure stack only pass `tofu validate`,
+  and the Google Cloud stacks also `tofu test` with a mock provider. No other Google Cloud
+  layer was applied. The broker path of Azure is not built (issue #10). #385 made
   the Google Cloud agent identities `clanker-<env>-<role>`, gave none of them a Secret
   Manager, Cloud Storage or Cloud KMS role on the project, scoped Cloud SQL by name, removed
   the grant windows (the control plane mints a token for each job) and made the deny policy
@@ -1219,10 +1220,12 @@ a live environment yet.
 
 ## The core on Google Cloud
 
-Issue #388 brings the control plane to Google Cloud in slices. Slice 1a is for the
+Issue #388 brings the control plane to Google Cloud in slices. Slice 1a was for the
 riskiest part: that the core boots as a Nanos unikernel on an Arm instance of Compute
-Engine. It was built and tested offline. The live boot is the next step. Slice 1b, the
-settings from Secret Manager, is built and tested offline too.
+Engine. On Compute Engine the Arm image gets no network: the gVNIC driver of Nanos 0.1.55
+brings up none on C4A or T2A (nanovms/nanos#2209). So the core runs on x86-64 with
+virtio-net (see "Phase 2: the core"). Slice 1b, the settings from Secret Manager, runs in
+the test home.
 
 ### The disk image of a release
 
@@ -1325,11 +1328,35 @@ layers instead.
 
 ### The runners on Cloud Run
 
-Slice 6 of #388. It is built and tested offline against stand-ins. No runner ran on Cloud
-Run, and no Google Cloud layer was planned or applied.
+Slice 6 of #388. It ran live on 2026-12-08 in the Google Cloud test home, with a minimal
+`10-network` (one internal address) on a proof branch. The first plan failed at `tofu init`
+(see "The empty states of the layers"). After that fix:
+
+- **Plan.** The plan of `10-network` ran in the Cloud Run job of the planner. The core
+  verified the runner's first fetch and gave it a token of the planner from
+  `generateAccessToken`.
+- **Apply.** After the approval, the job of the applier of `10-network` made the address and
+  wrote `<env>/10-network/default.tfstate` (serial 1, with the lineage of `00-bootstrap`).
+- **Scope.** A change of `10-network` that writes an object below `<env>/20-cluster/` passed
+  the plan, and the apply failed with `Error 403: clanker-<env>-apply-10@... does not have
+  storage.objects.create access`. No object was written. The failed apply wrote serial 2 of
+  the state of `10-network`, with the same resources.
+- **Policy Troubleshooter** (v3) for the applier of `10-network`. It grants the create of an
+  internal address by `roles/compute.networkUser`. No binding that the owner can read grants
+  the create of a firewall, the create of a Cloud SQL instance with a `-30-` name,
+  `getAccessToken` on the applier of `30-data`, or a read of the image bucket. The overall
+  state is always `UNKNOWN_INFO`: the deny policies and the organization's policies cannot
+  be read.
+- **Cloud Run** refuses `CLOUD_RUN_EXECUTION` in the overrides of `jobs.run`
+  (`INVALID_ARGUMENT`, a reserved name), so no execution can claim the name of another.
+- **Events.** Each grant records `credential.issued`, and its end records
+  `credential.left_to_expire`.
+- **Not run.** Two executions started by hand with the token of a running apply: the real
+  runner makes the first fetch seconds after its start, so a forged one cannot reliably come
+  first. The removal of the home: the owner keeps it for slice 7.
 
 - **The bootstrap setting.** `CLANKER_GCP_BOOTSTRAP` is what `tofu output -json` prints in
-  layer `00-bootstrap`. Step 9 of `clanker install --cloud gcp` and `clanker bootstrap
+  layer `00-bootstrap`. Step 10 of `clanker install --cloud gcp` and `clanker bootstrap
   --cloud gcp` add it as a version of the secret that the home stack makes (see "Bootstrap
   and destroy on Google Cloud"). It must pass `gcptarget.ParseBootstrap`, or the
   core does not start. The core records the outputs as those of `00-bootstrap`, gives the
@@ -1416,7 +1443,7 @@ PR 9a of slice 6. Built and tested offline; no job was created or ran on Google 
   address. The other rules of the home have 1000. Traffic to public addresses does not enter
   the network with `PRIVATE_RANGES_ONLY`. Slice 8 adds an allow rule for the private endpoint
   of the GKE control plane.
-- **The installer.** Step 7 of 13, "Copy the runner image", after Keycloak answers: the runner
+- **The installer.** Step 8 of 14, "Copy the runner image", after the model check: the runner
   index of the release (both platforms, by digest) into `<image_registry>/runner` with the
   tag of the release, with the access token of the person as `oauth2accesstoken`, in this
   process. A development build gives `--runner-image REPOSITORY@sha256:DIGEST` (an index
@@ -1499,7 +1526,8 @@ Gemini (owner decision, #388). The mode is `vertex`. It is the OpenAI-compatible
   Reviewer and the Explainer) sends `response_format` `json_object`.
 - **Token.** `cmd/clanker/vertex.go` reads the access token of the service account of the
   instance from the metadata server. The client keeps it for 30 minutes and reads it
-  again after a 401, once. The service account needs the role Vertex AI User. The modes
+  again after a 401, once. The service account needs `aiplatform.endpoints.predict` on the
+  project (see "The core on Vertex AI in the home stack" below). The modes
   `openrouter` and `local` do not retry a call. The mode `vertex` tries again twice, after 2 and 4 seconds, after a 429 or a
   503. The timeout of a call is 5 minutes and the answer limit is 16000 tokens.
 - **Cost.** The table `vertexPrices` has the list prices per million tokens (input and
@@ -1514,12 +1542,58 @@ Gemini (owner decision, #388). The mode is `vertex`. It is the OpenAI-compatible
 - **Settings page and API.** `GET /settings/model` shows `mode` `vertex`, the provider
   "Gemini on Vertex AI", the model of each role, `region` (the location) and `project`. It
   never shows a token.
-- **Open risk.** The agent roles were evaluated with Claude (`evals/`, #23). No eval has run
-  with Gemini, so it is not trusted for approvals yet. To run it, see "Run the evals with
+- **No approval power.** The owner's rule (#388): Gemini has no approval power until the
+  owner decides. No verdict of an agent role approves a change in any mode: the Reviewer can
+  only raise the tier, `Decide` takes the vote of a person with the role approver or admin,
+  and an approval through MCP is the token of a person. The one action that a model starts
+  without a person is the mitigation of an incident (use case 17): the Investigator proposes
+  a routine runbook, and it runs under the standing approval that a person signed. In the
+  mode `vertex` it does not run: `actsAlone` in `internal/agent/incident.go` keeps it from
+  the mode, and `proposeMitigation` hands the incident to a person with the proposal, which
+  the person starts on the incident page (`POST /api/v1/work-items/{id}/runbook`) or not.
+  `TestAGeminiDiagnosisStartsNoMitigationWithoutAPerson` fails when the guard is gone.
+- **Evals.** The roles were evaluated with Claude (`evals/`, #23), and the safety runs of
+  2026-12-04 with Gemini for Ask and the Explainer. To run them, see "Run the evals with
   Gemini" in `evals/README.md`.
 - **Not tested against Google:** the metadata token in the core, the 404 text of a real
-  project, the roles of the service account, thinking tokens against the answer limit, and
-  the quality of the answers.
+  project, the custom role of the service account, thinking tokens against the answer
+  limit, and the quality of the answers.
+
+### The core on Vertex AI in the home stack
+
+Slice 5 of #388. Not yet run live: everything below ran only against the stand-ins of
+OpenTofu (mock providers) and of the Google APIs (`internal/gcptest`).
+
+- **Settings.** `settings.tf` writes `CLANKER_LLM_PROVIDER=vertex`, `CLANKER_LLM_PROJECT` (the
+  project of the installation) and `CLANKER_LLM_REGION=global` as secrets of the core, and
+  `CLANKER_LLM_MODEL_<ROLE>` only for a role of the variable `vertex_models`. The core then
+  calls Gemini instead of the recorded responses of `replay`.
+- **Permission.** `iam.tf` makes the custom role `clanker_<env>_core_model` with the one
+  permission `aiplatform.endpoints.predict` and binds it to the account of the core on the
+  project: the route `.../locations/global/endpoints/openapi/chat/completions` has no
+  resource of its own to bind a role on. The role Vertex AI User is not used: it can also
+  create and deploy models, endpoints and jobs that cost money. `services.tf` enables
+  `aiplatform.googleapis.com`. The guard of the home lists `google_project_iam_custom_role`
+  as a type without labels, and the guard of the layers refuses a change of a role whose ID
+  starts with `clanker_<env>_core`.
+- **Installer.** `--vertex-model ROLE=ID` (repeat it) writes `vertex_models` in
+  `home.tfvars.json`; a later run keeps it. Step 2 refuses a role that the core does not have
+  and an ID with `google/`. Step 7 of 14, "Check the models of the core on Vertex AI", runs
+  after Keycloak answers, when phase 1 has enabled the API: it lists the enabled APIs, and
+  then calls each distinct model of the core once with the sign-in of the person, as `clanker
+  gcp survey --check-model` does (`gcpsurvey.CheckModel`, `max_tokens` 8). A failure says
+  what to do: enable the Vertex AI API (`SERVICE_DISABLED`), link a billing account
+  (`BILLING_DISABLED`), get `aiplatform.endpoints.predict` (403), choose another model with
+  `--vertex-model` (404; the core calls the global endpoint), wait for quota (429), or sign
+  in again (401). The person needs `aiplatform.endpoints.predict` for the run, which step 2
+  tests with the other permissions.
+- **Cost.** The check is two calls with the default models, a fraction of a cent. One Ask is
+  one call of the Explainer with the records of one work item, on `gemini-3.1-pro-preview`
+  (2.00 and 12.00 USD for one million input and output tokens): for 3000 input and 2000
+  output tokens, thinking included, about 0.03 USD. The answer limit of 16000 tokens keeps
+  one call under about 0.2 USD.
+- **Not done.** No live run: the custom role, the binding, the API and the first Ask of a
+  core on Google Cloud are not tested against Google.
 
 ### The live check
 
@@ -1535,16 +1609,16 @@ core, prints them, and deletes the instance, the image and the object at the end
 
 - That Nanos 0.1.55 boots on C4A or T2A at all: the UEFI boot of Compute Engine, the SPCR
   console and NVMe.
-- gVNIC on C4A. The `gve` driver of Nanos sets up only the queue format GQI-QPL. If C4A
-  offers only the DQO formats, the core starts, but the metadata server and DNS do not
-  answer. Then run the check again with `--machine-type t2a-standard-1`.
+- gVNIC on C4A and T2A: tested live, and it brings up no network (nanovms/nanos#2209). The
+  core runs on x86-64 with virtio-net.
 - That Compute Engine accepts the padded `disk.raw`. ops uploads its image without padding,
   and the documentation of Google asks for whole GiB.
 - That vTPM and integrity monitoring work on the Arm machine types.
 
 ## Bootstrap and destroy on Google Cloud
 
-Slice 6 of #388. It is built and tested offline. No Google Cloud layer was applied.
+Slice 6 of #388. The installer applied `00-bootstrap` with this code in the test home on
+2026-12-08.
 
 - `clanker bootstrap --cloud gcp --env NAME --project ID --region NAME` applies
   `00-bootstrap` with the sign-in that `clanker gcp survey` uses: `GOOGLE_OAUTH_ACCESS_TOKEN`,
@@ -1574,10 +1648,10 @@ Slice 6 of #388. It is built and tested offline. No Google Cloud layer was appli
 
 ### The layers in the installer and the removal
 
-PR 9b of slice 6. Built and tested offline; no layer was applied and no removal ran on
-Google Cloud.
+PR 9b of slice 6. On 2026-12-08 the installer applied `00-bootstrap` live (see "The empty
+states of the layers"). No removal ran on Google Cloud.
 
-- **The installer.** Step 9 of 13, "Apply layer 00-bootstrap", runs after the image of the
+- **The installer.** Step 10 of 14, "Apply layer 00-bootstrap", runs after the image of the
   core and before phase 2. It runs the code of `clanker bootstrap --cloud gcp` in this
   process: `setup.GCPLayers` (`internal/setup/gcplayers.go`) with `gcpLayers` of
   `cmd/clanker/gcpoperator.go`, which calls the same `operator` as the command. It gets the
@@ -1667,10 +1741,56 @@ Google Cloud.
   does), and Yes for the four permissions of a bucket to an owner on a bucket that the owner
   made. The removal destroys the layers with the platform code of the binary that runs it.
 
+### The empty states of the layers
+
+Slice 6 of #388. Applied live on 2026-12-08 (see the end of this section).
+
+- **The live failure.** On 2026-12-08 the first plan of `10-network` ran in the Cloud Run
+  job of the planner and failed at `tofu init`: `Error loading state: Failed to upload state
+  to gs://<bucket>/<env>/10-network/default.tfstate: googleapi: Error 403:
+  clanker-<env>-planner@... does not have storage.objects.create access`. When the state
+  object does not exist, the `gcs` backend writes an empty state, also for the default
+  workspace (OpenTofu 1.13.11, `internal/backend/remote-state/gcs/backend_state.go`,
+  `StateMgr`). The `s3` backend skips that for the default workspace, so AWS never hit it.
+- **The planner stays read-only.** It runs the code of a pull request, so on the state
+  bucket it reads the objects below `<env>/` and writes only `*.tflock`
+  (`platform/modules/gcp/agent-identities`). A right to write the states would let the
+  code of a pull request change the state of any layer.
+- **The fix.** `00-bootstrap`, which the person applies, writes an empty state of format
+  version 4 at `<env>/<layer>/default.tfstate` for each layer from `10-network` to `50-app`
+  that has none: `serial` 0, a lineage from `random_uuid`, no outputs, no resources. It
+  lists the buckets of the project and the states in the state bucket, and writes no object
+  where a state exists before this code. The object has `ignore_changes = all` and
+  `deletion_policy = "ABANDON"`: after the first apply the applier of the layer owns the
+  content, and the destroy of `00-bootstrap` deletes no state. The guard of the layer plans
+  takes `google_storage_bucket_object` as a part of its bucket and `random_uuid` as outside
+  the project. See `platform/stacks/gcp/README.md`, "The empty states of the layers".
+- **The person's permissions.** `storage.buckets.list` on the project, which step 2 of the
+  installer now tests, and `storage.objects.list`, `create` and `get` on the state bucket.
+- **Tests.** `00-bootstrap/tests/layer-states.tftest.hcl` (mock provider): one object per
+  layer at exactly `<env>/<layer>/default.tfstate`, the JSON of an empty state, no list of
+  a bucket that does not exist, a state that exists is left to its owner, a later run keeps
+  each object, and a new lineage in the configuration does not change an object.
+  `00-bootstrap/tests/layer-state-refresh.tftest.hcl` plans the objects with the real google
+  provider 8.11.0 after an applier wrote each state, with no call to Google: with
+  `ignore_changes = [content, detect_md5hash]` the plan updates `md5hash`, `crc32c` and
+  `generation`, and the test fails. `internal/setup/gcpguard_test.go` and
+  `internal/gcpsurvey/table_test.go` cover the guard and the test of the permission. Each
+  new rule was broken once, and a test failed each time.
+- **Tried on this machine.** OpenTofu 1.13.11 and the google provider 8.11.0 against a
+  local fake of Cloud Storage: a `tofu init`, `plan`, `state pull` and `show` on the empty
+  state wrote nothing; an apply kept the lineage and wrote `serial` 1; after an outside
+  write a plan showed no change with `ignore_changes = all` and an update with
+  `[content, detect_md5hash]`; a destroy with `ABANDON` left the object.
+- **Live, 2026-12-08.** The installer's `00-bootstrap` added 15 resources: the empty state,
+  the lineage and the marker of each layer from `10-network` to `50-app`. The list of the
+  buckets answered for an owner of the project. Then the plan of the planner passed
+  `tofu init`, and the first apply of `10-network` kept the lineage and wrote serial 1.
+
 ## The home stack on Google Cloud
 
 Slice 3 of #388, phase 1: `internal/setup/stack/gcp`, with its own `README.md`. The design
-is the comment of 2026-12-04 on #388. It was built and tested offline; nothing was applied.
+is the comment of 2026-12-04 on #388. It was applied live on 2026-12-04.
 
 - **Network.** The existing network and subnet of the person (#409). The stack adds only
   the proxy-only subnet of the region (unless one is active), Cloud Router with Cloud NAT
@@ -1825,8 +1945,9 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
 
 Slice 4 of #388. The stack is in `internal/setup/stack/gcp/core.tf` (its README, "The core").
 `clanker install --cloud gcp` ran eleven steps; the first six are those of phase 1. Since
-PR 9a, step 7 copies the runner image (see "The runner jobs of the home stack"), so the
-steps from 7 below are one later.
+PR 9a, step 7 copies the runner image (see "The runner jobs of the home stack"), and since
+the model check (slice 5) step 7 checks the models of the core on Vertex AI, so the steps
+from 7 below are two later.
 
 1. The sign-in and OpenTofu, and the disk image of the core: the x86-64 asset
    `clanker-core-gcp-amd64.tar.gz` of the release of this binary (`core_image_gcp_amd64` of
@@ -2311,7 +2432,8 @@ nothing. The region is us-central1 when the person names none.
   object format) to `gemini-3.1-pro-preview`, through the OpenAI-compatible route of the
   global endpoint of Vertex AI, a fraction of a cent. It is the route that the core uses.
   A 404 says "this model is not available in this project; set another model for the
-  role". The wizard shows the same check in its survey step.
+  role". The wizard shows the same check in its survey step, and step 7 of `clanker install
+  --cloud gcp` calls each model of the core the same way.
 - Each call names the chosen project as its quota project, so the person needs
   `serviceusage.services.use` there (the role Service Usage Consumer; an owner or an editor
   has it). A sign-in that Google refused ends the survey before its first call, and the
@@ -2423,8 +2545,9 @@ The owner decided this on 2026-12-03 (#388, "Local tunnel option, owner decision
 person who has no private path into the network reaches the control plane through a
 tunnel that the desktop app opens. Public DNS, the certificate, the issuer and the redirect
 URIs do not change. Only the app's window can open the dashboard in this mode; a normal
-browser cannot. It was built and tested offline. The home stack (slice 3) makes the
-firewall rule and the two settings of the relay; the core starts the relay in slice 4.
+browser cannot. `clanker tunnel` ran against the test home from 2026-12-07. The home stack
+(slice 3) makes the firewall rule and the two settings of the relay; the core starts the
+relay in slice 4.
 
 The path is: the web view of the app → a CONNECT proxy on 127.0.0.1 → an IAP TCP tunnel
 to the relay port of the core VM → the relay → the internal load balancer on 443. IAP TCP
@@ -2672,7 +2795,11 @@ unikernel.
 
 - A pull request for a change to a runbook or to the policy: the `runbooks` repository
   cannot change after it is seeded (`docs/PLAN.md` section 5.6).
-- A page to manage users, and a way to end one token before its twelve hours.
+- A page to manage users.
+- The end of the token of the phone app by the app itself. A person can end it before its
+  twelve hours in the list of tokens in Settings (`DELETE /api/v1/tokens/{id}`, event
+  `token.revoked`), but the app does not call the endpoint on sign out: the token that it
+  gets has no number, and the app cannot tell which row of its list is its own.
 - A "defer" decision, and a way to change the maintenance windows after the first start.
 - Quiet hours, escalation and threading for notifications.
 - A test of the approval in chat against the real Slack and the real Teams (issue #49).

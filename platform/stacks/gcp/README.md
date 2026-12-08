@@ -10,7 +10,7 @@ Each root takes `project_id` and `region` in addition to the contract inputs.
 
 | Layer | Resources |
 |---|---|
-| `00-bootstrap` | The service APIs. The state bucket, the evidence bucket and the backup bucket of `30-data` (versioned, uniform bucket-level access, no public access; with `ttl_hours` above 0 a destroy removes each of the three buckets with its objects). The state bucket keeps the 20 newest noncurrent versions of each object, and the other two keep every version. The Secret Manager secret `clanker-<env>-postgres-admin` for the database password of `30-data`. Service accounts `clanker-<env>-observer`, `clanker-<env>-planner`, `clanker-<env>-debugger`, `clanker-<env>-apply-<number>` for each layer from 10 to 50, and `clanker-<env>-node`. The IAM bindings, and the IAM deny policy `clanker-<env>-agent-guard` unless `deny_guard` is `false` |
+| `00-bootstrap` | The service APIs. The state bucket, the evidence bucket and the backup bucket of `30-data` (versioned, uniform bucket-level access, no public access; with `ttl_hours` above 0 a destroy removes each of the three buckets with its objects). The state bucket keeps the 20 newest noncurrent versions of each object, and the other two keep every version. An empty state `<env>/<layer>/default.tfstate` in the state bucket for each layer from `10-network` to `50-app` that has no state (see "The empty states of the layers"). The Secret Manager secret `clanker-<env>-postgres-admin` for the database password of `30-data`. Service accounts `clanker-<env>-observer`, `clanker-<env>-planner`, `clanker-<env>-debugger`, `clanker-<env>-apply-<number>` for each layer from 10 to 50, and `clanker-<env>-node`. The IAM bindings, and the IAM deny policy `clanker-<env>-agent-guard` unless `deny_guard` is `false` |
 | `10-network` | Only the internal address `clanker-<env>-gateway` in the existing subnet, for the load balancer of the gateway. The layer uses the network, the subnet, its secondary ranges and the private services access range of the person, and makes none of them: no network, subnet, router, NAT gateway, external IP address or Artifact Registry repository. It reads the subnet and the range, and the plan stops when the subnet is not in the network or the region, has no secondary range `pods_range_name` or `services_range_name`, or has no Private Google Access, or when the range is not for private services access of the network |
 | `20-cluster` | A GKE Standard cluster with private nodes and a public control plane endpoint, GKE subsetting, Workload Identity and the Filestore CSI driver add-on. One node pool of Arm nodes (C4A or T2A), because every release image is arm64. C4A boots from Hyperdisk Balanced, T2A from Persistent Disk Balanced. The nodes do not get the taint `kubernetes.io/arch=arm64:NoSchedule`, because all nodes are Arm and the charts set no toleration. The cluster is zonal when `zone_count` in `10-network` is `1`, and regional when it is larger |
 | `30-data` | A Cloud SQL for PostgreSQL instance `clanker-<env>-30-postgres-<suffix>` (`db-f1-micro`, private IP only, daily backups). Cloud SQL sets the password of the `postgres` user when it creates the instance, and the layer writes it as a new version of the secret of `00-bootstrap`. A Filestore `BASIC_HDD` instance, the `StorageClass` `clanker-rwx` and one `ReadWriteMany` `PersistentVolume`. Its output `backup_bucket` is the backup bucket of `00-bootstrap` |
@@ -148,13 +148,48 @@ Google Cloud grants only on the organization. A person without that role can cho
 output `deny_guard` is `false`, and the plan warns that only the allow bindings limit the
 agent identities. The installer records that choice.
 
-`clanker install --cloud gcp` applies `00-bootstrap` in its step 9, with the sign-in of the
+`clanker install --cloud gcp` applies `00-bootstrap` in its step 10, with the sign-in of the
 person, and `clanker bootstrap --cloud gcp` runs the same code. The first run applies with a
 local state and moves it to the prefix `<env_name>/00-bootstrap` of the state bucket. Then
 it adds the outputs as a version of the secret `clanker-<env>-CLANKER_GCP_BOOTSTRAP`, which
 the home stack makes. `clanker uninstall --cloud gcp` destroys the layers from `50-app`
 down and then `00-bootstrap` before the home, and refuses while `20-cluster` or a layer above
 it has resources.
+
+## The empty states of the layers
+
+The `gcs` backend keeps the state of a layer in `<env_name>/<layer>/default.tfstate`. When
+that object does not exist, `tofu init` writes an empty state, also for the default
+workspace (OpenTofu 1.13.11, `internal/backend/remote-state/gcs/backend_state.go`,
+`StateMgr`). The `s3` backend on AWS does not do this for the default workspace. The planner
+runs the code of a pull request, so it reads the state and writes only lock files: its
+`tofu init` of a layer without a state fails with a 403. So `00-bootstrap`, which the
+person applies, writes the empty state of each layer from `10-network` to `50-app`:
+
+- The content is an empty state of format version 4: `serial` 0, a `lineage` from a
+  `random_uuid` of the layer, no outputs and no resources, and `terraform_version` 1.10.0,
+  the oldest OpenTofu that the layers accept. The first write of an applier keeps the
+  lineage and sets `serial` 1. The removal and `clanker destroy --cloud gcp` count no
+  resource in such a state, so they destroy nothing for the layer.
+- The layer writes the object only where no state exists. It lists the buckets of the
+  project, and the states below `<env>/` when the state bucket exists. A state that a person
+  or an applier wrote before `00-bootstrap` had this code is theirs: the layer writes no
+  object for that layer. `terraform_data.layer_state_found` keeps the answer of the first
+  run with `ignore_changes`, so the layer keeps its own objects at each later run.
+- After the first apply the applier of the layer owns the content. The object has
+  `ignore_changes = all`: after an applier writes, the google provider 8.11.0 finds that the
+  MD5 of the content differs and plans an update of `md5hash`, `crc32c` and `generation`,
+  also with `content` and `detect_md5hash` in `ignore_changes`. With `all`, OpenTofu puts
+  the prior values back over that plan, and a later run of `00-bootstrap` plans no change.
+- `deletion_policy = "ABANDON"`: the destroy of `00-bootstrap` deletes no state of a layer.
+  With `ttl_hours` above 0, `force_destroy` deletes them with the state bucket.
+- The person needs `storage.buckets.list` on the project, which the installer tests in its
+  step 2, and `storage.objects.list`, `storage.objects.create` and `storage.objects.get` on
+  the state bucket (`permissions.yaml`).
+- `tests/layer-states.tftest.hcl` checks the objects and their content with a mock provider.
+  `tests/layer-state-refresh.tftest.hcl` plans the objects with the real google provider,
+  which never reaches Google, after an applier wrote each state, and fails when the plan
+  changes an object.
 
 ## Sizes and cost estimate
 
@@ -188,7 +223,9 @@ Validated, with no cloud credentials:
 
 - `tofu fmt -check -recursive platform`
 - `tofu init -backend=false`, `tofu validate` and `tofu test` (with `mock_provider "google"`)
-  in each of the six roots, with no errors and no warnings
+  in each of the six roots, with no errors and no warnings.
+  `00-bootstrap/tests/layer-state-refresh.tftest.hcl` uses the real google provider with a
+  token that does not exist and a closed port as the endpoint of Cloud Storage
 - Each `terraform.tfvars` sets no unknown variable. It sets each variable that has no
   default, except `env_name`, `state_location`, `broker_principal`, `project_id`, `region`
   and the inputs of `10-network` that name the network, the subnet, the ranges and the
