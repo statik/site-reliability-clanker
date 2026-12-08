@@ -224,8 +224,9 @@ func policyAllowing(values ...string) *orgpolicy.GoogleCloudOrgpolicyV2Policy {
 }
 
 // Step 2 reports the organization policies that the home depends on, also the ones that
-// do not stop it: the VM of Keycloak needs OS Login, and a Cloud Run service with the
-// invoker check off is the thing that an organization may refuse.
+// do not stop it: the VM of Keycloak needs OS Login, a Cloud Run service with the invoker
+// check off is the thing that an organization may refuse, and the runner jobs on Cloud Run
+// have their VPC egress and no Binary Authorization policy.
 func TestTheGCPInstallerReportsTheOrganizationPoliciesOfTheHome(t *testing.T) {
 	s := newGCPStage(t)
 	enforced := &orgpolicy.GoogleCloudOrgpolicyV2Policy{
@@ -234,7 +235,8 @@ func TestTheGCPInstallerReportsTheOrganizationPoliciesOfTheHome(t *testing.T) {
 	s.project.Survey.Policies = map[string]*orgpolicy.GoogleCloudOrgpolicyV2Policy{
 		"run.managed.requireInvokerIam": enforced, "compute.requireOsLogin": enforced,
 		"compute.trustedImageProjects": policyAllowing("projects/fixture-project",
-			"projects/cos-cloud")}
+			"projects/cos-cloud"),
+		"run.allowedBinaryAuthorizationPolicies": policyAllowing("default")}
 	if _, err := s.install(s.input()); err != nil {
 		t.Fatalf("%v\n%s", err, s.log())
 	}
@@ -242,13 +244,13 @@ func TestTheGCPInstallerReportsTheOrganizationPoliciesOfTheHome(t *testing.T) {
 		"Organization policy run.managed.requireInvokerIam: enforced. Blocks the home: no",
 		"Organization policy compute.requireOsLogin: enforced. Blocks the home: no",
 		"Organization policy compute.trustedImageProjects: allows projects/fixture-project, " +
-			"projects/cos-cloud. Blocks the home: no"} {
+			"projects/cos-cloud. Blocks the home: no",
+		"Organization policy run.allowedVPCEgress: not set. Blocks the home: no",
+		"Organization policy run.allowedBinaryAuthorizationPolicies: allows default. Blocks " +
+			"the home: check (the runner jobs name no Binary Authorization policy"} {
 		if !strings.Contains(s.log(), want) {
 			t.Errorf("the log lacks %q:\n%s", want, s.log())
 		}
-	}
-	if strings.Contains(s.log(), "run.allowedVPCEgress") {
-		t.Error("the log shows a policy of the runners")
 	}
 }
 
@@ -261,6 +263,11 @@ func TestTheGCPInstallerChecksTheNetworkBeforeAnything(t *testing.T) {
 		{"no Private Google Access", func(s *gcpStage, _ *GCPInstallInput) {
 			s.project.Resources["regions/us-central1/subnetworks"] = []any{appsSubnet(false)}
 		}, "has no Private Google Access"},
+		{"a subnet smaller than /26", func(s *gcpStage, _ *GCPInstallInput) {
+			small := appsSubnet(true)
+			small.IpCidrRange = "10.20.0.0/27"
+			s.project.Resources["regions/us-central1/subnetworks"] = []any{small}
+		}, `has the range "10.20.0.0/27", and the runner jobs need a /26 or larger`},
 		{"a subnet of another network", func(s *gcpStage, _ *GCPInstallInput) {
 			other := appsSubnet(true)
 			other.Network = gcpComputeBase + "projects/fixture-project/global/networks/other"
@@ -286,6 +293,11 @@ func TestTheGCPInstallerChecksTheNetworkBeforeAnything(t *testing.T) {
 			s.project.Survey.Policies = map[string]*orgpolicy.GoogleCloudOrgpolicyV2Policy{
 				"compute.trustedImageProjects": policyAllowing("projects/fixture-project")}
 		}, "compute.trustedImageProjects: the list does not trust projects/cos-cloud"},
+		{"a VPC egress of Cloud Run without private ranges", func(s *gcpStage,
+			_ *GCPInstallInput) {
+			s.project.Survey.Policies = map[string]*orgpolicy.GoogleCloudOrgpolicyV2Policy{
+				"run.allowedVPCEgress": policyAllowing("all-traffic")}
+		}, "run.allowedVPCEgress: the runner jobs need the VPC egress private-ranges-only"},
 		{"an unknown access", func(_ *gcpStage, in *GCPInstallInput) { in.Access = "vpn" },
 			`--access "vpn" is not valid`},
 	}
@@ -296,7 +308,7 @@ func TestTheGCPInstallerChecksTheNetworkBeforeAnything(t *testing.T) {
 			c.change(s, &in)
 			_, err := s.install(in)
 			if err == nil || !strings.Contains(err.Error(), c.want) ||
-				!strings.Contains(err.Error(), "step 2 of 11 (Check the inputs)") {
+				!strings.Contains(err.Error(), "step 2 of 12 (Check the inputs)") {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 			if _, statErr := os.Stat(filepath.Join(s.state, "calls")); statErr == nil &&
@@ -342,7 +354,7 @@ func TestTheGCPInstallerWaitsForTheDelegation(t *testing.T) {
 	s := newGCPStage(t)
 	s.servers = []string{"ns-1.example.net."}
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 4 of 11 (Delegate the zone of the "+
+	if err == nil || !strings.Contains(err.Error(), "step 4 of 12 (Delegate the zone of the "+
 		"names)") || !strings.Contains(err.Error(), "it answers ns-1.example.net.") {
 		t.Fatalf("err = %v", err)
 	}

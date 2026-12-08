@@ -261,13 +261,11 @@ func TestTheHomePoliciesAreTheConstraintsThatTheHomeDependsOn(t *testing.T) {
 		names = append(names, policy.Constraint)
 	}
 	for _, want := range []string{"run.managed.requireInvokerIam", "compute.requireOsLogin",
-		"compute.trustedImageProjects"} {
+		"compute.trustedImageProjects", "run.allowedVPCEgress",
+		"run.allowedBinaryAuthorizationPolicies"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("the home policies %v lack %s", names, want)
 		}
-	}
-	if slices.Contains(names, "run.allowedVPCEgress") {
-		t.Errorf("the home policies %v hold a constraint of the runners", names)
 	}
 	for _, policy := range policies {
 		if policy.Constraint == "run.managed.requireInvokerIam" &&

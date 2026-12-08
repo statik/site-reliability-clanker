@@ -27,6 +27,8 @@ type gcpInstallFlags struct {
 	// its description, from scripts/release/coreimage -cloud gcp -arch amd64.
 	coreImage     string
 	coreImageInfo string
+	// runnerImage is the runner image of a development build, by its digest.
+	runnerImage string
 }
 
 // gcpInstallInput turns the flags into the input of the installer on Google Cloud.
@@ -93,11 +95,11 @@ func gcpInstaller(ctx context.Context, o options) (*setup.GCPInstaller, error) {
 }
 
 // gcpWizardInstaller is the installer on Google Cloud without its sign-in: the release of
-// this binary, or the disk image of the core of a development build. The wizard gives it the
-// sign-in of the person.
+// this binary, or the disk image of the core and the runner image of a development build.
+// The wizard gives it the sign-in of the person.
 func gcpWizardInstaller(o options) setup.GCPInstaller {
 	return setup.GCPInstaller{Release: o.release, CoreImage: o.install.gcp.coreImage,
-		CoreImageInfo: o.install.gcp.coreImageInfo}
+		CoreImageInfo: o.install.gcp.coreImageInfo, RunnerImage: o.install.gcp.runnerImage}
 }
 
 // runGCPInstall runs `clanker install --cloud gcp`.
@@ -150,4 +152,7 @@ func gcpInstallFlagSet(flags *flag.FlagSet, f *gcpInstallFlags) {
 		"-cloud gcp -arch amd64")
 	flags.StringVar(&f.coreImageInfo, "core-image-info", "", "install --cloud gcp and "+
 		"setup, a development build: the -info file of that disk image")
+	flags.StringVar(&f.runnerImage, "runner-image", "", "install --cloud gcp and setup, a "+
+		"development build: the runner image as REPOSITORY@sha256:DIGEST, an index with "+
+		"linux/amd64 that its registry gives without a sign-in")
 }

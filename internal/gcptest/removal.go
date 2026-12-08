@@ -1,12 +1,15 @@
 package gcptest
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
 
+	artifactregistry "google.golang.org/api/artifactregistry/v1"
 	"google.golang.org/api/cloudasset/v1"
 	"google.golang.org/api/iam/v1"
+	run "google.golang.org/api/run/v2"
 	sqladmin "google.golang.org/api/sqladmin/v1"
 )
 
@@ -20,6 +23,12 @@ import (
 // Cloud SQL is below /sqladmin/: "sqladmin.instances.list" answers Project.SQLInstances,
 // and "sqladmin.backups.list" Project.Backups. IAM lists the accounts of Audit.Accounts
 // ("iam.projects.serviceAccounts.list").
+//
+// Cloud Run is below /run/: "run.jobs.list" answers Project.Jobs in any location. Artifact
+// Registry is below /artifactregistry/: "artifactregistry.repositories.list" and
+// "artifactregistry.repositories.get" answer the repositories of Project.Repositories in
+// any location, and "artifactregistry.packages.delete" removes a package of one, in an
+// operation that "artifactregistry.operations.get" answers as done.
 
 // removalRoutes adds the methods of the proof of the removal to mux.
 func (p *Project) removalRoutes(mux *http.ServeMux) {
@@ -31,6 +40,67 @@ func (p *Project) removalRoutes(mux *http.ServeMux) {
 		p.answer("sqladmin.backups.list", p.listBackups))
 	mux.HandleFunc("GET /iam/v1/projects/{project}/serviceAccounts",
 		p.answer("iam.projects.serviceAccounts.list", p.listAccounts))
+	mux.HandleFunc("GET /run/v2/projects/{project}/locations/{location}/jobs",
+		p.answer("run.jobs.list", p.listJobs))
+	registry := "/artifactregistry/v1/projects/{project}/locations/{location}/"
+	mux.HandleFunc("GET "+registry+"repositories",
+		p.answer("artifactregistry.repositories.list", p.listRepositories))
+	mux.HandleFunc("GET "+registry+"repositories/{repository}",
+		p.answer("artifactregistry.repositories.get", p.getRepository))
+	mux.HandleFunc("DELETE "+registry+"repositories/{repository}/packages/{package}",
+		p.answer("artifactregistry.packages.delete", p.deletePackage))
+	mux.HandleFunc("GET "+registry+"operations/{operation}",
+		p.answer("artifactregistry.operations.get", p.getRegistryOperation))
+}
+
+// location is the parent of the regional resources of a call.
+func location(r *http.Request) string {
+	return "projects/" + r.PathValue("project") + "/locations/" + r.PathValue("location")
+}
+
+func (p *Project) listJobs(r *http.Request, _ []byte) (any, error) {
+	answer := run.GoogleCloudRunV2ListJobsResponse{Jobs: []*run.GoogleCloudRunV2Job{}}
+	for _, job := range p.Jobs {
+		answer.Jobs = append(answer.Jobs, &run.GoogleCloudRunV2Job{
+			Name: location(r) + "/jobs/" + job})
+	}
+	return answer, nil
+}
+
+func (p *Project) listRepositories(r *http.Request, _ []byte) (any, error) {
+	answer := artifactregistry.ListRepositoriesResponse{
+		Repositories: []*artifactregistry.Repository{}}
+	for _, id := range slices.Sorted(maps.Keys(p.Repositories)) {
+		answer.Repositories = append(answer.Repositories, &artifactregistry.Repository{
+			Name: location(r) + "/repositories/" + id, Format: "DOCKER"})
+	}
+	return answer, nil
+}
+
+func (p *Project) getRepository(r *http.Request, _ []byte) (any, error) {
+	id := r.PathValue("repository")
+	if _, found := p.Repositories[id]; !found {
+		return nil, notFound(location(r) + "/repositories/" + id)
+	}
+	return artifactregistry.Repository{Name: location(r) + "/repositories/" + id,
+		Format: "DOCKER"}, nil
+}
+
+func (p *Project) deletePackage(r *http.Request, _ []byte) (any, error) {
+	id, name := r.PathValue("repository"), r.PathValue("package")
+	packages, found := p.Repositories[id]
+	if !found || !slices.Contains(packages, name) {
+		return nil, notFound(location(r) + "/repositories/" + id + "/packages/" + name)
+	}
+	p.Repositories[id] = slices.DeleteFunc(packages, func(other string) bool {
+		return other == name
+	})
+	return artifactregistry.Operation{Name: location(r) + "/operations/delete-" + name}, nil
+}
+
+func (p *Project) getRegistryOperation(r *http.Request, _ []byte) (any, error) {
+	return artifactregistry.Operation{Name: location(r) + "/operations/" +
+		r.PathValue("operation"), Done: true}, nil
 }
 
 func (p *Project) searchAssets(r *http.Request, _ []byte) (any, error) {

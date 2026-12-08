@@ -77,6 +77,10 @@ type Project struct {
 	// Assets are the answers of Cloud Asset Inventory, in order; the last one repeats
 	// (removal.go).
 	Assets [][]*cloudasset.ResourceSearchResult
+	// Jobs are the names of the Cloud Run jobs of the project, and Repositories the packages
+	// of each repository of Artifact Registry by the ID of the repository (removal.go).
+	Jobs         []string
+	Repositories map[string][]string
 	// SQLInstances are the instances of Cloud SQL, and Backups their backups.
 	SQLInstances []*sqladmin.DatabaseInstance
 	Backups      []*sqladmin.Backup

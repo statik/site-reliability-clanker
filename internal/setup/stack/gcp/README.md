@@ -8,7 +8,8 @@ installer applies it from a copy.
 
 Phase 1 is everything but the core. Phase 2 (slice 4) adds the core: its template and its
 managed instance group of one, with the image that the installer imports from the release
-(`core_image`). The runners come in slice 6.
+(`core_image`). Phase 2 also adds the runners (slice 6): a Cloud Run job for each identity,
+with the runner image that the installer copies from the release (`runner_image_digest`).
 
 It has one local state. The owner keeps it: it holds the database password, the client
 secret, the passwords of the two Keycloak users and the signing key of the broker. Put it at
@@ -28,16 +29,17 @@ with `clanker-<env>-core`. The agent identities of `00-bootstrap` can touch no s
 | Part | Resources |
 |---|---|
 | APIs | Artifact Registry, Cloud Asset, Certificate Manager, Compute Engine, Cloud DNS, IAM, IAP, Cloud Run (for the runners), Secret Manager and Cloud SQL Admin. A removal leaves them enabled |
-| Service accounts | `clanker-<env>-core`, the core and the broker principal of `00-bootstrap`. `clanker-<env>-core-idp`, Keycloak. Neither has a key |
+| Service accounts | `clanker-<env>-core`, the core and the broker principal of `00-bootstrap`. `clanker-<env>-core-idp`, Keycloak. In phase 2, a runner account for each runner, with no role (see "The runners"). None has a key |
 | Settings | One Secret Manager secret for each setting of the core, `clanker-<env>-<NAME>` (see below), and three for Keycloak, `clanker-<env>-core-idp-<NAME>`. The replicas are in the region. Each secret has one accessor: the core, or Keycloak. The core also has `roles/secretmanager.viewer` on the project, because Secret Manager checks the list of secrets on the project: it shows names and metadata, never a value |
 | Database | Cloud SQL for PostgreSQL 18, edition `ENTERPRISE`, `database_tier` (`db-g1-small` for a test environment, `db-custom-1-3840` for production), one zone, 10 GB SSD that grows by itself up to 100 GB. No IPv4 address and no private services access: a Private Service Connect endpoint (an internal address and a forwarding rule `clanker-<env>-core-db` in the subnet) to the service attachment of the instance, which allows this project only. TLS is required (`ENCRYPTED_ONLY`). `database_backup_days` daily backups (7 by default) and 7 days of the log for point-in-time recovery. Deletion protection in Cloud SQL and in OpenTofu. A final backup at the deletion, kept for 30 days. The flags of the parameter group on AWS (see `database.tf`) |
-| Registry | Artifact Registry `clanker-<env>-core` for the release images (`image_registry`), which removes an image one day after it lost its tag. A remote repository `clanker-<env>-core-quay` of `https://quay.io`, through which the VM of Keycloak pulls its image. Only the service account of Keycloak may read it |
+| Registry | Artifact Registry `clanker-<env>-core` for the release images (`image_registry`), with the runner index in `<image_registry>/runner`, which removes an image one day after it lost its tag. The images that a tagged index lists stay: a cleanup policy does not delete an image that a parent manifest names. A remote repository `clanker-<env>-core-quay` of `https://quay.io`, through which the VM of Keycloak pulls its image. Only the service account of Keycloak may read it |
 | Load balancer | A regional internal Application Load Balancer on an internal address of the subnet: the proxy-only subnet `clanker-<env>-core-proxy` (unless `proxy_subnet_exists`), the forwarding rule on port 443, the HTTPS proxy with the SSL policy `MODERN` and TLS 1.2 or later, and the URL map. The URL map sends `src-<env>.<dns_domain>` to the backend service of the core and `src-<env>-idp.<dns_domain>` to Keycloak. It redirects the exact path `/` of the Keycloak name to the dashboard (302, #228), and another name to the dashboard. The backend service of the core has its health check on `/livez`, port 7070, and no backend until the group of the core joins it |
 | Names | A public Cloud DNS zone `clanker-<env>-core` for `dns_domain`, with the A records of the two names to the address of the load balancer. A regional Google-managed certificate of Certificate Manager for both names, with one regional DNS authorization of the type `PER_PROJECT_RECORD` for each name and its CNAME record in the zone |
 | Keycloak | Keycloak 26.8.2 on one VM `clanker-<env>-core-idp`: an `e2-small` of Container-Optimized OS in the first zone of the region, a Shielded VM with no external address, OS Login and no SSH key of the project, as the service account of Keycloak. `keycloak-vm.sh` starts the container at each boot: the image index of the home stack on AWS by its digest (it has linux/amd64) with the secrets that it reads from Secret Manager. The file database is on the persistent disk `clanker-<env>-core-idp-data` (10 GB). The unmanaged instance group `clanker-<env>-core-idp` holds the VM, and the backend service of Keycloak (HTTP, the named port 8080) has the health check `clanker-<env>-core-idp`, which asks for the discovery document of the realm |
 | Egress | Cloud Router and Cloud NAT `clanker-<env>-core` for the subnet only (unless `nat_exists`), with automatic addresses |
 | Images | The bucket `clanker-<env>-core-<project>` in the region, through which the installer imports the disk image of a release: uniform access, public access prevented, no soft delete, and Cloud Storage deletes an object after a day. The stack grants no role on it |
 | Core (phase 2) | The regional instance template `clanker-<env>-core-*` and the zonal managed instance group `clanker-<env>-core` of one VM in the zone of Keycloak, see below |
+| Runners (phase 2) | The Cloud Run jobs `clanker-<env>-core-<identity>` and their runner accounts, see below |
 | Firewall | `clanker-<env>-core-iap-relay`: from `35.235.240.0/20` (IAP TCP forwarding) to TCP 8443, the relay port of the core. `clanker-<env>-core-lb`: from the ranges of the health checks (`35.191.0.0/16`, `130.211.0.0/22`) and the proxy-only subnet to TCP 7070. Both target only the service account of the core. `clanker-<env>-core-idp`: the same sources to TCP 8080, the target is only the service account of Keycloak. No rule admits SSH |
 
 The provider puts the labels `clanker_env = <env>` and `clanker_layer = home` on each
@@ -45,7 +47,7 @@ resource that has labels (`default_labels`). The Cloud SQL instance gets them as
 `user_labels`, because the provider gives it no default labels. Service accounts, IAM
 members, secret versions, subnetworks, routers, firewall rules, health checks, backend
 services, instance groups, managed instance groups, URL maps, proxies, SSL policies and DNS
-records have no labels. The VM of Keycloak, its boot disk and its data disk carry them; their
+records have no labels. The Cloud Run jobs of the runners carry them. The VM of Keycloak, its boot disk and its data disk carry them; their
 names start with `clanker-<env>-core`. The template of the core carries them, and puts them on
 its boot disk; the group puts them on its VM (`all_instances_config`). The installer gives the
 image of the core the label `clanker_env`.
@@ -77,6 +79,33 @@ Phase 2, when `core_image` is the image that the installer imported
   gives the image of the last phase 2 that passed and `OPPORTUNISTIC`, so that a new template
   of a new release replaces the core once, in phase 2.
 - The apply waits until the VM runs and the group is stable (`wait_for_instances`).
+
+### The runners
+
+Phase 2, when `runner_image_digest` is the digest of the runner index that the installer
+copied to `<image_registry>/runner` (`runner.tf`):
+
+- One Cloud Run job `clanker-<env>-core-<identity>` and one runner account for each identity
+  of the broker: `planner` (`clanker-<env>-core-rp`) and `applier-<layer>` for each layer
+  above `00-bootstrap` (`clanker-<env>-core-r10` to `clanker-<env>-core-r50`). An ID token
+  proves the account, not the execution, so each identity has its own job and account.
+- A runner account has no role. Any program of a job can get the token of its account from
+  the metadata server; the runner gets the credential of its job from the core.
+- The core has `roles/run.jobsExecutorWithOverrides` and `roles/run.viewer` on each job, and
+  no role on the runner accounts: Google asks for `iam.serviceAccounts.actAs` to attach an
+  account to a job, which the person does, and not to execute the job
+  (https://cloud.google.com/run/docs/configuring/jobs/service-identity,
+  https://cloud.google.com/run/docs/execute/jobs).
+- Each job runs the image by its digest in gen2, with 1 vCPU and 2 GiB, one task, no retry
+  and a task timeout of 75 minutes, which the core shortens for each job with an override.
+  It sets no command: the entry point of the image runs, as on Fargate.
+- Direct VPC egress puts each task in the subnet with `PRIVATE_RANGES_ONLY`: the traffic to
+  the load balancer goes through the network, the rest does not. The subnet must be /26 or
+  larger, and step 2 of the installer checks it. An organization policy
+  `run.allowedVPCEgress` that does not allow `private-ranges-only` stops step 2.
+- The setting `CLANKER_GCP_RUNNER` gives the core the jobs and the accounts. The JSON of
+  `tests/runner-setting.json` is what `tofu test` expects of the stack and what the core
+  reads in `cmd/clanker/gcprunnersetting_test.go`.
 
 The load balancer has no listener on port 80. Google bills a regional internal Application
 Load Balancer for at least three proxies on each forwarding rule, so a redirect on port 80
@@ -142,6 +171,7 @@ changes them.
 | `CLANKER_RELAY_ADDR` | `0.0.0.0:8443`: the relay port of the core, which the tunnel of the desktop app reaches |
 | `CLANKER_RELAY_TARGET` | `<address of the load balancer>:443`: the one destination of the relay |
 | `CLANKER_T3_APPROVERS` | `t3_approvers`, only when it is set |
+| `CLANKER_GCP_RUNNER` | Phase 2: the project, the region, the container `runner`, and the job, the email and the unique ID of the account of each runner, as JSON (`tests/runner-setting.json`) |
 
 The core lists the secrets with the filter `name:clanker-<env>-` and reads each one whose
 rest is a setting name (`internal/gcpsecrets`). The rest of a secret of Keycloak starts with
@@ -169,6 +199,7 @@ the core reads neither.
 | `database_deletion_protection`, `database_final_backup` | Default `true`. The removal sets the first to `false`, and the second to `false` when the person wants no final backup |
 | `t3_approvers` | 1 or 2, or `null` for no setting |
 | `core_image` | The image of the core, `projects/<project>/global/images/<name>`, or `null` (default) for phase 1 |
+| `runner_image_digest` | The digest of the runner index in `<image_registry>/runner`, `sha256:<hex>`, or `null` (default) for no runner |
 | `core_update_type` | `PROACTIVE` (default) or `OPPORTUNISTIC`: how the group of the core takes a new template |
 
 ## Order
@@ -197,7 +228,8 @@ the core reads neither.
 3. `tofu destroy`. Cloud SQL takes the final backup when it deletes the instance and keeps
    it for 30 days.
 4. Delete the images of the core: the images with the label `clanker_env = <env>` whose name
-   starts with `clanker-<env>-core-`. The installer made them outside the state.
+   starts with `clanker-<env>-core-`. The installer made them outside the state. The runner
+   images went with the repository; if it is still there, delete its package `runner`.
 5. Delete the NS records of `dns_domain` in the parent zone. A delegation to a zone that no
    longer exists lets someone else serve the names.
 
@@ -218,7 +250,8 @@ free tiers or taxes. Check them with the pricing calculator before a decision.
 | The core (phase 2) | `e2-small` | about 12 |
 | Disk of the core | 10 GB, balanced | about 1 |
 | Images of the core, the bucket, the backups before upgrades | two images of about 40 MB, three on-demand backups of a small database | less than 1 |
-| **Total** | | **about 138** |
+| The runners (phase 2) | 6 Cloud Run jobs, billed for 1 vCPU and 2 GiB only while a task runs, and the runner index of each release in the registry | about 1 |
+| **Total** | | **about 139** |
 
 `db-custom-1-3840` adds about 25 USD a month.
 
@@ -241,10 +274,15 @@ Validated, with no Google Cloud credentials:
   autohealing on `/livez`, no surge, the update type of phase 1, labels, the wait); the
   backend of the backend service; the plan failures for an image that is not of a project
   and an unknown update type. Each of 17 rules of phase 2 was broken once, and a run failed
-  each time.
-- `internal/setup/stack`: the default labels of the provider, and the same Keycloak as on AWS.
+  each time. The runners: none in phase 1; a job and an account for each identity; one task,
+  no retry, gen2, the timeout, the image by its digest, the container and its limits, no
+  command; the egress; the two roles of the core on each job and nothing more; no role of a
+  runner account; the setting against `tests/runner-setting.json`; the names for an
+  environment of 13 characters; the plan failure for an image by its tag.
+- `internal/setup/stack`: the default labels of the provider, the same Keycloak as on AWS, and
+  that no part of the stack but the jobs and the setting names a runner account.
 
-Not done: no plan or apply of phase 2 against Google Cloud. Not known yet: that the image
+Not done: no plan or apply of phase 2 against Google Cloud, and no runner job ran. Not known yet: that the image
 of the release boots from a regional instance template with `VIRTIO_NET`; that a zonal
 group takes a regional health check for its autohealing as the documentation says; that an
 unmanaged and a managed instance group take the balancing mode `UTILIZATION` in a regional

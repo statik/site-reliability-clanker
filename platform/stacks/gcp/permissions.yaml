@@ -798,8 +798,8 @@ entries:
   # ---------------------------------------------------------------------------------------
   # home: what the person needs to survey the project, import the core image and install
   # the home stack of the control plane (#388). Phase 1 of the stack is built
-  # (internal/setup/stack/gcp); the core group, the runners, the state bucket and the
-  # tunnel are planned.
+  # (internal/setup/stack/gcp), and phase 2 adds the core group and the jobs of the runners;
+  # the state bucket and the tunnel are planned.
   # ---------------------------------------------------------------------------------------
   - layer: home
     roles: [person]
@@ -996,12 +996,25 @@ entries:
   - layer: home
     roles: [person]
     resource: runners
+    phases: [create, update]
+    permissions: [run.jobs.create, run.jobs.get, run.jobs.update, run.jobs.getIamPolicy,
+      run.jobs.setIamPolicy, run.operations.get, iam.serviceAccounts.actAs,
+      artifactregistry.repositories.downloadArtifacts]
+    source: [internal/setup/stack/gcp, "doc https://cloud.google.com/run/docs/create-jobs"]
+    note: >-
+      One Cloud Run job per runner, which runs as its runner account: attaching the account
+      needs actAs on it, and the job needs to read its image in the repository of the home.
+      Each job has the bindings of the core, which runs it, on the job alone.
+  - layer: home
+    roles: [person]
+    resource: runner image
     phases: [create]
-    permissions: [run.jobs.create, run.jobs.get, run.jobs.getIamPolicy, run.jobs.setIamPolicy,
-      run.operations.get, iam.serviceAccounts.actAs]
-    planned: true
-    source: [survey, "design #388"]
-    note: Cloud Run jobs that run as the runner account.
+    permissions: [artifactregistry.repositories.downloadArtifacts,
+      artifactregistry.repositories.uploadArtifacts]
+    source: [internal/setup/gcprunnerimage.go]
+    note: >-
+      The installer copies the runner index of the release into <image_registry>/runner
+      with the access token of the person, and reads the tag back.
   - layer: home
     roles: [person]
     resource: tunnel
@@ -1022,11 +1035,14 @@ entries:
       compute.subnetworks.delete, compute.routers.delete, compute.firewalls.delete,
       secretmanager.secrets.delete, artifactregistry.repositories.delete, run.services.delete,
       certificatemanager.certs.delete, certificatemanager.dnsauthorizations.delete,
-      dns.managedZones.delete, dns.resourceRecordSets.delete, iam.serviceAccounts.delete]
+      dns.managedZones.delete, dns.resourceRecordSets.delete, iam.serviceAccounts.delete,
+      run.jobs.delete, artifactregistry.repositories.get, artifactregistry.packages.delete]
     source: [internal/setup/gcpuninstall.go]
     note: >-
       `clanker uninstall --cloud gcp`: a plan for the database alone turns off its deletion
       protection, the destroy removes the home, and the list of backups finds the final one.
+      The runner images go with the repository; when it is still there, the removal deletes
+      the package runner.
   - layer: home
     roles: [person]
     resource: removal proof
@@ -1037,7 +1053,7 @@ entries:
       compute.regionUrlMaps.list, compute.regionTargetHttpsProxies.list,
       compute.regionSslPolicies.list, compute.regionNetworkEndpointGroups.list,
       secretmanager.secrets.list, cloudsql.instances.list,
-      resourcemanager.projects.getIamPolicy]
+      resourcemanager.projects.getIamPolicy, run.jobs.list, artifactregistry.repositories.list]
     source: [internal/setup/gcpprove.go]
     note: >-
       The proof that nothing is left: Cloud Asset Inventory by the label clanker_env, and lists

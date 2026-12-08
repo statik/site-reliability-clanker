@@ -87,34 +87,34 @@ type plan struct {
 	region  string
 }
 
-// constraint is a constraint that can touch the plan, and the check of its rules. home says
-// that the home stack depends on it, so the installer reads it before it creates anything.
+// constraint is a constraint that can touch the home stack, and the check of its rules. The
+// installer reads each one before it creates anything.
 type constraint struct {
 	name  string
 	check func(r rules, p plan) (string, string)
-	home  bool
 }
 
 // constraints are the constraints that the survey reads, in the order of the report.
 var constraints = []constraint{
-	{"compute.trustedImageProjects", trustedImages, true},
-	{"compute.requireShieldedVm", shieldedVM, true},
+	{"compute.trustedImageProjects", trustedImages},
+	{"compute.requireShieldedVm", shieldedVM},
 	{"compute.requireOsLogin", always(No, "the VM of Keycloak sets enable-oslogin to TRUE, "+
-		"and the plan opens no SSH port"), true},
-	{"gcp.resourceLocations", locations, true},
+		"and the plan opens no SSH port")},
+	{"gcp.resourceLocations", locations},
 	{"compute.vmExternalIpAccess", always(No, "the core, Keycloak and the runners have no "+
-		"external IP"), true},
+		"external IP")},
 	{"compute.restrictVpcPeering", always(No, "Cloud SQL is reached through Private Service "+
-		"Connect, not through VPC peering"), true},
-	{"compute.restrictLoadBalancerCreationForTypes", loadBalancers, true},
-	{"gcp.restrictNonCmekServices", cmek, true},
+		"Connect, not through VPC peering")},
+	{"compute.restrictLoadBalancerCreationForTypes", loadBalancers},
+	{"gcp.restrictNonCmekServices", cmek},
 	{"iam.allowedPolicyMemberDomains", always(No, "the plan grants roles to service "+
-		"accounts of the project only"), true},
+		"accounts of the project only")},
 	{"iam.disableServiceAccountKeyCreation", always(No, "the plan makes no service account "+
-		"key"), true},
+		"key")},
 	{"run.managed.requireInvokerIam", always(No, "Keycloak runs on a VM, not on Cloud Run, so "+
-		"no service needs the invoker check off; the runners are Cloud Run jobs"), true},
-	{"run.allowedVPCEgress", runEgress, false},
+		"no service needs the invoker check off; the runners are Cloud Run jobs")},
+	{"run.allowedVPCEgress", runEgress},
+	{"run.allowedBinaryAuthorizationPolicies", binaryAuthorization},
 }
 
 // evaluate returns the line of the report for the effective rules of a constraint.
@@ -213,7 +213,7 @@ func loadBalancers(r rules, _ plan) (string, string) {
 // planServices are the services in which the plan keeps data with Google-managed keys.
 var planServices = []string{"compute.googleapis.com", "sqladmin.googleapis.com",
 	"storage.googleapis.com", "secretmanager.googleapis.com",
-	"artifactregistry.googleapis.com"}
+	"artifactregistry.googleapis.com", "run.googleapis.com"}
 
 // cmek checks that no service of the plan must use a customer-managed key. The values of
 // the constraint are the services that must.
@@ -235,17 +235,33 @@ func cmek(r rules, _ plan) (string, string) {
 	return No, "no service of the plan needs a customer-managed key"
 }
 
+// runnerEgress is the VPC egress of the runner jobs, which reach the core through the
+// network with Direct VPC egress and the Google APIs on their own.
+const runnerEgress = "private-ranges-only"
+
 // runEgress checks that the runner jobs may send the traffic for private ranges through
-// the network.
+// the network with Direct VPC egress: the constraint lists the allowed settings of Cloud Run
+// resources (https://cloud.google.com/resource-manager/docs/organization-policy/
+// org-policy-constraints).
 func runEgress(r rules, _ plan) (string, string) {
 	switch {
-	case r.denyAll:
-		return Yes, "the runner jobs need egress through the network"
-	case r.allowAll || len(r.allowed) == 0 || contains(r.allowed, "private-ranges-only"):
+	case r.denyAll || contains(r.denied, runnerEgress):
+		return Yes, "the runner jobs need the VPC egress " + runnerEgress
+	case r.allowAll || len(r.allowed) == 0 || contains(r.allowed, runnerEgress):
 		return No, "the runner jobs may send the traffic for private ranges through the network"
 	}
-	return Check, "the runner jobs must use one of the allowed settings: " +
-		strings.Join(r.allowed, ", ")
+	return Yes, "the runner jobs need the VPC egress " + runnerEgress + ", and the allowed " +
+		"settings are " + strings.Join(r.allowed, ", ")
+}
+
+// binaryAuthorization checks the Binary Authorization policies that Cloud Run resources may
+// name. The runner jobs name none, and the constraint does not say whether it admits that.
+func binaryAuthorization(r rules, _ plan) (string, string) {
+	if r.allowAll {
+		return No, "the runner jobs may name any policy, and they name none"
+	}
+	return Check, "the runner jobs name no Binary Authorization policy: check that the " +
+		"constraint admits a Cloud Run job without one"
 }
 
 // contains reports whether values holds value, also with the prefix "is:".

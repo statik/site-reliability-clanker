@@ -1298,8 +1298,8 @@ Run, and no Google Cloud layer was planned or applied.
   and of `applier-<layer>` for each layer that the control plane applies. Each identity needs
   its own job and its own account, because an ID token proves the account, not the
   execution. `unique_id` is the number in the `sub` claim of the ID tokens of the account; it
-  must be digits only. `gcprunner.Config.Check` checks the rest. The home stack must write the
-  setting; that is not built (PR 9).
+  must be digits only. `gcprunner.Config.Check` checks the rest. Phase 2 of the home stack
+  writes the setting (see "The runner jobs of the home stack" below).
 - **The core URL.** The runners reach the core at `CLANKER_CORE_URL` when it is set, else at
   `CLANKER_PUBLIC_URL` without a trailing `/`: the name of the dashboard on the internal load
   balancer. It must be `https`. It is also the audience of the ID tokens, exactly as given.
@@ -1334,6 +1334,52 @@ Run, and no Google Cloud layer was planned or applied.
   `cmd/clanker/cloudrunner_test.go` the runner, `internal/gcemetadata` the ID token and
   `internal/gcptarget/retry_test.go` the retries. Each new rule was broken once, and a test
   failed each time.
+
+### The runner jobs of the home stack
+
+PR 9a of slice 6. Built and tested offline; no job was created or ran on Google Cloud.
+
+- **The stack.** Phase 2 (`runner_image_digest` set) adds `internal/setup/stack/gcp/runner.tf`:
+  a Cloud Run job `clanker-<env>-core-<identity>` and a runner account
+  (`clanker-<env>-core-rp`, `-r10` to `-r50`) for `planner` and for `applier-<layer>` of each
+  layer above `00-bootstrap`. A runner account has no role. The core has
+  `roles/run.jobsExecutorWithOverrides` and `roles/run.viewer` on each job, and no role on the
+  runner accounts: Google asks for actAs to attach an account to a job, not to execute it
+  (https://cloud.google.com/run/docs/configuring/jobs/service-identity,
+  https://cloud.google.com/run/docs/execute/jobs). Each job: the runner index by its digest,
+  gen2, 1 vCPU and 2 GiB, one task, `max_retries` 0, a task timeout of 75 minutes, the
+  container `runner` with the entry point of the image, and Direct VPC egress into the subnet
+  with `PRIVATE_RANGES_ONLY`. Phase 2 writes `CLANKER_GCP_RUNNER`; the core starts with it
+  and without `CLANKER_GCP_BOOTSTRAP`, and then plans no layer (`gcpNoRunner`).
+- **The installer.** Step 7 of 12, "Copy the runner image", after Keycloak answers: the runner
+  index of the release (both platforms, by digest) into `<image_registry>/runner` with the
+  tag of the release, with the access token of the person as `oauth2accesstoken`, in this
+  process. A development build gives `--runner-image REPOSITORY@sha256:DIGEST` (an index
+  that its registry gives without a sign-in, such as one of `scripts/release/push-images.sh`),
+  copied with the tag `dev-<12 hex>`. The copy refuses an index or an image without
+  linux/amd64 before it writes, and also when the target holds it already. Phase 2 gives the
+  digest to the stack; the record keeps it as `runner_digest` only when the core was healthy,
+  and phase 1 of the next run keeps the jobs with it. Step 2 stops on a subnet smaller than
+  /26, which Direct VPC egress needs.
+- **The removal.** The destroy deletes the jobs and the runner accounts. The runner images
+  are in the repository of the home, which the destroy deletes; step 5, "Delete the images of
+  the core and the runner", checks that the repository is gone, and deletes its package
+  `runner` when it is not. The proof also lists the Cloud Run jobs and the repositories of
+  Artifact Registry named `clanker-<env>-core*`; the list of service accounts by the prefix
+  covers the runner accounts.
+- **Tests.** `tests/home.tftest.hcl` (9 runs of the runners), `tests/runner-setting.json`
+  with `cmd/clanker/gcprunnersetting_test.go` (the JSON that the stack writes is the JSON that
+  the core reads), `TestNoPartOfTheGCPHomeStackButTheJobsNamesARunnerAccount`,
+  `internal/setup/gcprunnerimage_test.go`, the platform test of `imagecopy_test.go`, and the
+  removal and survey tests.
+- **Not known before a live run.** That `roles/run.viewer` on the job lets the core read the
+  executions of the job; that Cloud Run pulls the image of the home repository with its service
+  agent and no grant; the time that Direct VPC egress takes to connect at the start of a task
+  (Google documents a minute or more): the first fetch of the runner asks again only on 503,
+  not when it cannot connect; that a job that runs for more than an hour keeps its connections
+  (Google documents breaks); whether the provider shows a change of `network` or `subnetwork`
+  on each plan; whether `run.allowedBinaryAuthorizationPolicies` admits a job without a
+  policy.
 
 Tests use `internal/gcptest`: `Metadata` is a stand-in for the metadata server (the header,
 a token, 404 for an instance with no service account, 503 for the first calls), and the
@@ -1589,7 +1635,8 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
 - **Survey.** `clanker gcp survey` and step 2 read `run.managed.requireInvokerIam` and
   `compute.requireOsLogin`, and `compute.trustedImageProjects` must now allow
   `projects/cos-cloud` too. `run.allowedIngress` is gone: nothing of the home is a Cloud
-  Run service. `run.allowedVPCEgress` stays in the survey for the runners (slice 6).
+  Run service. Step 2 also reads `run.allowedVPCEgress`, which stops it when it does not
+  allow `private-ranges-only`, and `run.allowedBinaryAuthorizationPolicies` (slice 6).
 - **The live state after #444.** The state holds the 84 resources that the first apply made.
   The Cloud Run service failed at its creation, and the serverless NEG, the Keycloak backend
   service, the URL map, the HTTPS proxy and the forwarding rule of the load balancer
@@ -1609,7 +1656,9 @@ is the comment of 2026-12-04 on #388. It was built and tested offline; nothing w
 ### Phase 2: the core
 
 Slice 4 of #388. The stack is in `internal/setup/stack/gcp/core.tf` (its README, "The core").
-`clanker install --cloud gcp` now runs eleven steps; the first six are those of phase 1.
+`clanker install --cloud gcp` ran eleven steps; the first six are those of phase 1. Since
+PR 9a, step 7 copies the runner image (see "The runner jobs of the home stack"), so the
+steps from 7 below are one later.
 
 1. The sign-in and OpenTofu, and the disk image of the core: the x86-64 asset
    `clanker-core-gcp-amd64.tar.gz` of the release of this binary (`core_image_gcp_amd64` of

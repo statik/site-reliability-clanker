@@ -18,7 +18,7 @@ var GCPRemoveSteps = []string{
 	"Turn off the deletion protection of the database",
 	"Delete the backups of the upgrades of the database",
 	"Destroy the home of the control plane",
-	"Delete the images of the core",
+	"Delete the images of the core and the runner",
 	"Find the final backup of the database",
 	"Check that nothing is left",
 }
@@ -146,7 +146,8 @@ func (r *gcpRun) deleteUpgradeBackups(ctx context.Context) error {
 }
 
 // deleteImages deletes the images of the core of the environment, which the installer made
-// outside the state. The destroy removed the template that used them.
+// outside the state, and the runner images that it copied. The destroy removed the template
+// and the jobs that used them.
 func (r *gcpRun) deleteImages(ctx context.Context) error {
 	images, err := r.compute(ctx)
 	if err != nil {
@@ -166,6 +167,10 @@ func (r *gcpRun) deleteImages(ctx context.Context) error {
 	if len(names) == 0 {
 		r.log("The environment has no image of the core.")
 	}
+	if err := r.deleteRunnerImages(ctx); err != nil {
+		return err
+	}
+	r.record.Runner, r.record.RunnerDigest = gcpRunnerImage{}, ""
 	return r.save()
 }
 

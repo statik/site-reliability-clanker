@@ -79,8 +79,9 @@ func gcpInput(state State) GCPInstallInput {
 		DatabaseTier: place.DatabaseTier}
 }
 
-// reviewGCP lists what the installation creates in the project: phase 1 and the core. The
-// installer checks the inputs against the project in its second step, before the plan.
+// reviewGCP lists what the installation creates in the project: phase 1, the core and the
+// runners. The installer checks the inputs against the project in its second step, before
+// the plan.
 func (s *Server) reviewGCP(state State) (any, error) {
 	if state.GCPPlace == nil {
 		return nil, invalid("choose the network of the control plane before the review")
@@ -106,6 +107,9 @@ func (s *Server) reviewGCP(state State) (any, error) {
 			"from the disk image of the release"},
 		{Action: "Add", ID: name, Type: "Template and managed instance group of the core: " +
 			"one e2-small, autohealing on /livez"},
+		{Action: "Add", ID: name + "/runner", Type: "Runner image, copied from the release"},
+		{Action: "Add", ID: name + "-<identity>", Type: "Cloud Run job of each runner, with " +
+			"a service account that has no role"},
 	}
 	if place.WithoutDenyGuard {
 		review = append(review, Change{Action: "Keep", ID: "deny guard",

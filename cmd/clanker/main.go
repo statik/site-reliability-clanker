@@ -65,7 +65,7 @@ Usage:
   clanker install --cloud gcp --env NAME --project ID --region NAME --network PATH
           --subnet PATH --dns-domain DOMAIN [--proxy-subnet-range RANGE]
           [--access network|tunnel] [--deny-guard=false] [--database-tier TIER]
-          [--core-image FILE --core-image-info FILE]
+          [--core-image FILE --core-image-info FILE --runner-image REPOSITORY@DIGEST]
                                     create the control plane on Google Cloud. Phase 1 is the
                                     home stack (service accounts, Secret Manager, Cloud SQL
                                     through Private Service Connect, Artifact Registry, the
@@ -73,12 +73,15 @@ Usage:
                                     of DOMAIN, Cloud NAT, the firewall rules and Keycloak),
                                     then the 4 NS records to add in the parent zone of
                                     DOMAIN, a wait for the certificate and a request to
-                                    Keycloak through the load balancer. Then the image of the
-                                    core from the x86-64 disk image of the release (a
-                                    development build gives it with --core-image and
-                                    --core-image-info), a backup of the database before an
-                                    upgrade, phase 2 (the core in a managed instance group of
-                                    one, whose serial port the run shows), a request to the
+                                    Keycloak through the load balancer. Then a copy of the
+                                    runner image of the release into Artifact Registry (a
+                                    development build gives it with --runner-image), the
+                                    image of the core from the x86-64 disk image of the
+                                    release (a development build gives it with --core-image
+                                    and --core-image-info), a backup of the database before
+                                    an upgrade, phase 2 (the core in a managed instance
+                                    group of one, whose serial port the run shows, and a
+                                    Cloud Run job for each runner), a request to the
                                     dashboard through the load balancer (with --access
                                     tunnel through the IAP tunnel) and the removal of old
                                     images. Without the right to create the IAM deny policy

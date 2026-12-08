@@ -206,6 +206,21 @@ variable "core_image" {
   }
 }
 
+variable "runner_image_digest" {
+  description = <<-EOT
+    The digest of the runner index that the installer copied to <image_registry>/runner, as
+    sha256:<hex>: it must list linux/amd64, which Cloud Run runs. null is phase 1: no runner
+    job, no runner account and no setting CLANKER_GCP_RUNNER.
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.runner_image_digest == null || can(regex("^sha256:[0-9a-f]{64}$", var.runner_image_digest))
+    error_message = "runner_image_digest must be a digest sha256:<64 hex digits>."
+  }
+}
+
 variable "core_update_type" {
   description = <<-EOT
     How the group of the core takes a new template. PROACTIVE replaces the core at once: phase

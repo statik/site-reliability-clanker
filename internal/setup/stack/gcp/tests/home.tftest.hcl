@@ -1043,3 +1043,215 @@ run "the_group_takes_a_new_template_in_one_of_two_ways" {
 
   expect_failures = [var.core_update_type]
 }
+
+run "phase_1_has_no_runner" {
+  command = apply
+
+  assert {
+    condition = (
+      length(google_service_account.runner) == 0 &&
+      length(google_cloud_run_v2_job.runner) == 0 &&
+      length(google_cloud_run_v2_job_iam_member.core) == 0 &&
+      !contains(keys(google_secret_manager_secret.core), "CLANKER_GCP_RUNNER")
+    )
+    error_message = "Phase 1 must have no runner account, no runner job and no CLANKER_GCP_RUNNER."
+  }
+
+  assert {
+    condition     = contains(keys(google_project_service.home), "run.googleapis.com")
+    error_message = "The stack must enable Cloud Run for the runners."
+  }
+}
+
+run "phase_2_has_a_job_and_an_account_for_each_identity" {
+  command = apply
+
+  variables {
+    runner_image_digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+
+  assert {
+    condition = (
+      toset(keys(google_cloud_run_v2_job.runner)) == toset(["planner", "applier-10-network",
+      "applier-20-cluster", "applier-30-data", "applier-40-platform", "applier-50-app"]) &&
+      toset(keys(google_service_account.runner)) == toset(keys(google_cloud_run_v2_job.runner))
+    )
+    error_message = "Each identity of internal/gcprunner, the planner and the applier of each layer above 00-bootstrap, must have a job and an account."
+  }
+
+  assert {
+    condition = (
+      google_service_account.runner["planner"].account_id == "clanker-test-core-rp" &&
+      google_service_account.runner["applier-10-network"].account_id == "clanker-test-core-r10" &&
+      google_service_account.runner["applier-50-app"].account_id == "clanker-test-core-r50" &&
+      length(distinct([for account in google_service_account.runner : account.account_id])) == 6
+    )
+    error_message = "Each runner account must be clanker-<env>-core-<end> of its own identity."
+  }
+
+  assert {
+    condition = alltrue([
+      for identity, job in google_cloud_run_v2_job.runner :
+      job.name == "clanker-test-core-${identity}" && job.location == "us-central1" &&
+      job.template[0].template[0].service_account == google_service_account.runner[identity].email
+    ])
+    error_message = "Each job must be clanker-<env>-core-<identity> in the region, and run as the account of its identity."
+  }
+
+  assert {
+    condition     = contains(keys(google_secret_manager_secret.core), "CLANKER_GCP_RUNNER")
+    error_message = "Phase 2 must write CLANKER_GCP_RUNNER."
+  }
+}
+
+run "each_job_runs_one_task_of_the_runner_index_and_never_again" {
+  command = apply
+
+  variables {
+    runner_image_digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+
+  assert {
+    condition = alltrue([
+      for job in google_cloud_run_v2_job.runner :
+      job.template[0].task_count == 1 &&
+      job.template[0].template[0].max_retries == 0 &&
+      job.template[0].template[0].execution_environment == "EXECUTION_ENVIRONMENT_GEN2" &&
+      job.template[0].template[0].timeout == "4500s" &&
+      !job.deletion_protection
+    ])
+    error_message = "Each job must run one task on gen2 with no retry, which would apply again, for 75 minutes, and let the removal delete it."
+  }
+
+  assert {
+    condition = alltrue([
+      for job in google_cloud_run_v2_job.runner :
+      length(job.template[0].template[0].containers) == 1 &&
+      job.template[0].template[0].containers[0].name == "runner" &&
+      job.template[0].template[0].containers[0].image == "us-central1-docker.pkg.dev/test-project/clanker-test-core/runner@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" &&
+      length(coalesce(job.template[0].template[0].containers[0].command, [])) == 0 &&
+      length(coalesce(job.template[0].template[0].containers[0].args, [])) == 0 &&
+      job.template[0].template[0].containers[0].resources[0].limits == tomap({ cpu = "1", memory = "2Gi" })
+    ])
+    error_message = "Each job must run the entry point of the runner image of the registry of the home by its digest, in the container runner, with 1 vCPU and 2 GiB."
+  }
+}
+
+run "each_job_reaches_only_private_ranges_through_the_subnet" {
+  command = apply
+
+  variables {
+    runner_image_digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+
+  assert {
+    condition = alltrue([
+      for job in google_cloud_run_v2_job.runner :
+      job.template[0].template[0].vpc_access[0].egress == "PRIVATE_RANGES_ONLY" &&
+      job.template[0].template[0].vpc_access[0].connector == null &&
+      length(job.template[0].template[0].vpc_access[0].network_interfaces) == 1 &&
+      job.template[0].template[0].vpc_access[0].network_interfaces[0].network == var.network &&
+      job.template[0].template[0].vpc_access[0].network_interfaces[0].subnetwork == var.subnet
+    ])
+    error_message = "Each job must send the traffic for private ranges, the load balancer of the core, through the subnet by Direct VPC egress."
+  }
+}
+
+run "the_core_may_run_watch_and_cancel_each_job_and_nothing_more" {
+  command = apply
+
+  variables {
+    runner_image_digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+
+  assert {
+    condition = (
+      length(google_cloud_run_v2_job_iam_member.core) == 12 &&
+      alltrue([
+        for key, binding in google_cloud_run_v2_job_iam_member.core :
+        binding.member == "serviceAccount:clanker-test-core@test-project.iam.gserviceaccount.com" &&
+        binding.location == "us-central1" &&
+        binding.name == google_cloud_run_v2_job.runner[split("/", key)[0]].name &&
+        contains(["roles/run.jobsExecutorWithOverrides", "roles/run.viewer"], binding.role)
+      ]) &&
+      length(distinct([for binding in google_cloud_run_v2_job_iam_member.core : "${binding.name} ${binding.role}"])) == 12
+    )
+    error_message = "The core must have roles/run.jobsExecutorWithOverrides and roles/run.viewer on each job, and no other role on a job."
+  }
+}
+
+run "no_runner_account_has_a_role" {
+  command = apply
+
+  variables {
+    runner_image_digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+
+  assert {
+    condition = length(setintersection(
+      toset([for account in google_service_account.runner : account.member]),
+      toset(concat(
+        [google_project_iam_member.core_lists_secrets.member, google_project_iam_member.keycloak_writes_logs.member],
+        [for binding in google_secret_manager_secret_iam_member.core : binding.member],
+        [for binding in google_secret_manager_secret_iam_member.idp : binding.member],
+        [google_artifact_registry_repository_iam_member.keycloak_pulls.member],
+        [for binding in google_cloud_run_v2_job_iam_member.core : binding.member],
+      )),
+    )) == 0
+    error_message = "No runner account may have a role: any program of its job can get its token."
+  }
+}
+
+# tests/runner-setting.json is the setting that cmd/clanker reads in
+# TestTheCoreReadsTheRunnerSettingOfTheHomeStack. A mock provider gives each account a random
+# email and unique ID, so the run compares those with the account of each identity.
+run "the_runner_setting_is_the_json_that_the_core_reads" {
+  command = apply
+
+  variables {
+    runner_image_digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+
+  assert {
+    condition = jsondecode(nonsensitive(google_secret_manager_secret_version.core["CLANKER_GCP_RUNNER"].secret_data)) == merge(
+      jsondecode(file("tests/runner-setting.json")),
+      {
+        runners = {
+          for identity, runner in jsondecode(file("tests/runner-setting.json")).runners :
+          identity => merge(runner, {
+            email     = google_service_account.runner[identity].email
+            unique_id = google_service_account.runner[identity].unique_id
+          })
+        }
+      },
+    )
+    error_message = "CLANKER_GCP_RUNNER must be tests/runner-setting.json, with the email and the unique ID of the account of each identity."
+  }
+}
+
+run "the_runner_accounts_and_jobs_fit_an_environment_of_13_characters" {
+  command = plan
+
+  variables {
+    env_name            = "abcdefghijklm"
+    runner_image_digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+
+  assert {
+    condition = (
+      alltrue([for account in google_service_account.runner : length(account.account_id) <= 30]) &&
+      alltrue([for job in google_cloud_run_v2_job.runner : length(job.name) <= 49])
+    )
+    error_message = "The runner accounts must fit the 30 characters of an ID, and the jobs 49 characters."
+  }
+}
+
+run "a_runner_image_by_tag_fails_the_plan" {
+  command = plan
+
+  variables {
+    runner_image_digest = "v0.5.0"
+  }
+
+  expect_failures = [var.runner_image_digest]
+}

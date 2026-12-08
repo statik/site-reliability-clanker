@@ -1234,8 +1234,9 @@ function drawGcpCreate() {
     el("p", { class: "lead" }, failed
       ? "Fix the cause that the log names, then press Create again. It goes on from the step that failed."
       : "This takes a while: the database and the certificate take the longest. When the log shows the 4 NS " +
-        "records, add them in the parent zone of the domain; the installer waits for them. Then it makes the " +
-        "image of the core, starts the core and shows its serial port."),
+        "records, add them in the parent zone of the domain; the installer waits for them. Then it copies the " +
+        "runner image, makes the image of the core, starts the core with a Cloud Run job for each runner and " +
+        "shows its serial port."),
     jobSteps(view.job),
     plansBlock(view.job),
     jobBlock(),
@@ -1254,8 +1255,8 @@ function drawGcpDone() {
   return [
     el("h1", {}, "Your control plane runs in Google Cloud."),
     el("p", { class: "lead" }, "The dashboard and Keycloak answer behind the internal load balancer with its " +
-      "certificate. The core has no runner yet, so it plans no layer: the runners and 00-bootstrap are not built " +
-      "for Google Cloud yet."),
+      "certificate. The core starts its runners on Cloud Run. It plans no layer until clanker bootstrap --cloud " +
+      "gcp writes the setting CLANKER_GCP_BOOTSTRAP, which the core reads when it starts."),
     el("dl", { class: "facts" },
       el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, result.dashboard_url)),
       el("div", {}, el("dt", {}, "Keycloak"), el("dd", {}, result.keycloak_url)),

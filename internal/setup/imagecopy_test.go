@@ -96,16 +96,23 @@ func (r *testRegistry) pushIndex(t *testing.T, repository, tag string) release.I
 func (r *testRegistry) pushRunnerIndex(t *testing.T, repository, tag string,
 ) (release.Image, v1.Image) {
 	t.Helper()
+	index, images := r.pushPlatformIndex(t, repository, tag, "arm64", "amd64")
+	return index, images["arm64"]
+}
+
+// pushPlatformIndex writes an index of a linux image for each architecture to repository:tag,
+// and returns the index and its images by architecture.
+func (r *testRegistry) pushPlatformIndex(t *testing.T, repository, tag string,
+	architectures ...string) (release.Image, map[string]v1.Image) {
+	t.Helper()
 	var index v1.ImageIndex = mutate.IndexMediaType(empty.Index, types.OCIImageIndex)
-	var arm64 v1.Image
-	for _, architecture := range []string{"arm64", "amd64"} {
+	images := map[string]v1.Image{}
+	for _, architecture := range architectures {
 		image, err := random.Image(256, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if architecture == "arm64" {
-			arm64 = image
-		}
+		images[architecture] = image
 		index = mutate.AppendManifests(index, mutate.IndexAddendum{Add: image,
 			Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux",
 				Architecture: architecture}}})
@@ -118,7 +125,7 @@ func (r *testRegistry) pushRunnerIndex(t *testing.T, repository, tag string,
 		t.Fatal(err)
 	}
 	return release.Image{Repository: r.host + "/" + repository, Tag: tag,
-		Digest: digest.String()}, arm64
+		Digest: digest.String()}, images
 }
 
 // digestOf returns the digest that a tag names in the registry.
@@ -288,5 +295,55 @@ func TestTheCopySaysThatAPrivatePackageMustBePublic(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "HTTP 403") ||
 		!strings.Contains(err.Error(), "packages of a release must be public") {
 		t.Fatalf("error = %v, want the advice about a private package", err)
+	}
+}
+
+// A copier with a platform refuses an index or an image of another platform before it writes
+// anything, and also when the target holds it already.
+func TestTheCopyRefusesAnImageOfAnotherPlatform(t *testing.T) {
+	source, target := newTestRegistry(t, nil), newTestRegistry(t, nil)
+	arm64, _ := source.pushPlatformIndex(t, "release/runner", "arm64", "arm64")
+	image := source.pushImage(t, "release/runner", "plain")
+	lines := []string{}
+	copier := testCopier(&lines)
+	copier.platform = "linux/amd64"
+	ctx := context.Background()
+	repository := target.host + "/clanker-test-env/runner"
+	cases := map[string]struct {
+		image release.Image
+		want  string
+	}{
+		"an index without linux/amd64": {arm64, "is for linux/arm64 and not for linux/amd64"},
+		"an image without a platform":  {image, "is for no platform and not for linux/amd64"},
+	}
+	for name, c := range cases {
+		err := copier.copy(ctx, c.image, repository, "v0.5.0")
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: error = %v, want %q", name, err, c.want)
+		}
+	}
+	if writes := target.writes.Load(); writes != 0 {
+		t.Fatalf("the refused copies wrote %d times to the target", writes)
+	}
+	both, _ := source.pushRunnerIndex(t, "release/runner", "both")
+	if err := copier.copy(ctx, both, repository, "v0.6.0"); err != nil {
+		t.Errorf("the copy of an index with linux/amd64: %v", err)
+	}
+}
+
+func TestTheCopyChecksThePlatformOfAnImageThatTheTargetHolds(t *testing.T) {
+	source, target := newTestRegistry(t, nil), newTestRegistry(t, nil)
+	arm64, _ := source.pushPlatformIndex(t, "release/runner", "arm64", "arm64")
+	lines := []string{}
+	ctx := context.Background()
+	repository := target.host + "/clanker-test-env/runner"
+	if err := testCopier(&lines).copy(ctx, arm64, repository, "v0.5.0"); err != nil {
+		t.Fatal(err)
+	}
+	copier := testCopier(&lines)
+	copier.platform = "linux/amd64"
+	err := copier.copy(ctx, arm64, repository, "v0.5.0")
+	if err == nil || !strings.Contains(err.Error(), "is for linux/arm64 and not for linux/amd64") {
+		t.Errorf("the copy of an index that the target holds: %v", err)
 	}
 }

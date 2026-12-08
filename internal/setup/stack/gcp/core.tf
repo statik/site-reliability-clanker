@@ -115,10 +115,10 @@ resource "google_compute_instance_group_manager" "core" {
     update = "15m"
   }
 
-  # The core reads its settings and its database when it starts. It reaches Keycloak
-  # through the load balancer, whose backend service of the core this group joins, so the
-  # group cannot wait for the load balancer: the core waits for Keycloak itself, with /livez
-  # at 200.
+  # The core reads its settings and its database when it starts, and runs the jobs of the
+  # runners with its roles on them. It reaches Keycloak through the load balancer, whose
+  # backend service of the core this group joins, so the group cannot wait for the load
+  # balancer: the core waits for Keycloak itself, with /livez at 200.
   depends_on = [
     google_secret_manager_secret_version.core,
     google_secret_manager_secret_iam_member.core,
@@ -128,6 +128,7 @@ resource "google_compute_instance_group_manager" "core" {
     google_compute_forwarding_rule.database,
     google_compute_firewall.load_balancer,
     google_compute_firewall.relay,
+    google_cloud_run_v2_job_iam_member.core,
   ]
 }
 

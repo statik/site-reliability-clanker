@@ -56,17 +56,11 @@ func checkPolicies(ctx context.Context, service *orgpolicy.Service, p plan) Poli
 	return Policies{List: readPolicies(ctx, service, p, constraints)}
 }
 
-// HomePolicies reads the effective policies of the constraints that the home stack depends
-// on, for the checks of the installer before it creates anything.
+// HomePolicies reads the effective policies of the constraints of the survey, which the home
+// stack depends on, for the checks of the installer before it creates anything.
 func HomePolicies(ctx context.Context, service *orgpolicy.Service, project,
 	region string) []Policy {
-	needed := []constraint{}
-	for _, c := range constraints {
-		if c.home {
-			needed = append(needed, c)
-		}
-	}
-	return readPolicies(ctx, service, plan{project: project, region: region}, needed)
+	return readPolicies(ctx, service, plan{project: project, region: region}, constraints)
 }
 
 func readPolicies(ctx context.Context, service *orgpolicy.Service, p plan,

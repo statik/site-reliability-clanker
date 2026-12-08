@@ -100,8 +100,14 @@ func cmpAccess(input, recorded string) string {
 	return AccessNetwork
 }
 
+// runnerSubnetBits is the smallest subnet in which the runner jobs take their addresses:
+// Direct VPC egress needs a /26 or larger
+// (https://cloud.google.com/run/docs/configuring/vpc-direct-vpc).
+const runnerSubnetBits = 26
+
 // checkSubnet checks that the subnet is a subnet of the network with Private Google
-// Access: nothing of the home has an external address.
+// Access, because nothing of the home has an external address, and that it is large enough
+// for the runner jobs.
 func (r *gcpRun) checkSubnet(ctx context.Context, service *compute.Service) error {
 	parts := gcpSubnet.FindStringSubmatch(r.vars.Subnet)
 	subnet, err := service.Subnetworks.Get(parts[1], parts[2], parts[3]).Context(ctx).Do()
@@ -116,6 +122,12 @@ func (r *gcpRun) checkSubnet(ctx context.Context, service *compute.Service) erro
 		return fmt.Errorf("the subnet %s has no Private Google Access, which the core needs "+
 			"to reach the Google APIs without an external address: turn it on for the subnet",
 			r.vars.Subnet)
+	}
+	if prefix, err := netip.ParsePrefix(subnet.IpCidrRange); err != nil ||
+		prefix.Bits() > runnerSubnetBits {
+		return fmt.Errorf("the subnet %s has the range %q, and the runner jobs need a /%d or "+
+			"larger for Direct VPC egress: give a larger subnet", r.vars.Subnet,
+			subnet.IpCidrRange, runnerSubnetBits)
 	}
 	r.log("The subnet %s (%s) is in the network and has Private Google Access.",
 		r.vars.Subnet, subnet.IpCidrRange)

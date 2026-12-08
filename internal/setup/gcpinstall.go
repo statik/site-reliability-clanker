@@ -22,8 +22,8 @@ import (
 )
 
 // GCPInstallSteps are the steps of an installation on Google Cloud, in order: phase 1 of the
-// home stack, then the core in phase 2 (#388). The runners and 00-bootstrap are not built
-// for Google Cloud yet.
+// home stack, then the core and the jobs of its runners in phase 2 (#388). The installer
+// does not apply 00-bootstrap yet: `clanker bootstrap --cloud gcp` does.
 var GCPInstallSteps = []string{
 	"Check this machine and the Google Cloud sign-in",
 	"Check the inputs",
@@ -31,6 +31,7 @@ var GCPInstallSteps = []string{
 	"Delegate the zone of the names",
 	"Wait for the certificate of the names",
 	"Reach Keycloak through the load balancer",
+	"Copy the runner image",
 	"Make the image of the core",
 	"Take a backup of the database before the upgrade",
 	"Start the core (phase 2)",
@@ -46,7 +47,7 @@ const (
 )
 
 // gcpWeeklyUSD is the price of one week of the home with its core at the list prices of the
-// README of the home stack: about 138 USD a month.
+// README of the home stack: about 139 USD a month.
 const gcpWeeklyUSD = 32.0
 
 // GCPInstaller creates and removes the home of the control plane on Google Cloud. The wizard
@@ -78,6 +79,10 @@ type GCPInstaller struct {
 	// its description, from scripts/release/coreimage -cloud gcp -arch amd64. A release
 	// brings its own.
 	CoreImage, CoreImageInfo string
+	// RunnerImage is the runner image of a development build, as REPOSITORY@sha256:DIGEST:
+	// an index with linux/amd64 that its registry gives without a sign-in. A release brings
+	// its own.
+	RunnerImage string
 	// Downloads is the address below which each release has its assets. Empty means the
 	// releases of the repository on GitHub.
 	Downloads string
@@ -149,6 +154,8 @@ type gcpRun struct {
 	// asset is the disk image of the core, and showCore gets what the watch of phase 2 sees.
 	asset    coreAsset
 	showCore func(CoreView)
+	// runner is the runner image of the run, by its digest, with the tag of its copy.
+	runner release.Image
 }
 
 func (i *GCPInstaller) home(env string) (stackHome, error) {
@@ -287,7 +294,8 @@ func (i *GCPInstaller) Install(ctx context.Context, in GCPInstallInput, report R
 	r.record.FinalBackup = ""
 	err = r.steps(ctx, report, GCPInstallSteps, []func(context.Context) error{r.installPreflight,
 		r.checkInputs, r.phaseOne, r.delegate, r.waitCertificate, r.reachKeycloak,
-		r.makeImage, r.backupBeforeUpgrade, r.phaseTwo, r.reachDashboard, r.pruneImages})
+		r.copyRunner, r.makeImage, r.backupBeforeUpgrade, r.phaseTwo, r.reachDashboard,
+		r.pruneImages})
 	if err != nil {
 		return GCPInstallResult{}, err
 	}
@@ -297,8 +305,9 @@ func (i *GCPInstaller) Install(ctx context.Context, in GCPInstallInput, report R
 	}
 	result := r.result()
 	r.log("The control plane runs in the project %s: the dashboard at %s, Keycloak at %s. "+
-		"It has no runner yet, so it plans no layer (slice 6 of #388).", r.vars.Project,
-		result.DashboardURL, result.KeycloakURL)
+		"It starts its runners on Cloud Run. It plans no layer until clanker bootstrap "+
+		"--cloud gcp --env %s writes the setting CLANKER_GCP_BOOTSTRAP, which the core reads "+
+		"when it starts.", r.vars.Project, result.DashboardURL, result.KeycloakURL, r.in.Env)
 	if result.Access == AccessTunnel {
 		r.log("Open the dashboard through the tunnel: in the desktop app, choose Open "+
 			"Dashboard Through Tunnel… with the project %s, the zone %s, the group %s and the "+
@@ -357,12 +366,15 @@ func (r *gcpRun) preflight(ctx context.Context) error {
 }
 
 // installPreflight is the preflight of an installation, which chooses the disk image of the
-// core too. The removal needs none.
+// core and the runner image too. The removal needs neither.
 func (r *gcpRun) installPreflight(ctx context.Context) error {
 	if err := r.preflight(ctx); err != nil {
 		return err
 	}
-	return r.chooseAsset()
+	if err := r.chooseAsset(); err != nil {
+		return err
+	}
+	return r.chooseRunner()
 }
 
 // options are the options of a client of a Google API: the sign-in, the project as the

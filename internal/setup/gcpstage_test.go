@@ -18,6 +18,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,9 +45,9 @@ const coreLines = "time=2026-12-04T09:30:01Z level=INFO msg=\"the core started\"
 	"Manager\"\r\ntime=2026-12-04T09:30:05Z level=INFO msg=\"control plane listens\"\r\n"
 
 // coreFixture is what phase 2 reads of a project of gcptest and of this machine: a disk image
-// of a development build, the group of the core and its serial port, the firewall rule of the
-// relay, and the load balancer of the dashboard on a loopback port with a certificate of its
-// name.
+// and a runner image of a development build, the group of the core and its serial port, the
+// firewall rule of the relay, and the load balancer of the dashboard on a loopback port with
+// a certificate of its name.
 type coreFixture struct {
 	t                 *testing.T
 	project           *gcptest.Project
@@ -60,6 +62,14 @@ type coreFixture struct {
 	// flaky is how many more requests of /healthz answer by turns 200 and 503, as the
 	// proxies of the load balancer do while they learn the health of a new core.
 	flaky atomic.Int32
+	// registry holds the runner index of the development build in dev/runner, and is the
+	// image registry of the home too, below <project>/<home>.
+	registry *testRegistry
+	runner   release.Image
+	// writers are the Authorization headers of the writes to the registry since
+	// forgetWriters.
+	writersMu sync.Mutex
+	writers   []string
 }
 
 // newCoreFixture gives the project and the installer the core of the environment.
@@ -73,6 +83,7 @@ func newCoreFixture(t *testing.T, project *gcptest.Project, installer *GCPInstal
 	f.asset, f.info, f.want = diskImage(t, t.TempDir(), "disk image 1")
 	installer.CoreImage, installer.CoreImageInfo = f.asset, f.info
 	f.dashboard, f.roots = f.dashboardServer()
+	f.addRunner(project.ID + "/" + name)
 	project.Update(func(p *gcptest.Project) {
 		p.Buckets = []string{name + "-" + p.ID}
 		if p.Survey == nil {
@@ -92,6 +103,42 @@ func newCoreFixture(t *testing.T, project *gcptest.Project, installer *GCPInstal
 	// (tunnel).
 	installer.IAP = "ws://127.0.0.1:9/v4"
 	return f
+}
+
+// addRunner starts the registry of the runner image of the development build, which is the
+// image registry of the home of the tofu stand-in, below home.
+func (f *coreFixture) addRunner(home string) {
+	f.registry = newTestRegistry(f.t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				f.writersMu.Lock()
+				f.writers = append(f.writers, r.Header.Get("Authorization"))
+				f.writersMu.Unlock()
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	f.runner, _ = f.registry.pushRunnerIndex(f.t, "dev/runner", "dev")
+	f.forgetWriters()
+	f.installer.RunnerImage = f.runner.Reference()
+	f.t.Setenv("SRC_FIXTURE_IMAGE_REGISTRY", f.registry.host+"/"+home)
+}
+
+// forgetWriters forgets the writes to the registry so far, such as a push of a test.
+func (f *coreFixture) forgetWriters() {
+	f.writersMu.Lock()
+	defer f.writersMu.Unlock()
+	f.writers = nil
+}
+
+// runnerWriters returns the Authorization headers of the writes of the installer to the
+// registry, once each.
+func (f *coreFixture) runnerWriters() []string {
+	f.writersMu.Lock()
+	defer f.writersMu.Unlock()
+	writers := slices.Clone(f.writers)
+	slices.Sort(writers)
+	return slices.Compact(writers)
 }
 
 // addCore gives the stage the core of phase 2.
