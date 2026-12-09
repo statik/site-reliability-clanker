@@ -361,6 +361,11 @@ Constraints:
   built from plan facts, not free-form model output.
 - **Webhook URLs and SMTP credentials are secrets**, entered at bootstrap or in settings and
   held in the secret store.
+- **The core writes only the settings of the Slack app** (decided by the owner on
+  2026-12-09, issue #499). An admin connects Slack on the dashboard, and the core writes
+  the two tokens and the channel into the store of its settings: Parameter Store on AWS,
+  Secret Manager on Google Cloud, `secrets.env` on the local target. The role of the core
+  may write these three settings and no other (`internal/ownsettings`).
 - **Delivery is audited.** Each send, failure and retry is an audit event, so "who was told,
   and when" is answerable.
 

@@ -51,6 +51,27 @@ resource "google_project_iam_member" "core_calls_model" {
   member  = google_service_account.core.member
 }
 
+# The core adds a version to each secret of the settings that it writes itself, and lists
+# and destroys the versions of one to clear it (internal/ownsettings). The role holds the
+# permissions of these three calls, and settings.tf grants it on those three secrets only.
+# The core lists versions through roles/secretmanager.viewer too; the role names the list
+# again, so that it works alone.
+# The role Secret Version Manager also enables, disables and reads the metadata of versions,
+# and starts a rotation: https://docs.cloud.google.com/iam/docs/roles-permissions/secretmanager
+# Custom roles take each of the three permissions:
+# https://docs.cloud.google.com/iam/docs/custom-roles-permissions-support
+resource "google_project_iam_custom_role" "core_settings" {
+  project     = var.project_id
+  role_id     = "clanker_${replace(var.env_name, "-", "_")}_core_settings"
+  title       = "S.R.C. core ${var.env_name} settings"
+  description = "Writes the versions of the settings of Slack of the core ${var.env_name}."
+  permissions = [
+    "secretmanager.versions.add", "secretmanager.versions.destroy", "secretmanager.versions.list",
+  ]
+
+  depends_on = [google_project_service.home]
+}
+
 # Container-Optimized OS ships the output of the containers to Cloud Logging as the account of the
 # VM (google-logging-enabled in keycloak.tf). The role writes entries and nothing else. COS
 # starts its logging agent without a metric writer, so roles/monitoring.metricWriter is not

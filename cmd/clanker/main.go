@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/bundle"
+	"github.com/statik/site-reliability-clanker/internal/ownsettings"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/setup"
@@ -559,7 +560,7 @@ func loadEnvFiles(o options) error {
 	if o.dataDir == "" {
 		return nil
 	}
-	return loadEnvFile(filepath.Join(o.dataDir, "secrets.env"))
+	return loadEnvFile(filepath.Join(o.dataDir, ownsettings.FileName))
 }
 
 func loadEnvFile(path string) error {
@@ -579,7 +580,7 @@ func loadEnvFile(path string) error {
 			continue
 		}
 		key, value = strings.TrimSpace(key), strings.Trim(strings.TrimSpace(value), `"'`)
-		if os.Getenv(key) == "" && value != "" {
+		if os.Getenv(key) == "" && value != "" && !ownsettings.NotSet(key, value) {
 			if err := os.Setenv(key, value); err != nil {
 				return fmt.Errorf("set %s from %s: %w", key, path, err)
 			}

@@ -7,7 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/oauth2"
+	secretmanager "google.golang.org/api/secretmanager/v1"
+
+	"github.com/statik/site-reliability-clanker/internal/gcpsecrets"
 	"github.com/statik/site-reliability-clanker/internal/gcptest"
+	"github.com/statik/site-reliability-clanker/internal/ownsettings"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
@@ -193,4 +198,44 @@ func TestTheCoreOnGoogleCloudDoesNotReadSettingsWithoutTheMetadataServer(t *test
 	if n := len(f.project.Calls("")); n != 0 {
 		t.Errorf("%d calls to Secret Manager without an instance", n)
 	}
+}
+
+// The home stack makes the secrets of the settings that the core writes itself with no
+// version. The core starts without them, and reads the value that its writer adds.
+func TestTheCoreOnGoogleCloudReadsTheSettingsThatItWritesItself(t *testing.T) {
+	log := captureLog(t)
+	f := newSettingsFixture(t)
+	for _, name := range ownsettings.Names() {
+		f.project.Secrets["clanker-prod-"+name] = nil
+	}
+	f.project.Secrets["clanker-prod-"+slackChannelEnv] = []byte(" ")
+	unsetOwnSettings(t)
+	writer := ownsettings.Secrets{Service: f.service(t), Project: gcptest.DefaultID,
+		Env: "prod"}
+	writeSettings(t, writer, map[string]string{slackBotTokenEnv: "xoxb-1-2-abc"})
+	err := f.standby.run(context.Background(), options{cloud: "gcp", addr: "127.0.0.1:0",
+		env: "local"})
+	if err == nil || !strings.Contains(err.Error(), noDatabase) {
+		t.Fatalf("error = %v, want the start of the control plane to name %q", err, noDatabase)
+	}
+	wantSettings(t, map[string]string{slackBotTokenEnv: "xoxb-1-2-abc", slackAppTokenEnv: "",
+		slackChannelEnv: ""})
+	want := `names="[CLANKER_ADMIN_EMAIL CLANKER_PUBLIC_URL CLANKER_SLACK_BOT_TOKEN]"`
+	if !strings.Contains(log.String(), want) {
+		t.Errorf("the log lacks %s:\n%s", want, log)
+	}
+	if strings.Contains(log.String(), "xoxb-1-2-abc") {
+		t.Errorf("the log has the token:\n%s", log)
+	}
+}
+
+// service returns a client of Secret Manager of the project of the fixture.
+func (f *settingsFixture) service(t *testing.T) *secretmanager.Service {
+	t.Helper()
+	source := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "instance-token"})
+	service, err := gcpsecrets.NewService(t.Context(), source, f.project.URL()+"/secretmanager/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
 }

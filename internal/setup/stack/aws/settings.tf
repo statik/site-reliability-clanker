@@ -15,6 +15,18 @@ locals {
   # The inputs of the host packs, such as a licence, which the core writes and the instance
   # role of each host reads (docs/PACKS.md E.6): /clanker-host/<env>/<pack>/inputs/<key>.
   host_inputs_arn = "${local.parameter_arn}/clanker-host/${var.env_name}/*/inputs/*"
+  # The settings that the core writes itself (internal/ownsettings): the Slack app that an
+  # admin connects on the dashboard. A parameter cannot be empty, so the stack makes each
+  # with the placeholder, which the core reads as no setting.
+  written_setting_names = [
+    "CLANKER_SLACK_APP_TOKEN", "CLANKER_SLACK_BOT_TOKEN", "CLANKER_SLACK_CHANNEL",
+  ]
+  written_setting_placeholder = "not set: the core writes this setting"
+  written_setting_arns = [
+    for name in local.written_setting_names :
+    "${local.parameter_arn}${local.parameter_path}/${name}"
+  ]
+
   # The instance roles of the hosts, which 40-platform makes below the path of the workload
   # roles of 00-bootstrap.
   host_role_arns = format("arn:%s:iam::%s:role/clanker-workload/%s/clanker-%s-*-host",
@@ -230,6 +242,32 @@ data "aws_iam_policy_document" "settings_key" {
     }
   }
 
+  # The core encrypts with the key the three settings that it writes itself, and no other
+  # parameter but the inputs of the hosts. It reads them with its other settings.
+  statement {
+    sid       = "CoreWritesItsOwnSettings"
+    effect    = "Allow"
+    actions   = ["kms:Encrypt", "kms:GenerateDataKey"]
+    resources = ["*"]
+
+    principals {
+      type        = "AWS"
+      identifiers = [aws_iam_role.core.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = [local.ssm_service]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values   = local.written_setting_arns
+    }
+  }
+
   # The instance role of a host decrypts the inputs of the host packs through Systems
   # Manager, and nothing else of the key. The roles do not exist when this stack is applied,
   # so the statement names them by the pattern of their ARN; the policy of each role lets it
@@ -334,6 +372,22 @@ resource "aws_ssm_parameter" "bootstrap" {
   type   = "SecureString"
   key_id = aws_kms_key.settings.arn
   value  = "not written: put the outputs of 00-bootstrap here"
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+}
+
+# The slots of the settings that the core writes itself. The stack ignores later values,
+# so an apply keeps what the core wrote. The core clears a setting by writing the
+# placeholder back.
+resource "aws_ssm_parameter" "written" {
+  for_each = toset(local.written_setting_names)
+
+  name   = "${local.parameter_path}/${each.key}"
+  type   = "SecureString"
+  key_id = aws_kms_key.settings.arn
+  value  = local.written_setting_placeholder
 
   lifecycle {
     ignore_changes = [value]

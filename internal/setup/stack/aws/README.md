@@ -22,8 +22,8 @@ The stack uses an existing VPC and changes nothing in it.
 | Load balancer | Internal Application Load Balancer in the private subnets. ACM certificate for `src-<env>.<zone>` and `src-<env>-idp.<zone>`, validated with DNS records in the zone. Alias records for the two names. HTTPS listener (TLS 1.3 and 1.2) with one host rule for each name, a rule that redirects the root of the Keycloak name to the dashboard, and an HTTP listener that redirects to HTTPS |
 | Core (phase 2) | Launch template (the Nanos image, `t4g.small`, a root volume `/dev/sda1` of gp3 with the size of the image, IMDSv2 required, no key pair, the instance profile, the required tags on the instance and its volume) and an auto scaling group of one. Its health check is the health check of the load balancer on `/livez`, port 7070: the liveness of the core, 200 also while it waits for the writer lock or its database |
 | Database | RDS for PostgreSQL 18 (the current minor version of RDS), `database_instance_class` (`db.t4g.micro` for a test environment, `db.t4g.small` for production), 20 GiB gp3 that RDS grows by itself up to 100 GiB, encrypted, private, in one zone or with a standby in a second zone (`database_multi_az`), automatic backups for `database_backup_days` (7 by default) with point-in-time restore, deletion protection. The destroy takes no final snapshot: the removal takes it before (see "Backups, snapshots and restore"). Its own parameter group (see "The parameters of the database") and four CloudWatch alarms. The URL has `sslmode=require` and a statement timeout of 5 minutes |
-| Settings | A customer KMS key (deletion window of 7 days) and SecureString parameters below `/src/<env>`. Keycloak's own parameters are below `/src/<env>/idp` |
-| Roles | The role of the core (the broker principal of `00-bootstrap`) with its instance profile. It may read why AWS denied a call of a failed job (`iam:GetRequestAuthorizationDetails`, `sts:DecodeAuthorizationMessage`), not the documents of the policies. Before an approval it asks the IAM simulator whether the applier role of a layer may make the calls of a plan (`iam:SimulatePrincipalPolicy` on the five applier roles of its environment only), and for a call that the simulator cannot take it reads the three scope policies of its environment and evaluates them itself (`iam:GetPolicy`, `iam:GetPolicyVersion` on those policies only). After each apply it reads the calls of the session from the event history of CloudTrail (`cloudtrail:LookupEvents`, which has no resource type, so it reads the management events of the whole account). With `bedrock_models` it may invoke the chosen inference profiles of Amazon Bedrock and the foundation models that they route to. The execution roles of the runner and of Keycloak. No task role |
+| Settings | A customer KMS key (deletion window of 7 days) and SecureString parameters below `/src/<env>`. Keycloak's own parameters are below `/src/<env>/idp`. Three parameters are the slots of the settings of the Slack app, which the core writes itself (see "The settings that the core writes") |
+| Roles | The role of the core (the broker principal of `00-bootstrap`) with its instance profile. It may read why AWS denied a call of a failed job (`iam:GetRequestAuthorizationDetails`, `sts:DecodeAuthorizationMessage`), not the documents of the policies. Before an approval it asks the IAM simulator whether the applier role of a layer may make the calls of a plan (`iam:SimulatePrincipalPolicy` on the five applier roles of its environment only), and for a call that the simulator cannot take it reads the three scope policies of its environment and evaluates them itself (`iam:GetPolicy`, `iam:GetPolicyVersion` on those policies only). After each apply it reads the calls of the session from the event history of CloudTrail (`cloudtrail:LookupEvents`, which has no resource type, so it reads the management events of the whole account). With `bedrock_models` it may invoke the chosen inference profiles of Amazon Bedrock and the foundation models that they route to. It may write the three settings of the Slack app (`ssm:PutParameter` on those three parameters, and `kms:Encrypt` and `kms:GenerateDataKey` through Parameter Store for them only), and no other setting. The execution roles of the runner and of Keycloak. No task role |
 | Registry | ECR repositories `clanker-<env>/runner` for the runner image and `clanker-<env>/<application_name>` for the images of the application (`image_registry` is `<registry>/clanker-<env>`), each with a lifecycle policy (see "Old images") |
 | Runners | ECS cluster, log group (7 days) and, in phase 2, the Fargate task definition (ARM64, 1 vCPU, 2 GiB) with the runner image by its digest |
 | Keycloak | Log group (7 days), Fargate task definition (ARM64, 1 vCPU, 2 GiB) and a service of one task behind the load balancer. Keycloak 26.8.2, pinned by digest, in production mode with `--db=dev-file` |
@@ -59,6 +59,21 @@ parameters.
 | `CLANKER_LLM_PROVIDER` | `bedrock`, only with the input `bedrock_models` |
 | `CLANKER_LLM_MODEL_<ROLE>` | The inference profile of each role of `bedrock_models`. The core calls Bedrock in the region of `AWS_REGION` with the role of its instance |
 | `CLANKER_AWS_BOOTSTRAP` | A placeholder for the outputs of `00-bootstrap` (`tofu output -json`). `clanker bootstrap --cloud aws --parameter-path <parameter_path> --kms-key <parameter_key_arn>` overwrites the parameter as a SecureString with that key, as the person who applies this stack. The stack ignores later changes of the value. With the placeholder the core does not start |
+
+### The settings that the core writes
+
+The core writes three settings itself (`internal/ownsettings`): the Slack app that an admin
+connects on the dashboard (`ops/chat/README.md`).
+
+| Parameter | Value |
+|---|---|
+| `CLANKER_SLACK_BOT_TOKEN`, `CLANKER_SLACK_APP_TOKEN`, `CLANKER_SLACK_CHANNEL` | The stack makes each with the placeholder `not set: the core writes this setting`, because a parameter cannot be empty, and ignores later changes of the value. The core reads the placeholder as no setting |
+
+The role of the core may write these three parameters and no other setting. It clears a
+setting by writing the placeholder back, so it has no right to delete. A delete would also
+leave the stack to make the parameter again at its next apply. Parameter Store keeps the
+values before in the history of each parameter, and the provider reads the value into the
+state at each refresh, as it does for the other settings.
 
 No value holds the address of an instance: people, Keycloak (the redirect URI) and the
 collector (output `collector_endpoint`) reach the core by its name. The runners get the
@@ -196,6 +211,8 @@ The core can read them later with `cloudwatch:DescribeAlarms` on the names
 - Only three principals can decrypt, and only through Parameter Store: the role that applies
   this stack (the provider reads each parameter back), the role of the core (parameters below
   `/src/<env>`), and the execution role of Keycloak (parameters below `/src/<env>/idp`).
+- The role of the core encrypts with the key, through Parameter Store, only the inputs of the
+  host packs and the three settings of the Slack app.
 - The permission boundary of the agent roles denies `ssm:GetParameter*` below `/src`.
 
 ### Keycloak
@@ -575,7 +592,13 @@ Validated:
   everything, the plan failure for a realm variable that the container does not get, the
   lifecycle policies of the two repositories with and without `runner_image_tag`, a
   `runner_releases_kept` of 8, and the plan failures for fewer than 2 releases and for a
-  runner tag that is not a release.
+  runner tag that is not a release. The three settings that the core writes itself: their
+  parameters with the placeholder, and that the write and the encryption of the core, in its
+  policy and in the key policy, name those three parameters and no wildcard. A wildcard in
+  place of the three names fails two runs.
+- `internal/setup/stack`: the names of the settings that the core writes, and the
+  placeholder, are those of `internal/ownsettings`, and the stack ignores later changes of
+  their values.
 - `tofu test` with the real AWS provider (`tests/upgrade.tftest.hcl`), which reaches no AWS
   API: fake keys, no check of them, every endpoint a closed port of this machine, fixed
   values for the data sources and for every resource except the database and its

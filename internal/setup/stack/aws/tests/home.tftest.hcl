@@ -449,7 +449,7 @@ run "settings_are_secure_parameters_below_one_path" {
     condition = alltrue([
       for parameter in concat(
         values(aws_ssm_parameter.core), values(aws_ssm_parameter.idp),
-        [aws_ssm_parameter.bootstrap],
+        values(aws_ssm_parameter.written), [aws_ssm_parameter.bootstrap],
       ) :
       parameter.type == "SecureString" && parameter.key_id == aws_kms_key.settings.arn &&
       startswith(parameter.name, "/src/test/")
@@ -635,8 +635,8 @@ run "bedrock_models_become_settings_and_a_statement_of_the_core" {
   }
 
   assert {
-    condition     = length(data.aws_iam_policy_document.core.statement) == 13
-    error_message = "With Bedrock the role of the core has its twelve statements and the one for the models."
+    condition     = length(data.aws_iam_policy_document.core.statement) == 15
+    error_message = "With Bedrock the role of the core has its fourteen statements and the one for the models."
   }
 
   assert {
@@ -905,8 +905,20 @@ run "the_core_role_has_only_its_statements" {
         actions   = toset(["kms:Encrypt", "kms:GenerateDataKey"])
         resources = toset(["arn:aws:kms:us-west-2:123456789012:key/test"])
       }
+      WriteItsOwnSettings = {
+        actions = toset(["ssm:PutParameter"])
+        resources = toset([
+          "arn:aws:ssm:us-west-2:123456789012:parameter/src/test/CLANKER_SLACK_APP_TOKEN",
+          "arn:aws:ssm:us-west-2:123456789012:parameter/src/test/CLANKER_SLACK_BOT_TOKEN",
+          "arn:aws:ssm:us-west-2:123456789012:parameter/src/test/CLANKER_SLACK_CHANNEL",
+        ])
+      }
+      EncryptItsOwnSettings = {
+        actions   = toset(["kms:Encrypt", "kms:GenerateDataKey"])
+        resources = toset(["arn:aws:kms:us-west-2:123456789012:key/test"])
+      }
     }
-    error_message = "The role of the core must have exactly its twelve statements."
+    error_message = "The role of the core must have exactly its fourteen statements."
   }
 
   assert {
@@ -940,6 +952,93 @@ run "the_core_role_has_only_its_statements" {
       output.core_role_arn == "arn:aws:iam::123456789012:role/clanker-test-core"
     )
     error_message = "The role of the core must carry the document; its ARN is the broker principal."
+  }
+}
+
+# The core writes three settings itself (internal/ownsettings): the Slack app that an admin
+# connects on the dashboard. Its rights to write and to encrypt name each of the three
+# parameters, so it can change no other setting, and it cannot delete them.
+run "the_core_writes_only_its_own_settings" {
+  command = apply
+
+  assert {
+    condition = toset(keys(aws_ssm_parameter.written)) == toset([
+      "CLANKER_SLACK_APP_TOKEN", "CLANKER_SLACK_BOT_TOKEN", "CLANKER_SLACK_CHANNEL",
+      ]) && alltrue([
+      for name, parameter in aws_ssm_parameter.written :
+      parameter.name == "/src/test/${name}" && parameter.type == "SecureString" &&
+      parameter.key_id == aws_kms_key.settings.arn &&
+      parameter.value == "not set: the core writes this setting"
+    ])
+    error_message = "The stack must make the three settings of Slack with the placeholder of internal/ownsettings."
+  }
+
+  assert {
+    condition = length(setintersection(
+      toset(keys(aws_ssm_parameter.written)), toset(keys(aws_ssm_parameter.core)),
+    )) == 0
+    error_message = "A setting that the core writes itself must not get a value from the stack."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in data.aws_iam_policy_document.core.statement : statement.resources
+      if length(setintersection(toset(statement.actions), toset([
+        "ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters",
+        "ssm:LabelParameterVersion", "ssm:*",
+      ]))) > 0
+      ])) == toset([
+      "arn:aws:ssm:us-west-2:123456789012:parameter/clanker-host/test/*/inputs/*",
+      "arn:aws:ssm:us-west-2:123456789012:parameter/src/test/CLANKER_SLACK_APP_TOKEN",
+      "arn:aws:ssm:us-west-2:123456789012:parameter/src/test/CLANKER_SLACK_BOT_TOKEN",
+      "arn:aws:ssm:us-west-2:123456789012:parameter/src/test/CLANKER_SLACK_CHANNEL",
+    ])
+    error_message = "Below /src/test the core may write only the three settings of Slack, besides the inputs of the hosts."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in data.aws_iam_policy_document.core.statement :
+      !contains(statement.actions, "ssm:DeleteParameter")
+      if anytrue([for resource in statement.resources : startswith(resource, "arn:aws:ssm:us-west-2:123456789012:parameter/src/")])
+    ])
+    error_message = "The core must not delete a setting: it writes the placeholder back."
+  }
+
+  assert {
+    condition = alltrue([
+      for sid, document in {
+        EncryptItsOwnSettings    = data.aws_iam_policy_document.core
+        CoreWritesItsOwnSettings = data.aws_iam_policy_document.settings_key
+        } : anytrue([
+          for statement in document.statement :
+          statement.sid == sid &&
+          toset(statement.actions) == toset(["kms:Encrypt", "kms:GenerateDataKey"]) &&
+          toset([
+            for condition in statement.condition :
+            jsonencode([condition.test, condition.variable, sort(condition.values)])
+            ]) == toset([
+            jsonencode(["StringEquals", "kms:ViaService", ["ssm.us-west-2.amazonaws.com"]]),
+            jsonencode(["StringEquals", "kms:EncryptionContext:PARAMETER_ARN", [
+              "arn:aws:ssm:us-west-2:123456789012:parameter/src/test/CLANKER_SLACK_APP_TOKEN",
+              "arn:aws:ssm:us-west-2:123456789012:parameter/src/test/CLANKER_SLACK_BOT_TOKEN",
+              "arn:aws:ssm:us-west-2:123456789012:parameter/src/test/CLANKER_SLACK_CHANNEL",
+            ]]),
+          ])
+      ])
+    ])
+    error_message = "The core may encrypt through Parameter Store only the three settings of Slack, in its policy and in the key policy."
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in data.aws_iam_policy_document.settings_key.statement :
+      statement.sid == "CoreWritesItsOwnSettings" && anytrue([
+        for principal in statement.principals :
+        toset(principal.identifiers) == toset(["arn:aws:iam::123456789012:role/clanker-test-core"])
+      ])
+    ])
+    error_message = "Only the role of the core may encrypt its own settings with the key."
   }
 }
 

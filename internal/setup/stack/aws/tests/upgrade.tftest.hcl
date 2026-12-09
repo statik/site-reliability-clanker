@@ -202,6 +202,7 @@ override_resource { target = aws_security_group.runner }
 override_resource { target = aws_ssm_parameter.bootstrap }
 override_resource { target = aws_ssm_parameter.core }
 override_resource { target = aws_ssm_parameter.idp }
+override_resource { target = aws_ssm_parameter.written }
 override_resource { target = aws_vpc_security_group_egress_rule.all }
 override_resource { target = aws_vpc_security_group_egress_rule.load_balancer_to_core }
 override_resource { target = aws_vpc_security_group_egress_rule.load_balancer_to_keycloak }

@@ -2796,13 +2796,14 @@ unikernel.
 ## Approval in Slack
 
 Issue #499 has the design. Step 1 of its build order is built: the Slack app gets each click
-over Socket Mode, and the core has no endpoint for Slack.
+over Socket Mode, and the core has no endpoint for Slack. Of step 2, the writers of the
+three settings and the changes of the home stacks are built (see "The settings that the
+core writes"); the admin API, the audit events and the revocation are not.
 
 - The settings are `CLANKER_SLACK_BOT_TOKEN` (`xoxb-`), `CLANKER_SLACK_APP_TOKEN` (`xapp-`,
   scope `connections:write`) and `CLANKER_SLACK_CHANNEL`. The signing secret, the endpoint
   `/chat/slack/interactions` and its exemption in the gate are gone. `CLANKER_SLACK_WEBHOOK`
-  stays until the live test (#499, step 6). The home stacks do not make the two token
-  settings yet (step 2).
+  stays until the live test (#499, step 6).
 - The core calls `apps.connections.open` with the app-level token, dials the WebSocket and
   waits for `hello`. It sends the ack of each envelope before the work, and drops an
   `envelope_id` that it saw before (it remembers the last 1000). It pings every 30 s. On
@@ -2824,6 +2825,46 @@ over Socket Mode, and the core has no endpoint for Slack.
   waits for an ack, that it sends an envelope again with the same `envelope_id`, that it
   closes the old connection soon after `refresh_requested`, and that a manifest with Socket
   Mode needs no request URL for interactivity.
+
+### The settings that the core writes
+
+- `internal/ownsettings` has one interface, `Writer` (`Put`, `Clear`), with three
+  implementations: `Parameters` (Parameter Store), `Secrets` (Secret Manager) and `File`
+  (`secrets.env` of the data directory, mode 0600, a new file and a rename). Each refuses a
+  name other than `CLANKER_SLACK_BOT_TOKEN`, `CLANKER_SLACK_APP_TOKEN` and
+  `CLANKER_SLACK_CHANNEL`, an empty value, a value over 4096 bytes and a value with a
+  character other than a letter, a digit, `.`, `_` and `-`, before any call. An error of a
+  store has the value replaced. Nothing calls the writers yet: the admin API comes next.
+- The home stack on AWS makes the three parameters with the placeholder
+  `not set: the core writes this setting` and `ignore_changes = [value]`. The role of the
+  core has `ssm:PutParameter` on the three ARNs (`WriteItsOwnSettings`) and `kms:Encrypt`
+  and `kms:GenerateDataKey` on the key through Systems Manager with the encryption context
+  of the three ARNs (`EncryptItsOwnSettings`), and the key policy has the same grant
+  (`CoreWritesItsOwnSettings`). `Clear` writes the placeholder back and deletes nothing:
+  the parameter stays as the stack made it, and the role has no `ssm:DeleteParameter`. The
+  history of a parameter keeps the values before, so the tokens must be revoked in Slack
+  when they are replaced or removed (step 2b).
+- The home stack on Google Cloud makes the three secrets with no version, the accessor
+  binding of the core on each, and the custom role `clanker_<env>_core_settings`
+  (`secretmanager.versions.add`, `.list`, `.destroy`) on each of the three secrets only.
+  The role Secret Version Manager has these and also `versions.enable`, `.disable`,
+  `.get`, `secrets.rotate` and two `resourcemanager.projects` permissions
+  (docs.cloud.google.com, IAM roles of Secret Manager, read on 2026-12-09). `Clear`
+  destroys every version. The proof of the removal names the new role.
+- The core reads the three settings at start as before. A setting of these three that is
+  empty or holds the placeholder is no setting on each target (`ownsettings.NotSet` in
+  `loadParameters`, `applySettings` and `loadEnvFile`).
+- What ran on 2026-12-09: the tests of `internal/ownsettings` against the stand-ins
+  `internal/setup/awstest` and `internal/gcptest` and a temporary directory, with the
+  refusals, failed writes whose answer repeats the value, and writes at the same time;
+  the tests of `cmd/clanker` that the core reads what each writer wrote and starts without
+  a placeholder or an empty value; `tofu test` of both home stacks with the new runs
+  `the_core_writes_only_its_own_settings`; and the test of `internal/setup/stack` that the
+  names and the placeholder of both stacks are those of the Go code.
+- Not verified: no apply of either home stack and no write against AWS or Google Cloud.
+  Not known yet: whether a standard SecureString write needs `kms:GenerateDataKey` besides
+  `kms:Encrypt` (the grant follows that of the inputs of the host packs), and that the
+  custom role on a secret lets the core list and destroy its versions.
 
 ## What is not built
 

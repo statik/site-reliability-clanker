@@ -13,6 +13,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/api"
 	"github.com/statik/site-reliability-clanker/internal/chatops"
 	"github.com/statik/site-reliability-clanker/internal/notify"
+	"github.com/statik/site-reliability-clanker/internal/ownsettings"
 	"github.com/statik/site-reliability-clanker/internal/signin"
 )
 
@@ -21,13 +22,14 @@ import (
 // them the platform gets the webhook message with a link, as before.
 //
 // The two Slack tokens and the app secret of Teams are secrets: on a cloud account they
-// must come from a secret store and not from the environment of the image.
+// must come from a secret store and not from the environment of the image. The core may
+// write the three settings of Slack itself (internal/ownsettings).
 const (
 	// slackBotTokenEnv (xoxb-) posts the messages. slackAppTokenEnv (xapp-) is the app-level
 	// token that opens the Socket Mode connection, where the clicks come.
-	slackBotTokenEnv = "CLANKER_SLACK_BOT_TOKEN"
-	slackAppTokenEnv = "CLANKER_SLACK_APP_TOKEN"
-	slackChannelEnv  = "CLANKER_SLACK_CHANNEL"
+	slackBotTokenEnv = ownsettings.SlackBotToken
+	slackAppTokenEnv = ownsettings.SlackAppToken
+	slackChannelEnv  = ownsettings.SlackChannel
 	// slackAPIURLEnv is the address of the Slack Web API. It is for a check with a stand-in
 	// for Slack. Empty selects the real Slack.
 	slackAPIURLEnv    = "CLANKER_SLACK_API_URL"

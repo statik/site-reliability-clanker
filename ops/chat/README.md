@@ -53,6 +53,8 @@ a reason, reject on the dashboard.
 | `CLANKER_SLACK_APP_TOKEN` | The app-level token of step 4 (`xapp-`). A secret |
 | `CLANKER_SLACK_CHANNEL` | The ID of the channel, for example `C0123456789` |
 
+On AWS and Google Cloud the settings go into the store of the home stack (see "Secrets").
+
 With these three settings the app takes the place of `CLANKER_SLACK_WEBHOOK`: every Slack
 notification goes through the app. The control plane does not start when a token has the
 wrong prefix, for example when the two tokens are swapped.
@@ -119,8 +121,40 @@ Limits:
 
 ## Secrets
 
-The two Slack tokens and the app secret of Teams are read from the environment. This is for
-a laptop. An image for a cloud account must not carry them in `Env`: there they must come
-from a secret store (issue #40). The scrubber removes text with the shape of a Slack token
-(`xoxb-`, `xoxp-`, `xoxa-`, `xoxr-`, `xoxe-` and `xapp-`) before text goes to a model or to
-a notification.
+The control plane reads the three Slack settings when it starts, with its other settings,
+from the store of its target:
+
+| Target | Store |
+|---|---|
+| AWS | The SecureString parameters `/src/<env>/CLANKER_SLACK_BOT_TOKEN`, `/src/<env>/CLANKER_SLACK_APP_TOKEN` and `/src/<env>/CLANKER_SLACK_CHANNEL`, with the key of the settings. The home stack makes them with a placeholder, and the control plane reads the placeholder as no setting |
+| Google Cloud | The secrets `clanker-<env>-CLANKER_SLACK_BOT_TOKEN`, `clanker-<env>-CLANKER_SLACK_APP_TOKEN` and `clanker-<env>-CLANKER_SLACK_CHANNEL`. The home stack makes them with no version, and a secret with no enabled version is no setting |
+| Local | `<data dir>/secrets.env`, or the environment. A variable of the environment, or a line of `.env` in the source directory, wins over `secrets.env` |
+
+An empty value is no setting on each target.
+
+The control plane may write these three settings, and no other setting
+(`internal/ownsettings`). A write refuses another name, an empty value and a value with a
+character that is not a letter, a digit, `.`, `_` or `-`. No error and no log line holds a
+value.
+
+- AWS: of the parameters below `/src/<env>`, the role of the core may write only these
+  three (`ssm:PutParameter`). It may encrypt with the key of the settings
+  (`kms:Encrypt`, `kms:GenerateDataKey`) through Parameter Store for these three, in its
+  policy and in the key policy. The writer clears a setting by writing the placeholder
+  back, so the role has no right to delete. Parameter Store keeps the values before in the
+  history of the parameter. The role of the core cannot read that history, but a person
+  with `ssm:GetParameterHistory` and the right to decrypt with the key can. Revoke a token
+  in Slack when you replace or remove it.
+- Google Cloud: the service account of the core has the custom role
+  `clanker_<env>_core_settings` on the three secrets only. It adds, lists and destroys
+  versions. The writer clears a setting by destroying every version. A new value keeps the
+  versions before it until then.
+- Local: the control plane writes `secrets.env` and keeps its other lines. It writes a new
+  file with mode 0600 in the same directory and renames it over the old one.
+
+No route of the control plane calls these writers yet. The admin API comes later in step 2
+of #499, and the dashboard flow in step 3. The tokens must not be in `Env` of an image for a
+cloud account.
+
+The scrubber removes text with the shape of a Slack token (`xoxb-`, `xoxp-`, `xoxa-`,
+`xoxr-`, `xoxe-` and `xapp-`) before text goes to a model or to a notification.

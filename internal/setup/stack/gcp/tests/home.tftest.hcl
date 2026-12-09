@@ -84,6 +84,12 @@ override_resource {
   }
 }
 
+# A mock provider can give the two custom roles the same random name.
+override_resource {
+  target = google_project_iam_custom_role.core_settings
+  values = { name = "projects/test-project/roles/clanker_test_core_settings" }
+}
+
 override_resource {
   target = google_compute_address.load_balancer
   values = { address = "10.20.0.5", id = "projects/test-project/regions/us-central1/addresses/clanker-test-core-lb" }
@@ -734,6 +740,80 @@ run "each_setting_is_a_secret_that_only_the_core_reads" {
   }
 }
 
+# The core writes three settings itself (internal/ownsettings): the Slack app that an admin
+# connects on the dashboard. It may add, list and destroy the versions of those three
+# secrets, and of no other secret.
+run "the_core_writes_only_its_own_settings" {
+  command = apply
+
+  assert {
+    condition = toset(keys(google_secret_manager_secret.written)) == toset([
+      "CLANKER_SLACK_APP_TOKEN", "CLANKER_SLACK_BOT_TOKEN", "CLANKER_SLACK_CHANNEL",
+      ]) && alltrue([
+      for name, secret in google_secret_manager_secret.written :
+      secret.secret_id == "clanker-test-${name}" &&
+      tolist([for replica in secret.replication[0].user_managed[0].replicas : replica.location]) == tolist(["us-central1"])
+    ])
+    error_message = "The stack must make the secret clanker-<env>-<NAME> of each setting of Slack, kept in the region."
+  }
+
+  assert {
+    condition = length(setintersection(
+      toset(keys(google_secret_manager_secret.written)),
+      toset(concat(keys(google_secret_manager_secret.core), keys(google_secret_manager_secret_version.core))),
+    )) == 0
+    error_message = "The secret of a setting that the core writes itself must have no version in the stack."
+  }
+
+  assert {
+    condition = (
+      google_project_iam_custom_role.core_settings.role_id == "clanker_test_core_settings" &&
+      toset(google_project_iam_custom_role.core_settings.permissions) == toset([
+        "secretmanager.versions.add", "secretmanager.versions.destroy", "secretmanager.versions.list",
+      ])
+    )
+    error_message = "The role of the settings must hold only the add, the list and the destroy of versions."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for bindings in [
+        google_secret_manager_secret_iam_member.written_read,
+        google_secret_manager_secret_iam_member.written_write,
+        ] : [
+        toset(keys(bindings)) == toset(keys(google_secret_manager_secret.written)),
+        alltrue([
+          for name, binding in bindings :
+          binding.secret_id == google_secret_manager_secret.written[name].id &&
+          binding.member == "serviceAccount:clanker-test-core@test-project.iam.gserviceaccount.com"
+        ]),
+      ]
+    ]))
+    error_message = "Each of the three secrets must have one binding to read and one to write, for the core."
+  }
+
+  assert {
+    condition = (
+      toset([for binding in google_secret_manager_secret_iam_member.written_read : binding.role]) ==
+      toset(["roles/secretmanager.secretAccessor"]) &&
+      toset([for binding in google_secret_manager_secret_iam_member.written_write : binding.role]) ==
+      toset([google_project_iam_custom_role.core_settings.name])
+    )
+    error_message = "The core must read the three secrets and write their versions with the role of the settings."
+  }
+
+  assert {
+    condition = !anytrue(concat(
+      [for binding in google_secret_manager_secret_iam_member.core : binding.role == google_project_iam_custom_role.core_settings.name],
+      [for binding in google_secret_manager_secret_iam_member.idp : binding.role == google_project_iam_custom_role.core_settings.name],
+      [google_secret_manager_secret_iam_member.bootstrap.role == google_project_iam_custom_role.core_settings.name],
+      [for binding in [google_project_iam_member.core_lists_secrets, google_project_iam_member.core_calls_model,
+      google_project_iam_member.keycloak_writes_logs] : binding.role == google_project_iam_custom_role.core_settings.name],
+    ))
+    error_message = "The role of the settings must be on the three secrets only, never on the project or another secret."
+  }
+}
+
 run "the_settings_name_the_load_balancer_the_issuer_and_the_relay" {
   command = apply
 
@@ -1369,6 +1449,8 @@ run "no_runner_account_has_a_role" {
         google_project_iam_member.core_calls_model.member],
         [for binding in google_secret_manager_secret_iam_member.core : binding.member],
         [google_secret_manager_secret_iam_member.bootstrap.member],
+        [for binding in google_secret_manager_secret_iam_member.written_read : binding.member],
+        [for binding in google_secret_manager_secret_iam_member.written_write : binding.member],
         [for binding in google_secret_manager_secret_iam_member.idp : binding.member],
         [google_artifact_registry_repository_iam_member.keycloak_pulls.member],
         [for binding in google_cloud_run_v2_job_iam_member.core : binding.member],
