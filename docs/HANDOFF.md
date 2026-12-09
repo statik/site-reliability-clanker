@@ -2755,8 +2755,8 @@ owner. Several are settled by later decisions; the owner closes them.
   which starts from an empty database.
 - Do not script an approval through the dashboard. The checks approve through the API.
 - A test that approves a change must end with `Orchestrator.WaitForApplies` (#75).
-- CI does not run the tests of `evals/`, of the site or of the iOS app. Run `uv run pytest -q`
-  in `evals/` when Go code that the evals mirror changes.
+- CI runs the offline tests of `evals/` (#466), but not the tests of the site or of the iOS
+  app. The live evals do not run in CI.
 - When CI fails on #179 or #206 in a pull request that does not touch that code, run
   `gh run rerun --failed` and say so in the pull request.
 - The disk is small. Docker stopped during the Coder run because the disk was full (#200).
