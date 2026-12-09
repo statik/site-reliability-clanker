@@ -22,7 +22,8 @@
 # approval of the admin alone through the API must be enough, and every layer must be
 # applied in runner tasks with STS sessions and state in the bucket. The variables of the
 # collector must reach 40-platform. Then a debug session must reach the stand-in cluster
-# with the kubeconfig of the broker and the keys of the session of the debugger role.
+# with the kubeconfig of the broker and tokens of `clanker eks token` in the runner image,
+# signed with the keys of the session of the debugger role.
 # Last, a core with its own database and a 10-network whose plan fails as when AWS denies a
 # call must read the reason of the denial from the stand-in for the IAM toolbox, with the
 # keys of --fake-aws, and put it in the plan.failed event and at the end of the job log.
@@ -30,20 +31,24 @@
 # Usage: scripts/verify/aws-core-check.sh
 #
 # It needs Docker Desktop, because a runner container reaches the core on this machine as
-# host.docker.internal. It builds the runner image from the commit, unless RUNNER_IMAGE
-# names an image that exists. It makes its own containers, network and image, and removes
+# host.docker.internal, and the AWS CLI v2, which reads the state from MinIO. It builds the
+# runner image from the commit, unless RUNNER_IMAGE names an image that exists. It makes its own containers, network and image, and removes
 # them at the end. It does not touch the local demo or kind.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
-port=7270
+# Free ports, so that two runs on one machine do not meet. The script fails when it finds none.
+ports="$(python3 -I "${repo}/scripts/verify/free_ports.py" 4)"
+{
+  read -r port
+  read -r idp_port
+  read -r aws_port
+  read -r kube_port
+} <<<"${ports}"
 base="http://localhost:${port}"
-idp_port=7271
 idp="http://127.0.0.1:${idp_port}"
-aws_port=7272
 aws="http://127.0.0.1:${aws_port}"
-kube_port=7273
 network="clanker-aws-check-$$"
 minio="clanker-aws-check-minio-$$"
 database="clanker-aws-check-db-$$"
@@ -55,6 +60,11 @@ minio_secret="aws-check-secret-$$"
 bucket="state"
 region="us-east-1"
 env_name="check"
+# The core hides each secret in what it shows, and a secret shorter than 8 bytes wherever
+# it stands as a whole word (#294). So no secret of the check may be a word of the texts
+# that it reads, such as the name of the environment in an ARN of a denial (#361).
+db_password="aws-check-db-password-$$"
+client_secret="aws-check-client-secret-$$"
 image="${RUNNER_IMAGE:-}"
 own_image=""
 # The values of the account are made up. The check looks for each one in the log of the core.
@@ -92,12 +102,13 @@ sql() {
   docker exec "${database}" psql -U postgres -d "${2:-clanker}" -At -c "$1"
 }
 
-# aws_cli runs the AWS CLI of the runner image against MinIO, as the MinIO user.
+# aws_cli runs the AWS CLI of this machine against MinIO, as the MinIO user. It reads no
+# configuration and no credential of the person.
 aws_cli() {
-  docker run --rm --platform linux/arm64 --network "${network}" \
-    --env AWS_ACCESS_KEY_ID="${minio_key}" --env AWS_SECRET_ACCESS_KEY="${minio_secret}" \
-    --env AWS_DEFAULT_REGION="${region}" --env AWS_ENDPOINT_URL=http://minio:9000 \
-    --entrypoint aws "${image}" "$@"
+  env -i PATH="${PATH}" HOME="${work}" AWS_CONFIG_FILE=/dev/null \
+    AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true \
+    AWS_ACCESS_KEY_ID="${minio_key}" AWS_SECRET_ACCESS_KEY="${minio_secret}" \
+    AWS_DEFAULT_REGION="${region}" AWS_ENDPOINT_URL="http://${minio_address}" aws "$@"
 }
 
 # sign_in signs the cookie jar $2 in as $1 and prints the role of the signed-in user. The
@@ -172,11 +183,14 @@ excludes=()
 for stack in scripts/verify/fakeaws/fixture/*/; do
   excludes+=(":(exclude)platform/stacks/aws/$(basename "${stack}")")
 done
-git archive --format=tar HEAD platform runbooks apps/paperboat "${excludes[@]}" |
+git archive --format=tar HEAD platform runbooks apps/paperboat packs "${excludes[@]}" |
   tar -x -C "${work}/source"
 for stack in scripts/verify/fakeaws/fixture/*/; do
   cp -R "${stack%/}" "${work}/source/platform/stacks/aws/"
 done
+# The generated file of each pack calls modules/shared/app; the stand-in module takes its place.
+rm -r "${work}/source/platform/modules/shared/app"
+cp -R scripts/verify/fakeaws/fixture/50-app/standin "${work}/source/platform/modules/shared/app"
 
 echo "== MinIO with the bucket ${bucket}, and a database"
 docker network create "${network}" >/dev/null
@@ -186,7 +200,7 @@ docker run -d --name "${minio}" --network "${network}" --network-alias minio \
   --env MINIO_KMS_SECRET_KEY="aws-check:$(head -c 32 /dev/urandom | base64)" \
   "${minio_image}" >/dev/null
 minio_address="$(docker port "${minio}" 9000/tcp | head -n 1)"
-docker run -d --name "${database}" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=check \
+docker run -d --name "${database}" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD="${db_password}" \
   -e POSTGRES_DB=clanker postgres:18.7 >/dev/null
 db_address="$(docker port "${database}" 5432/tcp | head -n 1)"
 for attempt in $(seq 1 30); do
@@ -228,17 +242,17 @@ variables="$(jq -n --arg network "${network_id}" --arg team "${team_tag}" \
   existing_network_id: $network,
   existing_private_subnet_ids: ["subnet-0a1b2c3d4e5f60718", "subnet-0f1e2d3c4b5a69788"],
   image_registry: "registry.example.com/check",
-  instance_tags: {team: $team, purpose: "aws-core-check"},
+  required_tags: {team: $team, purpose: "aws-core-check"},
   operator_principal_arn: "arn:aws:iam::111122223333:role/check-operator",
   fake_cluster_endpoint: $endpoint, fake_cluster_ca_data: $ca}')"
-jq -n --arg db "postgres://postgres:check@${db_address}/clanker?sslmode=disable" \
-  --arg denied_db "postgres://postgres:check@${db_address}/denied?sslmode=disable" \
+jq -n --arg db "postgres://postgres:${db_password}@${db_address}/clanker?sslmode=disable" \
+  --arg denied_db "postgres://postgres:${db_password}@${db_address}/denied?sslmode=disable" \
   --arg key "$("${repo}/scripts/verify/signing-key.sh")" --arg idp "${idp}" \
   --arg base "${base}" --arg core "http://host.docker.internal:${port}" \
   --arg bootstrap "${bootstrap}" --arg runner "${runner}" --arg variables "${variables}" \
-  --arg slack "${aws}/hooks/slack" '{
+  --arg slack "${aws}/hooks/slack" --arg client_secret "${client_secret}" '{
   CLANKER_DATABASE_URL: $db, CLANKER_SIGNING_KEY: $key, CLANKER_OIDC_ISSUER: $idp,
-  CLANKER_OIDC_CLIENT_ID: "clanker", CLANKER_OIDC_CLIENT_SECRET: "check",
+  CLANKER_OIDC_CLIENT_ID: "clanker", CLANKER_OIDC_CLIENT_SECRET: $client_secret,
   CLANKER_PUBLIC_URL: $base, CLANKER_ADMIN_EMAIL: "admin@example.com",
   CLANKER_T3_APPROVERS: "1", CLANKER_CORE_URL: $core, CLANKER_AWS_BOOTSTRAP: $bootstrap, CLANKER_AWS_RUNNER: $runner,
   CLANKER_AWS_LAYER_VARIABLES: $variables, CLANKER_SLACK_WEBHOOK: $slack,
@@ -358,7 +372,7 @@ network_state="$(aws_cli s3 cp "s3://${bucket}/${env_name}/10-network.tfstate" -
   '["subnet-0a1b2c3d4e5f60718","subnet-0f1e2d3c4b5a69788"]' ] ||
   fail "the list of subnets did not reach 10-network as a list"
 cluster_state="$(aws_cli s3 cp "s3://${bucket}/${env_name}/20-cluster.tfstate" -)"
-[ "$(jq -c '[.outputs.network_id.value, .outputs.instance_tag_keys.value]' <<<"${cluster_state}")" = \
+[ "$(jq -c '[.outputs.network_id.value, .outputs.required_tag_keys.value]' <<<"${cluster_state}")" = \
   "[\"${network_id}\",[\"purpose\",\"team\"]]" ] ||
   fail "20-cluster did not read 10-network from the bucket or did not get the map of tags"
 [ "$(sql "SELECT outputs FROM layer_outputs WHERE env = '${env_name}' AND layer = '10-network'" |
@@ -429,7 +443,7 @@ echo "$(jq length <<<"${kube_tokens}") requests reached the stand-in cluster"
     .action != "GetCallerIdentity" or (.has_session_token | not) or
     (.signed_headers | split(";") | index("x-k8s-aws-id") == null))] | length' \
   <<<"${kube_tokens}")" = 0 ] ||
-  fail "a token is not from aws eks get-token with the debugger session: ${kube_tokens}"
+  fail "a token is not from clanker eks token with the debugger session: ${kube_tokens}"
 [ "$(sql "SELECT data FROM events WHERE type = 'credential.issued' ORDER BY seq DESC LIMIT 1" |
   jq -r .cluster)" = "${env_name}-cluster" ] ||
   fail "the credential of the debug session does not name the cluster of 20-cluster"

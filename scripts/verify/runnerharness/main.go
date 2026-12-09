@@ -124,7 +124,7 @@ type stoppedContainer struct {
 	output   string
 }
 
-func (l *containerLauncher) Launch(ctx context.Context, token string) error {
+func (l *containerLauncher) Launch(ctx context.Context, token string, _ jobspec.Spec) error {
 	l.mu.Lock()
 	l.next++
 	name := fmt.Sprintf("clanker-runner-check-%d-%d", os.Getpid(), l.next)

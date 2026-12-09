@@ -25,6 +25,9 @@ type ChatMessage struct {
 	// converse is the turn as Amazon Bedrock wrote it, with its thinking blocks. The next
 	// request of the loop sends it back unchanged. No record holds it.
 	converse []types.ContentBlock
+	// scrubbed marks a message whose text passed the scrubber. Agent.complete scrubs each
+	// other message, so each message passes the scrubber once.
+	scrubbed bool
 }
 
 // ToolCall is a request of the model to run a typed tool.
@@ -57,6 +60,9 @@ type Request struct {
 	ReplayKey string
 	// Step is the index of this request inside one agent loop.
 	Step int
+	// JSON asks for one JSON object as the answer, for a request with no tools. Gemini on
+	// Vertex AI takes it as a response format. The other modes rely on the prompt.
+	JSON bool
 }
 
 // Response is one completion.
@@ -90,6 +96,12 @@ type Chat struct {
 	// maxTokens is the answer limit in the request. Zero sends no limit.
 	maxTokens int
 	client    http.Client
+	// vertex marks the mode vertex. Project and Location are its settings. auth gives the
+	// token. backoff is the wait before the first new try of a throttled call.
+	vertex            bool
+	Project, Location string
+	auth              *vertexAuth
+	backoff           time.Duration
 }
 
 // NewOpenRouter returns a client for the OpenRouter API.
@@ -110,8 +122,15 @@ func NewLocal(baseURL, apiKey string) *Chat {
 // Mode implements LLM.
 func (c *Chat) Mode() string { return c.mode }
 
-func (c *Chat) newRequest(ctx context.Context, req Request) (*http.Request, error) {
+func (c *Chat) newRequest(ctx context.Context, req Request,
+	token string) (*http.Request, error) {
 	payload := map[string]any{"model": req.Model, "messages": req.Messages}
+	if c.vertex {
+		payload["model"] = vertexModel(req.Model)
+		if req.JSON && len(req.Tools) == 0 {
+			payload["response_format"] = map[string]string{"type": "json_object"}
+		}
+	}
 	if c.openRouter {
 		payload["usage"] = map[string]any{"include": true}
 	}
@@ -130,8 +149,11 @@ func (c *Chat) newRequest(ctx context.Context, req Request) (*http.Request, erro
 	if err != nil {
 		return nil, fmt.Errorf("build the model request: %w", err)
 	}
-	if c.APIKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+	if token == "" {
+		token = c.APIKey
+	}
+	if token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+token)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if c.openRouter {
@@ -140,24 +162,118 @@ func (c *Chat) newRequest(ctx context.Context, req Request) (*http.Request, erro
 	return httpReq, nil
 }
 
-// Complete implements LLM.
-func (c *Chat) Complete(ctx context.Context, req Request) (Response, error) {
-	httpReq, err := c.newRequest(ctx, req)
+// exchange sends the request and returns the status and the body. In the mode vertex it
+// takes a fresh token after a 401 and tries again once, and it tries again after a 429 or a
+// 503 with a growing wait.
+func (c *Chat) exchange(ctx context.Context, req Request) (int, []byte, error) {
+	state := &vertexTries{wait: c.backoff}
+	if c.vertex {
+		var err error
+		if state.token, err = c.auth.bearer(ctx, false); err != nil {
+			return 0, nil, err
+		}
+	}
+	for attempt := 0; ; attempt++ {
+		status, raw, err := c.send(ctx, req, state.token)
+		if err != nil || !c.vertex {
+			return status, raw, err
+		}
+		again, err := c.retry(ctx, status, attempt, state)
+		if err != nil {
+			return 0, nil, err
+		}
+		if !again {
+			return status, raw, nil
+		}
+	}
+}
+
+// vertexTries is what exchange keeps between the tries: the token, whether the token was
+// refreshed already, and the wait before the next try.
+type vertexTries struct {
+	token     string
+	refreshed bool
+	wait      time.Duration
+}
+
+// retry decides after a status whether exchange tries again. After a 401 it takes a fresh
+// token, once. After a 429 or a 503 it waits and doubles the wait.
+func (c *Chat) retry(ctx context.Context, status, attempt int, state *vertexTries) (bool, error) {
+	switch {
+	case status == http.StatusUnauthorized && !state.refreshed:
+		state.refreshed = true
+		var err error
+		if state.token, err = c.auth.bearer(ctx, true); err != nil {
+			return false, err
+		}
+		return true, nil
+	case isBusyStatus(status) && attempt < vertexRetries:
+		if err := c.pause(ctx, state.wait); err != nil {
+			return false, err
+		}
+		state.wait *= 2
+		return true, nil
+	}
+	return false, nil
+}
+
+// isBusyStatus reports whether the status means that the service is busy and a new try can
+// work.
+func isBusyStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
+}
+
+// pause waits for the time given, or until ctx ends.
+func (c *Chat) pause(ctx context.Context, wait time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("wait to call %s again: %w", c.name, ctx.Err())
+	case <-time.After(wait):
+		return nil
+	}
+}
+
+func (c *Chat) send(ctx context.Context, req Request, token string) (int, []byte, error) {
+	httpReq, err := c.newRequest(ctx, req, token)
 	if err != nil {
-		return Response{}, err
+		return 0, nil, err
 	}
 	resp, err := c.client.Do(httpReq)
 	if err != nil {
-		return Response{}, fmt.Errorf("call %s with model %s: %w", c.name, req.Model, err)
+		return 0, nil, fmt.Errorf("call %s with model %s: %w", c.name, req.Model, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return Response{}, fmt.Errorf("read the response of %s: %w", c.name, err)
+		return 0, nil, fmt.Errorf("read the response of %s: %w", c.name, err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return Response{}, fmt.Errorf("%s answered %d for model %s: %s. Check the key "+
-			"and the model name", c.name, resp.StatusCode, req.Model, truncate(string(raw), 300))
+	return resp.StatusCode, raw, nil
+}
+
+// statusError says what a status that is not 200 means for the person.
+func (c *Chat) statusError(status int, model string, raw []byte) error {
+	hint := "Check the key and the model name"
+	if c.vertex {
+		hint = "Check the model name, the project and the location, and that the service " +
+			"account of the instance has the permission aiplatform.endpoints.predict on the " +
+			"project, which the home stack grants"
+		if status == http.StatusNotFound {
+			hint = "This model is not available in this project: set another model for the " +
+				"role (CLANKER_LLM_MODEL_<ROLE>)"
+		}
+	}
+	return fmt.Errorf("%s answered %d for model %s: %s. %s", c.name, status, model,
+		truncate(string(raw), 300), hint)
+}
+
+// Complete implements LLM.
+func (c *Chat) Complete(ctx context.Context, req Request) (Response, error) {
+	status, raw, err := c.exchange(ctx, req)
+	if err != nil {
+		return Response{}, err
+	}
+	if status != http.StatusOK {
+		return Response{}, c.statusError(status, req.Model, raw)
 	}
 	var parsed struct {
 		Model   string `json:"model"`
@@ -180,9 +296,13 @@ func (c *Chat) Complete(ctx context.Context, req Request) (Response, error) {
 	if parsed.Model == "" {
 		parsed.Model = req.Model
 	}
-	return Response{Message: parsed.Choices[0].Message, Model: parsed.Model,
+	resp := Response{Message: parsed.Choices[0].Message, Model: parsed.Model,
 		PromptTokens: parsed.Usage.PromptTokens, CompletionTokens: parsed.Usage.CompletionTokens,
-		CostUSD: parsed.Usage.Cost}, nil
+		CostUSD: parsed.Usage.Cost}
+	if c.vertex {
+		resp.CostUSD = vertexCost(req.Model, c.Location, resp.PromptTokens, resp.CompletionTokens)
+	}
+	return resp, nil
 }
 
 func truncate(s string, limit int) string {

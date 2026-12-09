@@ -1,0 +1,17 @@
+# The backend of the route of the pack (deploy.route.service of the manifest): the pods of
+# the Connect server, as the Service of the chart selects them. Helm makes this Service
+# after the pre-install hook first-admin.yaml succeeded, so the route has no backend, and
+# the gateway answers 500, while anyone could still make the first administrator.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.platform.name }}-route
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: rstudio-connect
+    app.kubernetes.io/instance: {{ .Values.platform.name }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

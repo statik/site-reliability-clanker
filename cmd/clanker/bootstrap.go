@@ -102,7 +102,9 @@ func bootstrap(ctx context.Context, o options) error {
 	case "local":
 		return bootstrapLocal(ctx, o)
 	case "aws":
-		return bootstrapAWS(ctx, o, runAWS, os.Stdout)
+		return bootstrapAWS(ctx, o, os.Stdout)
+	case "gcp":
+		return bootstrapGCP(ctx, o, os.Stdout)
 	default:
 		return fmt.Errorf("bootstrap for cloud %q is not enabled: the %s modules are validated "+
 			"but not applied. Approve the expected cost first; see docs/HANDOFF.md", o.cloud,

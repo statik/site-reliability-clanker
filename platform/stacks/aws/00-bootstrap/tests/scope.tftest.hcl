@@ -34,7 +34,7 @@ variables {
   evidence_bucket_arn = "arn:aws:s3:::clanker-test-env-evidence-000000000000"
 }
 
-run "every_agent_role_gets_both_scope_policies" {
+run "every_agent_role_gets_the_three_scope_policies" {
   command = plan
 
   module {
@@ -46,15 +46,16 @@ run "every_agent_role_gets_both_scope_policies" {
       for role in [
         "observer", "planner", "debugger", "runbook", "applier-10-network",
         "applier-20-cluster", "applier-30-data", "applier-40-platform", "applier-50-app",
-      ] : ["${role}/names", "${role}/tags"]
+      ] : ["${role}/names", "${role}/tags", "${role}/hosts"]
     ]))
-    error_message = "Each agent role must have the scope policy and the scope-tags policy."
+    error_message = "Each agent role must have the scope, scope-tags and scope-hosts policies."
   }
 
   assert {
     condition = (
       aws_iam_policy.scope["names"].policy == data.aws_iam_policy_document.scope.json &&
-      aws_iam_policy.scope["tags"].policy == data.aws_iam_policy_document.scope_tags.json
+      aws_iam_policy.scope["tags"].policy == data.aws_iam_policy_document.scope_tags.json &&
+      aws_iam_policy.scope["hosts"].policy == data.aws_iam_policy_document.scope_hosts.json
     )
     error_message = "The scope policies must be the rendered scope documents."
   }
@@ -66,6 +67,8 @@ run "every_agent_role_gets_both_scope_policies" {
         "arn:aws:iam::000000000000:policy/clanker-test-env-boundary",
         "arn:aws:iam::000000000000:policy/clanker-test-env-scope",
         "arn:aws:iam::000000000000:policy/clanker-test-env-scope-tags",
+        "arn:aws:iam::000000000000:policy/clanker-test-env-scope-hosts",
+        "arn:aws:iam::000000000000:policy/clanker-test-env-scope-workload",
       ])
     ])
     error_message = "No agent role may edit the boundary or a scope policy."
@@ -102,10 +105,11 @@ run "names_and_paths_keep_the_roles_in_their_environment" {
       contains(s.actions, "iam:Create*") && contains(s.actions, "iam:Pass*") &&
       contains(s.actions, "iam:Attach*") && toset(s.not_resources) == toset([
         "arn:aws:iam::000000000000:role/clanker-workload/test-env/*",
+        "arn:aws:iam::000000000000:instance-profile/clanker-workload/test-env/*",
         "arn:aws:iam::000000000000:role/aws-service-role/*",
       ])
     ])
-    error_message = "IAM changes must be denied outside the workload roles of this environment."
+    error_message = "IAM changes must be denied outside the workload roles and profiles."
   }
 
   assert {
@@ -113,16 +117,92 @@ run "names_and_paths_keep_the_roles_in_their_environment" {
     error_message = "20-cluster must create its roles below a path of this environment."
   }
 
+  # The ARNs of the cluster of this environment: cluster/<name> and cluster/<name>/*, which EKS
+  # checks for UpdateClusterConfig on an existing cluster (probed live, #398), and the path
+  # ARNs of the add-on calls (#300, #301).
   assert {
     condition = anytrue([
       for s in data.aws_iam_policy_document.scope.statement :
       s.sid == "ClusterOfThisEnvironmentOnly" && s.effect == "Deny" &&
+      contains(s.actions, "eks:Create*") && contains(s.actions, "eks:Tag*") &&
       contains(s.actions, "eks:Delete*") && contains(s.actions, "eks:Update*") &&
-      contains(s.not_resources, "arn:aws:eks:*:000000000000:cluster/clanker-test-env") &&
-      contains(s.not_resources, "arn:aws:eks:*:000000000000:nodegroup/clanker-test-env/*") &&
-      contains(s.not_resources, "arn:aws:eks:*:000000000000:access-entry/clanker-test-env/*")
+      toset(s.not_resources) == toset([
+        "arn:aws:eks:*:000000000000:cluster/clanker-test-env",
+        "arn:aws:eks:*:000000000000:cluster/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:access-entry/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:addon/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:fargateprofile/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:identityproviderconfig/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:nodegroup/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:podidentityassociation/clanker-test-env/*",
+        "arn:aws:eks:*:000000000000:/createaddon",
+        "arn:aws:eks:*:000000000000:/clusters/clanker-test-env/addons/*",
+      ])
     ])
     error_message = "EKS changes must be denied outside the cluster clanker-<env>."
+  }
+
+  # A * of a pattern matches any run of characters here, as in the offline check: at least as
+  # wide as IAM. The cluster of this environment and what is below it pass.
+  assert {
+    condition = alltrue([
+      for arn in [
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env/x",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env/a/b",
+        "arn:aws:eks:us-east-1:000000000000:/clusters/clanker-test-env/addons/aws-efs-csi-driver",
+        ] : anytrue([
+          for pattern in flatten([
+            for s in data.aws_iam_policy_document.scope.statement : s.not_resources
+            if s.sid == "ClusterOfThisEnvironmentOnly"
+          ]) : can(regex("^${replace(replace(pattern, ".", "\\."), "*", ".*")}$", arn))
+      ])
+    ])
+    error_message = "The cluster clanker-<env> and what is below it must pass the scope."
+  }
+
+  # No other cluster passes: not that of another environment, of a name that starts with the
+  # name of this cluster (the home stack names its resources clanker-<env>-<part>), or of
+  # another account. No path without a cluster passes.
+  assert {
+    condition = !anytrue(flatten([
+      for arn in [
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-other-env",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-other-env/x",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env2",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env2/x",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env-core",
+        "arn:aws:eks:us-east-1:000000000000:cluster/clanker-test-env-core/x",
+        "arn:aws:eks:us-east-1:000000000000:cluster/other/clanker-test-env/x",
+        "arn:aws:eks:us-east-1:111111111111:cluster/clanker-test-env",
+        "arn:aws:eks:us-east-1:111111111111:cluster/clanker-test-env/x",
+        "arn:aws:eks:us-east-1:000000000000:/clusters/clanker-test-env",
+        "arn:aws:eks:us-east-1:000000000000:/clusters/clanker-test-env/update-config",
+        "arn:aws:eks:us-east-1:000000000000:/clusters/clanker-other-env/addons/x",
+        "arn:aws:eks:us-east-1:000000000000:/updateclusterconfig",
+        "arn:aws:eks:us-east-1:000000000000:/updateaddon",
+        ] : [
+        for pattern in flatten([
+          for s in data.aws_iam_policy_document.scope.statement : s.not_resources
+          if s.sid == "ClusterOfThisEnvironmentOnly"
+        ]) : can(regex("^${replace(replace(pattern, ".", "\\."), "*", ".*")}$", arn))
+      ]
+    ]))
+    error_message = "No other cluster, and no path without a cluster, may pass the scope."
+  }
+
+  # A path ARN that names no cluster lets a call on any cluster pass this statement. Only
+  # :/createaddon, which a live apply needed (#300), may name none.
+  assert {
+    condition = [
+      for pattern in flatten([
+        for s in data.aws_iam_policy_document.scope.statement : s.not_resources
+        if s.sid == "ClusterOfThisEnvironmentOnly"
+      ]) : pattern
+      if strcontains(pattern, ":/") &&
+      !startswith(pattern, "arn:aws:eks:*:000000000000:/clusters/clanker-test-env/")
+    ] == ["arn:aws:eks:*:000000000000:/createaddon"]
+    error_message = "Each path ARN of the scope but :/createaddon must name the cluster."
   }
 
   assert {
@@ -329,6 +409,42 @@ run "the_tag_decides_for_ec2_and_the_other_tagged_services" {
   }
 }
 
+# The roles of 20-cluster: EKS and EKS Auth only on the cluster of this environment and what is
+# below it (#356). The policy has no other statement until a live run shows the calls of the
+# VPC CNI, EKS and the controllers.
+run "the_roles_of_the_cluster_keep_to_its_cluster" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.scope_workload.statement) == 1 &&
+      anytrue([
+        for s in data.aws_iam_policy_document.scope_workload.statement :
+        s.sid == "TheClusterOfThisEnvironmentOnly" && s.effect == "Deny" &&
+        toset(s.actions) == toset(["eks:*", "eks-auth:*"]) &&
+        length(coalesce(s.condition, [])) == 0 &&
+        toset(s.not_resources) == toset([
+          "arn:aws:eks:*:000000000000:cluster/clanker-test-env",
+          "arn:aws:eks:*:000000000000:cluster/clanker-test-env/*",
+        ])
+      ])
+    )
+    error_message = "The roles of the cluster must keep EKS and EKS Auth to cluster/clanker-<env>."
+  }
+
+  assert {
+    condition = (
+      aws_iam_policy.scope_workload.name == "clanker-test-env-scope-workload" &&
+      aws_iam_policy.scope_workload.policy == data.aws_iam_policy_document.scope_workload.json
+    )
+    error_message = "20-cluster attaches clanker-<env>-scope-workload: the name must not change."
+  }
+}
+
 run "secrets_and_keys" {
   command = plan
 
@@ -372,12 +488,25 @@ run "the_planner_reads_configuration_and_the_state_only" {
   assert {
     condition = alltrue(flatten([
       for s in data.aws_iam_policy_document.planner.statement : [
-        for action in s.actions : !contains(["s3:*", "*"], action) && !startswith(action, "ssm:") &&
+        for action in s.actions : !contains(["s3:*", "ssm:*", "*"], action) &&
         !startswith(action, "logs:") && !startswith(action, "dynamodb:") &&
         !startswith(action, "sqs:")
       ]
     ]))
-    error_message = "The planner must not read parameters, log events, queues or tables."
+    error_message = "The planner must not read log events, queues or tables."
+  }
+
+  # Of the parameters, the planner reads the database password of a host, which is in the
+  # state of 40-platform, and the image of Ubuntu. The values of a person stay closed.
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.planner.statement :
+      toset(s.resources) == toset([
+        "arn:aws:ssm:*:000000000000:parameter/clanker-host/test-env/*/database-password",
+        "arn:aws:ssm:*::parameter/aws/service/canonical/ubuntu/server/*",
+      ]) if contains(s.actions, "ssm:GetParameter")
+    ])
+    error_message = "The planner may read only host database passwords and the Ubuntu image."
   }
 
   assert {
@@ -410,7 +539,7 @@ run "the_planner_reads_configuration_and_the_state_only" {
   }
 }
 
-run "applier_20_cluster_attaches_only_the_managed_policies_of_the_cluster" {
+run "applier_20_cluster_attaches_only_the_policies_of_the_cluster" {
   command = plan
 
   module {
@@ -424,11 +553,17 @@ run "applier_20_cluster_attaches_only_the_managed_policies_of_the_cluster" {
       toset(s.resources) == toset(["arn:aws:iam::000000000000:role/clanker-workload/test-env/*"]) &&
       anytrue([
         for c in s.condition : c.test == "ArnEquals" && c.variable == "iam:PolicyARN" &&
-        contains(c.values, "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy") &&
-        length(c.values) == 5
+        toset(c.values) == toset([
+          "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy",
+          "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
+          "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
+          "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly",
+          "arn:aws:iam::aws:policy/service-role/AmazonEFSCSIDriverPolicy",
+          "arn:aws:iam::000000000000:policy/clanker-test-env-scope-workload",
+        ])
       ])
     ])
-    error_message = "applier-20-cluster may attach only the five managed policies of the cluster."
+    error_message = "applier-20-cluster may attach only the policies of the cluster and its scope."
   }
 
   assert {
@@ -440,12 +575,12 @@ run "applier_20_cluster_attaches_only_the_managed_policies_of_the_cluster" {
   }
 
   assert {
-    condition = alltrue(flatten([
-      for s in data.aws_iam_policy_document.boundary.statement : [
-        for action in s.actions : !startswith(action, "ssm:") if s.effect == "Allow"
-      ]
-    ]))
-    error_message = "No layer reads a parameter: the boundary must allow no ssm action."
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.boundary.statement :
+      s.sid == "NoSessionsOnHosts" && s.effect == "Deny" &&
+      toset(s.actions) == toset(["ssm:ResumeSession", "ssm:StartSession"])
+    ])
+    error_message = "No role with the boundary may open a session on a host."
   }
 }
 
@@ -484,7 +619,10 @@ run "appliers_read_only_the_service_linked_roles_of_their_layer" {
             ] : "arn:aws:iam::000000000000:role/aws-service-role/${role}"
           ]
         },
-        { doc = data.aws_iam_policy_document.layer_40_platform, arns = [] },
+        {
+          doc  = data.aws_iam_policy_document.layer_40_platform
+          arns = ["arn:aws:iam::000000000000:role/clanker-workload/test-env/*"]
+        },
         { doc = data.aws_iam_policy_document.layer_50_app, arns = [] },
         ] : toset(flatten([
           for s in layer.doc.statement : [
@@ -615,4 +753,269 @@ run "appliers_read_only_the_service_linked_roles_of_their_layer" {
     ])
     error_message = "The boundary must allow iam:GetRole."
   }
+}
+
+# The hosts that a layer makes (docs/PACKS.md E.11): the documents, the commands, the
+# parameters and the snapshots of the hosts of this environment, and the documents that each
+# role may write or send.
+run "the_hosts_of_this_environment_only" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope_hosts.statement :
+      s.sid == "DocumentsOfThisEnvironmentOnly" && contains(s.actions, "ssm:SendCommand") &&
+      contains(s.actions, "ssm:CreateDocument") && toset(s.not_resources) == toset([
+        "arn:aws:ssm:*:000000000000:document/clanker-test-env-*",
+        "arn:aws:ec2:*:000000000000:instance/*",
+      ])
+    ])
+    error_message = "Documents and commands must stay with the documents of this environment."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope_hosts.statement :
+      s.sid == "CommandsOnlyToHostsOfThisEnvironment" &&
+      toset(s.resources) == toset(["arn:aws:ec2:*:000000000000:instance/*"]) && anytrue([
+        for c in s.condition :
+        c.test == "StringNotEquals" && c.variable == "aws:ResourceTag/clanker_env" &&
+        toset(c.values) == toset(["test-env"])
+      ])
+    ])
+    error_message = "A command may run only on an instance with the tag of this environment."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope_hosts.statement :
+      s.sid == "ParametersOfThisEnvironmentOnly" && contains(s.actions, "ssm:PutParameter") &&
+      contains(s.actions, "ssm:GetParameter") && toset(s.not_resources) == toset([
+        "arn:aws:ssm:*:000000000000:parameter/clanker-host/test-env/*",
+        "arn:aws:ssm:*::parameter/aws/service/canonical/ubuntu/server/*",
+      ])
+    ])
+    error_message = "Parameters must stay below /clanker-host/<env>/, with the image of Ubuntu."
+  }
+
+  # CreateSnapshot names the volume and the new snapshot, which has no resource tags.
+  assert {
+    condition = (
+      alltrue([
+        for s in data.aws_iam_policy_document.scope_tags.statement :
+        !contains(s.actions, "ec2:CreateSnapshot")
+      ]) &&
+      anytrue([
+        for s in data.aws_iam_policy_document.scope_hosts.statement :
+        s.sid == "SnapshotsOnlyOfVolumesOfThisEnvironment" &&
+        toset(s.resources) == toset(["arn:aws:ec2:*:000000000000:volume/*"])
+      ]) &&
+      anytrue([
+        for s in data.aws_iam_policy_document.scope_hosts.statement :
+        s.sid == "NewSnapshotsCarryTheTagOfThisEnvironment" &&
+        toset(s.resources) == toset(["arn:aws:ec2:*::snapshot/*"]) && anytrue([
+          for c in s.condition : c.variable == "aws:RequestTag/clanker_env"
+        ])
+      ])
+    )
+    error_message = "A snapshot must be of a volume of this environment and carry its tag."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.scope_hosts.statement :
+      s.sid == "NoCopyOrSharingOfSnapshotsAndImages" &&
+      contains(s.actions, "ec2:ModifySnapshotAttribute") && toset(s.resources) == toset(["*"])
+    ])
+    error_message = "No agent role may copy or share a snapshot or an image."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.layer_50_app.statement :
+      toset(s.resources) == toset(["arn:aws:ssm:*:000000000000:document/clanker-test-env-deploy-*"])
+      if contains(s.actions, "ssm:CreateDocument")
+    ])
+    error_message = "applier-50-app may write only the deploy documents."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.layer_40_platform.statement :
+      toset(s.resources) == toset(["arn:aws:ssm:*:000000000000:document/clanker-test-env-kit-*"])
+      if contains(s.actions, "ssm:CreateDocument")
+    ])
+    error_message = "applier-40-platform may write only the fixed documents of the hosts."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.debugger.statement :
+      toset(s.resources) == toset([
+        "arn:aws:ssm:*:000000000000:document/clanker-test-env-kit-*-read",
+        "arn:aws:ec2:*:000000000000:instance/*",
+      ]) if contains(s.actions, "ssm:SendCommand")
+    ])
+    error_message = "The debugger may send only the read document of a host."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.layer_40_platform.statement :
+      anytrue([
+        for c in s.condition :
+        c.variable == "iam:PassedToService" && toset(c.values) == toset(["ec2.amazonaws.com"])
+      ]) if contains(s.actions, "iam:PassRole")
+    ])
+    error_message = "applier-40-platform may pass a workload role only to EC2."
+  }
+}
+
+# The record of the applications of the packs: Route 53 only for the record *.<app_domain> in
+# the zone of the installation, in the boundary and in the policy of applier-40-platform.
+run "route_53_only_for_the_record_of_the_applications" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  variables {
+    dns_zone_id = "Z00000000000TEST"
+    app_domain  = "src-test-env.example.test"
+  }
+
+  # The boundary is also on the roles of the hosts, whose inline policies 40-platform writes.
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.boundary.statement :
+      s.sid == "TheRecordOfTheApplicationsOnly" && s.effect == "Allow" &&
+      toset(s.actions) == toset(["route53:ChangeResourceRecordSets"]) &&
+      toset(s.resources) == toset(["arn:aws:route53:::hostedzone/Z00000000000TEST"]) &&
+      anytrue([
+        for c in s.condition :
+        c.test == "ForAllValues:StringEquals" &&
+        c.variable == "route53:ChangeResourceRecordSetsNormalizedRecordNames" &&
+        toset(c.values) == toset(["\\052.src-test-env.example.test"])
+      ]) &&
+      anytrue([
+        for c in s.condition :
+        c.test == "Null" && c.variable == "route53:ChangeResourceRecordSetsNormalizedRecordNames" &&
+        toset(c.values) == toset(["false"])
+      ])
+    ])
+    error_message = "The boundary must allow changes of the zone only to the record \\052.<app_domain>."
+  }
+
+  # Every other statement of the boundary leaves Route 53 out.
+  assert {
+    condition = alltrue([
+      for s in data.aws_iam_policy_document.boundary.statement :
+      !anytrue([for a in s.actions : startswith(a, "route53:")]) ||
+      s.sid == "TheRecordOfTheApplicationsOnly" ||
+      (s.sid == "ReadTheZoneOfTheApplications" && toset(s.actions) == toset([
+        "route53:GetChange", "route53:GetHostedZone", "route53:ListResourceRecordSets",
+      ]))
+    ])
+    error_message = "The boundary may allow only the change of the record and the reads of the zone."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.layer_40_platform.statement :
+      s.sid == "TheRecordOfTheApplications" && s.effect == "Allow" &&
+      toset(s.resources) == toset(["arn:aws:route53:::hostedzone/Z00000000000TEST"]) &&
+      anytrue([
+        for c in s.condition :
+        c.test == "ForAllValues:StringEquals" &&
+        c.variable == "route53:ChangeResourceRecordSetsNormalizedRecordNames" &&
+        toset(c.values) == toset(["\\052.src-test-env.example.test"])
+      ]) &&
+      anytrue([
+        for c in s.condition :
+        c.test == "ForAllValues:StringEquals" &&
+        c.variable == "route53:ChangeResourceRecordSetsRecordTypes" &&
+        toset(c.values) == toset(["A"])
+      ])
+    ])
+    error_message = "applier-40-platform may change only the A record \\052.<app_domain>."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in data.aws_iam_policy_document.planner.statement :
+      s.sid == "ReadTheRecordOfTheApplications" &&
+      toset(s.actions) == toset(["route53:GetHostedZone", "route53:ListResourceRecordSets"]) &&
+      toset(s.resources) == toset(["arn:aws:route53:::hostedzone/Z00000000000TEST"])
+    ])
+    error_message = "The planner must read the zone of the record for the refresh of 40-platform."
+  }
+
+  # No other layer gets a right in Route 53.
+  assert {
+    condition = alltrue(flatten([
+      for document in [
+        data.aws_iam_policy_document.layer_10_network, data.aws_iam_policy_document.layer_20_cluster,
+        data.aws_iam_policy_document.layer_30_data, data.aws_iam_policy_document.layer_50_app,
+        data.aws_iam_policy_document.debugger, data.aws_iam_policy_document.runbook,
+        data.aws_iam_policy_document.observer,
+        ] : [
+        for s in document.statement : !anytrue([for a in s.actions : startswith(a, "route53:")])
+      ]
+    ]))
+    error_message = "Only the planner and applier-40-platform may call Route 53."
+  }
+}
+
+run "no_route_53_without_a_zone" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for document in [
+        data.aws_iam_policy_document.boundary, data.aws_iam_policy_document.planner,
+        data.aws_iam_policy_document.layer_40_platform,
+        ] : [
+        for s in document.statement : !anytrue([for a in s.actions : startswith(a, "route53:")])
+      ]
+    ]))
+    error_message = "Without dns_zone_id no role may call Route 53."
+  }
+}
+
+run "a_zone_needs_the_domain_of_the_applications" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  variables {
+    dns_zone_id = "Z00000000000TEST"
+  }
+
+  expect_failures = [var.app_domain]
+}
+
+run "the_domain_of_the_applications_is_in_lowercase" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/agent-identities"
+  }
+
+  variables {
+    dns_zone_id = "Z00000000000TEST"
+    app_domain  = "SRC-test-env.Example.test"
+  }
+
+  expect_failures = [var.app_domain]
 }

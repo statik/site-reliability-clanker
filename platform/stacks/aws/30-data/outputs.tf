@@ -37,3 +37,8 @@ output "backup_bucket" {
   description = "S3 bucket for database backups."
   value       = module.backup_bucket.name
 }
+
+output "postgres_hosts_security_group_id" {
+  description = "Security group whose members reach PostgreSQL: 40-platform puts the host of each host pack into it."
+  value       = module.postgres.hosts_security_group_id
+}

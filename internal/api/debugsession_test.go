@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,8 +28,12 @@ import (
 type heldRunner struct {
 	started chan struct{}
 	release chan struct{}
+	once    sync.Once
 	err     error
 }
+
+// free releases the job, once.
+func (h *heldRunner) free() { h.once.Do(func() { close(h.release) }) }
 
 func newHeldRunner() *heldRunner {
 	return &heldRunner{started: make(chan struct{}), release: make(chan struct{})}
@@ -81,8 +86,9 @@ func withDebugSessions(t *testing.T, runner *heldRunner) (http.Handler,
 		t.Fatal(err)
 	}
 	if err := store.SetLayerOutputs(db, "local", pack.TargetsLayer,
-		map[string]any{pack.TargetsOutput: map[string]any{"application": "shop",
-			"data": "shop-data"}}, store.FormatTime(runbooksNow)); err != nil {
+		map[string]any{pack.TargetsOutput: map[string]any{"paperboat": map[string]any{
+			"application": "shop", "data": "shop-data"}}},
+		store.FormatTime(runbooksNow)); err != nil {
 		t.Fatal(err)
 	}
 	log := audit.New(db, clock)
@@ -90,7 +96,12 @@ func withDebugSessions(t *testing.T, runner *heldRunner) (http.Handler,
 	orch := &orchestrator.Orchestrator{DB: db, Audit: log, Forge: f, Broker: b, Clock: clock,
 		App: packtest.Example(t), Runners: runner,
 		Envs: map[string]orchestrator.EnvConfig{"local": {Name: "local", Cloud: "local"}}}
-	handler, err := (&Server{Forge: f, Orch: orch, Audit: log}).Handler()
+	server := &Server{Forge: f, Orch: orch, Audit: log}
+	t.Cleanup(server.WaitForBackground)
+	// A test that stops before it releases the runner releases it here, so that the wait for
+	// the session ends.
+	t.Cleanup(runner.free)
+	handler, err := server.Handler()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +171,7 @@ func TestADebugSessionAnswersAtOnceAndEndsAfterItsRequest(t *testing.T) {
 	runner := newHeldRunner()
 	handler, orch := withDebugSessions(t, runner)
 	wi := startDebugSession(t, handler, runner)
-	close(runner.release)
+	runner.free()
 	waitForEvent(t, orch, "workitem.state_changed", func(e audit.Event) bool {
 		return e.WorkItem == wi.ID && e.Data["to"] == orchestrator.StateDone
 	})
@@ -183,7 +194,7 @@ func TestAFailedDebugSessionEndsFailedWithTheReason(t *testing.T) {
 	runner.err = errors.New("the runner task did not start in time")
 	handler, orch := withDebugSessions(t, runner)
 	wi := startDebugSession(t, handler, runner)
-	close(runner.release)
+	runner.free()
 	failed := waitForEvent(t, orch, "task.failed", func(e audit.Event) bool {
 		return strings.Contains(e.Summary, "debug session "+wi.ID)
 	})

@@ -10,6 +10,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
+	"github.com/aws/aws-sdk-go-v2/service/ecs"
+	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
 
 // RemoveSteps are the steps of the removal, in the order of the teardown of #133 and of the
@@ -18,9 +23,12 @@ var RemoveSteps = []string{
 	"Check this machine and the AWS session",
 	"Stop the control plane",
 	"Stop the runner tasks",
+	"Take the final snapshot of the database",
 	"Destroy the layers of the environment",
+	"Turn off the deletion protection of the database",
 	"Destroy the home of the control plane",
 	"Remove the machine images and the task definitions",
+	"Delete the snapshots of the database from upgrades",
 	"Check that nothing is left",
 }
 
@@ -37,16 +45,17 @@ func (i *Installer) Uninstall(ctx context.Context, in InstallInput, report Repor
 			"machine, or its inputs are gone", in.Env, r.home.vars())
 	}
 	err = r.steps(ctx, report, RemoveSteps, []func(context.Context) error{r.removalPreflight,
-		r.stopCore, r.stopTasks, r.destroyLayers, r.destroyHome, r.removeImages, r.prove})
+		r.stopCore, r.stopTasks, r.finalSnapshot, r.destroyLayers, r.unprotectDatabase,
+		r.destroyHome, r.removeCoreImages, r.removeUpgradeSnapshots, r.prove})
 	if err != nil {
 		return err
 	}
-	r.record = installRecord{Env: in.Env}
+	r.record = installRecord{Env: in.Env, FinalSnapshot: r.record.FinalSnapshot}
 	if err := r.save(); err != nil {
 		return err
 	}
-	r.log("The environment %s is removed: each step was checked. Its inputs stay in %s.",
-		in.Env, r.home.vars())
+	r.log("The environment %s is removed: each step was checked. Its inputs stay in %s.%s",
+		in.Env, r.home.vars(), keptFinal(r.record))
 	r.out.Flush()
 	return nil
 }
@@ -59,13 +68,18 @@ func (r *installRun) stateExists() (bool, error) {
 	return err == nil, err
 }
 
-// removalPreflight checks the session and reads the outputs of the home stack from its
-// state, which knows more than the record when a run stopped.
+// removalPreflight checks the session and the path from this machine to the API server of
+// the cluster, which the removal needs while the cluster exists (#398), and reads the
+// outputs of the home stack from its state, which knows more than the record when a run
+// stopped. A machine without that path stops here, before the core stops.
 func (r *installRun) removalPreflight(ctx context.Context) error {
 	if err := r.session(ctx); err != nil {
 		return err
 	}
 	if err := r.chooseTofu(ctx); err != nil {
+		return err
+	}
+	if err := r.aws.CheckClusterReach(ctx, r.Dial, r.in.Env, r.out); err != nil {
 		return err
 	}
 	exists, err := r.stateExists()
@@ -97,14 +111,11 @@ func (r *installRun) names() (group, cluster, runnerFamily, keycloakFamily strin
 func (r *installRun) stopCore(ctx context.Context) error {
 	group, _, _, _ := r.names()
 	count := func() (int, error) {
-		var instances []int
-		err := r.aws.query(ctx, r.aws.Region, &instances, "autoscaling",
-			"describe-auto-scaling-groups", "--auto-scaling-group-names", group, "--query",
-			"AutoScalingGroups[].length(Instances)")
-		if err != nil || len(instances) == 0 {
+		groups, err := r.aws.scalingGroups(ctx, group)
+		if err != nil || len(groups) == 0 {
 			return -1, err
 		}
-		return instances[0], nil
+		return len(groups[0].Instances), nil
 	}
 	instances, err := count()
 	if err != nil {
@@ -114,8 +125,7 @@ func (r *installRun) stopCore(ctx context.Context) error {
 		r.log("The auto scaling group %s does not exist: the core does not run.", group)
 		return nil
 	}
-	if _, err := r.aws.cli(ctx, "autoscaling", "update-auto-scaling-group",
-		"--auto-scaling-group-name", group, "--min-size", "0", "--desired-capacity", "0"); err != nil {
+	if err := r.aws.emptyGroup(ctx, group); err != nil {
 		return fmt.Errorf("stop the core: %w", err)
 	}
 	stopped, err := r.poll(ctx, 60, func() (bool, error) {
@@ -132,42 +142,45 @@ func (r *installRun) stopCore(ctx context.Context) error {
 	return nil
 }
 
+// emptyGroup sets the minimum and the desired size of an Auto Scaling group to 0.
+func (a AWS) emptyGroup(ctx context.Context, group string) error {
+	client, err := sdkClient(ctx, a, "", newAutoScaling)
+	if err != nil {
+		return err
+	}
+	_, err = client.UpdateAutoScalingGroup(ctx, &autoscaling.UpdateAutoScalingGroupInput{
+		AutoScalingGroupName: aws.String(group), MinSize: aws.Int32(0),
+		DesiredCapacity: aws.Int32(0)})
+	return a.sdkFailure(err)
+}
+
 // stopTasks stops the runner tasks. A cluster with a running task cannot be deleted.
 func (r *installRun) stopTasks(ctx context.Context) error {
 	_, cluster, family, _ := r.names()
-	var active []string
-	if err := r.aws.query(ctx, r.aws.Region, &active, "ecs", "describe-clusters", "--clusters",
-		cluster, "--query", "clusters[?status=='ACTIVE'].clusterArn"); err != nil {
+	client, err := sdkClient(ctx, r.aws, "", newECS)
+	if err != nil {
 		return err
 	}
-	if len(active) == 0 {
+	active, err := r.aws.ecsStates(ctx, cluster)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(active, "ACTIVE") {
 		r.log("The cluster %s does not exist: no runner task runs.", cluster)
 		return nil
 	}
-	var tasks []string
-	if err := r.aws.query(ctx, r.aws.Region, &tasks, "ecs", "list-tasks", "--cluster",
-		cluster, "--family", family, "--query", "taskArns"); err != nil {
+	tasks, err := r.aws.taskARNs(ctx, cluster, family, "")
+	if err != nil {
 		return err
 	}
 	for _, task := range tasks {
-		if _, err := r.aws.cli(ctx, "ecs", "stop-task", "--cluster", cluster, "--task", task,
-			"--reason", "removal of the environment"); err != nil {
-			return fmt.Errorf("stop the runner task %s: %w", task, err)
+		if _, err := client.StopTask(ctx, &ecs.StopTaskInput{Cluster: aws.String(cluster),
+			Task: aws.String(task), Reason: aws.String("removal of the environment")}); err != nil {
+			return fmt.Errorf("stop the runner task %s: %w", task, r.aws.sdkFailure(err))
 		}
 	}
 	stopped, err := r.poll(ctx, 30, func() (bool, error) {
-		var running []string
-		err := r.aws.query(ctx, r.aws.Region, &running, "ecs", "list-tasks", "--cluster",
-			cluster, "--family", family, "--desired-status", "RUNNING", "--query", "taskArns")
-		if err != nil || len(running) > 0 || len(tasks) == 0 {
-			return len(running) == 0, err
-		}
-		var moving []string
-		args := append([]string{"ecs", "describe-tasks", "--cluster", cluster, "--tasks"},
-			tasks...)
-		err = r.aws.query(ctx, r.aws.Region, &moving, append(args, "--query",
-			"tasks[?lastStatus!='STOPPED'].taskArn")...)
-		return len(moving) == 0, err
+		return r.tasksStopped(ctx, client, cluster, family, tasks)
 	})
 	if err != nil {
 		return err
@@ -179,14 +192,37 @@ func (r *installRun) stopTasks(ctx context.Context) error {
 	return nil
 }
 
+// tasksStopped reports whether no runner task of the family runs and each stopped task has
+// reached STOPPED.
+func (r *installRun) tasksStopped(ctx context.Context, client *ecs.Client, cluster,
+	family string, tasks []string) (bool, error) {
+	running, err := r.aws.taskARNs(ctx, cluster, family, ecstypes.DesiredStatusRunning)
+	if err != nil || len(running) > 0 || len(tasks) == 0 {
+		return len(running) == 0, err
+	}
+	for chunk := range slices.Chunk(tasks, 100) {
+		answer, err := client.DescribeTasks(ctx, &ecs.DescribeTasksInput{
+			Cluster: aws.String(cluster), Tasks: chunk})
+		if err != nil {
+			return false, r.aws.sdkFailure(err)
+		}
+		for _, task := range answer.Tasks {
+			if aws.ToString(task.LastStatus) != "STOPPED" {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
 // destroyLayers destroys the layers from 50-app down and 00-bootstrap. Its agent roles
 // trust the role of the core, so they go before the home stack. A run after one that
 // destroyed the layers finds no state of them and passes.
 func (r *installRun) destroyLayers(ctx context.Context) error {
 	outputs := r.record.Outputs
 	bucket := "clanker-" + r.in.Env + "-state-" + r.account
-	_, err := r.aws.cli(ctx, "s3api", "head-bucket", "--bucket", bucket)
-	if err != nil && !strings.Contains(stderrOf(err), "(404)") {
+	_, err := r.aws.headBucket(ctx, bucket)
+	if err != nil && httpStatus(err) != 404 {
 		return fmt.Errorf("check the state bucket %s: %w", bucket, err)
 	}
 	inBucket := err == nil
@@ -237,20 +273,58 @@ func (r *installRun) destroyHome(ctx context.Context) error {
 	if err := r.stack.destroy(ctx, r.record.Applied); err != nil {
 		return err
 	}
-	r.record.Applied, r.record.Application = phaseVars{}, ""
+	r.record.Applied, r.record.Application, r.record.Settings = phaseVars{}, "", nil
+	r.record.DatabaseCode = ""
 	r.record.Runner.Release, r.record.Runner.Digest = "", ""
 	r.log("The home stack is destroyed: its state holds no resource.")
 	return r.save()
 }
 
+// removeCoreImages removes the images with removeImages, and then the snapshots of uploads
+// of the image of the core that did not finish, which an image can use.
+func (r *installRun) removeCoreImages(ctx context.Context) error {
+	if err := r.removeImages(ctx); err != nil {
+		return err
+	}
+	if err := r.removeUnfinishedSnapshots(ctx); err != nil {
+		return err
+	}
+	if kept := r.record.UnfinishedSnapshots; len(kept) > 0 {
+		return fmt.Errorf("AWS did not delete the snapshots %s of an upload that did not "+
+			"finish, for the reason in the log. While an upload is pending, AWS cancels it "+
+			"after %d minutes without a block: run the removal again then",
+			strings.Join(kept, ", "), snapshotTimeout)
+	}
+	return r.removePrunedSnapshots(ctx)
+}
+
+// removePrunedSnapshots deletes the snapshots of images that the pruning removed and AWS
+// did not delete then. It fails when one stays.
+func (r *installRun) removePrunedSnapshots(ctx context.Context) error {
+	if len(r.record.PrunedSnapshots) == 0 {
+		return nil
+	}
+	client, err := sdkClient(ctx, r.aws, "", newEC2)
+	if err != nil {
+		return err
+	}
+	kept, err := r.deletePrunedSnapshots(ctx, client)
+	if err != nil {
+		return fmt.Errorf("delete the snapshots of removed images of the core: %w", err)
+	}
+	if len(kept) > 0 {
+		return fmt.Errorf("AWS did not delete the snapshots %s of removed images of the "+
+			"core, for the reason in the log: delete them, then run the removal again",
+			strings.Join(kept, ", "))
+	}
+	return nil
+}
+
 // removeImages removes the machine images of the core, recorded or tagged with the
 // environment, and the task definitions that the destroy left inactive.
 func (r *installRun) removeImages(ctx context.Context) error {
-	var tagged []Image
-	if err := r.aws.query(ctx, r.aws.Region, &tagged, "ec2", "describe-images", "--owners",
-		"self", "--filters", "Name=tag:"+planTagKey+",Values="+r.in.Env, "--query",
-		"Images[].{id:ImageId,snapshot_id:BlockDeviceMappings[0].Ebs.SnapshotId,"+
-			"name:Tags[?Key=='Name']|[0].Value}"); err != nil {
+	tagged, err := r.aws.ownImages(ctx, ec2Filter("tag:"+planTagKey, r.in.Env))
+	if err != nil {
 		return fmt.Errorf("look for the images of %s: %w", r.in.Env, err)
 	}
 	images := map[string]Image{}
@@ -282,10 +356,8 @@ func (r *installRun) removeImages(ctx context.Context) error {
 // taskDefinitions lists the revisions of one family with a status.
 func (r *installRun) taskDefinitions(ctx context.Context, family, status string) ([]string,
 	error) {
-	var arns []string
-	if err := r.aws.query(ctx, r.aws.Region, &arns, "ecs", "list-task-definitions",
-		"--family-prefix", family, "--status", status, "--query",
-		"taskDefinitionArns"); err != nil {
+	arns, err := r.aws.taskDefinitionARNs(ctx, family, ecstypes.TaskDefinitionStatus(status))
+	if err != nil {
 		return nil, err
 	}
 	exact := []string{}
@@ -313,11 +385,15 @@ func (r *installRun) deleteTaskDefinitions(ctx context.Context, family string) e
 	if err != nil {
 		return err
 	}
+	client, err := sdkClient(ctx, r.aws, "", newECS)
+	if err != nil {
+		return err
+	}
 	for chunk := range slices.Chunk(inactive, describeLimit) {
-		args := append([]string{"ecs", "delete-task-definitions", "--task-definitions"},
-			chunk...)
-		if _, err := r.aws.cli(ctx, args...); err != nil {
-			return fmt.Errorf("delete the task definitions of %s: %w", family, err)
+		if _, err := client.DeleteTaskDefinitions(ctx, &ecs.DeleteTaskDefinitionsInput{
+			TaskDefinitions: chunk}); err != nil {
+			return fmt.Errorf("delete the task definitions of %s: %w", family,
+				r.aws.sdkFailure(err))
 		}
 	}
 	r.log("The family %s has no task definition left: %d were deleted.", family,

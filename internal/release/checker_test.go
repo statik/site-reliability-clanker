@@ -55,6 +55,10 @@ func TestCheckGivesANoticeOnlyForANewerRelease(t *testing.T) {
 		{"v0.5.0", "v0.5.0", false},
 		{"v0.6.0", "v0.5.0", false},
 		{"v0.5.0-3-gabc1234-dirty", "v0.5.0", false},
+		{"v0.5.0-3-gabc1234-dirty", "v0.6.0", true},
+		{"v0.5.0-dirty", "v0.6.0", true},
+		{"v0.5.0-93-g15b4430", "v0.5.0", false},
+		{"v0.5.0-93-g15b4430", "v0.5.1", true},
 		{"v0.4.0", "site-video", false},
 		{"v0.4.0", "", false},
 	}

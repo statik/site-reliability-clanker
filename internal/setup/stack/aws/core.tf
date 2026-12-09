@@ -1,10 +1,18 @@
 # The core: a Nanos unikernel on one instance, in an auto scaling group of one that replaces
 # an instance that fails its health check on the load balancer. Phase 2: the image exists
-# only after `ops image create`.
+# only after the installer made it.
 
 locals {
   # Tags on the request of ec2:RunInstances. The provider does not add default_tags there.
   instance_tags = merge(local.tags, { Name = "${local.name}-core" })
+
+  # The settings of this installation, which the core reads from the user data of its
+  # instance (--instance-settings). The image of the core is the same in every account.
+  core_user_data = {
+    env            = var.env_name
+    region         = var.region
+    parameter_path = local.parameter_path
+  }
 }
 
 resource "aws_launch_template" "core" {
@@ -15,9 +23,21 @@ resource "aws_launch_template" "core" {
   instance_type          = var.core_instance_type
   vpc_security_group_ids = [aws_security_group.core.id]
   update_default_version = true
+  user_data              = base64encode(jsonencode(local.core_user_data))
 
   iam_instance_profile {
     arn = aws_iam_instance_profile.core.arn
+  }
+
+  # The root volume of the image, /dev/sda1, as gp3. An image that ops made names gp2, so
+  # the template sets the type for every image. The size comes from the snapshot.
+  block_device_mappings {
+    device_name = "/dev/sda1"
+
+    ebs {
+      volume_type           = "gp3"
+      delete_on_termination = true
+    }
   }
 
   metadata_options {
@@ -55,17 +75,20 @@ resource "aws_autoscaling_group" "core" {
   target_group_arns         = [aws_lb_target_group.core.arn]
   health_check_type         = "ELB"
   health_check_grace_period = 300
-  # The apply ends when the core answers /healthz behind the load balancer.
+  # The apply ends when the core answers /livez behind the load balancer.
   wait_for_elb_capacity     = 1
   wait_for_capacity_timeout = "15m"
 
+  # Phase 1 of a run on an installation that exists keeps the version that the group runs
+  # (core_launch_template_version), so that only phase 2 replaces the core.
   launch_template {
     id      = aws_launch_template.core[0].id
-    version = aws_launch_template.core[0].latest_version
+    version = coalesce(var.core_launch_template_version, aws_launch_template.core[0].latest_version)
   }
 
-  # A new image or instance type replaces the instance. There is one instance, so the core
-  # stops for the time of the replacement.
+  # A new version of the launch template, such as a new image, instance type or user data,
+  # replaces the instance. There is one instance, so the core stops for the time of the
+  # replacement.
   instance_refresh {
     strategy = "Rolling"
 

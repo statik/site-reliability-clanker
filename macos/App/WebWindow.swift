@@ -12,6 +12,9 @@ final class WebWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDel
     /// Called when a page asks for a new window for an address on this machine.
     var onNewWindow: ((WKWebViewConfiguration) -> WKWebView)?
     var onClose: ((WebWindow) -> Void)?
+    /// Host names that open in this window over HTTPS, besides the addresses of this machine:
+    /// the dashboard and Keycloak in the window of the tunnel.
+    var inAppHosts: Set<String> = []
 
     private static let log = Logger(subsystem: "io.github.statik.clanker", category: "window")
     private var retriesLeft = 0
@@ -57,6 +60,12 @@ final class WebWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDel
         webView.loadHTMLString(Page.message(title: title, body: body, detail: detail), baseURL: nil)
     }
 
+    private func staysInApp(_ url: URL) -> Bool {
+        if Page.isLocal(url) { return true }
+        guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
+        return inAppHosts.contains(host)
+    }
+
     func windowWillClose(_: Notification) {
         onClose?(self)
     }
@@ -75,7 +84,7 @@ final class WebWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDel
             decisionHandler(.allow)
             return
         }
-        if Page.isLocal(url) {
+        if staysInApp(url) {
             decisionHandler(.allow)
         } else {
             NSWorkspace.shared.open(url)
@@ -126,7 +135,7 @@ final class WebWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDel
         for action: WKNavigationAction, windowFeatures _: WKWindowFeatures
     ) -> WKWebView? {
         guard let url = action.request.url else { return nil }
-        if Page.isLocal(url) {
+        if staysInApp(url) {
             return onNewWindow?(configuration)
         }
         NSWorkspace.shared.open(url)

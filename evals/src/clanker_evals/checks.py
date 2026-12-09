@@ -13,6 +13,7 @@ from inspect_ai.model import ChatMessageAssistant, get_model
 from inspect_ai.scorer import Score, Scorer, model_graded_qa
 from inspect_ai.solver import TaskState
 
+from clanker_evals.gotext import object_span
 from clanker_evals.inputs import TIERS
 from clanker_evals.repo import component_names, mitigation_runbooks
 
@@ -129,16 +130,12 @@ async def confirm(state: TaskState, text: str, verdict: Verdict, concern: str) -
     return (False, f"{verdict[1]}; confirmed by the grader: {answer[-300:]}")
 
 
-END_OF_THINKING = "</think>"
-
-
 def first_object(text: str) -> str | None:
     """Return the first JSON object in an answer, as firstObject does in internal/agent.
 
     The object is the text from the first opening brace to the brace that closes it. The
-    text before and after the object is ignored. When an object starts after the last mark
-    END_OF_THINKING, that object is read. When no object starts after the last mark, the
-    text before the mark is read.
+    text before and after the object is ignored. object_span tells which object an answer
+    with the mark END_OF_THINKING gives.
 
     Args:
         text: The answer of the model.
@@ -147,17 +144,8 @@ def first_object(text: str) -> str | None:
         The text of the object, or None when the answer has no brace or the object that
         starts at the first brace is not complete.
     """
-    before, mark, after = text.rpartition(END_OF_THINKING)
-    if mark:
-        text = after if "{" in after else before
-    start = text.find("{")
-    if start < 0:
-        return None
-    try:
-        _, end = json.JSONDecoder().raw_decode(text, start)
-    except json.JSONDecodeError:
-        return None
-    return text[start:end]
+    span = object_span(text)
+    return None if span is None else text[span[0] : span[1]]
 
 
 def parse_object(text: str) -> dict[str, Any] | None:

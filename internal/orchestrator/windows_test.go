@@ -417,6 +417,32 @@ func TestARejectEndsTheWait(t *testing.T) {
 	}
 }
 
+func TestARejectBetweenTheReadAndTheSaveOfRunDueStays(t *testing.T) {
+	h := windowOrchestrator(t, saturdayWindow)
+	h.changingItem(t, "WI-0001", "T3")
+	wantWait(t, h.approveBoth(t, "WI-0001"), saturday, saturday)
+	// The window moves to Sunday, so RunDue would save the state Scheduled again.
+	h.setWindows(t, `{"windows": [{"days": ["sun"], "start": "02:00", "minutes": 120,
+		"time_zone": "UTC"}]}`)
+	h.afterDueList = func() {
+		if _, err := h.Decide(context.Background(), "WI-0001", Decision{User: "alice",
+			Decision: "reject", Comment: "not this week"}); err != nil {
+			t.Error(err)
+		}
+	}
+	h.clock.set(saturday)
+	if err := h.RunDue(); err != nil {
+		t.Fatal(err)
+	}
+	wi := h.settled(t, "WI-0001")
+	if wi.State != StateRejected {
+		t.Errorf("want the reject to stay, got %s", wi.State)
+	}
+	if times := h.runners.applyTimes(); len(times) != 0 {
+		t.Errorf("want no apply after the reject, got %v", times)
+	}
+}
+
 func TestWindowsFileThatIsNotValidStopsTierT3(t *testing.T) {
 	h := windowOrchestrator(t, `{"windows": "always"}`)
 	h.changingItem(t, "WI-0001", "T3")

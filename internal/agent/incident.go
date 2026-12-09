@@ -12,6 +12,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/detect"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/runbook"
+	"github.com/statik/site-reliability-clanker/internal/scrub"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
@@ -30,7 +31,7 @@ func (a *Agent) diagnose(ctx context.Context, wi orchestrator.WorkItem, f detect
 		return diagnosis{}, "", err
 	}
 	evidence := map[string]any{"alert": f, "change_history": strings.Split(history, "\n"),
-		"debug_session": truncate(transcript, 14000)}
+		"debug_session": scrub.Cut(transcript, 14000)}
 	denials, err := a.recentDenials(wi.Env)
 	if err != nil {
 		return diagnosis{}, "", err
@@ -43,7 +44,7 @@ func (a *Agent) diagnose(ctx context.Context, wi orchestrator.WorkItem, f detect
 		ReplayKey: "investigate_incident",
 		Messages: []ChatMessage{
 			{Role: "system", Content: a.App.Render(investigatorSystem)},
-			{Role: "user", Content: frame(evidence)},
+			dataMessage("", evidence),
 		}})
 	if errors.Is(err, ErrNoRecording) {
 		return a.templateDiagnosis(), "template", nil
@@ -75,6 +76,13 @@ func (a *Agent) templateDiagnosis() diagnosis {
 	return d
 }
 
+// isFinishedChange reports whether a work item is a change of the environment that is not an
+// incident and has a tier above T0.
+func isFinishedChange(wi orchestrator.WorkItem, env string) bool {
+	return wi.Env == env && wi.Kind != orchestrator.KindIncident && wi.Tier != "" &&
+		wi.Tier != "T0"
+}
+
 // recentChanges lists the last finished changes of an environment with their age, so the
 // Investigator can tell a fresh release from one that ran for weeks.
 func (a *Agent) recentChanges(env string) (string, error) {
@@ -84,7 +92,7 @@ func (a *Agent) recentChanges(env string) (string, error) {
 	}
 	var lines []string
 	for _, wi := range items {
-		if wi.Env != env || wi.Kind == "incident" || wi.Tier == "" || wi.Tier == "T0" {
+		if !isFinishedChange(wi, env) {
 			continue
 		}
 		age := a.Clock.Now().Sub(store.ParseTime(wi.UpdatedAt)).Round(time.Minute)
@@ -141,7 +149,7 @@ func mitigationParams(d diagnosis) map[string]string {
 // runbook must exist, it must be marked as a mitigation for an incident, and the
 // component must be one of the values of its input. It returns the definition.
 func (a *Agent) checkMitigation(d diagnosis) (runbook.Definition, error) {
-	definition, err := a.Orch.CheckRunbook(d.ProposedRunbook, mitigationParams(d))
+	definition, err := a.Orch.CheckRunbook(a.App.Name, d.ProposedRunbook, mitigationParams(d))
 	if err != nil {
 		return runbook.Definition{}, err
 	}
@@ -179,7 +187,8 @@ func (a *Agent) recovered(ctx context.Context, env string) (bool, string) {
 // openIncident creates the work item of an incident and links the finding to it.
 func (a *Agent) openIncident(f detect.Finding) (orchestrator.WorkItem, error) {
 	wi, err := a.Orch.Create(orchestrator.NewWorkItem{Title: "Incident: " + f.Title,
-		Kind: "incident", Env: f.Env, Trigger: f.Title, Actor: "detector:health"})
+		Kind: orchestrator.KindIncident, Env: f.Env, Trigger: f.Title, Actor: "detector:health",
+		Packs: []string{a.App.Name}})
 	if err != nil {
 		return orchestrator.WorkItem{}, err
 	}
@@ -193,7 +202,8 @@ func (a *Agent) openIncident(f detect.Finding) (orchestrator.WorkItem, error) {
 		"investigating under a debug grant")
 }
 
-// escalate ends an incident that no routine runbook can mitigate. A human must decide.
+// escalate hands an incident that no routine runbook can mitigate to a person: the
+// incident waits in NeedsHuman until a person resolves it.
 func (a *Agent) escalate(wi orchestrator.WorkItem, f detect.Finding, d diagnosis,
 	model string) error {
 	a.emit(audit.Event{Type: "incident.escalated", Actor: RoleInvestigator, Env: f.Env,
@@ -205,8 +215,10 @@ func (a *Agent) escalate(wi orchestrator.WorkItem, f detect.Finding, d diagnosis
 	if err := a.Orch.SetExplanation(wi.ID, explanation); err != nil {
 		return err
 	}
-	return a.failIncident(wi, fmt.Errorf("the proposed mitigation %q on %q is not a "+
-		"routine runbook; a human must decide", d.ProposedRunbook, d.Component))
+	_, err := a.Orch.Transition(wi.ID, orchestrator.StateNeedsHuman, RoleInvestigator,
+		fmt.Sprintf("no routine runbook mitigates it (the Investigator proposed %q on %q); "+
+			"a person decides the next step", d.ProposedRunbook, d.Component))
+	return err
 }
 
 // HandleIncident runs use case 17: alert, diagnosis under a debug grant, mitigation with a
@@ -219,31 +231,84 @@ func (a *Agent) HandleIncident(ctx context.Context, f detect.Finding) error {
 	}
 	transcript, err := a.Orch.DebugSession(ctx, wi, RoleInvestigator, f.Title)
 	if err != nil {
-		return a.failIncident(wi, err)
+		return a.handOver(wi, f, attempt{tried: "a read-only debug session", cause: err})
 	}
 	d, model, err := a.diagnose(ctx, wi, f, transcript)
 	if err != nil {
-		return a.failIncident(wi, err)
+		return a.handOver(wi, f, attempt{tried: "a diagnosis of the debug session", cause: err})
 	}
 	a.emit(audit.Event{Type: "incident.diagnosed", Actor: RoleInvestigator, Env: f.Env,
 		WorkItem: wi.ID, Summary: "Diagnosis: " + d.Diagnosis,
 		Data: map[string]any{"evidence": d.Evidence, "proposed_runbook": d.ProposedRunbook,
 			"component": d.Component, "model": model}})
+	return a.mitigate(ctx, wi, f, incidentEnd{diagnosis: d, model: model, opened: opened})
+}
+
+// mitigate runs the mitigation that the diagnosis proposes and writes the incident up when
+// the environment recovers. A mitigation that is not a routine runbook goes to a person, and
+// so does one that fails or does not help, and each one of a model that may not act alone.
+func (a *Agent) mitigate(ctx context.Context, wi orchestrator.WorkItem, f detect.Finding,
+	end incidentEnd) error {
+	d := end.diagnosis
+	tried := attempt{tried: fmt.Sprintf("the mitigation runbook %s on %s", d.ProposedRunbook,
+		d.Component), diagnosis: d, model: end.model}
 	definition, err := a.checkMitigation(d)
-	if errors.Is(err, orchestrator.ErrInvalid) {
-		return a.escalate(wi, f, d, model)
-	} else if err != nil {
-		return a.failIncident(wi, err)
+	switch {
+	case errors.Is(err, orchestrator.ErrInvalid):
+		return a.escalate(wi, f, d, end.model)
+	case err != nil:
+		tried.cause = err
+		return a.handOver(wi, f, tried)
+	case !actsAlone(a.LLM.Mode()):
+		return a.proposeMitigation(wi, f, end, definition)
 	}
 	mitigation, err := a.Orch.RunRunbook(ctx, orchestrator.RunbookRequest{Env: f.Env,
-		Name: d.ProposedRunbook, Params: mitigationParams(d),
+		Pack: a.App.Name, Name: d.ProposedRunbook, Params: mitigationParams(d),
 		Actor: RoleInvestigator, Trigger: "Mitigation for " + wi.ID,
-		Title: mitigationTitle(definition, d, wi.ID)})
-	if err != nil {
-		return a.failIncident(wi, err)
+		Title: mitigationTitle(definition, d, wi.ID), Incident: wi.ID})
+	if err == nil && mitigation.State != orchestrator.StateDone {
+		err = a.runbookFailure(mitigation)
 	}
-	return a.resolve(ctx, wi, f, incidentEnd{diagnosis: d, model: model,
-		runbook: definition.Name, mitigation: mitigation.ID, opened: opened})
+	if mitigation.ID != "" {
+		tried.tried += " (" + mitigation.ID + ")"
+	}
+	if err != nil {
+		tried.cause = err
+		return a.handOver(wi, f, tried)
+	}
+	end.runbook, end.mitigation, end.tried = definition.Name, mitigation.ID, tried
+	return a.resolve(ctx, wi, f, end)
+}
+
+// actsAlone says whether the verdict of the models of a mode may start an action without a
+// person: the mitigation of an incident under the standing approval of its runbook is the
+// one such action. Gemini on Vertex AI may not: the owner gives it no approval power until
+// the owner decides (#388).
+func actsAlone(mode string) bool { return mode != ModeVertex }
+
+// proposeMitigation hands an incident to a person with the routine runbook that the
+// Investigator proposes, for a model that may not start it (actsAlone). The person starts
+// the runbook on the incident page, under its standing approval, or decides another step.
+func (a *Agent) proposeMitigation(wi orchestrator.WorkItem, f detect.Finding, end incidentEnd,
+	definition runbook.Definition) error {
+	d := end.diagnosis
+	proposal := fmt.Sprintf("the routine runbook %s on %s", definition.Name, d.Component)
+	a.emit(audit.Event{Type: "incident.escalated", Actor: RoleInvestigator, Env: f.Env,
+		WorkItem: wi.ID, Summary: "Incident needs a human: the Investigator proposes " +
+			proposal,
+		Data: map[string]any{"proposed_runbook": definition.Name, "component": d.Component,
+			"evidence": d.Evidence, "mode": a.LLM.Mode()}})
+	explanation := orchestrator.Explanation{Sentence: d.Diagnosis, Why: d.WriteUp,
+		UserEffect: f.Title, IfDeferred: "Evidence: " + d.Evidence, Source: end.model,
+		Rollback: "The Investigator proposes " + proposal + ". Its model starts no action " +
+			"without a person: start the runbook on this incident, or decide another step."}
+	if err := a.Orch.SetExplanation(wi.ID, explanation); err != nil {
+		return err
+	}
+	_, err := a.Orch.Transition(wi.ID, orchestrator.StateNeedsHuman, RoleInvestigator,
+		fmt.Sprintf("the Investigator proposes %s; a model of the mode %s starts no action "+
+			"without a person, so a person decides the next step", proposal, a.LLM.Mode()))
+	return err
 }
 
 // incidentEnd is what the write-up of a mitigated incident needs.
@@ -254,6 +319,8 @@ type incidentEnd struct {
 	runbook    string
 	mitigation string
 	opened     time.Time
+	// tried is the mitigation, for the hand-over to a person when it did not help.
+	tried attempt
 }
 
 // resolve waits for the recovery after a mitigation and writes the incident up.
@@ -261,14 +328,15 @@ func (a *Agent) resolve(ctx context.Context, wi orchestrator.WorkItem, f detect.
 	end incidentEnd) error {
 	ok, check := a.recovered(ctx, f.Env)
 	if !ok {
-		return a.failIncident(wi, fmt.Errorf("mitigation %s did not help: %s", end.mitigation,
-			check))
+		end.tried.cause = errors.New(check)
+		return a.handOver(wi, f, end.tried)
 	}
 	minutes := int(a.Clock.Now().Sub(end.opened).Minutes()) + 1
 	// The debug session of this incident read the targets a moment ago.
-	targets, err := a.Orch.Targets(f.Env)
+	targets, err := a.Orch.PackTargets(f.Env, a.App.Name)
 	if err != nil {
-		return a.failIncident(wi, err)
+		return a.handOver(wi, f, attempt{tried: "the write-up after the recovery (" + check +
+			")", cause: err, diagnosis: end.diagnosis, model: end.model})
 	}
 	explanation := orchestrator.Explanation{
 		Sentence: end.diagnosis.Diagnosis,
@@ -298,10 +366,93 @@ func (a *Agent) resolve(ctx context.Context, wi orchestrator.WorkItem, f detect.
 	return err
 }
 
-func (a *Agent) failIncident(wi orchestrator.WorkItem, cause error) error {
-	if _, err := a.Orch.Transition(wi.ID, orchestrator.StateFailed, RoleInvestigator,
-		cause.Error()); err != nil {
+// attempt is what the Investigator tried for an incident and why it did not help.
+type attempt struct {
+	// tried names the step, such as "the mitigation runbook restart-component on api".
+	tried string
+	cause error
+	// diagnosis is the diagnosis when the step came after one, and model the model of it.
+	diagnosis diagnosis
+	model     string
+}
+
+// runbookFailure says why the work item of a mitigation runbook did not end Done.
+func (a *Agent) runbookFailure(run orchestrator.WorkItem) error {
+	outcome, err := a.Orch.Outcome(run)
+	if err != nil {
 		return err
 	}
-	return cause
+	return fmt.Errorf("%s ended %s: %s", run.ID, run.State, outcome.Reason)
+}
+
+// handOver hands an incident that the Investigator could not end to a person, as escalate
+// does: it records incident.escalated with what it tried and why that did not help, and the
+// incident waits in NeedsHuman. The incident page says both. The failure belongs to the
+// incident, so the agent reports no error of its own.
+func (a *Agent) handOver(wi orchestrator.WorkItem, f detect.Finding, step attempt) error {
+	why := step.cause.Error()
+	a.emit(audit.Event{Type: "incident.escalated", Actor: RoleInvestigator, Env: f.Env,
+		WorkItem: wi.ID, Summary: fmt.Sprintf("Incident needs a human: tried %s; it did not "+
+			"help: %s", step.tried, why),
+		Data: map[string]any{"tried": step.tried, "reason": why}})
+	sentence, source := step.diagnosis.Diagnosis, step.model
+	if sentence == "" {
+		sentence, source = fmt.Sprintf("The Investigator tried %s, and it did not help.",
+			step.tried), "template"
+	}
+	explanation := orchestrator.Explanation{Sentence: sentence, Why: step.diagnosis.WriteUp,
+		UserEffect: f.Title, Source: source,
+		Rollback: "What the Investigator tried did not help. A human must decide the next step."}
+	if step.diagnosis.Evidence != "" {
+		explanation.IfDeferred = "Evidence: " + step.diagnosis.Evidence
+	}
+	if err := a.Orch.SetExplanation(wi.ID, explanation); err != nil {
+		return err
+	}
+	_, err := a.Orch.Transition(wi.ID, orchestrator.StateNeedsHuman, RoleInvestigator,
+		fmt.Sprintf("tried %s; it did not help: %s. A person decides the next step",
+			step.tried, why))
+	return err
+}
+
+// incidentChangeFinding is what the Author gets for an incident that a person handed to it:
+// the alert, the diagnosis and the note of the person, under a key of its own, so that the
+// change is a new work item of kind change and the finding of the incident stays linked to
+// the incident.
+func incidentChangeFinding(incident orchestrator.WorkItem, request audit.Event) detect.Finding {
+	note, _ := request.Data["note"].(string)
+	title := fmt.Sprintf("Change for incident %s: %s", incident.ID, incident.Trigger)
+	if note != "" {
+		title = fmt.Sprintf("Change for incident %s: %s", incident.ID, note)
+	}
+	return detect.Finding{Detector: "incident", Env: incident.Env,
+		Key:   fmt.Sprintf("change-for-%s-%d", strings.ToLower(incident.ID), request.Seq),
+		Title: title,
+		Detail: map[string]any{"kind": "change", "incident": incident.ID,
+			"alert": incident.Trigger, "diagnosis": incident.Explanation.Sentence,
+			"evidence": incident.Explanation.IfDeferred, "request": note}}
+}
+
+// ProposeChange hands an incident that needs a human to the Author, after a person asked
+// for it (the event incident.change_requested). The Author drafts a pull request, which
+// becomes a work item that needs approval like every change. The incident records
+// incident.change_proposed with that work item, or agent.failed with the reason when the
+// Author opened no pull request. The incident stays in NeedsHuman either way.
+func (a *Agent) ProposeChange(ctx context.Context, incident orchestrator.WorkItem,
+	request audit.Event) error {
+	change, err := a.Draft(ctx, incidentChangeFinding(incident, request))
+	if change.ID == "" {
+		if err == nil {
+			err = errors.New("the Author returned no work item")
+		}
+		a.emit(audit.Event{Type: "agent.failed", Actor: RoleAuthor, Env: incident.Env,
+			WorkItem: incident.ID, Summary: "The Author proposed no change: " + err.Error(),
+			Data: map[string]any{"request": request.Seq, "error": err.Error()}})
+		return err
+	}
+	a.emit(audit.Event{Type: "incident.change_proposed", Actor: RoleAuthor, Env: incident.Env,
+		WorkItem: incident.ID, Summary: fmt.Sprintf("The Author proposed %s with pull "+
+			"request #%d", change.ID, change.PRID),
+		Data: map[string]any{"change": change.ID, "pr": change.PRID, "request": request.Seq}})
+	return err
 }

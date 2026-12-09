@@ -11,17 +11,18 @@ import {
   Tag,
   Tile,
 } from "@carbon/react";
-import { CloudOffline, Launch, TaskComplete, UserAvatar } from "@carbon/icons-react";
+import { CloudOffline, TaskComplete, UserAvatar } from "@carbon/icons-react";
 import { Link as RouterLink, useNavigate } from "react-router-dom";
 import { apiPost, errorMessage } from "@/api/client";
 import type { CatchUp, EnvironmentSummary, Overview, Posture, WorkItem } from "@/api/types";
 import { AiMark, AppLink, Empty, ErrorNote,
   Loaded, PageHeader, ScrollRegion, Section } from "@/components/common";
 import { ReleaseNotice } from "@/components/ReleaseNotice";
-import { IconTag, StatusTag, TierTag } from "@/components/status";
+import { HealthTag, IconTag, StatusTag, TierTag } from "@/components/status";
 import { anyEvent, useApi } from "@/hooks/useApi";
 import { counted, waitingText } from "@/lib/count";
 import { formatTime, shortHash } from "@/lib/time";
+import { ApplicationsPanel } from "@/pages/overview/ApplicationsPanel";
 import { ComponentsPanel } from "@/pages/overview/ComponentsPanel";
 import { HealthChart } from "@/pages/overview/HealthChart";
 import { useSession } from "@/state/session";
@@ -30,8 +31,17 @@ const COMPONENT_LABEL: Record<string, string> = {
   kubernetes: "Kubernetes",
   node_image: "Node image",
   postgres: "Postgres",
-  paperboat: "Paperboat",
 };
+
+/**
+ * The name of a component for a person: a part of the platform, or an application by the
+ * title of its pack.
+ *
+ * @param titles The title of each installed pack, by the name of the pack.
+ */
+export function componentLabel(component: string, titles: Record<string, string>): string {
+  return COMPONENT_LABEL[component] ?? titles[component] ?? component;
+}
 
 function Count({ label, value, to }: { label: string; value: number; to?: string }) {
   return (
@@ -66,18 +76,13 @@ export function CatchUpPanel({ catchUp, waiting }: { catchUp: CatchUp; waiting: 
 }
 
 function healthOf(env: EnvironmentSummary) {
+  if (env.no_runner !== "") {
+    return <StatusTag status="no runner" />;
+  }
   if (!env.deployed) {
     return <StatusTag status="not deployed" />;
   }
-  const health = env.health;
-  if (health === null || health.total === 0) {
-    return <StatusTag status="open" label="No health sample yet" />;
-  }
-  const rate = (health.ok / health.total) * 100;
-  return (
-    <StatusTag status={rate >= 99 ? "ok" : rate >= 90 ? "degraded" : "failed"}
-      label={`${rate.toFixed(1)}% success, p95 ${Math.round(health.p95_ms)} ms`} />
-  );
+  return <HealthTag health={env.health} />;
 }
 
 /**
@@ -123,6 +128,7 @@ export function StartDeployment({ env }: { env: EnvironmentSummary }) {
 
 export function EnvironmentTile({ env }: { env: EnvironmentSummary }) {
   const layers = Object.values(env.layers);
+  const titles = Object.fromEntries(env.packs.map((pack) => [pack.name, pack.title]));
   return (
     <Tile className="app-stack-tight">
       <div className="app-row app-spread">
@@ -130,6 +136,12 @@ export function EnvironmentTile({ env }: { env: EnvironmentSummary }) {
         <Tag type="outline" size="sm">{env.cloud}</Tag>
       </div>
       {healthOf(env)}
+      {env.no_runner !== "" && (
+        <p className="app-secondary">
+          {env.no_runner}. The dashboard, the API, the forge and the sign-in work; each plan,
+          apply and run of a runbook fails with this reason.
+        </p>
+      )}
       <p className="app-label">
         {layers.filter(Boolean).length} of {layers.length} layers applied · state as of{" "}
         {formatTime(env.snapshot_ts)}
@@ -137,18 +149,11 @@ export function EnvironmentTile({ env }: { env: EnvironmentSummary }) {
       <div className="app-row">
         {Object.entries(env.versions).map(([component, version]) => (
           <Tag key={component} type="gray" size="sm">
-            {COMPONENT_LABEL[component] ?? component} {version === "" ? "–" : version}
+            {componentLabel(component, titles)} {version === "" ? "–" : version}
           </Tag>
         ))}
       </div>
-      <div className="app-row app-spread">
-        <AppLink to="/activity">{counted(env.open_work_items, "open work item")}</AppLink>
-        {env.app_url !== "" && (
-          <Link href={env.app_url} target="_blank" rel="noreferrer" renderIcon={Launch}>
-            Open the application
-          </Link>
-        )}
-      </div>
+      <AppLink to="/activity">{counted(env.open_work_items, "open work item")}</AppLink>
       <StartDeployment env={env} />
     </Tile>
   );
@@ -203,7 +208,22 @@ export function WaitingNotice({ waiting }: { waiting: WorkItem[] }) {
   );
 }
 
-/** The work items that wait for a decision, each with the action that opens it. */
+/** Says for whom a work item that waits for a decision waits. */
+function waitsFor(item: WorkItem, decides: boolean): string {
+  if (item.state === "NeedsHuman") {
+    return decides ? "This incident needs your decision" : "This incident waits for an approver";
+  }
+  // The person who asked for a run may not be the one who approves it.
+  if (item.kind.startsWith("runbook:")) {
+    return decides ? "This run waits for a decision" : "This run waits for an approver";
+  }
+  return decides ? "Waits for your decision" : "Waits for an approver";
+}
+
+/**
+ * The work items that wait for a decision, each with the action that opens it: changes that
+ * wait for approval, and incidents that need a human.
+ */
 export function NeedsYou({ waiting }: { waiting: WorkItem[] }) {
   const decides = useDecides();
   if (waiting.length === 0) {
@@ -214,15 +234,14 @@ export function NeedsYou({ waiting }: { waiting: WorkItem[] }) {
       {waiting.map((item) => (
         <Tile key={item.id} className="app-stack-tight">
           <div className="app-row">
-            <TierTag tier={item.tier} size="sm" />
+            {item.tier === "" ? <Tag type="outline" size="sm">{item.kind}</Tag>
+              : <TierTag tier={item.tier} size="sm" />}
             <Tag type="outline" size="sm">{item.env}</Tag>
             <strong>{item.id} · {item.title}</strong>
           </div>
           <p>{item.explanation.sentence || item.summary}</p>
           <div className="app-row app-spread">
-            <IconTag type="purple" icon={UserAvatar} size="sm">
-              {decides ? "Waits for your decision" : "Waits for an approver"}
-            </IconTag>
+            <IconTag type="purple" icon={UserAvatar} size="sm">{waitsFor(item, decides)}</IconTag>
             <Button kind="primary" size="sm" as={RouterLink} to={`/work/${item.id}`}>
               {decides ? "Review and decide" : "Review"}
             </Button>
@@ -233,7 +252,8 @@ export function NeedsYou({ waiting }: { waiting: WorkItem[] }) {
   );
 }
 
-function PostureMatrix({ posture }: { posture: Posture }) {
+/** The version of each component in each environment, against the latest version. */
+export function PostureMatrix({ posture }: { posture: Posture }) {
   return (
     <ScrollRegion label="Version posture">
       <StructuredListWrapper aria-label="Version posture">
@@ -242,7 +262,7 @@ function PostureMatrix({ posture }: { posture: Posture }) {
             <StructuredListCell head>Environment</StructuredListCell>
             {posture.components.map((component) => (
               <StructuredListCell head key={component}>
-                {COMPONENT_LABEL[component] ?? component}
+                {componentLabel(component, posture.labels)}
               </StructuredListCell>
             ))}
           </StructuredListRow>
@@ -330,6 +350,13 @@ function Body({ overview }: { overview: Overview }) {
         <div className="app-grid">
           {overview.environments.map((env) => <EnvironmentTile key={env.name} env={env} />)}
           {overview.planned_clouds.map((cloud) => <PlannedCloud key={cloud} cloud={cloud} />)}
+        </div>
+      </Section>
+      <Section title="Applications">
+        <div className="app-stack">
+          {overview.environments.map((env) => (
+            <ApplicationsPanel key={env.name} env={env.name} packs={env.packs} />
+          ))}
         </div>
       </Section>
       <ComponentsPanel envs={deployed} />

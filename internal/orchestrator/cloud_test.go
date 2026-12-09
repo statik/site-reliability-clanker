@@ -160,27 +160,31 @@ func TestTheFirstPlanOnACloudIsLayer10WithAPlannerSessionTheBackendAndTheInputs(
 	}
 }
 
-func TestAJobOfALayerOnACloudGetsTheVariablesOfTheAccount(t *testing.T) {
+// Each layer on AWS puts the required tags of the organization on what it creates, so the
+// job of every layer gets them.
+func TestAJobOfEachLayerOnACloudGetsTheVariablesOfTheAccount(t *testing.T) {
 	withVariables := sandbox
 	withVariables.Variables = map[string]string{
 		"TF_VAR_existing_network_id": "vpc-0a1b2c3d4e5f60718",
-		"TF_VAR_instance_tags":       `{"team":"check-team-value"}`,
+		"TF_VAR_required_tags":       `{"team":"check-team-value"}`,
 		// The inputs of the platform contract win over a variable of the account.
 		"TF_VAR_env_name": "another-environment"}
-	o, runners := cloudOrchestrator(t, withVariables, &sessionIssuer{}, "00-bootstrap")
-	if _, err := planNew(t, o, sandbox.Name, []string{"10-network"}); err != nil {
+	o, runners := cloudOrchestrator(t, withVariables, &sessionIssuer{}, Layers[:5]...)
+	if _, err := planNew(t, o, sandbox.Name, sandbox.BlankSlateLayers()); err != nil {
 		t.Fatal(err)
 	}
-	if len(runners.jobs) != 1 {
-		t.Fatalf("jobs = %+v, want one", runners.jobs)
+	if len(runners.jobs) != len(sandbox.BlankSlateLayers()) {
+		t.Fatalf("jobs = %+v, want one for each layer", runners.jobs)
 	}
 	want := map[string]string{"TF_VAR_admin_token": "example-admin-token",
 		"TF_VAR_env_name": "aws-sandbox", "TF_VAR_region": "eu-west-1",
 		"TF_VAR_state_location":      "clanker-example-state-111122223333",
 		"TF_VAR_existing_network_id": "vpc-0a1b2c3d4e5f60718",
-		"TF_VAR_instance_tags":       `{"team":"check-team-value"}`}
-	if got := runners.jobs[0].Variables; !reflect.DeepEqual(got, want) {
-		t.Errorf("variables = %v, want %v", got, want)
+		"TF_VAR_required_tags":       `{"team":"check-team-value"}`}
+	for _, job := range runners.jobs {
+		if !reflect.DeepEqual(job.Variables, want) {
+			t.Errorf("variables of %s = %v, want %v", job.Layer, job.Variables, want)
+		}
 	}
 	if len(o.JobVariables) != len(sharedVariables) {
 		t.Errorf("the variables of the account went into the shared variables: %v",
@@ -351,11 +355,11 @@ func TestAPlanThatChangesOnlyOutputsIsAppliedAndTheLayerAboveIsPlanned(t *testin
 	}
 }
 
-func TestTheApplyWindowIsOneHourOnAWSAndTheReserveElsewhere(t *testing.T) {
+func TestTheApplyWindowIsOneHourOnAWSAndGoogleCloudAndTheReserveElsewhere(t *testing.T) {
 	cases := []struct {
 		cloud string
 		want  time.Duration
-	}{{"aws", time.Hour}, {"local", policy.WindowReserve}, {"gcp", policy.WindowReserve},
+	}{{"aws", time.Hour}, {"local", policy.WindowReserve}, {"gcp", time.Hour},
 		{"", policy.WindowReserve}}
 	for _, c := range cases {
 		if got := (EnvConfig{Cloud: c.cloud}).ApplyWindow(); got != c.want {
@@ -367,9 +371,10 @@ func TestTheApplyWindowIsOneHourOnAWSAndTheReserveElsewhere(t *testing.T) {
 	}
 }
 
-func TestAnApplyOnAWSCanUseTheWindowOfEachLayerAndLocally45Minutes(t *testing.T) {
+func TestAnApplyOnACloudCanUseTheWindowOfEachLayerAndLocally45Minutes(t *testing.T) {
+	google := EnvConfig{Name: "gcp-dev", Cloud: "gcp", Region: "us-central1"}
 	o := &Orchestrator{Envs: map[string]EnvConfig{sandbox.Name: sandbox,
-		localEnv.Name: localEnv}}
+		localEnv.Name: localEnv, google.Name: google}}
 	cases := []struct {
 		wi   WorkItem
 		want time.Duration
@@ -378,9 +383,13 @@ func TestAnApplyOnAWSCanUseTheWindowOfEachLayerAndLocally45Minutes(t *testing.T)
 		{WorkItem{Env: localEnv.Name, Layers: Layers}, 45 * time.Minute},
 		{WorkItem{Env: localEnv.Name}, 45 * time.Minute},
 		{WorkItem{Env: sandbox.Name, Layers: sandbox.BlankSlateLayers()},
-			5*time.Hour + 15*time.Minute},
+			5*time.Hour + 20*time.Minute},
 		{WorkItem{Env: sandbox.Name, Layers: []string{"20-cluster"}},
-			time.Hour + 15*time.Minute},
+			time.Hour + 20*time.Minute},
+		{WorkItem{Env: google.Name, Layers: google.BlankSlateLayers()},
+			5*time.Hour + 20*time.Minute},
+		{WorkItem{Env: google.Name, Layers: []string{"10-network"}},
+			time.Hour + 20*time.Minute},
 	}
 	for _, c := range cases {
 		if got := o.applyTimeout(c.wi); got != c.want {
@@ -481,7 +490,8 @@ func awsRunbookOrchestrator(t *testing.T) (*Orchestrator, *fakeRunners) {
 func TestARunbookOnAWSGivesTheRunnerTheSessionAndTheKubeconfig(t *testing.T) {
 	o, runners := awsRunbookOrchestrator(t)
 	sign(t, o, "restart-component")
-	wi, err := o.RunRunbook(context.Background(), RunbookRequest{Env: sandbox.Name,
+	wi, err := o.RunRunbook(context.Background(), RunbookRequest{Pack: "paperboat",
+		Env:  sandbox.Name,
 		Name: "restart-component", Params: map[string]string{"component": "api"},
 		Actor: "carol"})
 	if err != nil || wi.State != StateDone {

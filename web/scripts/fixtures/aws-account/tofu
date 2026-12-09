@@ -6,7 +6,8 @@
 # In the copy of the home stack (a directory named stack) it checks the inputs that the
 # installer gives to a plan, prints the lines of the tfvars file as a plan prints the tags
 # (so that a test sees whether the installer hides them), shows the plan as JSON, and at
-# the apply of the plan writes markers that the aws stand-in reads. In a layer it keeps the state of the backend as the real program does: init records
+# the apply of the plan writes markers that the fixture account of the AWS SDK reads.
+# In a layer it keeps the state of the backend as the real program does: init records
 # the backend in the directory of the working data, a state in s3 is a file in
 # SRC_FIXTURE_STATE/s3, and a local state is the file of its path.
 set -euo pipefail
@@ -78,7 +79,6 @@ home_outputs() {
   "approver_password": {"sensitive": true, "type": "string", "value": "fixture-approver-password"},
   "cluster_arn": {"sensitive": false, "type": "string", "value": "arn:aws:ecs:us-west-2:111122223333:cluster/clanker-${env}"},
   "core_autoscaling_group": {"sensitive": false, "type": "string", "value": $(if [ -f "${state}/phase2" ]; then echo "\"clanker-${env}-core\""; else echo null; fi)},
-  "core_image_env": {"sensitive": false, "type": ["object", {}], "value": {"AWS_REGION": "us-west-2", "CLANKER_PARAMETER_PATH": "/src/${env}"}},
   "core_role_arn": {"sensitive": false, "type": "string", "value": "arn:aws:iam::111122223333:role/clanker-${env}-core"},
   "core_target_group_arn": {"sensitive": false, "type": "string", "value": "arn:aws:elasticloadbalancing:us-west-2:111122223333:targetgroup/core-1/1"},
   "core_url": {"sensitive": false, "type": "string", "value": "${core}"},
@@ -181,14 +181,19 @@ boot_fails() {
 }
 
 # refresh_core starts an instance refresh of the group of the core, as the provider does,
-# when an apply gives a core that runs another image. The aws stand-in reports it.
+# when an apply gives the group a new version of the launch template: another image, or,
+# with SRC_FIXTURE_TEMPLATE_CHANGE=1, a stack that changes the launch template, such as its
+# user data. The fixture account reports it. An apply that keeps the version of the group
+# (core_launch_template_version) starts none, and the core keeps its image.
 refresh_core() {
   local image last
+  case "$1" in *-var=core_launch_template_version=*) return ;; esac
   image="$(echo "$1" | sed -n 's/.*-var=core_image_id=\([^ ]*\).*/\1/p')"
   last="$(cat "${state}/core-image" 2>/dev/null || true)"
-  if [ -f "${state}/phase2" ] && [ "${last}" != "${image}" ]; then
+  if [ -f "${state}/phase2" ] &&
+    { [ "${last}" != "${image}" ] || [ "${SRC_FIXTURE_TEMPLATE_CHANGE:-}" = 1 ]; }; then
     count refresh >/dev/null
-    rm -f "${state}/count-refresh-reads"
+    rm -f "${state}/count-refresh-reads" "${state}/core-unhealthy"
   fi
   echo "${image}" >"${state}/core-image"
 }
@@ -226,6 +231,10 @@ home() {
     env="$(sed -n 's/^env_name = "\(.*\)"$/\1/p' "${state}/home.tfvars")"
     case "${plan}" in
     *-destroy*)
+      if [ ! -f "${state}/database-unprotected" ]; then
+        echo "Error: deleting RDS DB Instance (clanker-${env}-core): InvalidParameterCombination: Cannot delete protected DB Instance, please disable deletion protection and try again." >&2
+        exit 1
+      fi
       echo '{"version":4,"resources":[]}' >"${file}"
       rm -f "${state}/home-applied" "${state}/phase2" "${state}/core-stopped"
       printf '%s INACTIVE\n' \
@@ -238,10 +247,12 @@ home() {
       home_state "${env}" >"${file}"
       refresh_core "${plan}"
       touch "${state}/home-applied" "${state}/phase2"
+      rm -f "${state}/database-unprotected"
       ;;
     *)
       home_state "${env}" >"${file}"
       touch "${state}/home-applied"
+      rm -f "${state}/database-unprotected"
       ;;
     esac
     ;;
@@ -278,20 +289,38 @@ bootstrap_outputs() {
 EOF
 }
 
-# layer runs a command in the copy of a layer.
+# plan_kind writes the kind of a plan, apply or destroy, to the file of -out.
+plan_kind() {
+  local out="" kind=apply option
+  for option in "$@"; do
+    case "${option}" in
+    -out=*) out="${option#-out=}" ;;
+    -destroy) kind=destroy ;;
+    esac
+  done
+  echo "${kind}" >"${out}"
+}
+
+# layer runs a command in the copy of a layer. The installer applies and destroys a layer
+# on AWS through a saved plan: plan writes its kind to the plan file, show prints a plan
+# with no change, and apply of the file applies or destroys.
 layer() {
-  local file
+  local file kind=apply
   file="$(state_file "${current}")"
   case "$1" in
   init) init "$@" ;;
+  plan) plan_kind "$@" ;;
+  show) echo '{"format_version":"1.2","resource_changes":[]}' ;;
   apply)
-    mkdir -p "$(dirname "${file}")"
-    echo "${applied_layer}" >"${file}"
-    if [ "$(basename "${PWD}")" = 00-bootstrap ]; then touch "${state}/buckets"; fi
-    ;;
-  destroy)
-    echo '{"version":4,"resources":[]}' >"${file}"
-    if [ "$(basename "${PWD}")" = 00-bootstrap ]; then rm -f "${state}/buckets"; fi
+    case "${@: -1}" in *.tfplan) kind="$(cat "${@: -1}")" ;; esac
+    if [ "${kind}" = destroy ]; then
+      echo '{"version":4,"resources":[]}' >"${file}"
+      if [ "$(basename "${PWD}")" = 00-bootstrap ]; then rm -f "${state}/buckets"; fi
+    else
+      mkdir -p "$(dirname "${file}")"
+      echo "${applied_layer}" >"${file}"
+      if [ "$(basename "${PWD}")" = 00-bootstrap ]; then touch "${state}/buckets"; fi
+    fi
     ;;
   state)
     if [ -f "${file}" ]; then cat "${file}"; else echo '{"version":4,"serial":0,"resources":[]}'; fi

@@ -20,10 +20,12 @@ type modelSettings struct {
 	Models map[string]string `json:"models"`
 	// BaseURL is the endpoint of the mode local.
 	BaseURL string `json:"base_url,omitempty"`
-	// Region is the AWS region of the mode bedrock.
-	Region string       `json:"region,omitempty"`
-	KeySet bool         `json:"key_set"`
-	Local  ollama.State `json:"local"`
+	// Region is the AWS region of the mode bedrock, or the location of the mode vertex.
+	Region string `json:"region,omitempty"`
+	// Project is the Google Cloud project of the mode vertex.
+	Project string       `json:"project,omitempty"`
+	KeySet  bool         `json:"key_set"`
+	Local   ollama.State `json:"local"`
 	// Done says what a start or a stop did.
 	Done string `json:"done,omitempty"`
 }
@@ -50,6 +52,9 @@ func (s *Server) modelSettings(ctx context.Context) (modelSettings, error) {
 	if isChat {
 		settings.Models, settings.KeySet = s.Agent.Models, chat.APIKey != ""
 	}
+	if isChat && settings.Mode == agent.ModeVertex {
+		settings.Region, settings.Project = chat.Location, chat.Project
+	}
 	if bedrock, isBedrock := s.Agent.LLM.(*agent.Bedrock); isBedrock {
 		settings.Models, settings.Region = s.Agent.Models, bedrock.Region
 	}
@@ -58,6 +63,8 @@ func (s *Server) modelSettings(ctx context.Context) (modelSettings, error) {
 		settings.Provider = "OpenRouter"
 	case agent.ModeBedrock:
 		settings.Provider = "Amazon Bedrock"
+	case agent.ModeVertex:
+		settings.Provider = "Gemini on Vertex AI"
 	case "replay":
 		settings.Provider = "Recorded answers"
 	case "local":

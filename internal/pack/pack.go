@@ -90,16 +90,22 @@ type Releases struct {
 }
 
 // Runtimes of a component.
-const RuntimeKubernetes = "kubernetes"
+const (
+	RuntimeKubernetes = "kubernetes"
+	// RuntimeSystemd is a unit of systemd on a host (docs/PACKS.md B.4, part E).
+	RuntimeSystemd = "systemd"
+)
 
 // Component is one part of the application that runs.
 type Component struct {
 	// Name is the name in findings, in the topology view and in a diagnostic read.
 	Name string `json:"name"`
-	// Runtime is RuntimeKubernetes.
+	// Runtime is RuntimeKubernetes or RuntimeSystemd.
 	Runtime string `json:"runtime"`
-	// Workload is the name of the deployment of the component.
-	Workload string `json:"workload"`
+	// Workload is the name of the deployment of a component on Kubernetes.
+	Workload string `json:"workload,omitempty"`
+	// Unit is the unit of systemd of a component on a host.
+	Unit string `json:"unit,omitempty"`
 	// Required means that the application does not work without the component. No code
 	// reads it yet: the health rules that do come with the state of the components.
 	Required bool `json:"required"`
@@ -146,6 +152,9 @@ const (
 	// VersionImage is the image tag of each instance of one component, as the collector
 	// of the cluster reports it.
 	VersionImage = "image"
+	// VersionLayer is the version output of the layer: what the core deployed. On a host
+	// the step that installs checks that version before the apply ends.
+	VersionLayer = "layer"
 )
 
 // AppVersion says where the monitor reads the version of the application that runs.
@@ -333,6 +342,10 @@ func (p Pack) TopologyNodes() []string {
 // maxNameLength is the longest name that namePattern allows.
 const maxNameLength = 31
 
+// ValidName reports whether text can be the name of a pack, which names a directory of the
+// runbooks repository and of the platform repository.
+func ValidName(text string) bool { return namePattern.MatchString(text) }
+
 var (
 	namePattern = regexp.MustCompile(fmt.Sprintf(`^[a-z][a-z0-9-]{0,%d}$`, maxNameLength-1))
 	// A title is one to three words, with no punctuation that can make a sentence.
@@ -425,18 +438,29 @@ func (p Pack) checkComponents() error {
 	if len(p.Components) == 0 || len(p.Components) > 20 {
 		return fmt.Errorf("components must have 1 to 20 entries")
 	}
-	names, workloads := []string{}, []string{}
+	runtime := RuntimeKubernetes
+	if p.IsHost() {
+		runtime = RuntimeSystemd
+	}
+	names, places := []string{}, []string{}
 	for _, component := range p.Components {
-		if err := checkComponent(component, names, workloads); err != nil {
+		if component.Runtime != runtime {
+			return fmt.Errorf("component %s has the runtime %q; a pack of the kind %q has "+
+				"components of the runtime %q", component.Name, component.Runtime,
+				p.Deploy.Kind, runtime)
+		}
+		if err := checkComponent(component, names, places); err != nil {
 			return err
 		}
-		names, workloads = append(names, component.Name), append(workloads, component.Workload)
+		names = append(names, component.Name)
+		places = append(places, component.Workload+component.Unit)
 	}
 	return nil
 }
 
-// checkComponent checks one component against the names and the workloads before it.
-func checkComponent(component Component, names, workloads []string) error {
+// checkComponent checks one component against the names and the places (the workloads or
+// the units) before it.
+func checkComponent(component Component, names, places []string) error {
 	if !namePattern.MatchString(component.Name) {
 		return fmt.Errorf("component %q must match %s", component.Name, namePattern)
 	}
@@ -446,16 +470,34 @@ func checkComponent(component Component, names, workloads []string) error {
 	if slices.Contains(PlatformNodes, component.Name) {
 		return fmt.Errorf("component %q has the name of a node of the platform", component.Name)
 	}
-	if component.Runtime != RuntimeKubernetes {
-		return fmt.Errorf("component %s has the runtime %q; this version reads %q",
-			component.Name, component.Runtime, RuntimeKubernetes)
+	if component.Runtime == RuntimeSystemd {
+		return checkUnit(component, places)
+	}
+	if component.Unit != "" {
+		return fmt.Errorf("component %s runs on Kubernetes and has no unit", component.Name)
 	}
 	if !namePattern.MatchString(component.Workload) {
 		return fmt.Errorf("the workload %q of component %s must match %s", component.Workload,
 			component.Name, namePattern)
 	}
-	if slices.Contains(workloads, component.Workload) {
+	if slices.Contains(places, component.Workload) {
 		return fmt.Errorf("the workload %q is in the list two times", component.Workload)
+	}
+	return nil
+}
+
+// checkUnit checks the unit of a component of the runtime systemd. A unit name cannot
+// start with "-", so it is never a flag of a command.
+func checkUnit(component Component, places []string) error {
+	if component.Workload != "" {
+		return fmt.Errorf("component %s runs on a host and has no workload", component.Name)
+	}
+	if !unitPattern.MatchString(component.Unit) {
+		return fmt.Errorf("the unit %q of component %s must match %s", component.Unit,
+			component.Name, unitPattern)
+	}
+	if slices.Contains(places, component.Unit) {
+		return fmt.Errorf("the unit %q is in the list two times", component.Unit)
 	}
 	return nil
 }
@@ -483,9 +525,14 @@ func (p Pack) checkAppVersion() error {
 			return fmt.Errorf("app_version.component %q is not one of the components",
 				version.Component)
 		}
+	case VersionLayer:
+		if version.Path != "" || version.Component != "" {
+			return fmt.Errorf("app_version.source %s has no path and no component",
+				VersionLayer)
+		}
 	default:
-		return fmt.Errorf("app_version.source is %q; this version reads %q or %q",
-			version.Source, VersionHTTPJSON, VersionImage)
+		return fmt.Errorf("app_version.source is %q; this version reads %q, %q or %q",
+			version.Source, VersionHTTPJSON, VersionImage, VersionLayer)
 	}
 	return nil
 }

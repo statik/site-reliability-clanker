@@ -1,6 +1,7 @@
 package pack_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -18,6 +19,15 @@ func setting(fields map[string]any) func(map[string]any) {
 func number(low, high, value any) map[string]any {
 	return map[string]any{"variable": "gateway_replicas", "type": "number", "min": low,
 		"max": high, "default": value, "value": "gateway.replicaCount"}
+}
+
+// input returns an entry of the deploy field "inputs" with this key, kind and group.
+func input(key, kind, group string) map[string]any {
+	value := map[string]any{"key": key, "title": "Licence", "kind": kind}
+	if group != "" {
+		value["group"] = group
+	}
+	return value
 }
 
 // route returns the deploy field "route" with these fields beside a service and a port.
@@ -79,6 +89,30 @@ func TestLoadRefusesADeploymentOutsideItsBounds(t *testing.T) {
 		"a secret key that is not a name": {in("deploy", "secrets", []any{"../token"}),
 			`the key "../token"`},
 		"a secret key two times": {in("deploy", "secrets", []any{"a", "a"}), `the key "a"`},
+		"an empty list of inputs": {in("deploy", "inputs", []any{}),
+			"deploy.inputs must have 1 to 4"},
+		"five inputs": {in("deploy", "inputs", []any{input("a", "text", ""),
+			input("b", "text", ""), input("c", "text", ""), input("d", "text", ""),
+			input("e", "text", "")}), "deploy.inputs must have 1 to 4"},
+		"an input key that is not a name": {in("deploy", "inputs", []any{
+			input("../license", "text", "")}), `the key "../license" of deploy.inputs`},
+		"an input key two times": {in("deploy", "inputs", []any{input("license", "text", ""),
+			input("license", "file", "")}), `the key "license" of deploy.inputs`},
+		"an input with no title": {in("deploy", "inputs", []any{map[string]any{
+			"key": "license", "kind": "text"}}), `the title "" of the input license`},
+		"an input title that is a sentence": {in("deploy", "inputs", []any{map[string]any{
+			"key": "license", "title": "Paste the key here.", "kind": "text"}}),
+			"must be one to three words"},
+		"an input kind that is not read": {in("deploy", "inputs", []any{
+			input("license", "password", "")}), `the input license has the kind "password"`},
+		"a generated input in a group": {in("deploy", "inputs", []any{
+			input("license-key", "text", "license"), input("password", "generated", "license")}),
+			`the generated input password has the group "license"`},
+		"an input group that is not a name": {in("deploy", "inputs", []any{
+			input("license", "text", "Licence")}), `the group "Licence" of the input license`},
+		"an input with a field that does not exist": {in("deploy", "inputs", []any{
+			map[string]any{"key": "license", "title": "Licence", "kind": "text",
+				"default": "x"}}), "unknown field"},
 		"a workloads namespace that is not a bool": {in("deploy", "workloads_namespace", "yes"),
 			"workloads_namespace"},
 		"a workloads namespace longer than a name": {set("name", strings.Repeat("h", 22)),
@@ -179,8 +213,10 @@ func TestADeploymentLoadsAtItsBounds(t *testing.T) {
 		"a route with no timeout":  route(map[string]any{"timeout_seconds": 0}),
 		"a route timeout of an hour": route(map[string]any{"timeout_seconds": 3600,
 			"paths": []any{"/realms", "/resources", "/.well-known", "/admin"}}),
-		"a route with a wildcard":       route(map[string]any{"hostname": true, "wildcard": true}),
-		"a setting with one value":      setting(number(3, 3, 3)),
+		"a route with a wildcard":  route(map[string]any{"hostname": true, "wildcard": true}),
+		"a setting with one value": setting(number(3, 3, 3)),
+		"four inputs": in("deploy", "inputs", []any{input("a", "text", "x"),
+			input("b", "file", "x"), input("c", "text", ""), input("d", "file", "")}),
 		"a setting from 0 to a million": setting(number(0, 1000000, 1000000)),
 		"the longest workloads name":    set("name", strings.Repeat("h", 21)),
 		"the longest name without a workloads namespace": func(m map[string]any) {
@@ -197,6 +233,36 @@ func TestADeploymentLoadsAtItsBounds(t *testing.T) {
 		if _, err := pack.Load(packFiles(manifest(t, change)), "p"); err != nil {
 			t.Errorf("%s: the pack does not load: %v", name, err)
 		}
+	}
+}
+
+func TestTheInputsOfAGroupAreAlternatives(t *testing.T) {
+	raw := manifest(t, in("deploy", "inputs", []any{input("license-key", "text", "license"),
+		input("admin-email", "text", ""), input("admin-password", "generated", ""),
+		input("license-file", "file", "license")}))
+	app, err := pack.Load(packFiles(raw), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := [][]string{}
+	for _, need := range app.Deploy.InputNeeds() {
+		keys := []string{}
+		for _, input := range need {
+			keys = append(keys, input.Key)
+		}
+		got = append(got, keys)
+	}
+	if want := "[[license-key license-file] [admin-email]]"; fmt.Sprint(got) != want {
+		t.Errorf("InputNeeds() = %v, want %s", got, want)
+	}
+	if got := app.Deploy.Inputs[0].Setting("my-app"); got != "CLANKER_PACK_MY_APP_LICENSE_KEY" {
+		t.Errorf("Setting() = %s", got)
+	}
+}
+
+func TestAPackWithoutInputsNeedsNone(t *testing.T) {
+	if needs := packtest.Second(t).Deploy.InputNeeds(); len(needs) != 0 {
+		t.Errorf("InputNeeds() = %v", needs)
 	}
 }
 

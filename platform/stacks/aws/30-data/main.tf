@@ -6,8 +6,16 @@ locals {
   cluster   = data.terraform_remote_state.cluster.outputs
 
   eks_token_args = [
-    "eks", "get-token", "--cluster-name", local.cluster.cluster_name, "--region", var.region,
+    "eks", "token", "--cluster", local.cluster.cluster_name, "--region", var.region,
   ]
+
+  # The provider puts these tags on each resource of this layer. A clanker_* tag wins over a
+  # required tag with the same key.
+  default_tags = merge(var.required_tags, {
+    clanker_env   = var.env_name
+    clanker_layer = local.layer
+    clanker_ttl   = local.bootstrap.clanker_ttl
+  })
 }
 
 data "terraform_remote_state" "bootstrap" {
@@ -44,21 +52,27 @@ provider "aws" {
   region = var.region
 
   default_tags {
-    tags = {
-      clanker_env   = var.env_name
-      clanker_layer = local.layer
-      clanker_ttl   = local.bootstrap.clanker_ttl
-    }
+    tags = local.default_tags
   }
 }
 
+# The rules of drift of the environment (docs/PLAN.md section 5.8): the Kubernetes provider
+# ignores the label and annotation keys that another tool owns.
+module "drift" {
+  source = "../../../modules/shared/drift"
+  file   = "${path.module}/../../../drift/${var.env_name}.json"
+}
+
 provider "kubernetes" {
+  ignore_labels      = module.drift.ignore_labels
+  ignore_annotations = module.drift.ignore_annotations
+
   host                   = local.cluster.cluster_endpoint
   cluster_ca_certificate = local.cluster.cluster_ca_certificate
 
   exec {
     api_version = "client.authentication.k8s.io/v1beta1"
-    command     = "aws"
+    command     = var.eks_token_command
     args        = local.eks_token_args
   }
 }
@@ -106,6 +120,32 @@ resource "kubernetes_storage_class_v1" "rwx" {
     fileSystemId     = module.shared_fs.file_system_id
     directoryPerms   = "770"
     basePath         = "/dynamic"
+  }
+}
+
+# EKS makes the StorageClass gp2 in each new cluster, with the in-tree provisioner
+# kubernetes.io/aws-ebs, which Kubernetes sends to the EBS CSI driver. The cluster has no
+# such driver and every pack keeps its data on efs-rwx. The step deletes gp2 once for each
+# cluster, so that no claim can ask for a gp2 volume later (#398). It keeps a class gp2 that
+# a volume or a claim names, or that has another provisioner. The runner gives its own path
+# in eks_token_command and the AWS keys of the job in the environment.
+resource "terraform_data" "remove_gp2" {
+  triggers_replace = [local.cluster.cluster_name, local.cluster.cluster_certificate_authority_data]
+
+  provisioner "local-exec" {
+    command = <<-EOT
+      set -eu
+      exec "$PROGRAM" eks remove-gp2 --cluster "$EKS_CLUSTER" --region "$EKS_REGION" \
+        --server "$EKS_SERVER" --ca-data "$EKS_CA_DATA"
+    EOT
+
+    environment = {
+      PROGRAM     = var.eks_token_command
+      EKS_CLUSTER = local.cluster.cluster_name
+      EKS_REGION  = var.region
+      EKS_SERVER  = local.cluster.cluster_endpoint
+      EKS_CA_DATA = local.cluster.cluster_certificate_authority_data
+    }
   }
 }
 

@@ -16,9 +16,11 @@ import (
 
 // t3ApproversEnv names the number of people who must approve a change of tier T3 on a new
 // control plane: 1 or 2. The first start writes it into policy/approvals.json of the
-// runbooks repository in the forge. After that start the file in the forge rules, and the
-// setting changes nothing. Without the setting the first start copies the file of the
-// source files, which says 2.
+// runbooks repository in the forge. After that start the file in the forge rules: the
+// release tree of the runbooks repository has the file of the setting, so a new value
+// reaches the forge only through the pull request of the update of the runbooks, which a
+// person approves. Without the setting the first start copies the file of the source
+// files, which says 2.
 const t3ApproversEnv = "CLANKER_T3_APPROVERS"
 
 // approvalSeed is the number of approvers of tier T3 that a start sets, and the settings
@@ -74,7 +76,8 @@ func withFile(source fs.FS, name string, content []byte) (fs.FS, error) {
 }
 
 // warnAboutApprovals logs a warning when the settings file of the forge does not say what
-// this start sets. That happens when the setting changed after the first start.
+// this start sets. That happens when the setting changed after the first start, or when a
+// person changed the file.
 func warnAboutApprovals(f *forge.Forge, seed approvalSeed) {
 	if seed.t3Approvers == "" {
 		return
@@ -87,7 +90,8 @@ func warnAboutApprovals(f *forge.Forge, seed approvalSeed) {
 	if repository == seed.t3Approvers {
 		return
 	}
-	slog.Warn("the number of approvers of tier T3 comes from the runbooks repository, and "+
-		"the setting changes it only at the first start", "setting", seed.t3Approvers,
+	slog.Warn("the number of approvers of tier T3 comes from the runbooks repository; a "+
+		"new value of the setting reaches it only through the pull request of the update of "+
+		"the runbooks, which a person approves", "setting", seed.t3Approvers,
 		"repository", repository, "file", policy.ApprovalsPath)
 }

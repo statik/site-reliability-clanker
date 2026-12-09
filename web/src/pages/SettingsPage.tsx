@@ -2,13 +2,15 @@ import { useState } from "react";
 import { Button, InlineNotification, Tag, Tile } from "@carbon/react";
 import { PlayFilledAlt, StopFilledAlt } from "@carbon/icons-react";
 import { apiPost, errorMessage } from "@/api/client";
-import type { LocalInference, ModelSettings, User, VersionInfo } from "@/api/types";
+import type { ApprovalSettings, LocalInference, ModelSettings, User, VersionInfo }
+  from "@/api/types";
 import { ErrorNote, Loaded, PageHeader, Section } from "@/components/common";
 import { ReleaseNoticeView } from "@/components/ReleaseNotice";
 import { SimpleTable } from "@/components/SimpleTable";
 import type { Column } from "@/components/SimpleTable";
 import { StatusTag } from "@/components/status";
 import { useApi } from "@/hooks/useApi";
+import { TokensSection } from "@/pages/TokensSection";
 import { useSession } from "@/state/session";
 
 const MODE_MEANING: Record<string, string> = {
@@ -18,6 +20,8 @@ const MODE_MEANING: Record<string, string> = {
   replay: "Answers are recorded, and no model is called.",
   bedrock: "Each role calls an inference profile of Amazon Bedrock in the AWS account of " +
     "this control plane. Bedrock bills each token.",
+  vertex: "Each role calls a Gemini model on Vertex AI in the Google Cloud project of this " +
+    "control plane. Google bills each token to that project.",
 };
 
 interface RoleModel {
@@ -125,6 +129,10 @@ function keyText(data: ModelSettings): string {
     return "No key. The AWS credentials of the control plane sign each call: on AWS, the " +
       "role of its instance.";
   }
+  if (data.mode === "vertex") {
+    return "No key. The service account of the instance gets a short-lived access token for " +
+      "each call.";
+  }
   return data.key_set ? "A key is set. The dashboard never shows it." : "No key is set.";
 }
 
@@ -158,6 +166,12 @@ export function ModelSection({ data, user, reload }: {
               <span className="app-mono">{data.region}</span>
             </p>
           )}
+          {data.project !== undefined && data.project !== "" && (
+            <p>
+              <span className="app-label">Project</span>{" "}
+              <span className="app-mono">{data.project}</span>
+            </p>
+          )}
           <p>
             <span className="app-label">Key</span>{" "}
             {keyText(data)}
@@ -171,6 +185,46 @@ export function ModelSection({ data, user, reload }: {
       </div>
       <SimpleTable title="Model of each role" rows={models} rowId={(row) => row.role}
         columns={MODEL_COLUMNS} size="sm" empty="No model is called in this mode." />
+    </Section>
+  );
+}
+
+/** Names a list of tiers in words, such as "T1, T2 and T3". */
+export function tierList(tiers: string[]): string {
+  if (tiers.length < 2) {
+    return tiers.join("");
+  }
+  return `${tiers.slice(0, -1).join(", ")} and ${tiers.at(-1) ?? ""}`;
+}
+
+/** The section "Approvals": who approves a change, and what an AI client may approve. */
+export function ApprovalSection({ data }: { data: ApprovalSettings }) {
+  const tiers = data.mcp_approve_tiers;
+  return (
+    <Section title="Approvals">
+      <Tile className="app-stack-tight">
+        <p>
+          <span className="app-label">Tier T3</span>{" "}
+          {data.t3_approvers === 1
+            ? "One approver. One person approves alone, also a change that this person " +
+              "asked for or proposed."
+            : `${data.t3_approvers} different approvers. The person who asked for a run or ` +
+              "proposed a change does not count."}
+        </p>
+        <p>
+          <span className="app-label">Through MCP</span>{" "}
+          {tiers.length === 0
+            ? "No approval. An AI client rejects or requests changes; a person approves here."
+            : `A person may approve tier ${tierList(tiers)} through an AI client. The ` +
+              "approval counts as the person of the token, with the rules above. It is " +
+              "refused for a work item that the same person asked for through MCP."}
+        </p>
+        <p className="app-secondary">
+          The control plane reads these settings from{" "}
+          <span className="app-mono">{data.file}</span> in the repository{" "}
+          <span className="app-mono">{data.repository}</span>.
+        </p>
+      </Tile>
     </Section>
   );
 }
@@ -189,22 +243,28 @@ export function VersionSection({ info, user }: { info: VersionInfo; user: User |
 
 /** The settings of the control plane that a person can see and change from the dashboard. */
 export function SettingsPage() {
-  const { user } = useSession();
+  const { user, signIn } = useSession();
   const settings = useApi<ModelSettings>("/settings/model", {
     live: (event) => event.type.startsWith("model."),
     pollMs: 10_000,
     ignoreAsOf: true,
   });
   const version = useApi<VersionInfo>("/version", { ignoreAsOf: true });
+  const approvals = useApi<ApprovalSettings>("/settings/approvals", { ignoreAsOf: true });
   return (
     <>
       <PageHeader title="Settings">
         What this control plane uses to write and to explain, the model server on this
-        machine, and the version of S.R.C.
+        machine, who approves a change, your tokens for git, scripts and AI clients, and the
+        version of S.R.C.
       </PageHeader>
       <Loaded state={settings} what="the settings">
         {(data) => <ModelSection data={data} user={user} reload={settings.reload} />}
       </Loaded>
+      <Loaded state={approvals} what="the approval settings">
+        {(data) => <ApprovalSection data={data} />}
+      </Loaded>
+      {signIn && <TokensSection user={user} />}
       <Loaded state={version} what="the version">
         {(data) => <VersionSection info={data} user={user} />}
       </Loaded>

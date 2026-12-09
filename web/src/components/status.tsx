@@ -11,6 +11,7 @@ import {
   InProgress,
   Misuse,
   Pending,
+  Renew,
   Security,
   Time,
   Undo,
@@ -19,7 +20,7 @@ import {
   WarningAltFilled,
   WarningFilled,
 } from "@carbon/icons-react";
-import type { ComponentState } from "@/api/types";
+import type { ComponentState, HealthSample } from "@/api/types";
 
 export type TagType = "red" | "magenta" | "purple" | "blue" | "cyan" | "teal" | "green" | "gray"
   | "cool-gray" | "warm-gray" | "high-contrast" | "outline";
@@ -45,6 +46,8 @@ const STATE_LOOK: Record<string, Look> = {
   Failed: { type: "red", icon: ErrorFilled, label: "Failed" },
   RolledBack: { type: "magenta", icon: Undo, label: "Rolled back" },
   Rejected: { type: "warm-gray", icon: Misuse, label: "Rejected" },
+  NeedsHuman: { type: "purple", icon: WarningAltFilled, label: "Needs a human" },
+  Superseded: { type: "cool-gray", icon: Renew, label: "Superseded" },
 };
 
 const TIER_LOOK: Record<string, Look> = {
@@ -86,6 +89,8 @@ const STATUS_LOOK: Record<string, Look> = {
   expired: { type: "warm-gray", icon: Time, label: "Expired" },
   closed: { type: "warm-gray", icon: Misuse, label: "Closed" },
   "not deployed": { type: "outline", icon: CircleDash, label: "Not deployed" },
+  "no runner": { type: "warm-gray", icon: WarningAltFilled, label: "No runner" },
+  "needs a licence": { type: "purple", icon: WarningAltFilled, label: "Needs a licence" },
 };
 
 /**
@@ -140,6 +145,19 @@ export function StatusTag({ status, label, size }: {
   const look = STATUS_LOOK[status.toLowerCase()] ?? unknownLook(status);
   const shown = label === undefined ? look : { ...look, label };
   return <LookTag look={shown} {...sizeProp(size)} />;
+}
+
+/** The newest health sample as its success rate and p95 latency, or that there is none. */
+export function HealthTag({ health, size }: { health: HealthSample | null; size?: "sm" | "md" }) {
+  if (health === null || health.total === 0) {
+    return <StatusTag status="open" label="No health sample yet" {...sizeProp(size)} />;
+  }
+  const rate = (health.ok / health.total) * 100;
+  return (
+    <StatusTag status={rate >= 99 ? "ok" : rate >= 90 ? "degraded" : "failed"}
+      label={`${rate.toFixed(1)}% success, p95 ${Math.round(health.p95_ms)} ms`}
+      {...sizeProp(size)} />
+  );
 }
 
 function sizeProp(size: "sm" | "md" | undefined): { size?: "sm" | "md" } {

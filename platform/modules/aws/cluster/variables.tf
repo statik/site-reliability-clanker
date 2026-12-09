@@ -36,18 +36,17 @@ variable "ami_type" {
   }
 }
 
-variable "instance_tags" {
-  description = <<-EOT
-    Extra tags for each node instance and its volumes, for example the tags that an
-    organization requires on each instance launch. The clanker_* tags are added to them.
-  EOT
-  type        = map(string)
-  default     = {}
-}
-
 variable "subnet_ids" {
   description = "Private subnets for the control plane network interfaces and the nodes."
   type        = list(string)
+}
+
+variable "endpoint_public_access" {
+  description = <<-EOT
+    Whether the API server has a public endpoint as well as the private one. 20-cluster
+    gives false (#398). A test of the module gives true for a cluster as it ran before.
+  EOT
+  type        = bool
 }
 
 variable "role_path" {
@@ -57,6 +56,14 @@ variable "role_path" {
 
 variable "permissions_boundary_arn" {
   description = "Permission boundary to put on each IAM role that this module creates."
+  type        = string
+}
+
+variable "scope_policy_arn" {
+  description = <<-EOT
+    ARN of the policy of Deny statements that keeps the cluster, node and pod roles to this
+    cluster: clanker-<env>-scope-workload of 00-bootstrap. Each role of this module gets it.
+  EOT
   type        = string
 }
 

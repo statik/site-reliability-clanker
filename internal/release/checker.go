@@ -43,7 +43,7 @@ type Checker struct {
 // this program cannot be compared, or when the check failed. A call during a request
 // waits for its answer.
 func (c *Checker) Check(ctx context.Context) *Notice {
-	if _, ok := Compare(c.Client.Version, c.Client.Version); !ok {
+	if _, ok := parseVersion(c.Client.Version); !ok {
 		return nil
 	}
 	c.asking.Lock()
@@ -96,13 +96,13 @@ func (c *Checker) ask(ctx context.Context) *Notice {
 		slog.Info("no notice of a newer release: the check failed", "error", err)
 		return nil
 	}
-	order, ok := Compare(latest, c.Client.Version)
-	if !ok {
+	if _, ok := parseVersion(latest); !ok {
 		slog.Info("no notice of a newer release: the newest release has a tag that is not "+
 			"a version", "tag", latest)
 		return nil
 	}
-	if order <= 0 {
+	// A release is a tag, so its order against the running program is always known.
+	if order, known := Compare(latest, c.Client.Version); !known || order <= 0 {
 		return nil
 	}
 	return &Notice{Latest: latest, Running: c.Client.Version, URL: NotesURL(latest)}

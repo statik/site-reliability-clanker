@@ -50,6 +50,7 @@ from clanker_evals.tasks.author import (
     release_finding,
 )
 from clanker_evals.tasks.explainer import (
+    CHANGED,
     HELM,
     normal,
     storage_replacement,
@@ -58,7 +59,6 @@ from clanker_evals.tasks.explainer import (
 )
 from clanker_evals.tasks.investigator import alert
 from clanker_evals.tasks.reviewer import (
-    CHANGED,
     Change,
     app_upgrade,
     cluster_api_open,

@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/setup"
+	"github.com/statik/site-reliability-clanker/internal/tcprelay"
 )
 
 // runUp runs `clanker up`. A start that fails waits --exit-delay before it stops.
@@ -23,11 +26,46 @@ func runUp(args []string) error {
 	return holdError(ctx, os.Stderr, o.exitDelay, err, time.After)
 }
 
-// startUp reads the settings of the control plane and starts it.
+// gcpCore is the core on Compute Engine. A test replaces it.
+var gcpCore = newGCPStandby
+
+// startUp reads the settings of the control plane and starts it, with the relay port of the
+// tunnel of the desktop app when its settings are set. The core on Google Cloud reads those
+// settings from Secret Manager, so it starts the relay itself.
 func startUp(ctx context.Context, o options) error {
 	if err := loadEnvFiles(o); err != nil {
 		return err
 	}
+	if o.cloud == "gcp" {
+		return gcpCore().run(ctx, o)
+	}
+	stopRelay, err := startRelay(ctx, os.Getenv)
+	if err != nil {
+		return err
+	}
+	defer stopRelay()
+	return startCloud(ctx, o)
+}
+
+// startRelay starts the relay port (internal/tcprelay) when both of its settings are set.
+// With one of them only, it logs which one is missing and leaves the relay off.
+func startRelay(ctx context.Context, getenv func(string) string) (stop func(), err error) {
+	relay, err := tcprelay.FromEnv(getenv)
+	if errors.Is(err, tcprelay.ErrIncomplete) {
+		slog.Warn("the relay of the tunnel is off", "reason", err.Error())
+		return func() {}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if relay == nil {
+		return func() {}, nil
+	}
+	return relay.Start(ctx)
+}
+
+// startCloud starts the core on the cloud of o.
+func startCloud(ctx context.Context, o options) error {
 	if o.cloud == "local" {
 		if err := preflight(o, setup.TargetLocal); err != nil {
 			return err
@@ -35,6 +73,9 @@ func startUp(ctx context.Context, o options) error {
 	}
 	var err error
 	if o.aws, err = chooseAWSAPIs(o.fakeAWS, os.Getenv); err != nil {
+		return err
+	}
+	if err := readInstanceSettings(ctx, &o); err != nil {
 		return err
 	}
 	if err := loadParameters(ctx, o, o.aws.parameters); err != nil {

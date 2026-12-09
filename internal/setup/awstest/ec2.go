@@ -90,6 +90,9 @@ type SecurityGroup struct {
 	// Owner is the account that owns the group, the account itself when empty.
 	Owner string
 	Tags  map[string]string
+	// Ingress are the sources that its rules admit, each as an address range or a group
+	// and its ports, such as "10.2.0.0/16 5432-5432".
+	Ingress []string
 }
 
 func init() {
@@ -308,6 +311,10 @@ func (a *Account) describeInstances(req *request) (any, error) {
 		}
 		found = append(found, reservation{Instances: []instance{{ID: one.ID, VPC: one.VPC,
 			State: one.State, Reason: one.Reason, Message: one.Message}}})
+	}
+	if len(found) < len(ids) {
+		return nil, &Error{Code: "InvalidInstanceID.NotFound",
+			Message: "The instance IDs do not all exist"}
 	}
 	items, next, err := page(found, req.Params.Get("NextToken"), a.pageSize())
 	return struct {

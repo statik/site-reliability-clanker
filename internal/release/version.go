@@ -16,12 +16,18 @@ type version struct {
 	pre []string
 	// after says that the build comes after the tag.
 	after bool
+	// commits is the number of commits after the tag, and commit the abbreviated hash of
+	// the last one. Both are empty for a tag and for a tag with changes alone.
+	commits int
+	commit  string
+	// dirty says that the build has changes that are not committed.
+	dirty bool
 }
 
 var (
 	tagPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)` +
 		`(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$`)
-	describeSuffix = regexp.MustCompile(`-[0-9]+-g[0-9a-f]+$`)
+	describeSuffix = regexp.MustCompile(`-([0-9]+)-g([0-9a-f]+)$`)
 )
 
 // parseVersion reads a tag or the name of a build after a tag. "dev", a commit hash and a
@@ -29,10 +35,15 @@ var (
 func parseVersion(text string) (version, bool) {
 	var v version
 	if rest, found := strings.CutSuffix(text, "-dirty"); found {
-		text, v.after = rest, true
+		text, v.after, v.dirty = rest, true, true
 	}
-	if at := describeSuffix.FindStringIndex(text); at != nil {
-		text, v.after = text[:at[0]], true
+	if match := describeSuffix.FindStringSubmatch(text); match != nil {
+		commits, err := strconv.Atoi(match[1])
+		if err != nil {
+			return version{}, false
+		}
+		text = strings.TrimSuffix(text, match[0])
+		v.after, v.commits, v.commit = true, commits, match[2]
 	}
 	match := tagPattern.FindStringSubmatch(text)
 	if match == nil {
@@ -51,14 +62,16 @@ func parseVersion(text string) (version, bool) {
 	return v, true
 }
 
-// Compare orders two versions: -1 when a is older than b, 0 when they are the same release,
-// and 1 when a is newer. The second result is false when one of them is not a version, such
-// as "dev"; then the first result means nothing.
+// Compare orders two versions: -1 when a is older than b, 0 when they are the same release
+// or build, and 1 when a is newer. The second result is false when one of them is not a
+// version, such as "dev", or when their order is not known; then the first result is 0.
 //
 // A prerelease is older than its release, by the rules of Semantic Versioning. A build
 // after a tag (v0.4.0-73-g5035aa1, v0.4.0-dirty) is newer than the tag and older than the
-// next release: v0.4.0 < v0.4.0-73-g5035aa1 < v0.4.1. Two builds after the same tag are the
-// same, because their names do not say which is newer.
+// next release: v0.4.0 < v0.4.0-73-g5035aa1 < v0.4.1. Of two builds after the same tag, the
+// one with more commits after it is newer: v0.4.0-76-gb108597 < v0.4.0-93-g15b4430. Two
+// builds after the same tag have no known order when one has changes that are not
+// committed, or when both have the same number of commits and another commit.
 func Compare(a, b string) (int, bool) {
 	left, ok := parseVersion(a)
 	if !ok {
@@ -68,19 +81,40 @@ func Compare(a, b string) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	return left.compare(right), true
+	return left.compare(right)
 }
 
-func (v version) compare(other version) int {
+func (v version) compare(other version) (int, bool) {
 	for i := range v.core {
 		if c := cmp.Compare(v.core[i], other.core[i]); c != 0 {
-			return c
+			return c, true
 		}
 	}
 	if c := comparePre(v.pre, other.pre); c != 0 {
-		return c
+		return c, true
 	}
-	return compareBool(v.after, other.after)
+	if v.after != other.after {
+		return compareBool(v.after, other.after), true
+	}
+	if !v.after {
+		return 0, true
+	}
+	return v.compareBuilds(other)
+}
+
+// compareBuilds orders two builds after the same tag by the number of commits after it.
+// git describe can shorten the hash of one commit to more or fewer digits, so a hash that
+// starts the other names the same commit.
+func (v version) compareBuilds(other version) (int, bool) {
+	switch {
+	case v.dirty || other.dirty:
+		return 0, false
+	case v.commits != other.commits:
+		return cmp.Compare(v.commits, other.commits), true
+	case strings.HasPrefix(v.commit, other.commit) || strings.HasPrefix(other.commit, v.commit):
+		return 0, true
+	}
+	return 0, false
 }
 
 // comparePre orders two lists of prerelease identifiers. No list is a release, which is

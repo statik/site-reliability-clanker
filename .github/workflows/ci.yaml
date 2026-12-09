@@ -49,6 +49,22 @@ jobs:
           go vet ./...
           go test ./...
 
+  go-limits:
+    name: Go size limits on the changed lines
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install golangci-lint
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+      - name: Check the size limits of .golangci.yml
+        run: make lint-go
+
   packs:
     name: Application packs
     runs-on: ubuntu-latest
@@ -69,13 +85,13 @@ jobs:
             "${RUNNER_TEMP}/clanker" pack validate "${dir}"
             echo "::endgroup::"
           done
-      - name: Check the runbook scripts of the packs in packs
+      - name: Check the runbook and host scripts of the packs in packs
         run: |
           set -euo pipefail
           shopt -s nullglob
-          scripts=(packs/*/runbooks/*.sh)
+          scripts=(packs/*/runbooks/*.sh packs/*/host/*.sh)
           if [ "${#scripts[@]}" -eq 0 ]; then
-            echo "packs/ has no runbook scripts"
+            echo "packs/ has no runbook or host scripts"
             exit 0
           fi
           go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1
@@ -129,6 +145,22 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.cloud == 'aws' || matrix.cloud == 'gcp'
+        with:
+          go-version-file: go.mod
+      - name: Check that the policies of the agent roles allow what the layers need
+        if: matrix.cloud == 'aws'
+        run: scripts/verify/aws-permissions-check.sh
+      - name: Check that the bindings of the agent identities grant what the layers need
+        if: matrix.cloud == 'gcp'
+        run: scripts/verify/gcp-permissions-check.sh
+      - name: Check that a plan that adds or removes a pack keeps the load balancer address
+        if: matrix.cloud == 'aws'
+        run: scripts/verify/aws-pack-plan-check.sh
+      - name: Check which steps of a host pack the applies of 50-app run
+        if: matrix.cloud == 'aws'
+        run: scripts/verify/host-app-steps-check.sh
 
   home-stack:
     name: Home stack format, validate and test
@@ -176,3 +208,29 @@ jobs:
           pnpm exec tsc --noEmit
           pnpm test
           pnpm build
+
+  evals:
+    name: Evals lint, types and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version-file: evals/pyproject.toml
+          working-directory: evals
+          enable-cache: true
+          cache-dependency-glob: evals/uv.lock
+      - uses: open-policy-agent/setup-opa@b2b258e089860efaadaaf71bf6e3aecb4a3eeff1 # v2.4.0
+        with:
+          version: 1.22.4
+      - name: Check, type-check and test the evals offline
+        working-directory: evals
+        run: |
+          set -euo pipefail
+          uv sync --locked
+          uv run ruff check
+          uv run ruff format --check
+          uv run ty check
+          uv run pytest -q

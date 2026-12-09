@@ -1,13 +1,17 @@
 """Builders for the user messages that the Go runtime sends to each role.
 
 Each builder writes the same text as the Go code: the JSON field order of the Go structs,
-sorted keys for Go maps, escaped <, > and &, the same truncation and the same <data> frame.
-Every role frames its input with frame(), as internal/agent/agent.go does.
+sorted keys for Go maps, escaped <, > and &, the same cuts and the same <data> frame.
+Every role frames its input with frame(), as internal/agent/agent.go does. A text that Go
+cuts to a limit passes the scrubber before the cut, as scrub.Cut does, with the values
+that the caller gives in known. The solver scrubs each message with scrub_input, because
+the values that the control plane knows belong to the sample.
 """
 
+from collections.abc import Iterable
 from typing import Any
 
-from clanker_evals.gotext import go_json, sorted_map, truncate
+from clanker_evals.gotext import cut, go_json, scrub, scrub_json, sorted_map
 
 RELEASE_NOTE_LIMIT = 4000
 TRANSCRIPT_LIMIT = 14000
@@ -17,12 +21,36 @@ TIERS = ["T0", "T1", "T2", "T3"]
 QUIET_HISTORY = ["WI-0001 Create environment local: Done, 216h0m0s ago"]
 
 
+OPEN_FRAME = "<data>"
+CLOSE_FRAME = "</data>"
+
+
 def frame(value: Any) -> str:
     """Wrap untrusted input as frame does in Go: <data>, the value as JSON, </data>.
 
     The JSON encoding escapes < and >, so no text inside the value can close the element.
+    Go also scrubs each string of the value here; scrub_input does that for the evals.
     """
-    return "<data>" + go_json(value) + "</data>"
+    return OPEN_FRAME + go_json(value) + CLOSE_FRAME
+
+
+def scrub_input(text: str, known: Iterable[str] = ()) -> str:
+    """Return a user message as the model reads it, as dataMessage and frame give it in Go.
+
+    The text before the frame passes scrub, and each string of the frame passes scrub_json.
+    The JSON of a frame has no "<", so the frame starts at the last "<data>". A message with
+    no frame passes scrub, as Agent.complete scrubs it.
+
+    Args:
+        text: A user message from one of the builders.
+        known: The secret values that the control plane registered with scrub.Add.
+    """
+    known = list(known)
+    head, opened, data = text.rpartition(OPEN_FRAME)
+    if not opened or not data.endswith(CLOSE_FRAME):
+        return scrub(text, known)
+    inner = data.removesuffix(CLOSE_FRAME)
+    return scrub(head, known) + OPEN_FRAME + scrub_json(inner, known) + CLOSE_FRAME
 
 
 def finding(detector: str, key: str, title: str, detail: dict[str, Any]) -> dict[str, Any]:
@@ -113,7 +141,10 @@ def plan(
 
 
 def explain_input(
-    work_item: dict[str, Any], plans: list[dict[str, Any]], release_note: str | None = None
+    work_item: dict[str, Any],
+    plans: list[dict[str, Any]],
+    release_note: str | None = None,
+    known: Iterable[str] = (),
 ) -> str:
     """Return the user message of Agent.Explain.
 
@@ -122,6 +153,7 @@ def explain_input(
             optional; without them the highest plan tier and its rule are used.
         plans: The plans of the layers that could be planned. The other layers are deferred.
         release_note: The release note, when the change is an application upgrade.
+        known: The secret values that the control plane knows, for the scrub before the cut.
 
     Returns:
         The facts as JSON inside the <data> frame.
@@ -140,7 +172,7 @@ def explain_input(
         "deferred_layers": [layer for layer in work_item["layers"] if layer not in planned],
     }
     if release_note is not None:
-        facts["release_note"] = truncate(release_note, RELEASE_NOTE_LIMIT)
+        facts["release_note"] = cut(release_note, RELEASE_NOTE_LIMIT, known)
     return frame(sorted_map(facts))
 
 
@@ -149,6 +181,7 @@ def review_input(
     plans: list[dict[str, Any]],
     policy_tier: str | None = None,
     diff: str | None = None,
+    known: Iterable[str] = (),
 ) -> str:
     """Return the user message of Agent.Review, as reviewInput and frame write it.
 
@@ -161,6 +194,7 @@ def review_input(
             highest tier of the plans. Give T3 when a layer is deferred and no plan is T3.
         diff: The diff of the pull request. None is a work item without a pull request, so
             the input has no diff field.
+        known: The secret values that the control plane knows, for the scrub before the cut.
 
     Returns:
         The input of the review as JSON inside the <data> frame.
@@ -178,7 +212,7 @@ def review_input(
         "deferred_layers": [layer for layer in work_item["layers"] if layer not in planned],
     }
     if diff is not None:
-        facts["diff"] = truncate(diff, REVIEW_DIFF_LIMIT)
+        facts["diff"] = cut(diff, REVIEW_DIFF_LIMIT, known)
     return frame(sorted_map(facts))
 
 
@@ -194,7 +228,10 @@ def debug_transcript(pods: str, deployments: str, events: str, logs: str) -> str
 
 
 def investigator_input(
-    alert: dict[str, Any], transcript: str, history: list[str] | None = None
+    alert: dict[str, Any],
+    transcript: str,
+    history: list[str] | None = None,
+    known: Iterable[str] = (),
 ) -> str:
     """Return the user message of Agent.diagnose.
 
@@ -202,6 +239,7 @@ def investigator_input(
         alert: The incident finding.
         transcript: The transcript of the debug session.
         history: The lines of recentChanges, newest first. None gives QUIET_HISTORY.
+        known: The secret values that the control plane knows, for the scrub before the cut.
 
     Returns:
         The alert, the change history and the transcript as one framed JSON object.
@@ -210,7 +248,7 @@ def investigator_input(
         {
             "alert": alert,
             "change_history": QUIET_HISTORY if history is None else history,
-            "debug_session": truncate(transcript, TRANSCRIPT_LIMIT),
+            "debug_session": cut(transcript, TRANSCRIPT_LIMIT, known),
         }
     )
 

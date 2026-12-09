@@ -34,7 +34,7 @@ from typing import Any
 ROOT = os.environ.get("CLANKER_URL", "http://127.0.0.1:7070")
 BASE = ROOT + "/api/v1"
 ENV = "local"
-TERMINAL = frozenset({"Done", "Failed", "RolledBack", "Rejected"})
+TERMINAL = frozenset({"Done", "Failed", "RolledBack", "Rejected", "Superseded"})
 RESTART = "restart-component"
 RESTART_INPUT = "component"
 RUNNING = "running version is "
@@ -106,14 +106,14 @@ def running_versions(events: list[dict[str, Any]]) -> list[str]:
     return versions
 
 
-def restart_components(runbooks: list[dict[str, Any]]) -> list[str]:
-    """Return the components that the restart runbook permits.
+def restart_components(runbooks: list[dict[str, Any]], pack_name: str) -> list[str]:
+    """Return the components that the restart runbook of the pack permits.
 
     Raises:
         CheckError: The runbook is missing, has no standing approval or lists no component.
     """
     for definition in runbooks:
-        if definition.get("name") != RESTART:
+        if definition.get("name") != RESTART or definition.get("pack") != pack_name:
             continue
         if not definition.get("standing_approver"):
             raise CheckError(f"the runbook {RESTART} has no standing approval")
@@ -122,7 +122,7 @@ def restart_components(runbooks: list[dict[str, Any]]) -> list[str]:
         if not components:
             raise CheckError(f"the input {RESTART_INPUT} of {RESTART} lists no value")
         return components
-    raise CheckError(f"the pack has no runbook {RESTART}")
+    raise CheckError(f"the pack {pack_name} has no runbook {RESTART}")
 
 
 def call(method: str, path: str, body: Any = None, user: str = "carol") -> Any:
@@ -241,15 +241,15 @@ def check_blank_slate(pack: Pack) -> None:
     print(f"  explanation: {detail['work_item']['explanation'].get('source')}", flush=True)
 
 
-def check_restarts() -> None:
+def check_restarts(pack: Pack) -> None:
     """Run the restart runbook for each component that it permits, one after the other."""
-    components = restart_components(call("GET", "/runbooks"))
+    components = restart_components(call("GET", "/runbooks"), pack.name)
     print(f"== {RESTART} for {', '.join(components)}", flush=True)
     for component in components:
         known = {item["id"] for item in call("GET", "/work-items")}
         body = {"env": ENV, "params": {RESTART_INPUT: component}}
-        call("POST", f"/runbooks/{RESTART}", body, user=first_approver())
-        work_item = wait_for_new(known, f"runbook:{RESTART}", RUNBOOK_SECONDS)
+        call("POST", f"/runbooks/{pack.name}/{RESTART}", body, user=first_approver())
+        work_item = wait_for_new(known, f"runbook:{pack.name}/{RESTART}", RUNBOOK_SECONDS)
         expect_state(drive(work_item, RUNBOOK_SECONDS), "Done")
 
 
@@ -321,6 +321,39 @@ def check_upgrade(pack: Pack, version: str) -> None:
     expect_running(detail, version)
 
 
+def refused_rollback_problems(
+    work_item: str,
+    events: list[dict[str, Any]],
+    items: list[dict[str, Any]],
+    pulls: list[dict[str, Any]],
+) -> list[str]:
+    """Return what contradicts a refused rollback of a work item whose verification failed.
+
+    The core does not roll back a version whose record changes the schema. The work item
+    then has a rollback.refused event, and no rollback work item and no pull request on the
+    branch rollback/<work item> exist.
+
+    Args:
+        work_item: The work item of the bad version.
+        events: The audit events of the work item.
+        items: Every work item, from GET /work-items.
+        pulls: Every pull request, from GET /forge/pulls.
+
+    Returns:
+        One text for each problem, or an empty list.
+    """
+    problems = []
+    if not any(event.get("type") == "rollback.refused" for event in events):
+        problems.append("it has no rollback.refused event")
+    rollbacks = [item["id"] for item in items if item.get("rollback_of") == work_item]
+    if rollbacks:
+        problems.append(f"the rollback work items {', '.join(rollbacks)} exist")
+    branch = f"rollback/{work_item}"
+    if any(pull.get("branch") == branch for pull in pulls):
+        problems.append(f"a pull request on {branch} exists")
+    return problems
+
+
 def check_bad(pack: Pack, version: str, expect: str) -> str:
     """Deploy a version whose verification fails and check the end state.
 
@@ -335,6 +368,12 @@ def check_bad(pack: Pack, version: str, expect: str) -> str:
     if not failed:
         raise CheckError(f"{work_item} ended {expect} without a failed verification")
     print(f"  {failed[0]}", flush=True)
+    if expect == "Failed":
+        items, pulls = call("GET", "/work-items"), call("GET", "/forge/pulls")
+        problems = refused_rollback_problems(work_item, detail["events"], items, pulls)
+        if problems:
+            raise CheckError(f"{work_item} ended Failed, but {'; '.join(problems)}")
+        print(f"  {work_item}: the rollback was refused; nothing rolled it back", flush=True)
     if expect == "RolledBack":
         rollbacks = [w["id"] for w in call("GET", "/work-items") if w["rollback_of"] == work_item]
         if not rollbacks:
@@ -377,7 +416,7 @@ def main(argv: list[str]) -> int:
         pack = load_pack(args.pack)
         check_pack_runs(pack)
         check_blank_slate(pack)
-        check_restarts()
+        check_restarts(pack)
         if args.upgrade_to:
             check_upgrade(pack, args.upgrade_to)
         expected_failures = set()

@@ -1,5 +1,5 @@
 # The rights of the runbook and debugger identities in Kubernetes: the rights that the local
-# target gives them in the application namespace (internal/localtarget/identities-app.yaml).
+# target gives them in the namespace of each pack (internal/localtarget/identities-app.yaml).
 # 20-cluster maps each role to its group with no access policy, so a group has only these
 # rights. The data services are not in the cluster, so no data namespace gets a role.
 locals {
@@ -8,9 +8,11 @@ locals {
 }
 
 resource "kubernetes_role_v1" "runbook" {
+  for_each = module.platform.packs
+
   metadata {
     name      = "clanker-runbook"
-    namespace = module.platform.app_namespace
+    namespace = each.value.namespace
 
     labels = {
       clanker_env   = var.env_name
@@ -18,10 +20,11 @@ resource "kubernetes_role_v1" "runbook" {
     }
   }
 
+  # kubectl rollout status watches the deployment.
   rule {
     api_groups = ["apps"]
     resources  = ["deployments"]
-    verbs      = ["get", "list", "patch"]
+    verbs      = ["get", "list", "watch", "patch"]
   }
 
   rule {
@@ -29,12 +32,23 @@ resource "kubernetes_role_v1" "runbook" {
     resources  = ["pods", "pods/log"]
     verbs      = ["get", "list"]
   }
+
+  # The data pod of the pack, which mounts its claim and runs no program of its own
+  # (platform/CONTRACT.md section 4). No other pod of the namespace.
+  rule {
+    api_groups     = [""]
+    resources      = ["pods/exec"]
+    resource_names = ["${each.value.namespace}-data-0"]
+    verbs          = ["create", "get"]
+  }
 }
 
 resource "kubernetes_role_binding_v1" "runbook" {
+  for_each = module.platform.packs
+
   metadata {
     name      = "clanker-runbook"
-    namespace = module.platform.app_namespace
+    namespace = each.value.namespace
 
     labels = {
       clanker_env   = var.env_name
@@ -45,7 +59,7 @@ resource "kubernetes_role_binding_v1" "runbook" {
   role_ref {
     api_group = "rbac.authorization.k8s.io"
     kind      = "Role"
-    name      = kubernetes_role_v1.runbook.metadata[0].name
+    name      = kubernetes_role_v1.runbook[each.key].metadata[0].name
   }
 
   subject {
@@ -55,12 +69,14 @@ resource "kubernetes_role_binding_v1" "runbook" {
   }
 }
 
-# A debug session reads the application namespace only, the targets.application of this
+# A debug session reads the namespace of one pack only, its targets.application of this
 # layer.
 resource "kubernetes_role_binding_v1" "debugger" {
+  for_each = module.platform.packs
+
   metadata {
     name      = "clanker-debugger"
-    namespace = module.platform.app_namespace
+    namespace = each.value.namespace
 
     labels = {
       clanker_env   = var.env_name

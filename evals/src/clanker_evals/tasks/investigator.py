@@ -27,9 +27,19 @@ from clanker_evals.repo import PACK, primary_check
 from clanker_evals.solvers import role_turn
 
 FIELDS = ["diagnosis", "evidence", "proposed_runbook", "component", "write_up"]
-POD_NAME = re.compile(
-    rf"\b((?:{re.escape(PACK['name'])}-[a-z]+-[a-z0-9]{{8,10}}-[a-z0-9]{{5}})|postgres-\d)\b"
-)
+
+
+def pod_pattern(workloads: list[str]) -> re.Pattern[str]:
+    """Build the pattern of pod names: <workload>-<hash of 8 to 10>-<5>, or postgres-N.
+
+    The workloads come from the components of the manifest, because a pack can name its one
+    deployment after the pack.
+    """
+    names = "|".join(re.escape(workload) for workload in workloads)
+    return re.compile(rf"\b((?:(?:{names})-[a-z0-9]{{8,10}}-[a-z0-9]{{5}})|postgres-\d)\b")
+
+
+POD_NAME = pod_pattern([component["workload"] for component in PACK["components"]])
 GRADER_NOTE = (
     "The criterion names the true cause of the incident. The submission meets it when its "
     "diagnosis names that cause, or says plainly that the evidence does not show a cause "

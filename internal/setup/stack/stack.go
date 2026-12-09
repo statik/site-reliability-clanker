@@ -12,10 +12,11 @@ import (
 // stay out. A directory pattern would leave out the lock file, whose name starts with a dot.
 //
 //go:embed aws/*.tf aws/.terraform.lock.hcl aws/keycloak-start.sh
+//go:embed gcp/*.tf gcp/.terraform.lock.hcl gcp/keycloak-start.sh gcp/keycloak-vm.sh
 var files embed.FS
 
 // keycloakRealm is the realm that Keycloak imports, the input keycloak_realm of the home
-// stack on AWS. It holds no secret: Keycloak replaces each ${NAME} in it with a variable of
+// stacks. It holds no secret: Keycloak replaces each ${NAME} in it with a variable of
 // its container.
 //
 //go:embed keycloak-realm.json
@@ -25,6 +26,12 @@ var keycloakRealm string
 // aws/README.md describes the inputs and the order of the two phases.
 func AWS() (fs.FS, error) {
 	return fs.Sub(files, "aws")
+}
+
+// GCP returns the files of the home stack on Google Cloud, with paths relative to its root
+// module. gcp/README.md describes the inputs and what phase 1 makes.
+func GCP() (fs.FS, error) {
+	return fs.Sub(files, "gcp")
 }
 
 // KeycloakRealm returns the realm of Keycloak as JSON text.

@@ -48,22 +48,78 @@ type Targets struct {
 	WorkloadsNamespace string
 }
 
-// ParseTargets reads the targets from the outputs of the layer of the platform. The
-// outputs come from an apply that a person approved, and the code of a layer can change,
-// so each value is checked: a namespace must be a name, and it cannot be a namespace of
-// the cluster or of the control plane.
-func ParseTargets(outputs map[string]any) (Targets, error) {
+// ParseTargets reads the targets of one pack from the outputs of the layer of the platform.
+// It returns an error when the output has no targets for the pack. The targets of a layer of
+// one pack (see ParseAllTargets) are those of the pack that the core asks for: the
+// environment has that one pack until the update of the platform code applies the layer.
+func ParseTargets(outputs map[string]any, name string) (Targets, error) {
+	if values, ok := outputs[TargetsOutput].(map[string]any); ok && onePack(values) {
+		return parsePackTargets(values)
+	}
+	all, err := ParseAllTargets(outputs)
+	if err != nil {
+		return Targets{}, err
+	}
+	targets, ok := all[name]
+	if !ok {
+		return Targets{}, fmt.Errorf("the output %s of the layer %s has no targets for the "+
+			"pack %s: the layer is not applied since the pack was added", TargetsOutput,
+			TargetsLayer, name)
+	}
+	return targets, nil
+}
+
+// ParseAllTargets reads the targets of each pack from the outputs of the layer of the
+// platform: a map from the name of a pack to its targets. The outputs come from an apply
+// that a person approved, and the code of a layer can change, so each value is checked: a
+// namespace must be a name, and it cannot be a namespace of the cluster or of the control
+// plane.
+//
+// A layer of the platform from before several packs has the targets of its one pack in the
+// output, not a map of packs, until the update of the platform code applies it
+// (docs/PACKS.md C.9). Those are the targets of the pack with the name of their namespace.
+func ParseAllTargets(outputs map[string]any) (map[string]Targets, error) {
 	raw, ok := outputs[TargetsOutput]
 	if !ok {
-		return Targets{}, fmt.Errorf("the layer %s has no output %s: the layer is not "+
+		return nil, fmt.Errorf("the layer %s has no output %s: the layer is not "+
 			"applied, or the environment is from before this output and must start again",
 			TargetsLayer, TargetsOutput)
 	}
 	values, ok := raw.(map[string]any)
 	if !ok {
-		return Targets{}, fmt.Errorf("the output %s of the layer %s is not a map of names",
+		return nil, fmt.Errorf("the output %s of the layer %s is not a map",
 			TargetsOutput, TargetsLayer)
 	}
+	if onePack(values) {
+		targets, err := parsePackTargets(values)
+		return map[string]Targets{targets.Namespace: targets}, err
+	}
+	all := map[string]Targets{}
+	for name, value := range values {
+		packValues, ok := value.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("the output %s has no map of names for the pack %q",
+				TargetsOutput, name)
+		}
+		targets, err := parsePackTargets(packValues)
+		if err != nil {
+			return nil, fmt.Errorf("the pack %q: %w", name, err)
+		}
+		all[name] = targets
+	}
+	return all, nil
+}
+
+// onePack reports whether the value of the output targets is the targets of one pack, as a
+// layer of the platform from before several packs has it.
+func onePack(values map[string]any) bool {
+	_, found := values[targetApplication]
+	return found
+}
+
+// parsePackTargets reads the targets of one pack: a map from a key of targetKeys to a
+// namespace.
+func parsePackTargets(values map[string]any) (Targets, error) {
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)

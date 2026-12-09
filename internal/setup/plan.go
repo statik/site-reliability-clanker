@@ -1,8 +1,11 @@
 package setup
 
 import (
+	"cmp"
+	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/price"
@@ -24,27 +27,47 @@ type PriceList struct {
 	Lines   []PriceLine `json:"lines"`
 }
 
-// homeStackLines names each thing of the home stack that runs all the time, with the size
-// that AWS bills for it.
-var homeStackLines = []PriceLine{
-	{Item: "Virtual machine of the control plane", Size: "t4g.small"},
-	{Item: "PostgreSQL database", Size: "db.t4g.micro"},
-	{Item: "Internal load balancer", Size: price.ApplicationLoadBalancer},
-	{Item: "Keycloak, the identity provider", Size: price.FargateKeycloak},
-	{Item: "Key of the settings", Size: price.KMSKey},
+// pricedPart is one thing of the home stack that runs all the time: the size that the
+// table shows, and the size of the price list with the number of its units.
+type pricedPart struct {
+	item, size, key string
+	units           float64
 }
 
-// homeStackPrices returns the lines of the home stack with their prices. A size without a
-// price is an error in this program, and it stops the program.
-func homeStackPrices() []PriceLine {
+// homeStackParts names each thing of the home stack that runs all the time, with the size
+// that AWS bills for it, for the chosen database.
+func homeStackParts(db databaseShape) []pricedPart {
+	class := cmp.Or(db.class, DefaultDatabaseClass)
+	instance, storage, size := class, price.RDSStorageGiB, fmt.Sprintf("%d GiB gp3",
+		databaseStorageGiB)
+	if db.multiAZ {
+		instance, storage, size = class+price.MultiAZ, price.RDSStorageMultiAZGiB, size+", Multi-AZ"
+	}
+	return []pricedPart{
+		{item: "Virtual machine of the control plane", size: "t4g.small", key: "t4g.small",
+			units: 1},
+		{item: "PostgreSQL database", size: instance, key: instance, units: 1},
+		{item: "Storage of the database", size: size, key: storage, units: databaseStorageGiB},
+		{item: "Internal load balancer", size: price.ApplicationLoadBalancer,
+			key: price.ApplicationLoadBalancer, units: 1},
+		{item: "Keycloak, the identity provider", size: price.FargateKeycloak,
+			key: price.FargateKeycloak, units: 1},
+		{item: "Key of the settings", size: price.KMSKey, key: price.KMSKey, units: 1},
+	}
+}
+
+// homeStackPrices returns the lines of the home stack with their prices, for the chosen
+// database. A size without a price is an error in this program, and it stops the program.
+func homeStackPrices(db databaseShape) []PriceLine {
 	lines := []PriceLine{}
-	for _, line := range homeStackLines {
-		hourly, ok := price.AWS.Hourly(line.Size)
+	for _, part := range homeStackParts(db) {
+		hourly, ok := price.AWS.Hourly(part.key)
 		if !ok {
-			panic("the price list of " + price.AWS.Region + " has no price for " + line.Size)
+			panic("the price list of " + price.AWS.Region + " has no price for " + part.key)
 		}
-		line.Hourly, line.Weekly = hourly, hourly*price.HoursEachWeek
-		lines = append(lines, line)
+		hourly *= part.units
+		lines = append(lines, PriceLine{Item: part.item, Size: part.size, Hourly: hourly,
+			Weekly: hourly * price.HoursEachWeek})
 	}
 	return lines
 }
@@ -61,6 +84,9 @@ const (
 	partRunners      = "Runners"
 	partImages       = "Images"
 	partBedrock      = "Access to Amazon Bedrock"
+	partBootstrap    = "Layer 00-bootstrap"
+	partParameters   = "Parameters"
+	partDatabase     = "One PostgreSQL database"
 )
 
 // PlanItem is one thing that S.R.C. creates on AWS.
@@ -97,7 +123,9 @@ func awsPlan(state State, version string) *AWSPlan {
 	plan := AWSPlan{Network: "The network " + state.Network + ", which exists. S.R.C. " +
 		"changes nothing in it.", TagKey: planTagKey, TagValue: state.Env,
 		Prices: PriceList{Region: price.AWS.Region, Checked: price.AWS.Checked},
-		NotPriced: []string{"the storage of the database, of the machine image and of its snapshot",
+		NotPriced: []string{"the storage of the database above " +
+			strconv.Itoa(databaseStorageGiB) + " GiB, as it grows",
+			"the storage of the machine image and of its snapshot",
 			"the capacity units of the load balancer", "the runner tasks on Fargate",
 			"the transfer of the container images into the network",
 			"the storage of the container images and of the two buckets"},
@@ -119,8 +147,8 @@ func awsPlan(state State, version string) *AWSPlan {
 			"a TLS certificate that DNS records in the zone validate"},
 		PlanItem{partCore, "t4g.small, in an auto scaling group of one, which " +
 			"replaces a machine that fails. It runs the control plane as a Nanos unikernel."},
-		PlanItem{"One PostgreSQL database", "db.t4g.micro. It holds all state of the control plane."},
-		PlanItem{partMachineImage, machineImageText(version)},
+		PlanItem{partDatabase, databaseText(state.databaseShape())},
+		PlanItem{partMachineImage, machineImageText(version, state.Nanos)},
 		PlanItem{"One internal load balancer", "with TLS: a certificate and two names in " +
 			"your DNS zone, one for the control plane and one for its identity provider"},
 		PlanItem{"One identity provider", "Keycloak on Fargate with two users, for the " +
@@ -128,23 +156,44 @@ func awsPlan(state State, version string) *AWSPlan {
 		PlanItem{partRunners, "a container repository for the runner image and a Fargate " +
 			"cluster for the short-lived runners, which run the jobs"},
 		PlanItem{partImages, imagesText(version)},
-		PlanItem{"Layer 00-bootstrap", "two buckets, for the state of the layers and for " +
+		PlanItem{partBootstrap, "two buckets, for the state of the layers and for " +
 			"the evidence, and the roles of the agents, which the control plane assumes"},
 		PlanItem{"Log groups", "for the runners and for Keycloak, kept for 7 days"},
 		PlanItem{"Roles", "one for the virtual machine, one for the runners and one for " +
 			"Keycloak"},
-		PlanItem{"Parameters", "the settings of the control plane, in Parameter Store " +
+		PlanItem{partParameters, "the settings of the control plane, in Parameter Store " +
 			"below " + parameterPath(state.Env) + ", with a key that only the control " +
 			"plane and Keycloak can use: the database URL, the signing key, the sign-in, " +
 			"the inputs of the layers with the required tags, and " + modelParameters(state)},
 		PlanItem{"Security groups", "the load balancer admits only " + admitted(state) +
 			"; each other part admits only its callers"})
 	plan.addModel(state)
-	plan.Prices.Lines = homeStackPrices()
+	plan.Prices.Lines = homeStackPrices(state.databaseShape())
 	for _, line := range plan.Prices.Lines {
 		plan.Weekly += line.Weekly
 	}
 	return &plan
+}
+
+// databaseText says what the database is: its class, its zones and the days of its
+// backups, or the defaults.
+func databaseText(db databaseShape) string {
+	class := cmp.Or(db.class, DefaultDatabaseClass)
+	purpose := "a test environment"
+	if class != DefaultDatabaseClass {
+		purpose = "production"
+	}
+	zones := " in one zone"
+	if db.multiAZ {
+		zones = ", with a standby in a second zone that takes over when the first fails " +
+			"(Multi-AZ)"
+	}
+	return class + ", the class for " + purpose + zones + ". It holds all state of the control " +
+		"plane. " + storageText() + ". Its own parameter group ends a dead session within " +
+		"a minute, and four alarms in CloudWatch watch its free storage, CPU credits, " +
+		"connections and free memory. RDS keeps automatic backups for " +
+		strconv.Itoa(cmp.Or(db.days, DefaultBackupDays)) + " days, with point-in-time restore, " +
+		"and the deletion protection stays on until the removal turns it off."
 }
 
 // admitted names what the load balancer admits on 443 and 80.
@@ -208,13 +257,18 @@ func (plan *AWSPlan) addModel(state State) {
 	}
 }
 
-// machineImageText says how the machine image of the core is made.
-func machineImageText(version string) string {
-	if version == "" {
+// machineImageText says how the machine image of the core is made. nanos is the kernel that
+// the person chose, or "" for the kernel of the release.
+func machineImageText(version, nanos string) string {
+	switch {
+	case version == "":
 		return "built on this machine with the ops tool, from the checkout"
+	case nanos != "":
+		return "made on this machine with the ops tool and Nanos " + nanos + " from the core " +
+			"of the release " + version + ", which the checksum of the release proves"
 	}
-	return "made on this machine with the ops tool from the core of the release " + version +
-		", which the checksum of the release proves"
+	return "the disk image of the release " + version + ", written into a snapshot of this " +
+		"account with the AWS SDK and checked against the checksum of the release"
 }
 
 // imagesText says where the runner image and the images of the application come from.

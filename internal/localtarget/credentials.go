@@ -39,10 +39,10 @@ var clusterLayers = map[string]bool{"30-data": true, "40-platform": true, "50-ap
 type Credentials struct {
 	// AdminKubeconfig returns the path of the administrator kubeconfig of an environment.
 	AdminKubeconfig func(env string) (string, error)
-	// Targets returns where the application runs on an environment. Its namespaces get the
-	// bindings of the identities. The second result is false while the layer of the
-	// platform is not applied: then there is no namespace to bind in.
-	Targets func(env string) (pack.Targets, bool)
+	// Targets returns where each pack of an environment runs. Their namespaces get the
+	// bindings of the identities. The second result is false while the layer of the platform
+	// is not applied: then there is no namespace to bind in.
+	Targets func(env string) ([]pack.Targets, bool)
 }
 
 func kubectl(ctx context.Context, kubeconfig string, stdin []byte, args ...string) (string, error) {
@@ -62,22 +62,29 @@ func kubectl(ctx context.Context, kubeconfig string, stdin []byte, args ...strin
 	return stdout.String(), nil
 }
 
-// appIdentities returns the bindings of the identities in the namespaces of the
-// application. The names are the targets of the environment, which pack.ParseTargets
-// checked against a pattern. A target with no data namespace or no workloads namespace
-// gets no binding for one.
-func appIdentities(targets pack.Targets) []byte {
-	text := strings.ReplaceAll(string(appIdentitiesManifest), "{{namespace}}",
-		targets.Namespace)
-	if targets.DataNamespace != "" {
-		text += "---\n" + strings.ReplaceAll(string(dataIdentitiesManifest),
-			"{{data_namespace}}", targets.DataNamespace)
+// appIdentities returns the bindings of the identities in the namespaces of the packs. The
+// names are the targets of the environment, which pack.ParseAllTargets checked against a
+// pattern. The packs share the data namespace, which gets its bindings once. A target with
+// no data namespace or no workloads namespace gets no binding for one.
+func appIdentities(packs []pack.Targets) []byte {
+	documents := []string{}
+	data := ""
+	for _, targets := range packs {
+		documents = append(documents, strings.ReplaceAll(string(appIdentitiesManifest),
+			"{{namespace}}", targets.Namespace))
+		if targets.WorkloadsNamespace != "" {
+			documents = append(documents, strings.ReplaceAll(string(workloadsIdentitiesManifest),
+				"{{workloads_namespace}}", targets.WorkloadsNamespace))
+		}
+		if targets.DataNamespace != "" {
+			data = targets.DataNamespace
+		}
 	}
-	if targets.WorkloadsNamespace != "" {
-		text += "---\n" + strings.ReplaceAll(string(workloadsIdentitiesManifest),
-			"{{workloads_namespace}}", targets.WorkloadsNamespace)
+	if data != "" {
+		documents = append(documents, strings.ReplaceAll(string(dataIdentitiesManifest),
+			"{{data_namespace}}", data))
 	}
-	return []byte(text)
+	return []byte(strings.Join(documents, "---\n"))
 }
 
 // ensureIdentities creates the service accounts and bindings on the cluster.
@@ -191,17 +198,17 @@ func (c Credentials) Withdraw(ctx context.Context, g broker.Grant) error {
 // pipeline, as a person with kubectl would. The simulator uses it to cause drift. The
 // change is in the namespace of the data services of the application.
 func ManualChange(adminKubeconfig func(env string) (string, error),
-	targets func(env string) (pack.Targets, bool)) func(context.Context, string) error {
+	targets func(env string) ([]pack.Targets, bool)) func(context.Context, string) error {
 	return func(ctx context.Context, env string) error {
 		admin, err := adminKubeconfig(env)
 		if err != nil {
 			return err
 		}
-		where, known := targets(env)
-		if !known || where.DataNamespace == "" {
+		packs, known := targets(env)
+		if !known || len(packs) == 0 || packs[0].DataNamespace == "" {
 			return fmt.Errorf("environment %s has no namespace of data services", env)
 		}
-		_, err = kubectl(ctx, admin, nil, "-n", where.DataNamespace, "patch", "configmap",
+		_, err = kubectl(ctx, admin, nil, "-n", packs[0].DataNamespace, "patch", "configmap",
 			"backup-policy", "--type=merge", "-p", `{"data":{"retention_days":"1"}}`)
 		return err
 	}

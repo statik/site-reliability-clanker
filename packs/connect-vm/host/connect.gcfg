@@ -1,0 +1,44 @@
+; The configuration of Posit Connect on its own machine. The steps of the core write it
+; (docs/PACKS.md E.6) and fill each @@...@@ value. The database password is not here:
+; Connect reads it from CONNECT_POSTGRES_PASSWORD in the environment file of its unit.
+
+[Server]
+; Empty until the pack has its route.
+Address = "@@SERVER_ADDRESS@@"
+DataDir = "@@DATA_PATH@@"
+
+[HTTP]
+Listen = ":3939"
+
+; Nobody registers by themselves. Connect still allows the first account, which the hook
+; makes as the administrator; self_registration of the public settings is then true only
+; while no user exists, which is how the hook sees whether a first user exists.
+[Password]
+SelfRegistration = false
+
+[Database]
+Provider = "Postgres"
+
+[Postgres]
+URL = "postgres://@@DATABASE_USER@@@@@DATABASE_HOST@@:@@DATABASE_PORT@@/@@DATABASE_NAME@@?sslmode=@@DATABASE_SSLMODE@@"
+
+; The runtimes of the release record, and no other.
+[R]
+Enabled = true
+ExecutableScanning = false
+Executable = "@@RUNTIME_R@@"
+
+[Quarto]
+Enabled = true
+Executable = "@@RUNTIME_QUARTO@@"
+
+[Python]
+Enabled = false
+
+[RPackageRepository "CRAN"]
+URL = "https://packagemanager.posit.co/cran/__linux__/noble/latest"
+
+[Logging]
+; The service log goes to the journal of the unit, which a debug session reads.
+ServiceLog = "STDOUT"
+AccessLog = "/var/log/rstudio/rstudio-connect/rstudio-connect.access.log"

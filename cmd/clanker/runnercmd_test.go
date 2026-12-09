@@ -17,7 +17,7 @@ import (
 // tokenLauncher starts no runner. It hands the token of the job to the test.
 type tokenLauncher chan string
 
-func (l tokenLauncher) Launch(_ context.Context, token string) error {
+func (l tokenLauncher) Launch(_ context.Context, token string, _ jobspec.Spec) error {
 	l <- token
 	return nil
 }

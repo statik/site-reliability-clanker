@@ -6,6 +6,10 @@ mock_provider "aws" {
     defaults = { partition = "aws" }
   }
 
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "000000000000" }
+  }
+
   mock_data "aws_default_tags" {
     defaults = {
       tags = { clanker_env = "test-env", clanker_layer = "20-cluster", clanker_ttl = "168" }
@@ -85,6 +89,21 @@ run "graviton_nodes_by_default" {
   assert {
     condition     = var.node_ami_type == "AL2023_ARM_64_STANDARD" && var.node_size == "t4g.medium"
     error_message = "The defaults must be Graviton nodes: AL2023_ARM_64_STANDARD on t4g.medium."
+  }
+}
+
+# applier-20-cluster may attach only this ARN of the policies of 00-bootstrap
+# (OnlyThePoliciesOfTheCluster), so the name must be the one that 00-bootstrap gives it.
+# node_group.tftest.hcl checks that the module attaches it to each role.
+run "the_roles_get_the_scope_policy_of_00_bootstrap" {
+  command = plan
+
+  assert {
+    condition = (
+      local.workload_scope_arn ==
+      "arn:aws:iam::000000000000:policy/clanker-test-env-scope-workload"
+    )
+    error_message = "The roles of the cluster must get clanker-<env>-scope-workload of 00-bootstrap."
   }
 }
 
@@ -170,11 +189,132 @@ run "runners_reach_the_api_from_the_network" {
   }
 }
 
+# A Go test of cmd/clanker checks that the layer gives the module no public endpoint.
+run "without_the_inputs_of_the_home_stack_only_the_network_reaches_the_api" {
+  command = plan
+
+  assert {
+    condition = (
+      length(aws_vpc_security_group_ingress_rule.api_from_range) == 0 &&
+      length(aws_vpc_security_group_ingress_rule.api_from_group) == 0
+    )
+    error_message = "Without the inputs of the home stack there must be no other rule."
+  }
+}
+
+# The paths of people and of the control plane that the home stack gives. A range of the
+# network has its rule already, and AWS refuses a second rule with the same range.
+run "access_ranges_and_groups_reach_the_api" {
+  command = plan
+
+  variables {
+    cluster_api_cidrs              = ["192.168.40.0/24", "10.0.0.0/16"]
+    cluster_api_security_group_ids = ["sg-0000000c", "sg-0000000d", "sg-0000000e"]
+  }
+
+  assert {
+    condition = (
+      toset(keys(aws_vpc_security_group_ingress_rule.api_from_range)) ==
+      toset(["192.168.40.0/24"]) &&
+      toset(keys(aws_vpc_security_group_ingress_rule.api_from_network)) ==
+      toset(["10.0.0.0/16", "100.70.0.0/16"])
+    )
+    error_message = "Each access range outside the network must get one rule, and only one."
+  }
+
+  assert {
+    condition = (
+      toset(keys(aws_vpc_security_group_ingress_rule.api_from_group)) ==
+      toset(["sg-0000000c", "sg-0000000d", "sg-0000000e"]) &&
+      alltrue([
+        for rule in values(aws_vpc_security_group_ingress_rule.api_from_group) :
+        rule.ip_protocol == "tcp" && rule.from_port == 443 && rule.to_port == 443
+      ]) &&
+      alltrue([
+        for rule in values(aws_vpc_security_group_ingress_rule.api_from_range) :
+        rule.ip_protocol == "tcp" && rule.from_port == 443 && rule.to_port == 443
+      ])
+    )
+    error_message = "The groups of the core, the runners and the router must reach port 443."
+  }
+}
+
+run "an_access_range_with_host_bits_is_refused" {
+  command = plan
+
+  variables {
+    cluster_api_cidrs = ["192.168.40.1/24"]
+  }
+
+  expect_failures = [var.cluster_api_cidrs]
+}
+
+run "a_group_that_is_not_an_id_is_refused" {
+  command = plan
+
+  variables {
+    cluster_api_security_group_ids = ["core"]
+  }
+
+  expect_failures = [var.cluster_api_security_group_ids]
+}
+
 run "the_ca_is_an_output_that_is_not_sensitive" {
   command = apply
 
   assert {
     condition     = output.cluster_certificate_authority_data == "dGVzdA=="
     error_message = "The CA must be in an output in base64, as EKS gives it."
+  }
+}
+
+# The provider block names local.default_tags. A mocked provider does not read the provider
+# block, so these runs check the local, and a Go test of cmd/clanker checks that the
+# provider block of each layer names it. The tag keys and values are fakes.
+run "default_tags_carry_the_required_tags" {
+  command = plan
+
+  variables {
+    required_tags = { team = "test-team-value", cost-center = "test-cost-value" }
+  }
+
+  assert {
+    condition = local.default_tags == {
+      team          = "test-team-value"
+      cost-center   = "test-cost-value"
+      clanker_env   = "test-env"
+      clanker_layer = "20-cluster"
+      clanker_ttl   = "168"
+    }
+    error_message = "The default tags must be the required tags and the clanker_* tags."
+  }
+}
+
+run "a_clanker_tag_wins_over_a_required_tag" {
+  command = plan
+
+  variables {
+    required_tags = { clanker_env = "must-not-win", clanker_ttl = "0", team = "test-team-value" }
+  }
+
+  assert {
+    condition = local.default_tags == {
+      team          = "test-team-value"
+      clanker_env   = "test-env"
+      clanker_layer = "20-cluster"
+      clanker_ttl   = "168"
+    }
+    error_message = "A clanker_* tag must win over a required tag with the same key."
+  }
+}
+
+run "without_required_tags_the_default_tags_are_the_clanker_tags" {
+  command = plan
+
+  assert {
+    condition = local.default_tags == {
+      clanker_env = "test-env", clanker_layer = "20-cluster", clanker_ttl = "168"
+    }
+    error_message = "Without required tags the default tags must be the three clanker_* tags."
   }
 }

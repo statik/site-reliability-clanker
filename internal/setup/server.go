@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/awssso"
+	"github.com/statik/site-reliability-clanker/internal/gcpauth"
 	"github.com/statik/site-reliability-clanker/internal/ollama"
 	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/tofu"
@@ -26,12 +27,20 @@ import (
 //go:embed ui
 var uiFiles embed.FS
 
+// PackChoice is an application pack that the wizard offers for the first installation.
+type PackChoice struct {
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+}
+
 // Config is what the wizard needs from the program that starts it.
 type Config struct {
 	// DataDir is the data directory of the control plane on this machine.
 	DataDir string
-	// Application is the title of the application pack that the local target deploys.
-	Application string
+	// Packs are the application packs that the local target can start with, the first of
+	// them the one that it starts with when the person chooses none.
+	Packs []PackChoice
 	// Version is the release of this binary, or "dev".
 	Version string
 	// DashboardURL is where the dashboard answers on this machine.
@@ -41,11 +50,11 @@ type Config struct {
 	InApp bool
 	// StartLocal starts the control plane for the local target in this process. It
 	// returns at once; the wizard waits for the dashboard.
-	// The operator is the person who ran the wizard, and t3Approvers the number of people
-	// who must approve a change of tier T3. Zero keeps the number of the source files.
-	StartLocal func(ctx context.Context, env, operator string, t3Approvers int) error
-	// CLI runs the aws program. Nil means the real program.
-	CLI CLI
+	// The operator is the person who ran the wizard, t3Approvers the number of people who
+	// must approve a change of tier T3, and packs the names of the application packs that a
+	// new environment starts with. Zero keeps the number of the source files.
+	StartLocal func(ctx context.Context, env, operator string, t3Approvers int,
+		packs []string) error
 	// Clients makes the clients of the AWS SDK. Nil means the real ones.
 	Clients Clients
 	// Portal makes the clients of IAM Identity Center of a region. Nil means the real ones.
@@ -76,6 +85,12 @@ type Config struct {
 	ReleaseAPI string
 	// Tofu chooses the OpenTofu that the installer on AWS runs.
 	Tofu tofu.Finder
+	// Google is the Google Cloud sign-in of this machine. Nil means the one of the home
+	// directory of this user.
+	Google *gcpauth.Google
+	// GCP is the installer on Google Cloud, without its sign-in, which the wizard adds: the
+	// sign-in of Google, its stand-in and Tofu come from this configuration.
+	GCP GCPInstaller
 }
 
 // State is what the wizard remembers between starts. It holds no secret.
@@ -89,6 +104,10 @@ type State struct {
 	// The first start of the control plane writes it into its runbooks repository, and
 	// after that start the file there rules.
 	T3Approvers int `json:"t3_approvers"`
+	// Packs are the names of the application packs that the local target starts with, in
+	// their order. The first start of the control plane records them, and after that start
+	// the environment keeps its packs.
+	Packs []string `json:"packs,omitempty"`
 	// SignIn is how the person signed in to AWS: SignInProfile with Profile, SignInPortal
 	// with the role Role of Portal, or SignInEnvironment. Empty is a profile, from before
 	// the other ways. The keys of the last two stay in memory.
@@ -133,10 +152,28 @@ type State struct {
 	Source       string   `json:"source"`
 	FromCheckout bool     `json:"from_checkout"`
 	Nanos        string   `json:"nanos"`
+	// DatabaseClass is the class of the database that the person chose on Names and tags:
+	// db.t4g.micro for a test environment, db.t4g.small for production. Empty keeps the
+	// class of home.tfvars, or gives DefaultDatabaseClass.
+	DatabaseClass string `json:"database_class"`
+	// BackupDays is the number of days of the automatic backups of the database that the
+	// person chose, 7 to 35. Zero keeps the number of home.tfvars, or gives 7.
+	BackupDays int `json:"backup_days"`
+	// MultiAZ is the choice of a standby database in a second zone, or nil to keep the
+	// choice of home.tfvars.
+	MultiAZ *bool `json:"multi_az,omitempty"`
 	// Installed says that the installer on AWS ended with every step, and Result is what
 	// it printed at the end.
 	Installed bool           `json:"installed"`
 	Result    *InstallResult `json:"result,omitempty"`
+	// GCPProject is the Google Cloud project that the person chose for the environment, and
+	// GCPRegion the region of its last survey.
+	GCPProject string `json:"gcp_project,omitempty"`
+	GCPRegion  string `json:"gcp_region,omitempty"`
+	// GCPPlace is the choice of the step Network of Google Cloud, and GCPResult the result of
+	// the last installation there, until a removal.
+	GCPPlace  *GCPPlace         `json:"gcp_place,omitempty"`
+	GCPResult *GCPInstallResult `json:"gcp_result,omitempty"`
 }
 
 // Server is the wizard. One person uses it, on the loopback address.
@@ -174,13 +211,16 @@ type Server struct {
 	resume chan struct{}
 	// release asks GitHub once for each start whether a newer release is out.
 	release *release.Checker
+	// awsDashboard keeps the last check of the control plane on AWS.
+	awsDashboard dashboardCheck
+	// google is the Google Cloud sign-in of this machine, and gcp the sign-in with Google
+	// of this start.
+	google *gcpauth.Google
+	gcp    *gcpSignIn
 }
 
 // New loads the saved state and makes the token of this start.
 func New(ctx context.Context, cfg Config) (*Server, error) {
-	if cfg.CLI == nil {
-		cfg.CLI = realCLI
-	}
 	if cfg.OllamaURL == "" {
 		cfg.OllamaURL = ollama.DefaultURL
 	}
@@ -192,9 +232,16 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("the region %q is not valid: use a name such as us-east-1",
 			cfg.Region)
 	}
+	google := cfg.Google
+	if google == nil {
+		var err error
+		if google, err = gcpauth.Default(); err != nil {
+			return nil, err
+		}
+	}
 	sdk := NewSDK(cfg.Clients)
 	s := &Server{cfg: cfg, token: hex.EncodeToString(raw), baseCtx: ctx, sdk: sdk,
-		installer: &Installer{CLI: cfg.CLI, Layers: cfg.Layers, Version: cfg.Version,
+		google: google, installer: &Installer{Layers: cfg.Layers, Version: cfg.Version,
 			Release: cfg.Release, Root: cfg.AWSRoot, Dial: cfg.Dial, SDK: sdk, Tofu: cfg.Tofu},
 		release: &release.Checker{Client: release.Client{API: cfg.ReleaseAPI,
 			Version: cfg.Version}}}
@@ -243,7 +290,7 @@ func (s *Server) save() error {
 // aws returns the session of the sign-in. The caller holds the lock.
 func (s *Server) aws() AWS {
 	session := AWS{Profile: s.state.Profile, Region: s.state.Region, Env: s.state.Env,
-		Run: s.cfg.CLI, SDK: s.sdk}
+		SDK: s.sdk}
 	if s.state.SignIn == SignInPortal || s.state.SignIn == SignInEnvironment {
 		session.Profile, session.Keys = "", s.keys
 	}
@@ -298,6 +345,12 @@ func (s *Server) Handler(listenHost string) (http.Handler, error) {
 	api("POST /api/aws/details", s.postDetails)
 	api("POST /api/aws/remove", s.postRemove)
 	api("POST /api/aws/password", s.postPassword)
+	api("POST /api/gcp/signin", s.postGCPSignIn)
+	api("GET /api/gcp/projects", s.getGCPProjects)
+	api("POST /api/gcp/project", s.postGCPProject)
+	api("POST /api/gcp/survey", s.postGCPSurvey)
+	api("POST /api/gcp/place", s.postGCPPlace)
+	api("POST /api/gcp/remove", s.postGCPRemove)
 	api("POST /api/review", s.postReview)
 	api("POST /api/deploy", s.postDeploy)
 	_, port, err := net.SplitHostPort(listenHost)

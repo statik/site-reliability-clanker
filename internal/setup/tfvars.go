@@ -35,10 +35,23 @@ type HomeVars struct {
 	// T3Approvers is the number of people who must approve a change of tier T3: 1 or 2.
 	// Zero writes no input, and the core keeps the number of its source files.
 	T3Approvers int
+	// DatabaseClass is the class of the database: db.t4g.micro for a test environment,
+	// db.t4g.small for production. Empty writes no input, and the stack keeps db.t4g.micro.
+	DatabaseClass string
+	// BackupDays is the number of days of the automatic backups of the database, 7 to 35.
+	// Zero writes no input, and the stack keeps 7.
+	BackupDays int
+	// MultiAZ adds a standby database in a second zone. False writes no input, and the
+	// stack keeps one zone.
+	MultiAZ bool
+	// RunnerReleasesKept is the number of releases whose runner images stay in the runner
+	// repository, 2 or more. Zero writes no input, and the stack keeps 5.
+	RunnerReleasesKept int
 }
 
 // tfvarsValue is one value of a tfvars file: a string, a list of strings or a map of
-// strings. A whole number is text too. The home stack has no other kind of input.
+// strings. A whole number and a bool are text too. The home stack has no other kind of
+// input.
 type tfvarsValue struct {
 	text  *string
 	list  []string
@@ -53,6 +66,8 @@ var homeVarNames = map[string]byte{
 	"router_security_group_id": 's', "zone_id": 's', "required_tags": 'm',
 	"model_api_key": 's', "core_instance_type": 's', "application_name": 's',
 	"bedrock_models": 'm', "t3_approvers": 's', "access_cidrs": 'l',
+	"database_instance_class": 's', "database_backup_days": 's', "database_multi_az": 's',
+	"runner_releases_kept": 's',
 }
 
 // ReadHomeVars reads home.tfvars. A file that does not exist gives no values.
@@ -82,38 +97,61 @@ func ReadHomeVars(path string) (HomeVars, bool, error) {
 	return vars, true, nil
 }
 
+// plainSetters, checkedSetters, listSetters and tableSetters store the value of each variable
+// of home.tfvars in its field of HomeVars. A checked setter can refuse a text that does not
+// fit its variable.
+var plainSetters = map[string]func(v *HomeVars, text string){
+	"env_name":                 func(v *HomeVars, t string) { v.Env = t },
+	"region":                   func(v *HomeVars, t string) { v.Region = t },
+	"vpc_id":                   func(v *HomeVars, t string) { v.Network = t },
+	"router_security_group_id": func(v *HomeVars, t string) { v.RouterGroup = t },
+	"zone_id":                  func(v *HomeVars, t string) { v.ZoneID = t },
+	"model_api_key":            func(v *HomeVars, t string) { v.ModelKey = t },
+	"core_instance_type":       func(v *HomeVars, t string) { v.InstanceType = t },
+	"application_name":         func(v *HomeVars, t string) { v.Application = t },
+	"database_instance_class":  func(v *HomeVars, t string) { v.DatabaseClass = t },
+}
+
+var checkedSetters = map[string]func(v *HomeVars, text string) error{
+	"t3_approvers":         (*HomeVars).setT3Approvers,
+	"database_backup_days": (*HomeVars).setBackupDays,
+	"database_multi_az":    (*HomeVars).setMultiAZ,
+	"runner_releases_kept": (*HomeVars).setRunnerReleasesKept,
+}
+
+var listSetters = map[string]func(v *HomeVars, list []string){
+	"private_subnet_ids": func(v *HomeVars, l []string) { v.Subnets = l },
+	"access_cidrs":       func(v *HomeVars, l []string) { v.AccessCIDRs = l },
+}
+
+var tableSetters = map[string]func(v *HomeVars, table map[string]string){
+	"required_tags":  func(v *HomeVars, t map[string]string) { v.Tags = t },
+	"bedrock_models": func(v *HomeVars, t map[string]string) { v.BedrockModels = t },
+}
+
+// hasKind reports whether the value is of the kind that its variable needs.
+func hasKind(kind byte, value tfvarsValue) bool {
+	return !(value.text == nil && kind == 's' || value.list == nil && kind == 'l' ||
+		value.table == nil && kind == 'm')
+}
+
+// set stores one value of home.tfvars. It refuses a value of the wrong kind or a text
+// that does not fit its variable.
 func (v *HomeVars) set(name string, kind byte, value tfvarsValue) error {
-	if value.text == nil && kind == 's' || value.list == nil && kind == 'l' ||
-		value.table == nil && kind == 'm' {
+	if !hasKind(kind, value) {
 		return fmt.Errorf("the input %s has a value of another kind", name)
 	}
-	switch name {
-	case "env_name":
-		v.Env = *value.text
-	case "region":
-		v.Region = *value.text
-	case "vpc_id":
-		v.Network = *value.text
-	case "private_subnet_ids":
-		v.Subnets = value.list
-	case "router_security_group_id":
-		v.RouterGroup = *value.text
-	case "access_cidrs":
-		v.AccessCIDRs = value.list
-	case "zone_id":
-		v.ZoneID = *value.text
-	case "required_tags":
-		v.Tags = value.table
-	case "model_api_key":
-		v.ModelKey = *value.text
-	case "bedrock_models":
-		v.BedrockModels = value.table
-	case "core_instance_type":
-		v.InstanceType = *value.text
-	case "application_name":
-		v.Application = *value.text
-	case "t3_approvers":
-		return v.setT3Approvers(*value.text)
+	if setPlain, ok := plainSetters[name]; ok {
+		setPlain(v, *value.text)
+	}
+	if setChecked, ok := checkedSetters[name]; ok {
+		return setChecked(v, *value.text)
+	}
+	if setList, ok := listSetters[name]; ok {
+		setList(v, value.list)
+	}
+	if setTable, ok := tableSetters[name]; ok {
+		setTable(v, value.table)
 	}
 	return nil
 }
@@ -126,6 +164,39 @@ func (v *HomeVars) setT3Approvers(text string) error {
 			"must approve a high-risk (T3) change")
 	}
 	v.T3Approvers = number
+	return nil
+}
+
+// setBackupDays reads the input database_backup_days, which must be 7 to 35.
+func (v *HomeVars) setBackupDays(text string) error {
+	days, err := strconv.Atoi(text)
+	if err != nil || CheckBackupDays(days) != nil {
+		return errors.New("the input database_backup_days must be a whole number of days " +
+			"from 7 to 35")
+	}
+	v.BackupDays = days
+	return nil
+}
+
+// setMultiAZ reads the input database_multi_az, which must be true or false.
+func (v *HomeVars) setMultiAZ(text string) error {
+	on, err := strconv.ParseBool(text)
+	if err != nil || (text != "true" && text != "false") {
+		return errors.New("the input database_multi_az must be true or false")
+	}
+	v.MultiAZ = on
+	return nil
+}
+
+// setRunnerReleasesKept reads the input runner_releases_kept, which must be 2 or more: the
+// release that runs and the one before it.
+func (v *HomeVars) setRunnerReleasesKept(text string) error {
+	number, err := strconv.Atoi(text)
+	if err != nil || number < 2 {
+		return errors.New("the input runner_releases_kept must be a whole number of 2 or " +
+			"more: the release that runs and the one before it stay for a rollback")
+	}
+	v.RunnerReleasesKept = number
 	return nil
 }
 
@@ -150,6 +221,11 @@ func WriteHomeVars(path string, v HomeVars) error {
 		table(&b, "bedrock_models", v.BedrockModels)
 	}
 	writeIf(&b, v.T3Approvers != 0, "t3_approvers", strconv.Itoa(v.T3Approvers))
+	writeIf(&b, v.DatabaseClass != "", "database_instance_class", hclString(v.DatabaseClass))
+	writeIf(&b, v.BackupDays != 0, "database_backup_days", strconv.Itoa(v.BackupDays))
+	writeIf(&b, v.MultiAZ, "database_multi_az", "true")
+	writeIf(&b, v.RunnerReleasesKept != 0, "runner_releases_kept",
+		strconv.Itoa(v.RunnerReleasesKept))
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
@@ -193,8 +269,8 @@ func hclString(value string) string {
 }
 
 // tfvarsParser reads the part of the HCL syntax that a tfvars file of the home stack uses:
-// attributes whose value is a quoted string, a list of strings or an object of strings,
-// with comments. Its errors name the line and never a value.
+// attributes whose value is a quoted string, a whole number, a bool, a list of strings or an
+// object of strings, with comments. Its errors name the line and never a value.
 type tfvarsParser struct {
 	text string
 	at   int
@@ -294,12 +370,24 @@ func (p *tfvarsParser) value(name string) (tfvarsValue, error) {
 	case p.take('{'):
 		table, err := p.object(name)
 		return tfvarsValue{table: table}, err
+	case strings.HasPrefix(p.text[p.at:], "true") || strings.HasPrefix(p.text[p.at:], "false"):
+		word := p.word()
+		return tfvarsValue{text: &word}, nil
 	case p.at < len(p.text) && isDigit(p.text[p.at]):
 		number := p.number()
 		return tfvarsValue{text: &number}, nil
 	}
-	return tfvarsValue{}, p.fail("the value of %s is not a string, a whole number, a list "+
-		"or a map", name)
+	return tfvarsValue{}, p.fail("the value of %s is not a string, a whole number, a bool, a "+
+		"list or a map", name)
+}
+
+// word reads the letters of a bool, true or false.
+func (p *tfvarsParser) word() string {
+	start := p.at
+	for p.at < len(p.text) && unicode.IsLetter(rune(p.text[p.at])) {
+		p.at++
+	}
+	return p.text[start:p.at]
 }
 
 // number reads a whole number without a sign.

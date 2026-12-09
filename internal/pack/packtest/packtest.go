@@ -47,11 +47,23 @@ func Example(t testing.TB) pack.Pack {
 	return load(t, Root(t), dir)
 }
 
+// Source returns the pack in a directory of the repository, such as packs/nginx.
+func Source(t testing.TB, dir string) pack.Pack {
+	t.Helper()
+	return load(t, Root(t), dir)
+}
+
 // Second returns a pack with other names than the example pack. A test that passes with
 // it does not depend on a name of the example application.
 func Second(t testing.TB) pack.Pack {
 	t.Helper()
 	return load(t, filepath.Join(Root(t), "internal", "pack", "testdata"), "harbor")
+}
+
+// Host returns a pack of deploy.kind host, which runs on a machine of its own on AWS.
+func Host(t testing.TB) pack.Pack {
+	t.Helper()
+	return load(t, filepath.Join(Root(t), "internal", "pack", "testdata"), "ledger")
 }
 
 // SecondSource returns the file system that holds the second pack, at Second(t).Dir().
@@ -108,8 +120,8 @@ func load(t testing.TB, root, dir string) pack.Pack {
 }
 
 // Runbooks returns the content of the runbooks repository as a start of the control plane
-// seeds it: the policies and routes of the core, and in the directory of the jobs the
-// runbooks of the example pack, with the files of each tree in extra added to them.
+// seeds it: the policies and routes of the core, and in jobs/<name>/ the runbooks of the
+// example pack, with the files of each tree in extra added to them.
 func Runbooks(t testing.TB, extra ...fs.FS) map[string]fs.FS {
 	t.Helper()
 	jobs, err := Example(t).RunbookFiles()
@@ -130,5 +142,6 @@ func Runbooks(t testing.TB, extra ...fs.FS) map[string]fs.FS {
 			merged[name] = &fstest.MapFile{Data: data, Mode: 0o755}
 		}
 	}
-	return map[string]fs.FS{".": os.DirFS(filepath.Join(Root(t), "runbooks")), "jobs": merged}
+	return map[string]fs.FS{".": os.DirFS(filepath.Join(Root(t), "runbooks")),
+		"jobs/" + Example(t).Name: merged}
 }

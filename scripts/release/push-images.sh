@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds the runner image and the images of each application pack in apps/ for linux/arm64,
-# pushes them to a registry, and writes the digest of each image, as the registry reports it
-# after the push, to a JSON file. scripts/release/manifest reads that file.
+# Builds the runner image for linux/arm64 and linux/amd64 and the images of each application
+# pack in apps/ for linux/arm64, pushes them to a registry, and writes the digest of each
+# image, as the registry reports it after the push, to a JSON file. scripts/release/manifest
+# reads that file.
 # `make release-images` runs this script; a local registry is enough to test it:
 #
 #   docker run -d -p 5000:5000 registry:3
@@ -12,6 +13,9 @@
 set -euo pipefail
 
 platform=linux/arm64
+# Fargate runs the arm64 image of the runner and Cloud Run the amd64 image. The digest of the
+# runner in the manifest is the digest of the index.
+runner_platforms=linux/arm64,linux/amd64
 source_url=https://github.com/statik/site-reliability-clanker
 
 if [ "$#" -ne 3 ]; then
@@ -53,7 +57,7 @@ image_json() {
 push_runner() {
   local image="$registry/runner:$version"
   echo "==> $image" >&2
-  docker buildx build --platform "$platform" --build-arg "VERSION=$version" \
+  docker buildx build --platform "$runner_platforms" --build-arg "VERSION=$version" \
     --label "org.opencontainers.image.source=$source_url" \
     --label "org.opencontainers.image.version=$version" \
     --file build/runner/Dockerfile --tag "$image" --push . >&2

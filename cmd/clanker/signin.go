@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/mail"
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/api"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
@@ -166,8 +168,73 @@ func identify(sessions *signin.Service, orch *orchestrator.Orchestrator) func(*h
 	}
 }
 
-// withSignIn switches the sign-in on in the API when the settings ask for it.
-func withSignIn(ctx context.Context, server *api.Server, c *components, o options) error {
+// providerWait is how a start waits for the discovery document of the identity provider.
+// The provider can start later than the core, such as after an outage of the account, or
+// restart while the group of the core replaces the core.
+type providerWait struct {
+	// limit is how long the start tries. Then it fails with the error of the last try.
+	limit time.Duration
+	// try is the time limit of one request. The HTTP client of the sign-in has none.
+	try time.Duration
+	// pause is the first pause between two tries. It doubles up to maxPause.
+	pause, maxPause time.Duration
+}
+
+// startWait is the wait of a start for the identity provider. A try and a pause together
+// take less than a minute, so each try is progress for /livez (stuckAfter).
+var startWait = providerWait{limit: 10 * time.Minute, try: 20 * time.Second,
+	pause: 2 * time.Second, maxPause: 30 * time.Second}
+
+// openSessions reads the discovery document of the identity provider. While the provider
+// does not answer, it logs each failed try with the issuer and the error, gives waiting the
+// reason that /healthz answers, and tries again after a pause, for up to wait.limit. Then it
+// fails with the error of the last try, so that a wrong issuer still stops the start. A
+// setting that is not valid fails at once.
+func openSessions(ctx context.Context, db *sql.DB, provider signin.Config, wait providerWait,
+	waiting func(reason string)) (*signin.Service, error) {
+	deadline := time.Now().Add(wait.limit)
+	pause := wait.pause
+	for tries := 1; ; tries++ {
+		try, cancel := context.WithTimeout(ctx, wait.try)
+		sessions, err := signin.New(try, db, provider)
+		cancel()
+		if !errors.Is(err, signin.ErrDiscovery) {
+			if err == nil && tries > 1 {
+				waiting(startingReason)
+			}
+			return sessions, err
+		}
+		if time.Now().Add(pause).After(deadline) {
+			return nil, fmt.Errorf("%w (the identity provider did not answer for %s)", err,
+				wait.limit)
+		}
+		slog.Warn("the identity provider does not answer; the start tries again",
+			"issuer", provider.Issuer, "try", tries, "in", pause, "error", err)
+		waiting(fmt.Sprintf("waiting for the identity provider %s; try %d failed",
+			provider.Issuer, tries))
+		if !pauseFor(ctx, pause) {
+			return nil, fmt.Errorf("%w (the start stopped while it waited)", err)
+		}
+		pause = min(2*pause, wait.maxPause)
+	}
+}
+
+// pauseFor waits for d. It reports false when ctx ends first.
+func pauseFor(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// withSignIn switches the sign-in on in the API when the settings ask for it. While the
+// identity provider does not answer, waiting gets the reason that /healthz answers.
+func withSignIn(ctx context.Context, server *api.Server, c *components, o options,
+	waiting func(reason string)) error {
 	settings, err := loadSignIn(o)
 	if err != nil || settings == nil {
 		return err
@@ -178,11 +245,12 @@ func withSignIn(ctx context.Context, server *api.Server, c *components, o option
 	if err := ensureApprovers(c.db, settings.approverEmails); err != nil {
 		return err
 	}
-	sessions, err := signin.New(ctx, c.db, settings.provider)
+	sessions, err := openSessions(ctx, c.db, settings.provider, startWait, waiting)
 	if err != nil {
 		return err
 	}
 	server.Identify, server.SignIn = identify(sessions, c.orch), sessions.Handler()
+	server.Tokens = sessions
 	if c.chat != nil {
 		c.chat.serve(server, sessions)
 	}

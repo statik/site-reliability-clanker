@@ -17,6 +17,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/awsrunner"
 	"github.com/statik/site-reliability-clanker/internal/dispatch"
+	"github.com/statik/site-reliability-clanker/internal/jobspec"
 )
 
 const (
@@ -102,8 +103,8 @@ func exampleConfig() awsrunner.Config {
 		SecurityGroups: []string{"sg-0123456789abcdef0"}}
 }
 
-func launcher(fake *fakeECS) awsrunner.Fargate {
-	return awsrunner.Fargate{ECS: fake, Config: exampleConfig(), Env: "test",
+func launcher(fake *fakeECS) *awsrunner.Fargate {
+	return &awsrunner.Fargate{ECS: fake, Config: exampleConfig(), Env: "test",
 		CoreURL: "http://10.0.1.5:7070", Poll: time.Millisecond}
 }
 
@@ -120,7 +121,7 @@ func logs(t *testing.T) *bytes.Buffer {
 func TestLaunchRunsOneFargateTaskInThePrivateSubnets(t *testing.T) {
 	fake := &fakeECS{replies: []reply{stoppedTask(aws.Int32(0), "Essential container in task "+
 		"exited", types.TaskStopCodeEssentialContainerExited)}}
-	if err := launcher(fake).Launch(context.Background(), token); err != nil {
+	if err := launcher(fake).Launch(context.Background(), token, jobspec.Spec{}); err != nil {
 		t.Fatal(err)
 	}
 	want := &ecs.RunTaskInput{
@@ -148,7 +149,7 @@ func TestLaunchWaitsUntilTheTaskStoppedAndReturnsNilOnExitCodeZero(t *testing.T)
 	fake := &fakeECS{replies: []reply{status("PROVISIONING"), status("RUNNING"),
 		stoppedTask(aws.Int32(0), "Essential container in task exited",
 			types.TaskStopCodeEssentialContainerExited)}}
-	if err := launcher(fake).Launch(context.Background(), token); err != nil {
+	if err := launcher(fake).Launch(context.Background(), token, jobspec.Spec{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(fake.describeIn) != 3 || len(fake.stopIn) != 0 {
@@ -165,7 +166,7 @@ func TestLaunchWaitsUntilTheTaskStoppedAndReturnsNilOnExitCodeZero(t *testing.T)
 func TestANonZeroExitCodeIsAnErrorWithTheReason(t *testing.T) {
 	fake := &fakeECS{replies: []reply{stoppedTask(aws.Int32(3), "Essential container in task "+
 		"exited", types.TaskStopCodeEssentialContainerExited)}}
-	err := launcher(fake).Launch(context.Background(), token)
+	err := launcher(fake).Launch(context.Background(), token, jobspec.Spec{})
 	for _, want := range []string{taskARN, "container runner ended with exit code 3",
 		"Essential container in task exited", "EssentialContainerExited"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -177,7 +178,7 @@ func TestANonZeroExitCodeIsAnErrorWithTheReason(t *testing.T) {
 func TestATaskThatStoppedWithoutAnExitCodeIsAnError(t *testing.T) {
 	fake := &fakeECS{replies: []reply{stoppedTask(nil, "CannotPullContainerError: pull "+
 		"access denied", types.TaskStopCodeTaskFailedToStart)}}
-	err := launcher(fake).Launch(context.Background(), token)
+	err := launcher(fake).Launch(context.Background(), token, jobspec.Spec{})
 	for _, want := range []string{"stopped before its container runner ended",
 		"CannotPullContainerError", "TaskFailedToStart"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -192,7 +193,7 @@ func TestATaskWithoutTheRunnerContainerIsAnError(t *testing.T) {
 	fake := &fakeECS{replies: []reply{stoppedTask(aws.Int32(0), "done", "")}}
 	f := launcher(fake)
 	f.Config = config
-	err := f.Launch(context.Background(), token)
+	err := f.Launch(context.Background(), token, jobspec.Spec{})
 	if err == nil || !strings.Contains(err.Error(), "has no container clanker") {
 		t.Fatalf("error = %v, want the missing container", err)
 	}
@@ -201,7 +202,7 @@ func TestATaskWithoutTheRunnerContainerIsAnError(t *testing.T) {
 func TestATaskThatECSDidNotStartIsAnError(t *testing.T) {
 	fake := &fakeECS{runOut: &ecs.RunTaskOutput{Failures: []types.Failure{{
 		Reason: aws.String("RESOURCE:ENI"), Detail: aws.String("no free address")}}}}
-	err := launcher(fake).Launch(context.Background(), token)
+	err := launcher(fake).Launch(context.Background(), token, jobspec.Spec{})
 	if err == nil || !strings.Contains(err.Error(), "RESOURCE:ENI (no free address)") {
 		t.Fatalf("error = %v, want the failure of RunTask", err)
 	}
@@ -215,14 +216,14 @@ func TestAShortGapInDescribeTasksIsTolerated(t *testing.T) {
 		Arn: aws.String(taskARN), Reason: aws.String("MISSING")}}}}
 	fake := &fakeECS{replies: []reply{missing, {err: errors.New("throttled")}, status("RUNNING"),
 		missing, stoppedTask(aws.Int32(0), "done", "")}}
-	if err := launcher(fake).Launch(context.Background(), token); err != nil {
+	if err := launcher(fake).Launch(context.Background(), token, jobspec.Spec{}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestATaskThatECSCannotDescribeIsStopped(t *testing.T) {
 	fake := &fakeECS{replies: []reply{{err: errors.New("AccessDeniedException")}}}
-	err := launcher(fake).Launch(context.Background(), token)
+	err := launcher(fake).Launch(context.Background(), token, jobspec.Spec{})
 	if err == nil || !strings.Contains(err.Error(), "AccessDeniedException") {
 		t.Fatalf("error = %v, want the error of DescribeTasks", err)
 	}
@@ -236,7 +237,7 @@ func TestACancelledJobStopsItsTask(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	fake := &fakeECS{replies: []reply{status("RUNNING")}, onDescribe: cancel}
-	err := launcher(fake).Launch(ctx, token)
+	err := launcher(fake).Launch(ctx, token, jobspec.Spec{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
@@ -260,7 +261,7 @@ func TestADescribeErrorAtTheCancelIsNotAFailureOfECS(t *testing.T) {
 			cancel()
 		}
 	}}
-	err := launcher(fake).Launch(ctx, token)
+	err := launcher(fake).Launch(ctx, token, jobspec.Spec{})
 	if !errors.Is(err, context.Canceled) || len(fake.stopIn) != 1 {
 		t.Fatalf("error = %v, %d StopTask requests, want context.Canceled and 1", err,
 			len(fake.stopIn))
@@ -283,7 +284,7 @@ func TestNoErrorAndNoLogLineHoldsTheToken(t *testing.T) {
 			Failures: tokenFailure}}}},
 	}
 	for name, fake := range cases {
-		err := launcher(fake).Launch(context.Background(), token)
+		err := launcher(fake).Launch(context.Background(), token, jobspec.Spec{})
 		if err == nil {
 			t.Fatalf("%s: no error", name)
 		}

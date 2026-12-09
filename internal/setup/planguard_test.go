@@ -1,8 +1,6 @@
 package setup
 
 import (
-	"io/fs"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -98,6 +96,29 @@ func TestTheGuardRefusesWhatThisEnvironmentDidNotCreate(t *testing.T) {
 	}
 }
 
+func TestOnlyTheRemovalMayReplaceOrDeleteTheDatabase(t *testing.T) {
+	ownDatabase := `{"id":"db-1","tags_all":{"clanker_env":"prod-1"}}`
+	for _, actions := range []string{`["delete","create"]`, `["create","delete"]`,
+		`["delete"]`} {
+		plan := planOf(changeOf("aws_db_instance.core", actions, ownDatabase))
+		_, err := guardPlan(plan, "prod-1", "phase 1")
+		if err == nil || !strings.Contains(err.Error(), "the database aws_db_instance.core, "+
+			"which holds all state of the control plane") {
+			t.Errorf("phase 1 with %s: err = %v, want a refusal", actions, err)
+		}
+		if _, err := guardPlan(plan, "prod-1", removalTitle); err != nil {
+			t.Errorf("the removal with %s: %v", actions, err)
+		}
+	}
+	plan := planOf(changeOf("aws_db_instance.core", `["update"]`, ownDatabase),
+		changeOf("aws_db_parameter_group.core", `["create"]`, `null`),
+		changeOf("aws_cloudwatch_metric_alarm.database", `["update"]`,
+			`{"id":"a","tags_all":{"clanker_env":"prod-1"}}`))
+	if _, err := guardPlan(plan, "prod-1", "phase 1"); err != nil {
+		t.Errorf("an update of the database in phase 1: %v", err)
+	}
+}
+
 // Each resource type of the home stack must be in one list of the guard, or the guard
 // refuses every change of it.
 func TestEveryTypeOfTheHomeStackIsKnownToTheGuard(t *testing.T) {
@@ -105,20 +126,9 @@ func TestEveryTypeOfTheHomeStackIsKnownToTheGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	declared := regexp.MustCompile(`(?m)^resource "([a-z0-9_]+)"`)
-	found := map[string]bool{}
-	err = fs.WalkDir(files, ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || !strings.HasSuffix(name, ".tf") {
-			return err
-		}
-		text, err := fs.ReadFile(files, name)
-		for _, match := range declared.FindAllStringSubmatch(string(text), -1) {
-			found[match[1]] = true
-		}
-		return err
-	})
-	if err != nil || len(found) < 20 {
-		t.Fatalf("found %d types, %v", len(found), err)
+	found := declaredTypes(t, files, []string{"."})
+	if len(found) < 20 {
+		t.Fatalf("found %d types", len(found))
 	}
 	for kind := range found {
 		lists := 0

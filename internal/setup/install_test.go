@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net"
 	"net/http"
@@ -29,10 +30,11 @@ const (
 
 // fakeLayers stands in for bootstrap and destroy of the layers. It records what the
 // installer asked, and which markers of the stand-ins existed at that time. Like layer
-// 00-bootstrap, the bootstrap makes the state bucket of the stand-in for aws, and the
+// 00-bootstrap, the bootstrap makes the state bucket of the fixture account, and the
 // destroy removes it.
 type fakeLayers struct {
 	state     string
+	source    fs.FS
 	boots     []LayerRequest
 	destroys  []LayerRequest
 	failBoot  bool
@@ -56,6 +58,8 @@ func (f *fakeLayers) Bootstrap(_ context.Context, request LayerRequest) error {
 	}
 	return os.WriteFile(filepath.Join(f.state, "buckets"), nil, 0o600)
 }
+
+func (f *fakeLayers) Source() fs.FS { return f.source }
 
 func (f *fakeLayers) Destroy(_ context.Context, request LayerRequest) error {
 	f.destroys = append(f.destroys, request)
@@ -99,12 +103,12 @@ func newInstallStage(t *testing.T) *installStage {
 		clients: &fakeClients{identity: `{"Account":"111122223333",` +
 			`"Arn":"arn:aws:sts::111122223333:assumed-role/Operator/fixture"}`}}
 	s.denials = denialtest.New(t)
-	// The stand-in aws program refuses a launch with this encoded message.
+	// The fixture account refuses a launch with this encoded message.
 	s.denials.Decoded["ENCODED-FIXTURE-MESSAGE-"+strings.Repeat("0", 900)] =
 		denialtest.DecodedMessage
 	s.clients.denials = s.denials
 	s.awsLog = filepath.Join(s.state, "aws.log")
-	s.layers = &fakeLayers{state: s.state}
+	s.layers = &fakeLayers{state: s.state, source: os.DirFS(repo)}
 	fixtures := filepath.Join(repo, "web", "scripts", "fixtures", "aws-account")
 	t.Setenv("PATH", fixtures+string(os.PathListSeparator)+"/usr/bin"+
 		string(os.PathListSeparator)+"/bin")
@@ -254,9 +258,11 @@ func TestInstallRunsEveryStepAndShowsNoPrivateValue(t *testing.T) {
 		t.Errorf("result = %+v", result)
 	}
 	signIn := s.lines[slices.IndexFunc(s.lines, func(line string) bool {
-		return strings.HasPrefix(line, "Sign in as ")
+		return strings.HasPrefix(line, "Open the dashboard: it sends you to the sign-in. ")
 	})]
 	if !strings.Contains(signIn, "clanker password --env fixture --user admin") ||
+		!strings.Contains(signIn, "Username admin@src-fixture-idp.example.com, or "+
+			"approver@src-fixture-idp.example.com for the approver") ||
 		strings.Contains(signIn, "tofu") {
 		t.Errorf("the line of the sign-in is %q", signIn)
 	}
@@ -296,6 +302,12 @@ func checkPhases(t *testing.T, s *installStage) {
 		boot.DataDir != filepath.Join(s.dir(), "layers") {
 		t.Errorf("bootstrap = %+v", boot)
 	}
+	// 00-bootstrap gets only the zone and the domain of the record of the packs, the host
+	// name of the dashboard (TestTheRecordOfThePacksNeedsTheZoneAndTheDashboard). The
+	// dashboard of the stand-in account answers at an address, which is no domain: no record.
+	if len(boot.Variables) != 0 {
+		t.Errorf("the variables of the bootstrap = %v, want none", boot.Variables)
+	}
 	record, err := readRecord(filepath.Join(s.dir(), "install.json"))
 	if err != nil || !record.Installed || record.Applied.CoreImage == "" ||
 		len(record.Images) != 1 || record.Images[0].Nanos != DefaultNanos {
@@ -325,12 +337,12 @@ func TestInstallGoesOnFromTheStepThatFailed(t *testing.T) {
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_FAIL", "ops image create")
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 7 of 10") {
+	if err == nil || !strings.Contains(err.Error(), "step 7 of 13") {
 		t.Fatalf("the first run ended with %v, want a failure at step 7", err)
 	}
 	s.checkPrivate(err)
 	s.layers.failBoot = true
-	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 8 of 10") {
+	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 8 of 13") {
 		t.Fatalf("the second run ended with %v, want a failure at step 8", err)
 	}
 	if _, err := s.install(s.input()); err != nil {
@@ -356,7 +368,7 @@ func TestInstallAfterAFailedPhaseTwoRemovesItsCoreFirst(t *testing.T) {
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_FAIL", "tofu stack apply -no-color -input=false "+
 		"-var-file="+filepath.Join(s.dir(), "home.tfvars")+" -var=runner_image_digest=")
-	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 9 of 10") {
+	if _, err := s.install(s.input()); err == nil || !strings.Contains(err.Error(), "step 11 of 13") {
 		t.Fatalf("the first run ended with %v, want a failure of phase 2", err)
 	}
 	if _, err := s.install(s.input()); err != nil {
@@ -404,9 +416,9 @@ func TestInstallStopsPhaseTwoWhenTheCoreDoesNotBoot(t *testing.T) {
 func checkStoppedPhaseTwo(t *testing.T, s *installStage, err error, views []CoreView) {
 	t.Helper()
 	checkText(t, "the error", err.Error(),
-		"step 9 of 10 (Start the control plane (phase 2)) failed",
+		"step 11 of 13 (Start the control plane (phase 2)) failed",
 		"the instance i-0f1c7e0000000001 crashed", "  "+bootFault+"\n",
-		"unhealthy (Target.Timeout: Request timed out)", "--nanos", "0.1.55 is the fallback")
+		"unhealthy (Target.Timeout: Request timed out)", "--nanos", "needs ops on this machine")
 	if interrupts := s.calls("tofu stack apply interrupted"); len(interrupts) != 1 {
 		t.Errorf("OpenTofu got %d interrupts, want 1", len(interrupts))
 	}
@@ -436,18 +448,61 @@ func TestInstallAgainKeepsPhaseTwo(t *testing.T) {
 	}
 }
 
+// A run records the code of 00-bootstrap that it applied and the digests of the settings
+// that its phase 2 wrote. The review of the next run with the same inputs finds both the
+// same, and with another value of a tag finds the setting that changes.
+func TestInstallRecordsWhatTheReviewOfTheNextRunCompares(t *testing.T) {
+	s := newInstallStage(t)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	s.checkPrivate(nil)
+	record, err := readRecord(filepath.Join(s.dir(), "install.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := codeOf(t, os.DirFS(s.repo))
+	if record.BootstrapCode != code {
+		t.Errorf("the record has the code %q of 00-bootstrap, want %q", record.BootstrapCode,
+			code)
+	}
+	if names := slices.Sorted(maps.Keys(record.Settings)); !slices.Equal(names, []string{
+		"CLANKER_AWS_LAYER_VARIABLES", "CLANKER_T3_APPROVERS", "OPENROUTER_API_KEY"}) {
+		t.Errorf("the record has the settings %q", names)
+	}
+	saved, _, err := ReadHomeVars(filepath.Join(s.dir(), "home.tfvars"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := func(in InstallInput) []string {
+		facts := runFacts{record: record, release: "v1.0.0", bootstrapCode: code,
+			settings: digestsOf(merge(in, saved), record.Outputs)}
+		changes, _ := appliedChanges(facts)
+		return reviewLines(changes)
+	}
+	if lines := review(s.input()); len(lines) != 0 {
+		t.Errorf("the review of a run with the same inputs has %q", lines)
+	}
+	other := s.input()
+	other.Tags = map[string]string{"example:owner": "another-owner@example.com"}
+	if lines := review(other); !slices.Equal(lines, []string{
+		"Change: Parameters (1 setting changes: CLANKER_AWS_LAYER_VARIABLES)"}) {
+		t.Errorf("the review of a run with another value of a tag has %q", lines)
+	}
+}
+
 func TestInstallBuildsAnotherKernelUnderTheSameName(t *testing.T) {
 	s := newInstallStage(t)
 	if _, err := s.install(s.input()); err != nil {
 		t.Fatal(err)
 	}
 	in := s.input()
-	in.Nanos = "0.1.55"
+	in.Nanos = "0.1.56"
 	if _, err := s.install(in); err != nil {
 		t.Fatal(err)
 	}
 	record, err := readRecord(filepath.Join(s.dir(), "install.json"))
-	if err != nil || len(record.Images) != 1 || record.Images[0].Nanos != "0.1.55" ||
+	if err != nil || len(record.Images) != 1 || record.Images[0].Nanos != "0.1.56" ||
 		!strings.HasSuffix(record.Images[0].ID, "2") {
 		t.Errorf("record = %+v, %v; want only the second image", record.Images, err)
 	}
@@ -471,7 +526,7 @@ func TestInstallWaitsForTheNewCoreOfAnUpgrade(t *testing.T) {
 	}
 	s.lines = nil
 	in := s.input()
-	in.Nanos = "0.1.55"
+	in.Nanos = "0.1.56"
 	if _, err := s.install(in); err != nil {
 		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
 	}
@@ -492,6 +547,141 @@ func TestInstallWaitsForTheNewCoreOfAnUpgrade(t *testing.T) {
 				strings.Join(s.lines, "\n"))
 		}
 		at += found + 1
+	}
+}
+
+// An upgrade of an installation whose record predates the pruning: the image of its
+// finished installation is the image before, for a rollback. After the health check the
+// run removes the two older images of the environment with their snapshots, and keeps an
+// image with the name of the environment and without its tag.
+func TestAnUpgradeRemovesTheOlderImagesOfTheCore(t *testing.T) {
+	s := newInstallStage(t)
+	old := func(n int) recordedImage {
+		return recordedImage{Image: Image{Name: fmt.Sprintf("clanker-fixture-v0-%d-0", n),
+			ID: fmt.Sprintf("ami-0a1d%08d", n), SnapshotID: fmt.Sprintf("snap-0a1d%08d", n)},
+			Release: fmt.Sprintf("v0.%d.0", n), Nanos: DefaultNanos}
+	}
+	images, snapshots := "", ""
+	for n := 1; n <= 3; n++ {
+		image := old(n)
+		images += image.ID + " " + image.SnapshotID + " " + image.Name + " tagged\n"
+		snapshots += image.SnapshotID + " " + image.Name + " tagged\n"
+	}
+	images += "ami-0b1d00000009 snap-0b1d00000009 clanker-fixture-team untagged\n"
+	snapshots += "snap-0b1d00000009 clanker-fixture-team untagged\n"
+	write(t, filepath.Join(s.state, "images"), images, 0o600)
+	write(t, filepath.Join(s.state, "snapshots"), snapshots, 0o600)
+	record := installRecord{Env: "fixture", Installed: true,
+		Images: []recordedImage{old(1), old(2), old(3)}, Applied: phaseVars{
+			RunnerDigest: "sha256:" + strings.Repeat("3", 64), CoreImage: old(3).ID}}
+	record.Runner.Release, record.Runner.Digest = "v0.3.0", record.Applied.RunnerDigest
+	if err := os.MkdirAll(s.dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRecord(filepath.Join(s.dir(), "install.json"), record); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	saved, err := readRecord(filepath.Join(s.dir(), "install.json"))
+	if err != nil || len(saved.CheckedImages) != 2 || saved.CheckedImages[1] != old(3).ID {
+		t.Fatalf("checked images = %q, %v; want the new image and %s", saved.CheckedImages,
+			err, old(3).ID)
+	}
+	held := s.file(filepath.Join(s.state, "images")) + s.file(filepath.Join(s.state,
+		"snapshots"))
+	for _, want := range []string{saved.CheckedImages[0], old(3).ID, old(3).SnapshotID,
+		"ami-0b1d00000009", "snap-0b1d00000009"} {
+		checkText(t, "the images and the snapshots of the account", held, want)
+	}
+	for n := 1; n <= 2; n++ {
+		if strings.Contains(held, old(n).ID) || strings.Contains(held, old(n).SnapshotID) {
+			t.Errorf("the image %s or its snapshot is left:\n%s", old(n).ID, held)
+		}
+		checkText(t, "the log", strings.Join(s.lines, "\n"), "Removed the image "+old(n).ID)
+	}
+	checkText(t, "the log", strings.Join(s.lines, "\n"), "Removed 2 older images of the "+
+		"core of fixture with their snapshots; 0 failed.")
+	if len(saved.Images) != 2 || saved.Images[0].ID != old(3).ID {
+		t.Errorf("recorded images = %+v, want %s and the new image", saved.Images, old(3).ID)
+	}
+	// The record of an earlier version names the tag of the runner image that runs only in
+	// its runner: phase 1 keeps that image, and phase 2 keeps the new one.
+	checkText(t, "the apply of phase 1", s.plans()[0], "-var=runner_image_tag=v0.3.0 ")
+	checkText(t, "the apply of phase 2", s.plans()[1], "-var=runner_image_tag="+
+		saved.Runner.Release+" ")
+}
+
+// The stack of a new release can change the launch template of the core, such as its user
+// data or its tags. Phase 1 of the upgrade keeps the group on the version of the launch
+// template that it runs, so that only phase 2 replaces the core: once, with the new image
+// and the new launch template together.
+func TestAnUpgradeReplacesTheCoreOnce(t *testing.T) {
+	s := newInstallStage(t)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SRC_FIXTURE_TEMPLATE_CHANGE", "1")
+	s.lines = nil
+	in := s.input()
+	in.Nanos = "0.1.56"
+	if _, err := s.install(in); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	checkKeptTemplate(t, s.plans())
+	refreshes := strings.TrimSpace(s.file(filepath.Join(s.state, "count-refresh")))
+	if refreshes != "1" {
+		t.Errorf("the upgrade replaced the core %s times, want once", refreshes)
+	}
+	checkText(t, "the step output", strings.Join(s.lines, "\n"), "Phase 1 keeps the core as "+
+		"it runs: the group clanker-fixture-core stays on version 1 of the launch template.")
+}
+
+// A core that the load balancer does not report healthy, such as after a phase 2 that
+// failed, is not kept: phase 1 returns the group to the image of the last phase 2 that
+// passed, as it did before.
+func TestPhaseOneDoesNotKeepACoreThatIsNotHealthy(t *testing.T) {
+	s := newInstallStage(t)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.state, "core-unhealthy"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.lines = nil
+	in := s.input()
+	in.Nanos = "0.1.56"
+	if _, err := s.install(in); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	if applies := s.plans(); len(applies) != 4 ||
+		strings.Contains(applies[2], "core_launch_template_version") {
+		t.Errorf("phase 1 kept the version of a core that is not healthy: %q", applies)
+	}
+	checkText(t, "the step output", strings.Join(s.lines, "\n"), "The load balancer reports "+
+		"no healthy core of version 1 of the launch template of the group "+
+		"clanker-fixture-core, so phase 1 does not keep that version.")
+}
+
+// checkKeptTemplate checks the applies of an installation and an upgrade: phase 1 of the
+// upgrade keeps version 1 of the group with the image that runs, and phase 2 gives the new
+// image to the latest version.
+func checkKeptTemplate(t *testing.T, applies []string) {
+	t.Helper()
+	if len(applies) != 4 {
+		t.Fatalf("applies of the home stack = %q, want two for each run", applies)
+	}
+	image := func(apply string) string {
+		_, after, _ := strings.Cut(apply, "-var=core_image_id=")
+		return strings.Fields(after + " ")[0]
+	}
+	phaseOne, phaseTwo := applies[2], applies[3]
+	if !strings.Contains(phaseOne, "-var=core_launch_template_version=1") ||
+		strings.Contains(phaseTwo, "core_launch_template_version") ||
+		image(phaseOne) == "" || image(phaseOne) == image(phaseTwo) {
+		t.Errorf("phase 1 must keep version 1 of the group with the image that runs, and "+
+			"phase 2 must give the new image to the latest version: %q", applies[2:])
 	}
 }
 
@@ -524,6 +714,45 @@ func TestInstallNeedsTheTagsThatTheOrganizationRequires(t *testing.T) {
 	}
 }
 
+// A value that the tag policy of the organization refuses stops the run before the home
+// stack creates anything. Neither the error nor the log shows the value.
+func TestInstallRefusesATagThatTheTagPolicyRefuses(t *testing.T) {
+	s := newInstallStage(t)
+	s.account.Update(func(a *awstest.Account) {
+		a.TagPolicy = `{"tags":{"example:owner":{"tag_value":["*@example.org"],` +
+			`"enforced_for":["kms:ALL_SUPPORTED"]}}}`
+	})
+	_, err := s.install(s.input())
+	if err == nil || !strings.Contains(err.Error(), "the value of the tag example:owner") ||
+		!strings.Contains(err.Error(), "*@example.org") ||
+		!strings.Contains(err.Error(), "AWS refuses it on kms:ALL_SUPPORTED") {
+		t.Fatalf("err = %v, want the refusal of the tag policy", err)
+	}
+	if applies := s.calls("tofu"); len(applies) != 0 {
+		t.Errorf("tofu ran: %q", applies)
+	}
+	if text := err.Error() + strings.Join(s.lines, "\n"); strings.Contains(text,
+		fixtureTagValue) {
+		t.Errorf("the error or the log shows the value of the tag:\n%s", text)
+	}
+}
+
+// A run in an account whose tag policy allows the tags says so, and goes on.
+func TestInstallChecksTheTagsWithTheTagPolicy(t *testing.T) {
+	s := newInstallStage(t)
+	s.account.Update(func(a *awstest.Account) {
+		a.TagPolicy = `{"tags":{"example:owner":{"tag_value":["*@example.com"],` +
+			`"enforced_for":["kms:ALL_SUPPORTED"]}}}`
+	})
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatal(err)
+	}
+	log := strings.Join(s.lines, "\n")
+	if !strings.Contains(log, "The tag policy of the organization allows the required tags.") {
+		t.Errorf("the log does not say that the tag policy allows the tags:\n%s", log)
+	}
+}
+
 // A step that AWS denied ends with the reason of the denial, which names the statement and
 // the tags, and hides the values of the required tags.
 func TestAFailedStepExplainsWhyAWSDeniedAccess(t *testing.T) {
@@ -535,7 +764,7 @@ func TestAFailedStepExplainsWhyAWSDeniedAccess(t *testing.T) {
 	})
 	s.layers.denied = true
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 8 of 10") ||
+	if err == nil || !strings.Contains(err.Error(), "step 8 of 13") ||
 		!strings.Contains(err.Error(), "Still creating") {
 		t.Fatalf("err = %v, want the raw failure of the bootstrap", err)
 	}
@@ -642,7 +871,7 @@ func TestInstallRefusesABedrockModelThatTheRegionDoesNotHave(t *testing.T) {
 	in.ModelKey, in.ModelProvider = "", ProviderBedrock
 	in.BedrockModels = map[string]string{"author": "us.anthropic.claude-absent-1"}
 	_, err := s.install(in)
-	if err == nil || !strings.Contains(err.Error(), "step 2 of 10") ||
+	if err == nil || !strings.Contains(err.Error(), "step 2 of 13") ||
 		!strings.Contains(err.Error(), "us.anthropic.claude-absent-1") ||
 		!strings.Contains(err.Error(), "bedrock:GetInferenceProfile") {
 		t.Fatalf("err = %v, want the profile at step 2", err)
@@ -732,7 +961,7 @@ func TestInstallStopsAfterPhaseOneWhenThisMachineCannotReachKeycloak(t *testing.
 	closed.Close()
 	t.Setenv("SRC_FIXTURE_IDP_URL", closed.URL)
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 4 of 10 (Reach Keycloak through "+
+	if err == nil || !strings.Contains(err.Error(), "step 4 of 13 (Reach Keycloak through "+
 		"the load balancer)") || !strings.Contains(err.Error(), "cannot reach the load "+
 		"balancer at 127.0.0.1 (127.0.0.1)") || !strings.Contains(err.Error(), "--access-cidr") {
 		t.Fatalf("err = %v, want the check of Keycloak to stop the run", err)
@@ -778,7 +1007,7 @@ func TestUninstallRemovesEverythingInTheOrderOfTheTeardown(t *testing.T) {
 	}
 	destroy := s.layers.destroys[0]
 	if destroy.Variables["image_registry"] == "" ||
-		destroy.Variables["instance_tags"] != `{"example:owner":"`+fixtureTagValue+`"}` ||
+		destroy.Variables["required_tags"] != `{"example:owner":"`+fixtureTagValue+`"}` ||
 		destroy.Variables["operator_principal_arn"] != "arn:aws:iam::111122223333:role/Operator" ||
 		destroy.Variables["existing_private_subnet_ids"] != `["subnet-0a","subnet-0b"]` {
 		t.Errorf("the destroy of the layers got %v", destroy.Variables)
@@ -792,7 +1021,38 @@ func TestUninstallRemovesEverythingInTheOrderOfTheTeardown(t *testing.T) {
 	if err != nil || record.Installed || len(record.Images) > 0 || record.Outputs.CoreRole != "" {
 		t.Errorf("record after the removal = %+v, %v", record, err)
 	}
+	// The stand-in of tofu refuses to destroy a database with deletion protection, so the
+	// removal turned it off before the destroy.
+	if len(s.account.DBSnapshots) != 1 || s.account.DBSnapshots[0].ID != record.FinalSnapshot ||
+		!strings.HasPrefix(record.FinalSnapshot, "clanker-fixture-core-final-") ||
+		!s.account.Called("rds ModifyDBInstance") {
+		t.Errorf("snapshots %+v, record %q: want the final snapshot in the record",
+			s.account.DBSnapshots, record.FinalSnapshot)
+	}
+	if !slices.ContainsFunc(s.lines, func(line string) bool {
+		return strings.Contains(line, "The final snapshot "+record.FinalSnapshot+" stays.")
+	}) {
+		t.Errorf("the removal does not name the final snapshot that it keeps")
+	}
 	s.checkPrivate(nil)
+}
+
+// Without a final snapshot, the removal deletes the database with its backups. A new
+// installation no longer names the final snapshot of a removal before it.
+func TestARemovalWithoutAFinalSnapshotKeepsNothing(t *testing.T) {
+	s := newInstallStage(t)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatal(err)
+	}
+	in := InstallInput{Env: "fixture", Profile: "fixture-operator", NoFinalSnapshot: true}
+	if err := s.installer().Uninstall(context.Background(), in, s.report()); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	record, err := readRecord(filepath.Join(s.dir(), "install.json"))
+	if err != nil || record.FinalSnapshot != "" || len(s.account.DBSnapshots) != 0 {
+		t.Errorf("record %+v, snapshots %+v, %v: want no final snapshot", record,
+			s.account.DBSnapshots, err)
+	}
 }
 
 func TestASecondRemovalPassesWhenTheFirstDestroyedTheLayers(t *testing.T) {
@@ -839,9 +1099,9 @@ func TestUninstallReportsWhatIsLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := s.uninstall()
-	if err == nil || !strings.Contains(err.Error(), "step 7 of 7") ||
+	if err == nil || !strings.Contains(err.Error(), "step 10 of 10") ||
 		!strings.Contains(err.Error(), "parts are left: IAM policies: clanker-fixture-boundary") {
-		t.Fatalf("err = %v, want the check of step 7 to find what is left", err)
+		t.Fatalf("err = %v, want the check of step 10 to find what is left", err)
 	}
 	if slices.ContainsFunc(s.lines, func(line string) bool {
 		return strings.Contains(line, "is removed")
@@ -851,6 +1111,37 @@ func TestUninstallReportsWhatIsLeft(t *testing.T) {
 	if !slices.Contains(s.lines, "Left: tagged: arn:aws:rds:us-west-2:111122223333:db:clanker") {
 		t.Errorf("the removal did not print each part that is left:\n%s",
 			strings.Join(s.lines, "\n"))
+	}
+}
+
+// The removal deletes the images and the snapshots with the tag of the environment. An
+// image with its name and without its tag can be of another team, so the removal leaves it,
+// and its proof names the image and its snapshot.
+func TestUninstallNamesAnImageAndASnapshotThatAreLeft(t *testing.T) {
+	s := newInstallStage(t)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatal(err)
+	}
+	images := s.file(filepath.Join(s.state, "images"))
+	snapshots := s.file(filepath.Join(s.state, "snapshots"))
+	write(t, filepath.Join(s.state, "images"), images+
+		"ami-0b1d00000009 snap-0b1d00000009 clanker-fixture-v0-0-9 untagged\n", 0o600)
+	write(t, filepath.Join(s.state, "snapshots"), snapshots+
+		"snap-0b1d00000009 clanker-fixture-v0-0-9 untagged\n", 0o600)
+	err := s.uninstall()
+	if err == nil || !strings.Contains(err.Error(), "step 10 of 10") {
+		t.Fatalf("err = %v, want the check of step 10 to find what is left", err)
+	}
+	for _, want := range []string{"Left: machine images by name: ami-0b1d00000009",
+		"Left: snapshots by name: snap-0b1d00000009"} {
+		if !slices.Contains(s.lines, want) {
+			t.Errorf("the proof did not print %q:\n%s", want, strings.Join(s.lines, "\n"))
+		}
+	}
+	held := s.file(filepath.Join(s.state, "images"))
+	if strings.TrimSpace(held) != "ami-0b1d00000009 snap-0b1d00000009 clanker-fixture-v0-0-9 "+
+		"untagged" {
+		t.Errorf("images left = %q, want only the image without the tag", held)
 	}
 }
 

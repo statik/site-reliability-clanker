@@ -47,6 +47,10 @@ resource "aws_lb" "this" {
 }
 
 # A target group name has 32 characters or fewer, so the provider adds a suffix to a prefix.
+# The load balancer and the group of the core ask /livez, the liveness of the core: it answers
+# 200 while the program runs and makes progress, also while the core waits for the writer lock
+# or connects again to its database (issue #308). /healthz, the readiness, answers 503 then, so
+# a check of /healthz would have the group replace a core that recovers by itself.
 resource "aws_lb_target_group" "core" {
   name_prefix          = "core-"
   port                 = local.core_port
@@ -56,7 +60,7 @@ resource "aws_lb_target_group" "core" {
   deregistration_delay = 30
 
   health_check {
-    path                = "/healthz"
+    path                = "/livez"
     matcher             = "200"
     interval            = 15
     healthy_threshold   = 2
@@ -118,6 +122,41 @@ resource "aws_lb_listener_rule" "core" {
   action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.core.arn
+  }
+}
+
+# The root of the Keycloak name is the welcome page of Keycloak. The stack makes no user of
+# the master realm, so that page asks to create an admin "with local access", which no
+# request through the load balancer has: Keycloak refuses it to any request with an
+# X-Forwarded-For header (#228). A person who opens the name goes to the dashboard instead,
+# which sends them to the sign-in. Only the exact path / shows the welcome page.
+resource "aws_lb_listener_rule" "keycloak_root" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 15
+
+  condition {
+    host_header {
+      values = [local.idp_host]
+    }
+  }
+
+  condition {
+    path_pattern {
+      values = ["/"]
+    }
+  }
+
+  action {
+    type = "redirect"
+
+    redirect {
+      host        = local.core_host
+      path        = "/"
+      query       = ""
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_302"
+    }
   }
 }
 

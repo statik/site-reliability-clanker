@@ -377,29 +377,11 @@ func (f *Forge) Commit(req CommitRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	before := len(files)
-	changed := false
-	for path, content := range req.Files {
-		hash, err := s.writeBlob([]byte(content))
-		if err != nil {
-			return "", err
-		}
-		path = cleanPath(path)
-		mode := filemode.Regular
-		if existing, ok := files[path]; ok {
-			mode = existing.Mode
-			changed = changed || existing.Hash != hash
-		}
-		files[path] = file{Mode: mode, Hash: hash}
+	changed, err := applyChanges(s, files, req, start)
+	if err != nil {
+		return "", err
 	}
-	for _, path := range req.Deletes {
-		path = cleanPath(path)
-		if _, ok := files[path]; !ok {
-			return "", fmt.Errorf("delete %s: the file is not in %s/%s", path, req.Repo, start)
-		}
-		delete(files, path)
-	}
-	if !changed && len(files) == before {
+	if !changed {
 		return "", fmt.Errorf("commit to %s/%s: the files are the same as in %s", req.Repo,
 			req.Branch, start)
 	}
@@ -411,6 +393,36 @@ func (f *Forge) Commit(req CommitRequest) (string, error) {
 		return "", err
 	}
 	return commit.String(), nil
+}
+
+// applyChanges writes the files and the deletions of a request into the files of the commit
+// start. It reports whether anything changed: a new path, new content or a deletion. A move
+// changes paths and keeps the number of files and their contents.
+func applyChanges(s *sqlStorage, files map[string]file, req CommitRequest, start string) (bool,
+	error) {
+	changed := len(req.Deletes) > 0
+	for name, content := range req.Files {
+		hash, err := s.writeBlob([]byte(content))
+		if err != nil {
+			return false, err
+		}
+		name = cleanPath(name)
+		mode := filemode.Regular
+		existing, ok := files[name]
+		if ok {
+			mode = existing.Mode
+		}
+		changed = changed || !ok || existing.Hash != hash
+		files[name] = file{Mode: mode, Hash: hash}
+	}
+	for _, name := range req.Deletes {
+		name = cleanPath(name)
+		if _, ok := files[name]; !ok {
+			return false, fmt.Errorf("delete %s: the file is not in %s/%s", name, req.Repo, start)
+		}
+		delete(files, name)
+	}
+	return changed, nil
 }
 
 // mergeCommits merges theirs into ours and returns the files of the result. A conflict is
@@ -430,45 +442,38 @@ func mergeCommits(s *sqlStorage, ours, theirs *object.Commit) (map[string]file, 
 // result. A path that both sides changed in ways that do not combine keeps the version of
 // ours, and is in the sorted list of conflicts.
 func mergeTrees(s *sqlStorage, ours, theirs *object.Commit) (map[string]file, []string, error) {
+	sides, err := threeWay(ours, theirs)
+	if err != nil {
+		return nil, nil, err
+	}
+	return mergeFiles(sides.base, sides.ours, sides.theirs, s.mergeFile)
+}
+
+// mergeSides are the files of the two sides of a merge and of their common commit.
+type mergeSides struct{ base, ours, theirs map[string]file }
+
+// threeWay returns the files of ours, of theirs and of their common commit.
+func threeWay(ours, theirs *object.Commit) (mergeSides, error) {
 	bases, err := ours.MergeBase(theirs)
 	if err != nil {
-		return nil, nil, fmt.Errorf("find the common commit of %s and %s: %w", ours.Hash,
+		return mergeSides{}, fmt.Errorf("find the common commit of %s and %s: %w", ours.Hash,
 			theirs.Hash, err)
 	}
 	if len(bases) == 0 {
-		return nil, nil, fmt.Errorf("%s and %s have no common commit", ours.Hash, theirs.Hash)
+		return mergeSides{}, fmt.Errorf("%s and %s have no common commit", ours.Hash,
+			theirs.Hash)
 	}
-	baseFiles, err := filesAt(bases[0])
-	if err != nil {
-		return nil, nil, err
+	var sides mergeSides
+	if sides.base, err = filesAt(bases[0]); err != nil {
+		return mergeSides{}, err
 	}
-	ourFiles, err := filesAt(ours)
-	if err != nil {
-		return nil, nil, err
+	if sides.ours, err = filesAt(ours); err != nil {
+		return mergeSides{}, err
 	}
-	theirFiles, err := filesAt(theirs)
-	if err != nil {
-		return nil, nil, err
+	if sides.theirs, err = filesAt(theirs); err != nil {
+		return mergeSides{}, err
 	}
-	return mergeFiles(baseFiles, ourFiles, theirFiles, func(b, o, t file) (file, bool, error) {
-		if o.Mode != t.Mode || !o.Mode.IsFile() {
-			return file{}, false, nil
-		}
-		texts := make([]string, 0, 3)
-		for _, side := range []file{b, o, t} {
-			content, err := s.readBlob(side.Hash)
-			if err != nil {
-				return file{}, false, err
-			}
-			texts = append(texts, string(content))
-		}
-		merged, clean := mergeLines(texts[0], texts[1], texts[2])
-		if !clean {
-			return file{}, false, nil
-		}
-		hash, err := s.writeBlob([]byte(merged))
-		return file{Mode: o.Mode, Hash: hash}, err == nil, err
-	})
+	return sides, nil
 }
 
 // Merge merges branch into main with a merge commit and returns the new head of main.

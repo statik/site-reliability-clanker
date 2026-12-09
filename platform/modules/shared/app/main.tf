@@ -43,11 +43,11 @@ locals {
   # A route with a host name gets <name>.<app_domain>, and with a wildcard every name below
   # it. Without app_domain the application has no host name, and its URL is the public
   # address of the target.
-  hostname = var.app.route.hostname && var.app_domain != "" ? "${local.name}.${var.app_domain}" : ""
+  hostname = var.app.route.hostname && var.platform.app_domain != "" ? "${local.name}.${var.platform.app_domain}" : ""
   wildcard = local.hostname != "" && var.app.route.wildcard ? "*.${local.hostname}" : ""
   url = (
-    local.hostname != "" ? "http://${local.hostname}:${var.public_port}" :
-    "http://${var.public_address}"
+    local.hostname != "" ? "http://${local.hostname}:${var.platform.public_port}" :
+    "http://${var.platform.public_address}"
   )
   generated_secret = length(var.app.secrets) > 0 ? "${local.name}-generated" : ""
 
@@ -55,18 +55,18 @@ locals {
   # (platform/CONTRACT.md section 4). adminToken comes with set_sensitive.
   platform_values = {
     name              = local.name
-    namespace         = var.app_namespace
+    namespace         = var.pack.namespace
     version           = local.version
     url               = local.url
     hostname          = local.hostname
-    imageRegistry     = var.image_registry
-    databaseSecret    = var.app_secret_name
-    sharedVolumeClaim = var.shared_volume_claim
+    imageRegistry     = var.platform.image_registry
+    databaseSecret    = var.pack.secret_name
+    sharedVolumeClaim = var.pack.shared_volume_claim
     generatedSecret   = local.generated_secret
   }
 
   values_dir  = "${var.pack_dir}/values"
-  cloud_value = "${local.values_dir}/values-${var.cloud}.yaml"
+  cloud_value = "${local.values_dir}/values-${var.platform.cloud}.yaml"
 
   # Lowest first: values.yaml, values-<cloud>.yaml, the values of the record, the values
   # of the platform for a chart of the pack. The settings come last, with set.
@@ -93,14 +93,14 @@ resource "random_password" "generated" {
 # and the Secret when its pods start.
 resource "helm_release" "platform" {
   name      = "${local.name}-platform"
-  namespace = var.app_namespace
+  namespace = var.pack.namespace
   chart     = "${path.module}/platform"
 
   values = [yamlencode({
     name = local.name
     gateway = {
-      name      = var.gateway_name
-      namespace = var.gateway_namespace
+      name      = var.platform.gateway_name
+      namespace = var.platform.gateway_namespace
     }
     route = {
       service   = var.app.route.service
@@ -126,7 +126,7 @@ resource "helm_release" "platform" {
 
 resource "helm_release" "app" {
   name       = local.name
-  namespace  = var.app_namespace
+  namespace  = var.pack.namespace
   repository = local.oci || local.repository == "" ? null : local.repository
   chart      = local.chart
   version    = local.repository == "" ? null : local.record.chart_version
@@ -163,13 +163,16 @@ resource "helm_release" "extras" {
   count = var.app.extras ? 1 : 0
 
   name      = "${local.name}-extras"
-  namespace = var.app_namespace
+  namespace = var.pack.namespace
   chart     = "${var.pack_dir}/extras"
 
   wait          = true
   wait_for_jobs = true
-  atomic        = false
-  timeout       = var.app.timeout_seconds
+  # A failed install leaves no release behind, so the next apply installs it again: without
+  # this, Helm refuses that name while a failed release has it. The extras chart migrates
+  # no database, so its rollback loses nothing.
+  atomic  = true
+  timeout = var.app.timeout_seconds
 
   values        = [yamlencode({ platform = local.platform_values })]
   set_sensitive = local.admin_token

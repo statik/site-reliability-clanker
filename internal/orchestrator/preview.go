@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -11,10 +12,11 @@ import (
 
 // previewLayers stores a preview of each layer of the work item that is planned at apply
 // time, from the configuration at the commit of the work item, in place of the previews
-// of an earlier plan. A configuration that cannot be read gives a preview with the error,
-// and the audit log records it. The plan goes on: the layer is planned at apply time, and
-// the policy holds that plan to the create-only envelope.
-func (o *Orchestrator) previewLayers(wi WorkItem, layers []string) error {
+// of an earlier plan. A preview on AWS also has the rehearsal of the permissions of its
+// creates (rehearsePreview). A configuration that cannot be read gives a preview with the
+// error, and the audit log records it. The plan goes on: the layer is planned at apply
+// time, and the policy holds that plan to the create-only envelope.
+func (o *Orchestrator) previewLayers(ctx context.Context, wi WorkItem, layers []string) error {
 	if _, err := o.DB.Exec(`DELETE FROM layer_previews WHERE work_item = $1`,
 		wi.ID); err != nil {
 		return fmt.Errorf("remove the previews of %s: %w", wi.ID, err)
@@ -26,9 +28,13 @@ func (o *Orchestrator) previewLayers(wi WorkItem, layers []string) error {
 	files, filesErr := o.Forge.Files(PlatformRepo, wi.Commit, "platform")
 	for _, layer := range layers {
 		preview, err := layerpreview.Preview{}, filesErr
+		variables, inputsErr := o.layerInputs(env)
+		if err == nil {
+			err = inputsErr
+		}
 		if err == nil {
 			preview, err = layerpreview.Layer(files, path.Join("platform/stacks", env.Cloud,
-				layer), o.layerInputs(env))
+				layer), variables)
 		}
 		if err != nil {
 			preview = layerpreview.Preview{Layer: layer, Resources: []layerpreview.Resource{},
@@ -37,6 +43,7 @@ func (o *Orchestrator) previewLayers(wi WorkItem, layers []string) error {
 				Layer: layer, WorkItem: wi.ID, Summary: "No preview of " + layer + ": " +
 					err.Error()})
 		}
+		preview.Rehearsal = o.rehearsePreview(ctx, wi, preview)
 		text, _ := json.Marshal(preview)
 		if _, err := o.DB.Exec(`INSERT INTO layer_previews (work_item, layer, preview)
 			VALUES ($1, $2, $3)`, wi.ID, layer, string(text)); err != nil {

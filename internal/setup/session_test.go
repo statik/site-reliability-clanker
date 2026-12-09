@@ -75,52 +75,34 @@ func TestAProfileGivesProgramsTheEnvironmentOfBefore(t *testing.T) {
 	if !slices.Equal(env, want) {
 		t.Errorf("environment = %q, want %q", env, want)
 	}
-	if cli, err := session.cliEnvironment(context.Background()); cli != nil || err != nil {
-		t.Errorf("the aws program of a profile gets %q, %v; want the environment of this one",
-			cli, err)
-	}
-	if args := session.profileArgs(); !slices.Equal(args, []string{"--profile", "team/operator"}) {
-		t.Errorf("profile arguments = %q", args)
-	}
 }
 
 func TestKeysReplaceTheSignInOfTheEnvironmentOfEachProgram(t *testing.T) {
 	t.Setenv("AWS_PROFILE", "shell-profile")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "shell-secret")
-	cli := &keysCLI{}
-	session := AWS{Keys: &fakeKeys{}, Region: "us-west-2", Env: "prod", Run: cli.run}
-	if _, err := session.cli(context.Background(), "ec2", "describe-vpcs"); err != nil {
+	session := AWS{Keys: &fakeKeys{}, Region: "us-west-2", Env: "prod"}
+	env, err := session.environment(context.Background(), os.Environ())
+	if err != nil {
 		t.Fatal(err)
 	}
 	keys := fakeCredentials(0)
-	env := cli.envs[0]
 	for _, want := range []string{"AWS_ACCESS_KEY_ID=" + keys.AccessKeyID,
-		"AWS_SECRET_ACCESS_KEY=" + keys.SecretAccessKey, "AWS_SESSION_TOKEN=" + keys.SessionToken} {
+		"AWS_SECRET_ACCESS_KEY=" + keys.SecretAccessKey, "AWS_SESSION_TOKEN=" + keys.SessionToken,
+		"AWS_REGION=us-west-2"} {
 		if !slices.Contains(env, want) {
-			t.Errorf("the aws program lacks %s", strings.SplitN(want, "=", 2)[0])
+			t.Errorf("the environment of tofu and ops lacks %s", strings.SplitN(want, "=", 2)[0])
 		}
 	}
 	for _, entry := range env {
 		if strings.HasPrefix(entry, "AWS_PROFILE=") || entry == "AWS_SECRET_ACCESS_KEY=shell-secret" {
-			t.Errorf("the aws program got %s of the shell", entry)
+			t.Errorf("the environment of tofu and ops has %s of the shell", entry)
 		}
-	}
-	if strings.Contains(strings.Join(cli.calls[0], " "), "--profile") {
-		t.Errorf("the call names a profile: %q", cli.calls[0])
-	}
-	tofu, err := session.environment(context.Background(), os.Environ())
-	if err != nil || !slices.Contains(tofu, "AWS_REGION=us-west-2") ||
-		!slices.Contains(tofu, "AWS_SESSION_TOKEN="+keys.SessionToken) ||
-		slices.ContainsFunc(tofu, func(entry string) bool {
-			return strings.HasPrefix(entry, "AWS_PROFILE=")
-		}) {
-		t.Errorf("the environment of tofu and ops = %q, %v", tofu, err)
 	}
 }
 
 func TestAnEndedSignInNeedsANewOne(t *testing.T) {
 	session := AWS{Keys: &fakeKeys{endAfter: 1}, Region: "us-west-2", Env: "prod",
-		Run: newKeysCLI().run, SDK: NewSDK(newKeysCLI().clients)}
+		SDK: NewSDK(portalClients())}
 	_, err := session.WhoAmI(context.Background())
 	if !errors.Is(err, ErrNeedsLogin) {
 		t.Fatalf("error = %v, want ErrNeedsLogin", err)
@@ -257,8 +239,10 @@ func TestInstallWithKeysGivesEachProgramTheKeysAndShowsNone(t *testing.T) {
 	}
 	s.checkPrivate(nil)
 	s.checkKeysHidden(nil, 0)
-	if log := s.file(s.awsLog); strings.Contains(log, "--profile") {
-		t.Errorf("a call of the aws program names a profile:\n%s", log)
+	for _, call := range s.account.Calls() {
+		if call.Key == fakeProfileKey {
+			t.Errorf("the keys of a profile signed %s", call.Operation)
+		}
 	}
 	if len(s.layers.boots) != 1 || s.layers.boots[0].Keys == nil || s.layers.boots[0].Profile != "" {
 		t.Errorf("the bootstrap of the layers did not get the keys: %+v", s.layers.boots)
@@ -337,7 +321,7 @@ func TestAStepThatMeetsAnExpiredTokenRunsAgainWithNewCredentials(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newInstallStage(t)
-			t.Setenv("SRC_FIXTURE_EXPIRE", "aws ecr get-login-password")
+			t.Setenv("SRC_FIXTURE_EXPIRE", "aws ecr GetAuthorizationToken")
 			report := s.report()
 			report.SignIn = func(context.Context) error {
 				t.Error("credentials that the sign-in can renew asked the person to sign in")
@@ -378,28 +362,27 @@ func TestAProfileWhoseSessionEndedWaitsForTheSignInBeforeTheStep(t *testing.T) {
 	}
 }
 
-func TestASessionWithoutAProfileOrKeysRunsNoProgram(t *testing.T) {
-	cli := &keysCLI{}
-	session := AWS{Region: "us-west-2", Env: "prod", Run: cli.run}
-	if _, err := session.cli(context.Background(), "ec2", "describe-vpcs"); !errors.Is(err, ErrNeedsLogin) {
-		t.Errorf("a call without a sign-in: %v, want ErrNeedsLogin", err)
+func TestASessionWithoutAProfileOrKeysCallsNothing(t *testing.T) {
+	clients := portalClients()
+	session := AWS{Region: "us-west-2", Env: "prod", SDK: NewSDK(clients)}
+	if _, err := sdkClient(context.Background(), session, "", newEC2); !errors.Is(err,
+		ErrNeedsLogin) {
+		t.Errorf("a client without a sign-in: %v, want ErrNeedsLogin", err)
 	}
-	var found []string
-	if err := session.query(context.Background(), "us-west-2", &found, "ec2",
-		"describe-regions"); !errors.Is(err, ErrNeedsLogin) {
-		t.Errorf("a query without a sign-in: %v, want ErrNeedsLogin", err)
+	if _, err := session.WhoAmI(context.Background()); !errors.Is(err, ErrNeedsLogin) {
+		t.Errorf("a call without a sign-in: %v, want ErrNeedsLogin", err)
 	}
 	if _, err := session.environment(context.Background(), nil); !errors.Is(err, ErrNeedsLogin) {
 		t.Errorf("a program without a sign-in: %v, want ErrNeedsLogin", err)
 	}
-	if len(cli.calls) != 0 {
-		t.Errorf("the aws program ran without a sign-in: %v", cli.calls)
+	if seen := clients.seen(); len(seen) != 0 {
+		t.Errorf("STS was called without a sign-in: %v", seen)
 	}
 }
 
 func TestAnotherFailureOfAStepDoesNotAskForASignIn(t *testing.T) {
 	s := newInstallStage(t)
-	t.Setenv("SRC_FIXTURE_FAIL", "aws ecr get-login-password")
+	t.Setenv("SRC_FIXTURE_FAIL", "aws ecr GetAuthorizationToken")
 	report := s.report()
 	report.SignIn = func(context.Context) error {
 		t.Error("a failure that is not the end of the sign-in asked for a new sign-in")

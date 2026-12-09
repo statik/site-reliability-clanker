@@ -25,7 +25,7 @@ variable "region" {
   type = string
 }
 
-variable "instance_tags" {
+variable "required_tags" {
   type = map(string)
 }
 
@@ -59,7 +59,7 @@ data "terraform_remote_state" "network" {
 resource "terraform_data" "cluster" {
   input = {
     network_id    = data.terraform_remote_state.network.outputs.network_id
-    tag_keys      = sort(keys(var.instance_tags))
+    tag_keys      = sort(keys(var.required_tags))
     operator_role = var.operator_principal_arn
   }
 }
@@ -80,6 +80,6 @@ output "network_id" {
   value = terraform_data.cluster.output.network_id
 }
 
-output "instance_tag_keys" {
+output "required_tag_keys" {
   value = terraform_data.cluster.output.tag_keys
 }

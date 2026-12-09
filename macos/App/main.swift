@@ -8,9 +8,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let updater = Updater()
     private var windows: [WebWindow] = []
     private var main: WebWindow?
+    /// The address of the wizard with the token of this run, once the program printed it.
+    private var wizard: URL?
     private var quitting = false
     private var resetting = false
     private var signals: [DispatchSourceSignal] = []
+    /// The program `clanker tunnel` and the window that shows the dashboard through it.
+    private var tunnel: Backend?
+    private var tunnelWindow: WebWindow?
 
     func applicationDidFinishLaunching(_: Notification) {
         NSApp.mainMenu = Menus.build()
@@ -49,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func handle(_ event: Backend.Event) {
         switch event {
         case let .ready(url):
+            wizard = url
             mainWindow().load(url, retries: 20)
         case let .exited(status, output):
             if quitting || resetting { return }
@@ -61,15 +67,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    /// Opens a window. `hosts` are the names that stay in it and in the windows that it
+    /// opens.
     @discardableResult
-    private func open(configuration: WKWebViewConfiguration) -> WebWindow {
+    private func open(
+        configuration: WKWebViewConfiguration, hosts: Set<String> = []
+    ) -> WebWindow {
         let window = WebWindow(configuration: configuration, cascadeFrom: windows.last?.window)
+        window.inAppHosts = hosts
         window.onNewWindow = { [weak self] configuration in
-            self?.open(configuration: configuration).webView ?? WKWebView()
+            self?.open(configuration: configuration, hosts: hosts).webView ?? WKWebView()
         }
         window.onClose = { [weak self] closed in
             guard let self, closed !== self.main else { return }
             self.windows.removeAll { $0 === closed }
+            if closed === self.tunnelWindow {
+                self.closeTunnel()
+            }
         }
         windows.append(window)
         window.show()
@@ -99,14 +113,141 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return true
     }
 
-    /// The menu item Settings. It shows the page Settings of the dashboard in the window
-    /// that shows the dashboard, or in a new window when no window shows it.
+    /// The menu item Settings. The wizard says where the control plane runs. On this
+    /// machine, the page Settings of the dashboard shows in the window that shows the
+    /// dashboard, or in a new window. On AWS, it opens in the default browser.
     @objc func showSettings(_: Any?) {
-        let port = Backend.dashboardURL.port
-        let window = windows.first { $0.webView.url?.port == port }
+        guard let request = wizard.flatMap(SettingsPage.stateRequest(wizard:)) else {
+            showLocalSettings(Backend.dashboardURL.appendingPathComponent("settings"))
+            return
+        }
+        Task { @MainActor in
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard status == 200 else { throw SettingsError.status(status) }
+                show(try SettingsPage.from(state: data, local: Backend.dashboardURL))
+            } catch {
+                explain(
+                    title: "Settings did not open",
+                    body: "The setup wizard did not say where the control plane runs: "
+                        + "\(error.localizedDescription) Quit the app and open it again."
+                )
+            }
+        }
+    }
+
+    private func show(_ page: SettingsPage) {
+        switch page {
+        case let .local(url):
+            showLocalSettings(url)
+        case let .browser(url):
+            NSWorkspace.shared.open(url)
+        case .noControlPlane:
+            explain(
+                title: "No control plane runs yet",
+                body: "The installation on AWS has not ended. When it ends, Settings… opens "
+                    + "the page Settings of its dashboard in your browser."
+            )
+        }
+    }
+
+    private func showLocalSettings(_ url: URL) {
+        let window = windows.first { $0.webView.url?.port == url.port }
             ?? open(configuration: WKWebViewConfiguration())
         window.show()
-        window.load(Backend.dashboardURL.appendingPathComponent("settings"))
+        window.load(url)
+    }
+
+    private func explain(title: String, body: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = body
+        alert.runModal()
+    }
+
+    /// The menu item Open Dashboard Through Tunnel…. It asks where the control plane on
+    /// Google Cloud is, starts `clanker tunnel` from the bundle and shows the dashboard in a
+    /// window whose data store uses the proxy of the tunnel. A close of the window stops the
+    /// tunnel.
+    @objc func openTunnel(_: Any?) {
+        guard #available(macOS 14.0, *) else {
+            explain(
+                title: "The tunnel needs macOS 14",
+                body: "The window of the tunnel uses a proxy of its own, which WebKit offers "
+                    + "from macOS 14 on."
+            )
+            return
+        }
+        guard let settings = TunnelForm.ask(TunnelSettings.saved()) else { return }
+        settings.save()
+        if let problem = settings.problem {
+            explain(title: "The tunnel did not open", body: problem)
+            return
+        }
+        closeTunnel()
+        startTunnel(settings)
+    }
+
+    @available(macOS 14.0, *)
+    private func startTunnel(_ settings: TunnelSettings) {
+        let store = TunnelStore.dataStore()
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = store
+        let window = open(configuration: configuration, hosts: settings.hosts)
+        tunnelWindow = window
+        window.showMessage(
+            title: "The tunnel opens",
+            body: "S.R.C. looks for the core in \(settings.zone) of \(settings.project) and "
+                + "opens an IAP tunnel to it. The dashboard shows here in a moment."
+        )
+        let program = Backend(
+            arguments: settings.arguments, logName: "tunnel.log",
+            announcement: TunnelSettings.proxyAddress(in:)
+        )
+        program.onEvent = { [weak self, weak window, weak program] event in
+            guard let self, let window, let program, self.tunnel === program else { return }
+            self.tunnelEvent(event, window: window, store: store, settings: settings,
+                             log: program.logURL)
+        }
+        tunnel = program
+        do {
+            try program.start()
+        } catch {
+            window.showMessage(title: "The tunnel did not open", body: error.localizedDescription)
+        }
+    }
+
+    @available(macOS 14.0, *)
+    private func tunnelEvent(
+        _ event: Backend.Event, window: WebWindow, store: WKWebsiteDataStore,
+        settings: TunnelSettings, log: URL
+    ) {
+        switch event {
+        case let .ready(proxy):
+            guard let configuration = TunnelStore.proxy(proxy), let url = settings.dashboardURL
+            else { return }
+            store.proxyConfigurations = [configuration]
+            window.load(url)
+        case let .exited(status, output):
+            window.showMessage(
+                title: "The tunnel closed",
+                body: "clanker tunnel ended with status \(status). Its last lines are below. "
+                    + "The full log is in \(log.path). Close this window and open the tunnel "
+                    + "again.",
+                detail: output
+            )
+        }
+    }
+
+    /// Stops `clanker tunnel` and closes its window.
+    private func closeTunnel() {
+        let program = tunnel
+        tunnel = nil
+        program?.stop {}
+        let window = tunnelWindow
+        tunnelWindow = nil
+        window?.window.close()
     }
 
     /// The menu item Reset Demo Environment. After a confirmation it stops the program,
@@ -200,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
         // A quit in the middle of a reset would leave the environment half removed.
         if resetting { return .terminateCancel }
+        closeTunnel()
         guard backend.isRunning else { return .terminateNow }
         quitting = true
         backend.stop { NSApp.reply(toApplicationShouldTerminate: true) }

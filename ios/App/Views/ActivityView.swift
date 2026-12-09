@@ -141,6 +141,9 @@ struct ActivityDetailView: View {
         SourceNote(origin: .model(source: item.explanation.source))
       }
       FieldRow(label: "Trigger", value: item.trigger)
+      if !model.progress.hasStarted && !model.progress.refusal.isEmpty {
+        RefusalLabel(text: model.progress.refusal)
+      }
       if !item.rollbackOf.isEmpty {
         NavigationLink(value: Route.activity(item.rollbackOf)) {
           Label("Rolls back \(item.rollbackOf)", systemImage: "arrow.counterclockwise")

@@ -1,15 +1,18 @@
 package setup
 
 import (
-	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/release"
@@ -72,18 +75,28 @@ func repository(url string) (string, string) {
 	return host, name
 }
 
-// registryToken returns a token of the registry of the account, for the user AWS.
+// registryToken returns a token of the registry of the account, for the user AWS: ECR
+// gives "AWS:" and the token in base64.
 func (r *installRun) registryToken(ctx context.Context) (string, error) {
-	env, err := r.aws.cliEnvironment(ctx)
+	client, err := sdkClient(ctx, r.aws, "", newECR)
 	if err != nil {
 		return "", err
 	}
-	args := append([]string{"ecr", "get-login-password"}, r.aws.profileArgs()...)
-	token, err := r.aws.Run(ctx, env, append(args, "--region", r.aws.Region)...)
+	answer, err := client.GetAuthorizationToken(ctx, &ecr.GetAuthorizationTokenInput{})
 	if err != nil {
-		return "", fmt.Errorf("get a token of the registry: %w", err)
+		return "", fmt.Errorf("get a token of the registry: %w", r.aws.sdkFailure(err))
 	}
-	return string(bytes.TrimSpace(token)), nil
+	if len(answer.AuthorizationData) == 0 {
+		return "", errors.New("get a token of the registry: ECR gave none")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(aws.ToString(
+		answer.AuthorizationData[0].AuthorizationToken))
+	token, isAWS := strings.CutPrefix(string(decoded), "AWS:")
+	if err != nil || !isAWS || token == "" {
+		return "", errors.New("get a token of the registry: ECR gave a token that is not " +
+			"for the user AWS")
+	}
+	return token, nil
 }
 
 // login gives Docker a token of the registry of the account.
@@ -99,14 +112,46 @@ func (r *installRun) login(ctx context.Context, host string) error {
 // heldDigest returns the digest of an image in a repository, or "" when it has no such
 // image. The image is an image ID such as imageTag=v1 or imageDigest=sha256:...
 func (r *installRun) heldDigest(ctx context.Context, name, image string) (string, error) {
-	var digest string
-	err := r.aws.query(ctx, r.aws.Region, &digest, "ecr", "describe-images",
-		"--repository-name", name, "--image-ids", image, "--query",
-		"imageDetails[0].imageDigest")
-	if err != nil && strings.Contains(stderrOf(err), "ImageNotFoundException") {
+	client, err := sdkClient(ctx, r.aws, "", newECR)
+	if err != nil {
+		return "", err
+	}
+	id := ecrtypes.ImageIdentifier{}
+	if digest, found := strings.CutPrefix(image, "imageDigest="); found {
+		id.ImageDigest = aws.String(digest)
+	} else {
+		id.ImageTag = aws.String(strings.TrimPrefix(image, "imageTag="))
+	}
+	answer, err := client.DescribeImages(ctx, &ecr.DescribeImagesInput{
+		RepositoryName: aws.String(name), ImageIds: []ecrtypes.ImageIdentifier{id}})
+	switch {
+	case apiCode(err) == "ImageNotFoundException":
+		return "", nil
+	case err != nil:
+		return "", r.aws.sdkFailure(err)
+	case len(answer.ImageDetails) == 0:
 		return "", nil
 	}
-	return digest, err
+	return aws.ToString(answer.ImageDetails[0].ImageDigest), nil
+}
+
+// countImages counts the images of a repository.
+func (r *installRun) countImages(ctx context.Context, name string) (int, error) {
+	client, err := sdkClient(ctx, r.aws, "", newECR)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	pages := ecr.NewListImagesPaginator(client, &ecr.ListImagesInput{
+		RepositoryName: aws.String(name)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return 0, r.aws.sdkFailure(err)
+		}
+		count += len(page.ImageIds)
+	}
+	return count, nil
 }
 
 // pushRunner puts the runner image of the release into the repository of the stack: a copy
@@ -184,9 +229,8 @@ func (r *installRun) buildApplication(ctx context.Context) error {
 	host, prefix := repository(registry)
 	name := prefix + "/" + app.Name
 	if r.record.Application == r.release {
-		var count int
-		if err := r.aws.query(ctx, r.aws.Region, &count, "ecr", "list-images",
-			"--repository-name", name, "--query", "length(imageIds)"); err != nil {
+		count, err := r.countImages(ctx, name)
+		if err != nil {
 			return err
 		}
 		if count > 0 {
@@ -223,19 +267,39 @@ func (r *installRun) coreSum() string {
 	return r.manifest.Binaries[release.CoreAsset]
 }
 
-// buildCore makes the machine image of the core with ops from the binary of the core: the
-// asset of the release, or a build in the build of the runner image of the checkout.
+// buildCore makes the machine image of the core: from the disk image of the release with
+// the AWS SDK, or with ops when the run builds from a checkout or chose another kernel than
+// the one of the release. It first removes an image of the release that is not the recorded
+// one, then the snapshots of uploads that did not finish: a run that stopped after the
+// registration of its image left both.
 func (r *installRun) buildCore(ctx context.Context) error {
-	if exists, err := r.currentImageExists(ctx); err != nil || exists {
+	exists, err := r.currentImageExists(ctx)
+	if err != nil {
 		return err
 	}
-	if err := r.removeImageOfRelease(ctx); err != nil {
+	if !exists {
+		if err := r.removeImageOfRelease(ctx); err != nil {
+			return err
+		}
+	}
+	if err := r.removeUnfinishedSnapshots(ctx); err != nil || exists {
 		return err
 	}
-	if !maps.Equal(r.record.Outputs.CoreImageEnv, r.aws.opsConfig(ImageBuild{}).Env) {
-		return fmt.Errorf("the home stack gives the image of the core the settings %v, and "+
-			"the build would write others", slices.Sorted(maps.Keys(r.record.Outputs.CoreImageEnv)))
+	if r.releaseKernel() {
+		return r.importCore(ctx)
 	}
+	return r.opsCore(ctx)
+}
+
+// releaseKernel reports whether the run deploys the release of this binary with the kernel
+// of its disk image, which needs no ops.
+func (r *installRun) releaseKernel() bool {
+	return r.manifest != nil && r.in.Nanos == r.manifest.CoreImage.Nanos
+}
+
+// opsCore makes the machine image of the core with ops from the binary of the core: the
+// asset of the release, or a build in the build of the runner image of the checkout.
+func (r *installRun) opsCore(ctx context.Context) error {
 	build := r.home.build()
 	if err := os.MkdirAll(build, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", build, err)
@@ -277,8 +341,27 @@ func (r *installRun) currentImageExists(ctx context.Context) (bool, error) {
 	if err != nil || len(held) != 1 || held[0].ID != image.ID {
 		return false, err
 	}
+	if r.releaseKernel() {
+		if replace, err := r.replaceNotGP3(ctx, image); err != nil || replace {
+			return false, err
+		}
+	}
 	r.log("The image %s of %s with Nanos %s exists: %s.", image.Name, r.release, r.in.Nanos,
 		image.ID)
+	return true, nil
+}
+
+// replaceNotGP3 reports whether a recorded image that the installer registered from the disk
+// image of a release must be replaced because its root volume is not gp3: an image of an
+// older installer, which registered gp2. An image that ops made is not checked: ops gives
+// gp2, and the launch template of the core names gp3 for the root volume.
+func (r *installRun) replaceNotGP3(ctx context.Context, image recordedImage) (bool, error) {
+	volume, err := r.aws.rootVolumeType(ctx, image.ID)
+	if err != nil || volume == ec2types.VolumeTypeGp3 {
+		return false, err
+	}
+	r.log("The image %s of %s has a %s root volume, not gp3. It is replaced.", image.ID,
+		r.release, volume)
 	return true, nil
 }
 
@@ -297,9 +380,8 @@ func (r *installRun) coreBinary(ctx context.Context, build string) (string, erro
 	return filepath.Join(build, "clanker"), nil
 }
 
-// removeImageOfRelease removes an image with the name of the release, which BuildImage
-// would refuse: one with another kernel, or one of a run that stopped before it was
-// recorded.
+// removeImageOfRelease removes an image with the name of the release, which the build would
+// refuse: one with another kernel, or one of a run that stopped before it was recorded.
 func (r *installRun) removeImageOfRelease(ctx context.Context) error {
 	name := r.aws.imageName(r.release)
 	held, err := r.aws.imagesNamed(ctx, name)

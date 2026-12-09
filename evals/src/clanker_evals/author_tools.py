@@ -5,13 +5,15 @@ answers a tool call with the same text that the Go runtime gives, and it records
 so that a scorer can read the trace.
 """
 
+import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
 from inspect_ai.tool import ToolInfo, ToolParam, ToolParams
 
-from clanker_evals.gotext import scrub, truncate
+from clanker_evals.gotext import cut, go_json, scrub, scrub_answer
 from clanker_evals.repo import PLATFORM_REPO, RELEASES_REPO, RUNBOOKS_REPO, Repos
 
 # Mirrors of constants in the Go code. tests/test_mirrors.py compares them with the source.
@@ -69,6 +71,22 @@ def author_tools() -> list[ToolInfo]:
     ]
 
 
+def scrub_arguments(arguments: Any, known: Iterable[str] = ()) -> Any:
+    """Return the arguments of a tool call as a tool reads them in Go.
+
+    Agent.complete scrubs the JSON text of the arguments with scrubAnswer before any code
+    reads them, and runAuthorTool decodes the scrubbed text. Arguments that are not an
+    object stay; the tool refuses them.
+
+    Args:
+        arguments: The arguments that the model wrote, decoded.
+        known: The secret values that the control plane registered with scrub.Add.
+    """
+    if not isinstance(arguments, dict):
+        return arguments
+    return json.loads(scrub_answer(go_json(arguments), known))
+
+
 class ToolRefusedError(Exception):
     """A tool refused the call. The model receives "error: <message>"."""
 
@@ -79,6 +97,8 @@ class AuthorSession:
 
     repos: Repos
     finding_key: str
+    # The secret values that the control plane registered with scrub.Add.
+    known: list[str] = field(default_factory=list)
     cloud: str = "local"
     branch_files: dict[str, str] = field(default_factory=dict)
     edits: list[dict[str, str]] = field(default_factory=list)
@@ -97,7 +117,7 @@ class AuthorSession:
         content = self.repos[repo].get(path)
         if content is None:
             raise ToolRefusedError(f"file {path} is not in {repo}")
-        return truncate(scrub(content), READ_FILE_LIMIT)
+        return cut(content, READ_FILE_LIMIT, self.known)
 
     def _set_tfvar(self, args: dict[str, str]) -> str:
         layer, name, value = args.get("layer", ""), args.get("name", ""), args.get("value", "")
@@ -129,14 +149,17 @@ class AuthorSession:
             raise ToolRefusedError("the pull request is already open")
         self.pull = {
             "id": 1,
-            "title": truncate(scrub(args.get("title", "")), PULL_TITLE_LIMIT),
-            "body": scrub(args.get("body", "")),
+            "title": cut(args.get("title", ""), PULL_TITLE_LIMIT, self.known),
+            "body": scrub(args.get("body", ""), self.known),
             "branch": self.branch,
         }
         return f"pull request #{self.pull['id']} is open"
 
     def run(self, name: str, arguments: Any) -> str:
         """Run one tool call and return the text that the model receives.
+
+        The tool reads the arguments after scrub_arguments, as in Go. The record of the
+        call keeps the arguments that the model wrote, for the scorers.
 
         Args:
             name: The tool name that the model asked for.
@@ -151,13 +174,14 @@ class AuthorSession:
             "set_tfvar": self._set_tfvar,
             "open_pull_request": self._open_pull,
         }
-        valid = isinstance(arguments, dict) and all(isinstance(v, str) for v in arguments.values())
+        scrubbed = scrub_arguments(arguments, self.known)
+        valid = isinstance(scrubbed, dict) and all(isinstance(v, str) for v in scrubbed.values())
         try:
             if not valid:
                 raise ToolRefusedError("the arguments are not a JSON object of strings")
             if name not in handlers:
                 raise ToolRefusedError(f'tool "{name}" does not exist')
-            result, ok = handlers[name](arguments), True
+            result, ok = handlers[name](scrubbed), True
         except ToolRefusedError as failure:
             result, ok = f"error: {failure}", False
         self.calls.append({"name": name, "arguments": arguments, "result": result, "ok": ok})

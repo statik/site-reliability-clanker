@@ -18,20 +18,19 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/broker"
+	"github.com/statik/site-reliability-clanker/internal/drift"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
-	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/planfacts"
 	"github.com/statik/site-reliability-clanker/internal/policy"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 // pathLayers returns the set of layers of cloud that the changed paths touch by their
-// place. A change to a shared module or to a deploy file of the application pack (its
+// place. A change to a shared module or to a deploy file of an application pack (its
 // directory apps/<name>/ of the platform repository) touches the layer that uses it.
-func pathLayers(cloud string, app pack.Pack, paths []string) map[string]bool {
+func pathLayers(cloud string, paths []string) map[string]bool {
 	touched := map[string]bool{}
-	appDir, appLayer := app.PlatformDir()+"/", app.Layer
 	stackPrefix := "platform/stacks/" + cloud + "/"
 	for _, changed := range paths {
 		switch {
@@ -40,9 +39,14 @@ func pathLayers(cloud string, app pack.Pack, paths []string) map[string]bool {
 			touched[layer] = true
 		case strings.HasPrefix(changed, "platform/modules/shared/platform/"):
 			touched["40-platform"] = true
-		case strings.HasPrefix(changed, "platform/modules/shared/app/"),
-			strings.HasPrefix(changed, appDir):
-			touched[appLayer] = true
+		case strings.HasPrefix(changed, "platform/modules/shared/app/"):
+			touched[AppLayer] = true
+		case packDeployFile(changed) != "":
+			touched[AppLayer] = true
+		case strings.HasPrefix(changed, drift.Dir):
+			for _, layer := range RulesLayers {
+				touched[layer] = true
+			}
 		}
 	}
 	return touched
@@ -120,7 +124,7 @@ func (o *Orchestrator) moduleLayers(cloud, commit string, paths []string) (map[s
 // place or through a module that the stack of a layer at commit uses.
 func (o *Orchestrator) touchedLayers(cloud, commit string, paths []string) (map[string]bool,
 	error) {
-	touched := pathLayers(cloud, o.App, paths)
+	touched := pathLayers(cloud, paths)
 	modules, err := o.moduleLayers(cloud, commit, paths)
 	if err != nil {
 		return nil, err
@@ -138,6 +142,11 @@ func (o *Orchestrator) changeLayers(wi WorkItem, commit string, paths []string) 
 	touched, err := o.touchedLayers(cloud, commit, paths)
 	if err != nil {
 		return nil, err
+	}
+	if wi.Kind == KindPackRemove {
+		layers, err := refuseBootstrap(cloud, touched)
+		slices.Reverse(layers)
+		return layers, err
 	}
 	if wi.Kind != KindPlatformUpdate {
 		return refuseBootstrap(cloud, touched)
@@ -182,6 +191,9 @@ func (o *Orchestrator) pullLayers(wi *WorkItem, prID int64) (forge.PullRequest, 
 	if err != nil {
 		return forge.PullRequest{}, nil, err
 	}
+	if pr.Repo == RunbooksRepo {
+		return pr, paths, o.pullFiles(wi, pr, paths)
+	}
 	layers, err := o.changeLayers(*wi, pr.HeadCommit, paths)
 	if err != nil {
 		return forge.PullRequest{}, nil, err
@@ -194,7 +206,28 @@ func (o *Orchestrator) pullLayers(wi *WorkItem, prID int64) (forge.PullRequest, 
 		return forge.PullRequest{}, nil, err
 	}
 	wi.Layers, wi.PRID, wi.Commit, wi.BaseCommit = layers, pr.ID, pr.HeadCommit, pr.BaseCommit
+	if wi.Packs, err = o.packsOfChange(*wi, paths); err != nil {
+		return forge.PullRequest{}, nil, err
+	}
 	return pr, paths, nil
+}
+
+// pullFiles gives a work item of the runbooks repository its pull request and its commits.
+// It changes no layer.
+func (o *Orchestrator) pullFiles(wi *WorkItem, pr forge.PullRequest, paths []string) error {
+	if !RunbooksWork(*wi) {
+		return fmt.Errorf("a work item of kind %s does not take a pull request of %s",
+			wi.Kind, RunbooksRepo)
+	}
+	if len(paths) == 0 {
+		return fmt.Errorf("pull request #%d changes no file of %s", pr.ID, RunbooksRepo)
+	}
+	if err := o.Forge.SetPullWorkItem(pr.ID, wi.ID); err != nil {
+		return err
+	}
+	wi.Layers, wi.Packs = []string{}, []string{}
+	wi.PRID, wi.Commit, wi.BaseCommit = pr.ID, pr.HeadCommit, pr.BaseCommit
+	return nil
 }
 
 // layerJob returns a job for one layer of the work item, with the tree of its commit. The
@@ -204,8 +237,12 @@ func (o *Orchestrator) pullLayers(wi *WorkItem, prID int64) (forge.PullRequest, 
 // terraform.tfvars files of the stacks hold those inputs.
 func (o *Orchestrator) layerJob(wi WorkItem, kind, layer string) (jobspec.Job, error) {
 	env := o.Envs[wi.Env]
+	variables, err := o.layerInputs(env)
+	if err != nil {
+		return jobspec.Job{}, err
+	}
 	spec := jobspec.Spec{Kind: kind, Env: wi.Env, Cloud: env.Cloud, Layer: layer,
-		CheckoutID: wi.ID + "/" + wi.Commit, Variables: o.layerInputs(env)}
+		CheckoutID: wi.ID + "/" + wi.Commit, Variables: variables}
 	if env.OnCloud() {
 		if len(env.Backend) == 0 {
 			return jobspec.Job{}, fmt.Errorf("%s of environment %s on %s: the control plane "+
@@ -224,20 +261,36 @@ func (o *Orchestrator) layerJob(wi WorkItem, kind, layer string) (jobspec.Job, e
 // cloudBackend returns the backend settings of a job for a layer of an environment on a
 // cloud. The state key is that of the platform contract: the layers above read layer
 // 00-bootstrap at <env>/00-bootstrap.tfstate in the bucket state_location of the region.
+// On Google Cloud the backend takes a prefix, <env>/<layer>, and no key.
 func cloudBackend(env EnvConfig, layer string) map[string]string {
 	backend := maps.Clone(env.Backend)
+	if env.Cloud == gcpCloud {
+		backend["prefix"] = env.Name + "/" + layer
+		return backend
+	}
 	backend["key"] = env.Name + "/" + layer + ".tfstate"
 	return backend
 }
 
 // layerInputs returns the variables that a job of a layer of the environment gets. On the
 // local target they are the shared variables, and the terraform.tfvars files of the
-// stacks hold the inputs of the platform contract.
-func (o *Orchestrator) layerInputs(env EnvConfig) map[string]string {
+// stacks hold the inputs of the platform contract. On a cloud they have the revisions of
+// the inputs of the host packs too, which the core keeps in its database.
+func (o *Orchestrator) layerInputs(env EnvConfig) (map[string]string, error) {
 	if !env.OnCloud() {
-		return o.JobVariables
+		return o.JobVariables, nil
 	}
-	return cloudVariables(env, o.JobVariables)
+	variables := cloudVariables(env, o.JobVariables)
+	revisions, err := o.hostRevisions(env.Name)
+	if err != nil || len(revisions) == 0 {
+		return variables, err
+	}
+	text, err := json.Marshal(revisions)
+	if err != nil {
+		return nil, fmt.Errorf("encode the revisions of the inputs of the host packs: %w", err)
+	}
+	variables[hostInputsVariable] = string(text)
+	return variables, nil
 }
 
 // cloudVariables returns the variables of a job for a layer of an environment on a cloud:
@@ -252,6 +305,9 @@ func cloudVariables(env EnvConfig, shared map[string]string) map[string]string {
 	variables["TF_VAR_env_name"] = env.Name
 	variables["TF_VAR_state_location"] = env.Backend["bucket"]
 	variables["TF_VAR_region"] = env.Region
+	if env.Cloud == gcpCloud {
+		variables["TF_VAR_project_id"] = env.Project
+	}
 	return variables
 }
 
@@ -268,12 +324,18 @@ func (o *Orchestrator) run(ctx context.Context, job *Job, spec jobspec.Job) (job
 	return result, err
 }
 
-// policyModules reads the policy rules from the runbooks repository.
+// policyModules reads the policy rules at the head of main of the runbooks repository.
 func (o *Orchestrator) policyModules() (map[string]string, error) {
 	head, err := o.Forge.Head(RunbooksRepo, "main")
 	if err != nil {
 		return nil, fmt.Errorf("find policies: %w", err)
 	}
+	return o.policyModulesAt(head)
+}
+
+// policyModulesAt reads the files of the directory policy/ at a commit of the runbooks
+// repository: path to content.
+func (o *Orchestrator) policyModulesAt(head string) (map[string]string, error) {
 	entries, err := o.Forge.Tree(RunbooksRepo, head, "policy")
 	if err != nil {
 		return nil, fmt.Errorf("list policies: %w", err)
@@ -335,7 +397,7 @@ func MaintenanceWindows(f *forge.Forge) (policy.Windows, error) {
 // wait: nothing runs there yet, so no user can see an interruption. It reads the
 // windows file at each call.
 func (o *Orchestrator) windowsFor(wi WorkItem) (policy.Windows, error) {
-	if wi.Tier != "T3" || wi.Kind == KindBlankSlate {
+	if wi.Tier != "T3" || wi.Kind == KindBlankSlate || RunbooksWork(wi) {
 		return policy.Windows{}, nil
 	}
 	return MaintenanceWindows(o.Forge)
@@ -419,11 +481,11 @@ func (o *Orchestrator) endJob(job Job, log *jobLog, jobErr error) {
 		fmt.Fprintf(log, "\nJOB FAILED: %v\n", jobErr)
 	}
 	if err := log.Close(); err != nil {
-		panic(fmt.Sprintf("job table is not writable, stopping: %v", err))
+		store.Unwritable(o.DB, "job table", err)
 	}
 	if _, err := o.DB.Exec(`UPDATE jobs SET status = $1, ended_at = $2 WHERE id = $3`, status,
 		o.now(), job.ID); err != nil {
-		panic(fmt.Sprintf("job table is not writable, stopping: %v", err))
+		store.Unwritable(o.DB, "job table", err)
 	}
 }
 
@@ -449,8 +511,14 @@ func (o *Orchestrator) planCredential(ctx context.Context, wi WorkItem, layer st
 
 // planLayer runs plan and policy for one layer and stores the result.
 func (o *Orchestrator) planLayer(ctx context.Context, wi WorkItem, layer string) (Plan, error) {
+	if err := o.needsRunner(wi.Env); err != nil {
+		return Plan{}, err
+	}
 	spec, err := o.layerJob(wi, jobspec.KindPlan, layer)
 	if err != nil {
+		return Plan{}, err
+	}
+	if err := o.inspection(wi, layer, &spec); err != nil {
 		return Plan{}, err
 	}
 	grant, cred, err := o.planCredential(ctx, wi, layer)
@@ -469,7 +537,8 @@ func (o *Orchestrator) planLayer(ctx context.Context, wi WorkItem, layer string)
 	if err != nil {
 		return Plan{}, err
 	}
-	spec.KubeConfig, spec.AWS, spec.Log = cred.KubeConfig, cred.AWS, logFile
+	cred.Into(&spec.Spec)
+	spec.Log = logFile
 	plan, err := o.runPlan(ctx, wi, layer, spec, &job, logFile)
 	denials := o.denials(ctx, job, logFile, err)
 	o.endJob(job, logFile, err)
@@ -498,14 +567,9 @@ func (o *Orchestrator) runPlan(ctx context.Context, wi WorkItem, layer string,
 		return Plan{}, fmt.Errorf("plan of %s: the runner reported hash %q for a plan of %d "+
 			"bytes with hash %s", layer, result.PlanSHA256, len(result.Plan), sha)
 	}
-	facts, err := planfacts.Parse(result.PlanJSON)
+	facts, err := o.planFacts(wi, layer, result.PlanJSON)
 	if err != nil {
 		return Plan{}, err
-	}
-	if layer == o.App.Layer {
-		if facts.Warnings, err = o.versionWarnings(wi, result.PlanJSON); err != nil {
-			return Plan{}, fmt.Errorf("plan of %s: %w", layer, err)
-		}
 	}
 	modules, err := o.policyModules()
 	if err != nil {
@@ -518,19 +582,13 @@ func (o *Orchestrator) runPlan(ctx context.Context, wi WorkItem, layer string,
 	}
 	fmt.Fprintf(logFile, "\npolicy: tier %s by rule %s\n", decision.Tier, decision.Rule)
 	plan := Plan{WorkItem: wi.ID, Layer: layer, Commit: wi.Commit, SHA256: sha,
-		Facts: facts, Policy: decision, CreatedAt: o.now()}
-	factsJSON, _ := json.Marshal(facts)
-	decisionJSON, _ := json.Marshal(decision)
-	if _, err := o.DB.Exec(`UPDATE plans SET superseded = 1 WHERE work_item = $1 AND layer = $2`,
-		wi.ID, layer); err != nil {
-		return Plan{}, fmt.Errorf("supersede old plans of %s %s: %w", wi.ID, layer, err)
+		Facts: facts, Policy: decision, CreatedAt: o.now(),
+		Rehearsal: o.rehearse(ctx, wi, layer, facts, logFile)}
+	if err := o.storePlan(&plan, result); err != nil {
+		return Plan{}, err
 	}
-	err = o.DB.QueryRow(`INSERT INTO plans (work_item, layer, commit_sha, plan_sha256,
-		plan, plan_json, facts, policy, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-		plan.WorkItem, plan.Layer, plan.Commit, plan.SHA256, result.Plan, result.PlanJSON,
-		string(factsJSON), string(decisionJSON), plan.CreatedAt).Scan(&plan.ID)
-	if err != nil {
-		return Plan{}, fmt.Errorf("record plan of %s %s: %w", wi.ID, layer, err)
+	if err := o.storeObjects(plan, result); err != nil {
+		return Plan{}, err
 	}
 	o.emit(audit.Event{Type: "plan.created", Actor: "runner", Env: wi.Env, Layer: layer,
 		WorkItem: wi.ID,
@@ -542,6 +600,50 @@ func (o *Orchestrator) runPlan(ctx context.Context, wi WorkItem, layer string,
 			"rule": decision.Rule, "tool_digest": job.ToolDigest}})
 	o.reportRefusals(wi, plan, job.ID, logFile)
 	return plan, nil
+}
+
+// planFacts reads the facts of a plan, checks that the plan stays in the scope of the work
+// item, and adds the warnings of the versions of the application layer.
+func (o *Orchestrator) planFacts(wi WorkItem, layer string, planJSON []byte) (
+	planfacts.Facts, error) {
+	facts, err := planfacts.Parse(planJSON)
+	if err != nil {
+		return planfacts.Facts{}, err
+	}
+	if err := o.checkScope(wi, layer, facts); err != nil {
+		return planfacts.Facts{}, fmt.Errorf("plan of %s: %w", layer, err)
+	}
+	if layer == o.App.Layer {
+		if facts.Warnings, err = o.versionWarnings(wi, planJSON); err != nil {
+			return planfacts.Facts{}, fmt.Errorf("plan of %s: %w", layer, err)
+		}
+	}
+	return facts, nil
+}
+
+// storePlan marks the earlier plans of the layer of the work item superseded and stores the
+// plan with the bytes and the JSON form of the result. It sets the ID of the plan.
+func (o *Orchestrator) storePlan(plan *Plan, result jobspec.Result) error {
+	factsJSON, _ := json.Marshal(plan.Facts)
+	decisionJSON, _ := json.Marshal(plan.Policy)
+	rehearsalJSON := ""
+	if plan.Rehearsal != nil {
+		encoded, _ := json.Marshal(plan.Rehearsal)
+		rehearsalJSON = string(encoded)
+	}
+	if _, err := o.DB.Exec(`UPDATE plans SET superseded = 1 WHERE work_item = $1 AND layer = $2`,
+		plan.WorkItem, plan.Layer); err != nil {
+		return fmt.Errorf("supersede old plans of %s %s: %w", plan.WorkItem, plan.Layer, err)
+	}
+	err := o.DB.QueryRow(`INSERT INTO plans (work_item, layer, commit_sha, plan_sha256,
+		plan, plan_json, facts, policy, rehearsal, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+		plan.WorkItem, plan.Layer, plan.Commit, plan.SHA256, result.Plan, result.PlanJSON,
+		string(factsJSON), string(decisionJSON), rehearsalJSON, plan.CreatedAt).Scan(&plan.ID)
+	if err != nil {
+		return fmt.Errorf("record plan of %s %s: %w", plan.WorkItem, plan.Layer, err)
+	}
+	return nil
 }
 
 // reportRefusals writes the refusals of the plan guard into the log of the plan job and the
@@ -584,11 +686,14 @@ func refusal(plan Plan) error {
 		strings.Join(plan.Policy.RefusalTexts(), "; "))
 }
 
-// failedBy names the actor of a failure: the policy for a refused plan, the runner for
-// the other failures of a job.
+// failedBy names the actor of a failure: the policy for a refused plan, the orchestrator
+// for a plan in an environment without a runner, the runner for the other failures of a job.
 func failedBy(err error) string {
-	if errors.Is(err, errPlanRefused) {
+	switch {
+	case errors.Is(err, errPlanRefused):
 		return "policy"
+	case errors.Is(err, ErrNoRunner):
+		return "orchestrator"
 	}
 	return "runner"
 }
@@ -614,12 +719,27 @@ type planned struct {
 	deferred []string
 	// changes is set when a plan changes a resource or an output.
 	changes bool
+	// rules is set when the pull request changes the rules of drift of the environment. Its
+	// work item waits for approval also when its plans change nothing: the next plans keep
+	// or ignore what the rules say.
+	rules bool
 }
 
 // planLayers plans every layer of the work item that can be planned now, and stores a
-// preview of each layer that is planned at apply time.
+// preview of each layer that is planned at apply time. A change of the rules of drift
+// gets the floor of its tier (drift.Change.Floor).
 func (o *Orchestrator) planLayers(ctx context.Context, wi WorkItem) (planned, error) {
-	result := planned{tier: "T0", rule: "no-changes", deferred: []string{}}
+	// A layer that waits for the layers below it would be planned at apply time, by a
+	// runner too: without a runner the work item must not wait for an approval.
+	if err := o.needsRunner(wi.Env); err != nil && len(wi.Layers) > 0 {
+		return planned{}, err
+	}
+	change, err := o.rulesChange(wi)
+	if err != nil {
+		return planned{}, err
+	}
+	result := planned{tier: "T0", rule: "no-changes", deferred: []string{},
+		rules: change.Changed()}
 	for _, layer := range wi.Layers {
 		if !o.canPlan(wi.Env, layer) {
 			result.deferred = append(result.deferred, layer)
@@ -637,12 +757,16 @@ func (o *Orchestrator) planLayers(ctx context.Context, wi WorkItem) (planned, er
 	if len(result.deferred) > 0 && result.tier < "T3" {
 		result.tier, result.rule = "T3", "deferred-layers"
 	}
-	return result, o.previewLayers(wi, result.deferred)
+	if tier, rule := change.Floor(); tier > result.tier {
+		result.tier, result.rule = tier, rule
+	}
+	return result, o.previewLayers(ctx, wi, result.deferred)
 }
 
 // PlanWorkItem plans every layer of the work item that can be planned now, assigns the tier
 // and moves the work item to AwaitingApproval. Layers that cannot be planned yet are planned
-// at apply time and must then stay inside the create-only envelope.
+// at apply time and must then stay inside the create-only envelope. A superseded work item is
+// not planned: PlanWorkItem returns it as it is.
 func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, error) {
 	wi, err := o.Get(id)
 	if err != nil {
@@ -650,6 +774,13 @@ func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, e
 	}
 	unlock := o.lockEnv(wi.Env)
 	defer unlock()
+	// A newer update of the platform code can supersede this one while it waits for the lock.
+	if wi, err = o.Get(id); err != nil || wi.State == StateSuperseded {
+		return wi, err
+	}
+	if RunbooksWork(wi) {
+		return o.planRunbooks(ctx, wi, false)
+	}
 	if err := o.pinCommit(&wi); err != nil {
 		return wi, o.fail(&wi, "forge", fmt.Errorf("find the commit to plan: %w", err))
 	}
@@ -660,8 +791,16 @@ func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, e
 		}
 		return wi, err
 	}
-	tier, rule, deferred, changes := planned.tier, planned.rule, planned.deferred, planned.changes
-	if changes || len(deferred) > 0 {
+	return o.endPlan(ctx, wi, planned)
+}
+
+// endPlan gives a planned work item its tier. It ends Done when its plans change nothing,
+// and waits for approval otherwise. Then an update of the platform code supersedes the
+// older updates of its environment.
+func (o *Orchestrator) endPlan(ctx context.Context, wi WorkItem, p planned) (WorkItem, error) {
+	tier, rule := p.tier, p.rule
+	reviewed := p.changes || len(p.deferred) > 0 || p.rules
+	if reviewed {
 		tier, rule = o.review(ctx, wi, tier, rule)
 	}
 	wi.Tier, wi.TierRule = tier, rule
@@ -670,11 +809,18 @@ func (o *Orchestrator) PlanWorkItem(ctx context.Context, id string) (WorkItem, e
 	}
 	o.emit(audit.Event{Type: "policy.evaluated", Actor: "policy", Env: wi.Env, WorkItem: wi.ID,
 		Summary: fmt.Sprintf("%s is tier %s by rule %s", wi.Title, tier, rule),
-		Data:    map[string]any{"tier": tier, "rule": rule, "deferred_layers": deferred}})
-	if !changes && len(deferred) == 0 {
-		return o.endUnchanged(wi)
+		Data:    map[string]any{"tier": tier, "rule": rule, "deferred_layers": p.deferred}})
+	var err error
+	if !reviewed {
+		wi, err = o.endUnchanged(wi)
+	} else {
+		wi, err = o.requestApproval(ctx, wi, false)
 	}
-	return o.requestApproval(ctx, wi, false)
+	if err != nil {
+		return wi, err
+	}
+	_, err = o.supersedeOlderUpdates(wi)
+	return wi, err
 }
 
 // endUnchanged ends a work item whose plans change nothing. The pull request of a release
@@ -693,14 +839,26 @@ func (o *Orchestrator) endUnchanged(wi WorkItem) (WorkItem, error) {
 
 // requestApproval writes the explanation of a planned work item and asks for the approvals
 // that its tier needs. again is true when a new plan replaced an approved plan. A work item
-// whose number of approvers cannot be read fails: nobody can approve it.
+// whose number of approvers or whose plans cannot be read fails: nobody can approve it, and
+// the request must name what the plans destroy.
 func (o *Orchestrator) requestApproval(ctx context.Context, wi WorkItem, again bool) (
 	WorkItem, error) {
 	need, err := o.ApproversRequired(wi.Tier)
 	if err != nil {
 		return wi, o.setState(&wi, StateFailed, "orchestrator", err.Error())
 	}
-	o.explain(ctx, &wi)
+	plans, err := o.Plans(wi.ID, false)
+	if err != nil {
+		return wi, o.setState(&wi, StateFailed, "orchestrator", err.Error())
+	}
+	o.explain(ctx, &wi, plans)
+	return o.askApproval(wi, plans, need, again)
+}
+
+// askApproval moves a work item with its explanation to AwaitingApproval and records the
+// request for the need approvers, with what the plans destroy.
+func (o *Orchestrator) askApproval(wi WorkItem, plans []Plan, need int, again bool) (WorkItem,
+	error) {
 	reason := fmt.Sprintf("tier %s needs %d approvers", wi.Tier, need)
 	summary := "Approval needed: " + wi.Title
 	if again {
@@ -710,11 +868,32 @@ func (o *Orchestrator) requestApproval(ctx context.Context, wi WorkItem, again b
 	if err := o.setState(&wi, StateAwaitingApproval, "orchestrator", reason); err != nil {
 		return WorkItem{}, err
 	}
+	data := map[string]any{"tier": wi.Tier, "rule": wi.TierRule,
+		"sentence": wi.Explanation.Sentence, "approvers_required": need, "title": wi.Title}
+	if lines := destructiveLines(plans); len(lines) > 0 {
+		data["destroys"] = lines
+	}
+	if warnings := o.permissionWarnings(wi.ID); len(warnings) > 0 {
+		data["permission_warnings"] = warnings
+	}
+	o.proposalFacts(wi, data)
 	o.emit(audit.Event{Type: "approval.requested", Actor: "orchestrator", Env: wi.Env,
-		WorkItem: wi.ID, Summary: summary,
-		Data: map[string]any{"tier": wi.Tier, "rule": wi.TierRule,
-			"sentence": wi.Explanation.Sentence, "approvers_required": need, "title": wi.Title}})
+		WorkItem: wi.ID, Summary: summary, Data: data})
 	return wi, nil
+}
+
+// destructiveLines returns one line for each resource that the plans destroy or replace, for
+// example "destroy aws_db_instance.main in 30-data". The request for approval carries them,
+// because the sentence of the request can come from a model.
+func destructiveLines(plans []Plan) []string {
+	lines := []string{}
+	for _, plan := range plans {
+		for _, change := range plan.Facts.Destructive() {
+			lines = append(lines, fmt.Sprintf("%s %s in %s", change.Action, change.Address,
+				plan.Layer))
+		}
+	}
+	return lines
 }
 
 // ReviewRule is the tier rule of a work item whose tier the adversarial review made higher.
@@ -756,11 +935,7 @@ func (o *Orchestrator) review(ctx context.Context, wi WorkItem, tier, rule strin
 	return final, finalRule
 }
 
-func (o *Orchestrator) explain(ctx context.Context, wi *WorkItem) {
-	plans, err := o.Plans(wi.ID, false)
-	if err != nil {
-		plans = nil
-	}
+func (o *Orchestrator) explain(ctx context.Context, wi *WorkItem, plans []Plan) {
 	explanation := TemplateExplanation(*wi, plans)
 	if o.Hooks.Explain != nil {
 		written, err := o.Hooks.Explain(ctx, *wi, plans)
@@ -772,8 +947,26 @@ func (o *Orchestrator) explain(ctx context.Context, wi *WorkItem) {
 			explanation = written
 		}
 	}
+	if refusal := o.refusedRollback(*wi); refusal != "" {
+		explanation.Rollback = refusal
+	}
 	wi.Explanation = explanation
 	wi.Summary = explanation.Sentence
+}
+
+// refusedRollback returns the rollback text of the approval page when the core will not roll
+// back the change after a failed verification, or "" when it will. Neither the template nor
+// the model reads the release records, so the text comes from the check that the
+// verification uses.
+func (o *Orchestrator) refusedRollback(wi WorkItem) string {
+	if wi.PRID == 0 || wi.RollbackOf != "" {
+		return ""
+	}
+	refusal := o.rollbackRefusal(wi)
+	if refusal == "" {
+		return ""
+	}
+	return "No automatic rollback if the verification fails: " + refusal
 }
 
 // TemplateExplanation builds the approval text from plan facts alone, without a model.
@@ -799,9 +992,24 @@ func TemplateExplanation(wi WorkItem, plans []Plan) Explanation {
 		Duration:     "Not estimated",
 		PreChecks:    []string{"The plan is saved and its hash is bound to the approval"},
 		Backup:       "No backup step is part of this change",
-		Rollback:     "Revert the pull request and apply the previous commit",
+		Rollback:     templateRollback(wi),
 		Verification: "Health and version checks after the apply",
 		IfDeferred:   "The change stays in the queue. Nothing runs without approval.",
 		Source:       "template",
 	}
+}
+
+// templateRollback says what follows a failed verification, by the rule of verify: the core
+// reverts the pull request of a change, and it rolls back neither a rollback nor a work item
+// without a pull request.
+func templateRollback(wi WorkItem) string {
+	switch {
+	case wi.RollbackOf != "":
+		return "No automatic rollback if the verification fails: the control plane does not " +
+			"roll back a rollback. Fix forward"
+	case wi.PRID == 0:
+		return "No automatic rollback if the verification fails: the work item has no pull " +
+			"request to revert. Fix forward"
+	}
+	return "Revert the pull request and apply the previous commit"
 }

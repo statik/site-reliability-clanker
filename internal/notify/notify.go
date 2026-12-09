@@ -15,6 +15,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/scrub"
+	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 // Message is the channel-neutral content of a notification. Every field comes from event
@@ -178,7 +179,9 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 			m.Facts = append(m.Facts, [2]string{label, scrub.Text(value)})
 		}
 	}
+	add("Destroys or replaces", destroysText(e.Data["destroys"]))
 	add("Work item", e.WorkItem)
+	addProposal(add, e)
 	add("Environment", e.Env)
 	add("Layer", e.Layer)
 	for _, key := range []string{"tier", "rule", "decision", "identity", "expires", "reason"} {
@@ -196,11 +199,82 @@ func (n *Notifier) message(e audit.Event, route Route) Message {
 		m.Sentence = m.Body
 	}
 	if e.Type == "approval.requested" {
+		for _, warning := range textList(e.Data["permission_warnings"]) {
+			add("Warning", warning)
+		}
 		m.Body += " Open the dashboard and sign in to decide. You cannot approve from this message."
 		m.Body = strings.TrimSpace(m.Body)
 	}
 	add("Time", e.TS)
 	return m
+}
+
+// addProposal adds the author and the branch of a change that a person proposed with a push
+// to the facts of its request for approval.
+func addProposal(add func(label, value string), e audit.Event) {
+	if e.Type != "approval.requested" {
+		return
+	}
+	author, _ := e.Data["author"].(string)
+	branch, _ := e.Data["branch"].(string)
+	add("Proposed by", author)
+	add("Branch", branch)
+}
+
+// A message names at most maxDestroysShown destroyed or replaced resources, in at most
+// maxDestroysText characters: a field of Slack holds 2,000 characters, and the Discord
+// adapter cuts a field at 1,000. A teardown destroys many resources with long addresses; the
+// page of the work item lists them all.
+const (
+	maxDestroysShown = 10
+	maxDestroysText  = 900
+)
+
+// destroysText returns the number and the first names of the resources that the plans of a
+// request for approval destroy or replace, or "" when they destroy nothing. The value is the
+// field destroys of the event.
+func destroysText(value any) string {
+	lines := textList(value)
+	if len(lines) == 0 {
+		return ""
+	}
+	text := fmt.Sprintf("%d:", len(lines))
+	shown := 0
+	for _, line := range lines {
+		if shown == maxDestroysShown || len(text)+len(line)+2 > maxDestroysText {
+			break
+		}
+		if shown > 0 {
+			text += ";"
+		}
+		text += " " + line
+		shown++
+	}
+	switch more := len(lines) - shown; {
+	case shown == 0:
+		text += " the page of the work item lists them"
+	case more > 0:
+		text += fmt.Sprintf(" (%d more on the page of the work item)", more)
+	}
+	return text
+}
+
+// textList returns the strings of a list in the data of an event: a []string as the core
+// writes it, or a []any as it reads back from JSON.
+func textList(value any) []string {
+	switch list := value.(type) {
+	case []string:
+		return list
+	case []any:
+		texts := []string{}
+		for _, item := range list {
+			if text, ok := item.(string); ok {
+				texts = append(texts, text)
+			}
+		}
+		return texts
+	}
+	return nil
 }
 
 func severity(eventType string) string {
@@ -228,7 +302,8 @@ func (n *Notifier) deliver(ctx context.Context, route Route, seq int64, m Messag
 		}
 		adapter, ok := n.adapters[channel]
 		if !ok {
-			n.record(seq, channel, "", "skipped", 0, "the channel is not configured", m.Title)
+			n.record(seq, channel, "", "notify.skipped", 0, "the channel is not configured",
+				m.Title)
 			continue
 		}
 		target := strings.Join(adapter.Targets(route.Audience), ", ")
@@ -244,35 +319,33 @@ func (n *Notifier) deliver(ctx context.Context, route Route, seq int64, m Messag
 			}
 			time.Sleep(time.Duration(attempts) * 300 * time.Millisecond)
 		}
-		status, errText := "sent", ""
+		eventType, errText := "notify.sent", ""
 		if err != nil {
-			status, errText = "failed", scrub.Text(err.Error())
+			eventType, errText = "notify.failed", scrub.Text(err.Error())
 		}
-		n.record(seq, channel, target, status, attempts, errText, m.Title)
+		n.record(seq, channel, target, eventType, attempts, errText, m.Title)
 	}
 }
 
-func (n *Notifier) record(seq int64, channel, target, status string, attempts int, errText,
+// record writes a delivery with the status of its event type (notify.sent, notify.failed or
+// notify.skipped) and records the event.
+func (n *Notifier) record(seq int64, channel, target, eventType string, attempts int, errText,
 	subject string) {
+	status := strings.TrimPrefix(eventType, "notify.")
 	at := n.clock.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	if _, err := n.db.Exec(`INSERT INTO deliveries (event_seq, channel, target, status,
 		attempts, error, subject, at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, seq, channel, target, status,
 		attempts, errText, subject, at); err != nil {
-		panic(fmt.Sprintf("delivery table is not writable, stopping: %v", err))
+		store.Unwritable(n.db, "delivery table", err)
 	}
-	eventType := "notify." + status
-	_, err := n.log.Append(audit.Event{Type: eventType, Actor: "notifier",
+	n.log.MustAppend(audit.Event{Type: eventType, Actor: "notifier",
 		Summary: fmt.Sprintf("%s to %s: %s", channel, target, subject),
 		Data: map[string]any{"event_seq": seq, "channel": channel, "target": target,
 			"attempts": attempts, "error": errText}})
-	if err != nil {
-		panic(fmt.Sprintf("audit log is not writable, stopping: %v", err))
-	}
 }
 
 func (n *Notifier) audit(eventType string, e audit.Event, channel, target, errText string) {
-	n.record(e.Seq, channel, target, strings.TrimPrefix(eventType, "notify."), 0, errText,
-		e.Summary)
+	n.record(e.Seq, channel, target, eventType, 0, errText, e.Summary)
 }
 
 // FlushDigest sends one digest message for each route that collected events.

@@ -116,7 +116,8 @@ build_app() {
   for arch in arm64 x86_64; do
     xcrun swiftc -O -swift-version 5 -warnings-as-errors -target "$arch-apple-macos$MIN_MACOS" \
       -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-      -o "$work/shell-$arch" macos/App/*.swift macos/App/Updates/*.swift
+      -o "$work/shell-$arch" macos/App/*.swift macos/App/Updates/*.swift macos/App/Wizard/*.swift \
+      macos/App/Tunnel/*.swift
   done
   lipo -create "$work/shell-arm64" "$work/shell-x86_64" -output "$app/Contents/MacOS/SRC"
   embed_sparkle

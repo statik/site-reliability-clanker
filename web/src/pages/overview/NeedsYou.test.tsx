@@ -110,6 +110,28 @@ describe("Needs you", () => {
       { text: "Review and decide", href: "/work/WI-0008" }]);
   });
 
+  it("lists an incident that needs a human with its kind and opens it", () => {
+    const incident: WorkItem = { ...testDetail().work_item, id: "WI-0009", kind: "incident",
+      state: "NeedsHuman", tier: "", title: "Incident: errors", layers: [] };
+    show(<NeedsYou waiting={[incident, ...waiting("WI-0007")]} />);
+    expect(host.textContent).toContain("WI-0009 · Incident: errors");
+    expect(host.textContent).toContain("This incident needs your decision");
+    expect(host.textContent).not.toContain("No tier yet");
+    expect(links()[0]).toEqual({ text: "Review and decide", href: "/work/WI-0009" });
+    session.role = "viewer";
+    show(<NeedsYou waiting={[incident]} />);
+    expect(host.textContent).toContain("This incident waits for an approver");
+  });
+
+  it("does not tell the person who asked for a run that it waits for that person", () => {
+    const run: WorkItem = { ...testDetail().work_item, id: "WI-0011",
+      kind: "runbook:restart-component", state: "AwaitingApproval", tier: "T1",
+      title: "Runbook: restart-component", layers: [] };
+    show(<NeedsYou waiting={[run]} />);
+    expect(host.textContent).toContain("This run waits for a decision");
+    expect(host.textContent).not.toContain("your decision");
+  });
+
   it("does not ask a viewer to decide", () => {
     session.role = "viewer";
     show(<NeedsYou waiting={waiting("WI-0007")} />);
@@ -134,7 +156,9 @@ describe("the catch-up", () => {
 
 function environment(open: number): EnvironmentSummary {
   return { name: "test-env", cloud: "aws", layers: {}, versions: {}, health: null, app_url: "",
-    open_work_items: open, deployed: true, snapshot_ts: "", start_blocker: "deployed" };
+    open_work_items: open, deployed: true, snapshot_ts: "", start_blocker: "deployed",
+    no_runner: "",
+    packs: [] };
 }
 
 describe("the tile of an environment", () => {

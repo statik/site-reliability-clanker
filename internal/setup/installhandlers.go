@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"net/http"
@@ -9,13 +10,14 @@ import (
 )
 
 // AWSDetails is what the step "Names and tags" shows: the zones of the account, what a dry
-// run of a launch says about the required tags, and the values of home.tfvars that are not
-// private.
+// run of a launch says about the required tags, the effective tag policy of the account,
+// and the values of home.tfvars that are not private.
 type AWSDetails struct {
 	Zones       []Zone      `json:"zones"`
 	ZonesError  string      `json:"zones_error,omitempty"`
 	Launch      LaunchCheck `json:"launch"`
 	LaunchError string      `json:"launch_error,omitempty"`
+	TagPolicy   TagPolicy   `json:"tag_policy"`
 	// SavedZone, SavedTagKeys and SavedModelKey come from home.tfvars. The values of the
 	// tags and the key stay in the file.
 	SavedZone     string   `json:"saved_zone"`
@@ -28,6 +30,16 @@ type AWSDetails struct {
 	Checkout     string `json:"checkout"`
 	Nanos        string `json:"nanos"`
 	Directory    string `json:"directory"`
+	// DatabaseClasses are the classes of the database with their prices, and
+	// SavedDatabaseClass the class of home.tfvars, or "". DatabaseStorage is the storage of
+	// the database and the limit of its growth, with their prices.
+	DatabaseClasses    []DatabaseClass `json:"database_classes"`
+	SavedDatabaseClass string          `json:"saved_database_class"`
+	DatabaseStorage    DatabaseStorage `json:"database_storage"`
+	// SavedBackupDays is the number of days of backups of home.tfvars, or 0, and
+	// SavedMultiAZ its choice of a standby in a second zone, or nil without home.tfvars.
+	SavedBackupDays int   `json:"saved_backup_days"`
+	SavedMultiAZ    *bool `json:"saved_multi_az"`
 }
 
 // checkoutOf returns the checkout that a run of the state builds from, or "" when the run
@@ -62,8 +74,20 @@ func (s *Server) knowsRun(state State) bool {
 	return s.checkoutOf(state) != "" || s.deploysRelease(state) != ""
 }
 
-// awsPlan returns the plan for the choices of the state and what the run deploys.
+// awsPlan returns the plan for the choices of the state and what the run deploys. Without
+// a chosen class, days of backups or standby of the database it shows those of home.tfvars,
+// which the run keeps. A
+// home.tfvars that cannot be read shows the default here; the review reads it again and
+// reports the error.
 func (s *Server) awsPlan(state State) *AWSPlan {
+	if (state.DatabaseClass == "" || state.BackupDays == 0 || state.MultiAZ == nil) &&
+		state.Env != "" {
+		if saved, _, err := s.installer.Defaults(state.Env); err == nil {
+			state.DatabaseClass = cmp.Or(state.DatabaseClass, saved.DatabaseClass)
+			state.BackupDays = cmp.Or(state.BackupDays, saved.BackupDays)
+			state.MultiAZ = cmp.Or(state.MultiAZ, &saved.MultiAZ)
+		}
+	}
 	return awsPlan(state, s.deploysRelease(state))
 }
 
@@ -92,12 +116,13 @@ func (s *Server) getDetails(r *http.Request) (any, error) {
 		return nil, err
 	}
 	details := AWSDetails{Zones: []Zone{}, Checkout: state.Source, Nanos: state.Nanos,
-		SavedTagKeys: []string{}, Release: s.programRelease(), FromCheckout: state.FromCheckout}
+		SavedTagKeys: []string{}, Release: s.programRelease(), FromCheckout: state.FromCheckout,
+		DatabaseClasses: DatabaseClasses(), DatabaseStorage: databaseStorage()}
 	if details.Checkout == "" {
 		details.Checkout = s.cfg.Checkout
 	}
 	if details.Nanos == "" {
-		details.Nanos = DefaultNanos
+		details.Nanos = releaseNanos(s.cfg.Release)
 	}
 	if details.Zones, err = account.Zones(r.Context()); err != nil {
 		details.ZonesError = err.Error()
@@ -109,30 +134,42 @@ func (s *Server) getDetails(r *http.Request) (any, error) {
 	if details.Launch.RequiredTags == nil {
 		details.Launch.RequiredTags = []string{}
 	}
-	saved, _, err := s.installer.Defaults(state.Env)
+	details.TagPolicy = account.TagPolicy(r.Context())
+	saved, exists, err := s.installer.Defaults(state.Env)
 	if err != nil {
 		return nil, err
 	}
 	details.SavedZone, details.SavedModelKey = saved.ZoneID, saved.ModelKey != ""
+	details.SavedDatabaseClass, details.SavedBackupDays = saved.DatabaseClass, saved.BackupDays
+	if exists {
+		details.SavedMultiAZ = &saved.MultiAZ
+	}
 	details.SavedTagKeys = append(details.SavedTagKeys, slices.Sorted(maps.Keys(saved.Tags))...)
 	details.Directory, err = s.installer.Directory(state.Env)
 	return details, err
 }
 
-// postDetails records the zone, the required tags, the checkout and the kernel. The values
-// of the tags stay in memory until the installer writes them to home.tfvars. A release
-// build deploys its release unless the person chooses the build from a checkout, for
-// development; a development build always needs the checkout.
+// postDetails records the zone, the required tags, the checkout, the kernel and the class
+// of the database. The values of the tags stay in memory until the installer writes them to
+// home.tfvars. A release build deploys its release unless the person chooses the build from
+// a checkout, for development; a development build always needs the checkout. No class
+// keeps the class of home.tfvars.
 func (s *Server) postDetails(r *http.Request) (any, error) {
 	var body struct {
-		ZoneID       string            `json:"zone_id"`
-		Tags         map[string]string `json:"tags"`
-		FromCheckout bool              `json:"from_checkout"`
-		Checkout     string            `json:"checkout"`
-		Nanos        string            `json:"nanos"`
+		ZoneID        string            `json:"zone_id"`
+		Tags          map[string]string `json:"tags"`
+		FromCheckout  bool              `json:"from_checkout"`
+		Checkout      string            `json:"checkout"`
+		Nanos         string            `json:"nanos"`
+		DatabaseClass string            `json:"database_class"`
+		BackupDays    int               `json:"backup_days"`
+		MultiAZ       *bool             `json:"multi_az"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
+	}
+	if err := checkDatabaseChoice(body.DatabaseClass, body.BackupDays); err != nil {
+		return nil, invalid("%v", err)
 	}
 	account, state, err := s.placedAccount()
 	if err != nil {
@@ -146,7 +183,7 @@ func (s *Server) postDetails(r *http.Request) (any, error) {
 		return nil, invalid("the zone %s (%s) cannot hold the names: %s", zone.Name, zone.ID,
 			zone.Reason)
 	}
-	tags, err := s.checkTags(state.Env, body.Tags)
+	tags, err := s.checkTags(r.Context(), account, state.Env, body.Tags)
 	if err != nil {
 		return nil, err
 	}
@@ -154,18 +191,17 @@ func (s *Server) postDetails(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if body.Nanos == "" {
-		body.Nanos = DefaultNanos
-	}
-	if !nanosVersionPattern.MatchString(body.Nanos) {
-		return nil, invalid("the Nanos version %q is not valid: use the version of a release, "+
-			"for example %s", body.Nanos, DefaultNanos)
+	nanos, err := s.chosenNanos(body.Nanos, fromCheckout)
+	if err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state.ZoneID, s.state.ZoneName = zone.ID, zone.Name
 	s.state.TagKeys = slices.Sorted(maps.Keys(tags))
-	s.state.Source, s.state.FromCheckout, s.state.Nanos = source, fromCheckout, body.Nanos
+	s.state.Source, s.state.FromCheckout, s.state.Nanos = source, fromCheckout, nanos
+	s.state.DatabaseClass, s.state.BackupDays = body.DatabaseClass, body.BackupDays
+	s.state.MultiAZ = body.MultiAZ
 	s.tags = tags
 	s.review = nil
 	return s.state, s.save()
@@ -195,14 +231,37 @@ func (s *Server) chosenCheckout(state State, dir string, chosen bool) (string, b
 	return source.dir, true, nil
 }
 
-// checkTags checks the keys and the values of the required tags. An empty value keeps the
-// value of home.tfvars, which must then have one.
-func (s *Server) checkTags(env string, tags map[string]string) (map[string]string, error) {
+// chosenNanos checks the kernel of the form and returns the one to keep in the state: ""
+// for the kernel of the release, so that a later release with another kernel takes its own.
+// A release build that deploys its release with another kernel makes the image with ops,
+// which the step "Check this machine" did not check.
+func (s *Server) chosenNanos(nanos string, fromCheckout bool) (string, error) {
+	kernel := releaseNanos(s.cfg.Release)
+	if nanos == "" || nanos == kernel {
+		return "", nil
+	}
+	if !nanosVersionPattern.MatchString(nanos) {
+		return "", invalid("the Nanos version %q is not valid: use the version of a release, "+
+			"for example %s", nanos, kernel)
+	}
+	if s.cfg.Release != nil && !fromCheckout && !opsCheck().OK {
+		return "", invalid("the release %s brings its image of the core with Nanos %s. Another "+
+			"kernel needs ops on this machine to make the image: install it from "+
+			"https://ops.city, or keep Nanos %s", s.cfg.Release.Version, kernel, kernel)
+	}
+	return nanos, nil
+}
+
+// checkTags checks the keys and the values of the required tags, also against the tag
+// policy of the organization. An empty value keeps the value of home.tfvars, which must then
+// have one, and which the policy checks too.
+func (s *Server) checkTags(ctx context.Context, account AWS, env string,
+	tags map[string]string) (map[string]string, error) {
 	saved, _, err := s.installer.Defaults(env)
 	if err != nil {
 		return nil, err
 	}
-	kept := map[string]string{}
+	kept, values := map[string]string{}, map[string]string{}
 	for key, value := range tags {
 		key = strings.TrimSpace(key)
 		if key == "" || len(key) > 128 {
@@ -211,7 +270,10 @@ func (s *Server) checkTags(env string, tags map[string]string) (map[string]strin
 		if value == "" && saved.Tags[key] == "" {
 			return nil, invalid("give a value for the tag %s", key)
 		}
-		kept[key] = value
+		kept[key], values[key] = value, cmp.Or(value, saved.Tags[key])
+	}
+	if refused, _ := account.TagPolicy(ctx).Check(values); len(refused) > 0 {
+		return nil, invalid("%s", strings.Join(refused, "; "))
 	}
 	return kept, nil
 }
@@ -226,7 +288,8 @@ func (s *Server) installInput() InstallInput {
 		Region: state.Region, Network: state.Network, Subnets: state.Subnets,
 		RouterGroup: state.RouterGroup, AccessCIDRs: append([]string{}, state.AccessCIDRs...),
 		ZoneID: state.ZoneID, Tags: maps.Clone(s.tags), ModelKey: s.key, Nanos: state.Nanos,
-		Source: s.checkoutOf(state), T3Approvers: state.T3Approvers, Downgrade: s.downgrade}
+		Source: s.checkoutOf(state), T3Approvers: state.T3Approvers, Downgrade: s.downgrade,
+		DatabaseClass: state.DatabaseClass, BackupDays: state.BackupDays, MultiAZ: state.MultiAZ}
 	switch state.KeyChoice {
 	case ModelBedrock:
 		in.ModelProvider, in.BedrockModels = ProviderBedrock, maps.Clone(state.BedrockModels)
@@ -380,7 +443,12 @@ func (s *Server) checkAWSModel(state State) error {
 // postRemove starts the removal of the environment on AWS. The person must type the name
 // of the environment.
 func (s *Server) postRemove(r *http.Request) (any, error) {
-	var body struct{ Env string }
+	var body struct {
+		Env string
+		// FinalSnapshot chooses the final snapshot of the database. Without it the removal
+		// takes one.
+		FinalSnapshot *bool `json:"final_snapshot"`
+	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
@@ -397,7 +465,7 @@ func (s *Server) postRemove(r *http.Request) (any, error) {
 		return nil, invalid("type the name of the environment, %s, to remove it", state.Env)
 	}
 	input := InstallInput{Env: state.Env, Profile: session.Profile, Keys: session.Keys,
-		Region: state.Region}
+		Region: state.Region, NoFinalSnapshot: body.FinalSnapshot != nil && !*body.FinalSnapshot}
 	err := s.startJob("remove", func(ctx context.Context, current *job) error {
 		report := current.report(RemoveSteps)
 		report.SignIn = s.waitForSignIn(current)

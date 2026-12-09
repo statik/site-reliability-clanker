@@ -6,37 +6,20 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 )
 
-// The stand-ins answer from files in $FAKE_DIR, so that each test says what AWS and ops
-// do. An answer can change once ops has run. The stand-ins log each call there. Neither one
-// calls anything.
-const fakeAWS = `#!/usr/bin/env bash
-set -euo pipefail
-echo "$*" >>"${FAKE_DIR}/aws.calls"
-answer="${FAKE_DIR}/aws-$1-$2"
-if [ -f "${FAKE_DIR}/ops.args" ] && [ -f "${answer}.after-ops.json" ]; then
-  cat "${answer}.after-ops.json"
-  exit 0
-fi
-if [ -f "${answer}.fail" ]; then
-  cat "${answer}.fail" >&2
-  exit 254
-fi
-if [ -f "${answer}.json" ]; then
-  cat "${answer}.json"
-  exit 0
-fi
-echo "the stand-in has no answer for: aws $*" >&2
-exit 1
-`
-
+// The stand-in of ops answers from files in $FAKE_DIR, so that each test says what ops
+// does, and keeps its arguments, its environment and its configuration there. It calls
+// nothing.
 const fakeOps = `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$@" >"${FAKE_DIR}/ops.args"
@@ -65,13 +48,16 @@ const (
 	testSnapshotID = "snap-0a1b2c3d4e5f60718"
 )
 
-// stage is the directory of the stand-ins of one test.
+// stage is the directory of the stand-in of ops of one test, and the account that the AWS
+// SDK calls.
 type stage struct {
-	t   *testing.T
-	dir string
+	t       *testing.T
+	dir     string
+	account *awstest.Account
 }
 
-// newStage puts the stand-ins first in PATH. Without ops, PATH and HOME hold no ops.
+// newStage puts the stand-in of ops first in PATH and starts an account without images.
+// Without ops, PATH and HOME hold no ops.
 func newStage(t *testing.T, withOps bool) stage {
 	t.Helper()
 	dir := t.TempDir()
@@ -79,14 +65,13 @@ func newStage(t *testing.T, withOps bool) stage {
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(bin, "aws"), fakeAWS, 0o755)
 	if withOps {
 		write(t, filepath.Join(bin, "ops"), fakeOps, 0o755)
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	t.Setenv("HOME", dir)
 	t.Setenv("FAKE_DIR", dir)
-	return stage{t: t, dir: dir}
+	return stage{t: t, dir: dir, account: awstest.Start(t, &awstest.Account{})}
 }
 
 func write(t *testing.T, path, text string, mode os.FileMode) {
@@ -94,22 +79,6 @@ func write(t *testing.T, path, text string, mode os.FileMode) {
 	if err := os.WriteFile(path, []byte(text), mode); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// answer makes `aws <service> <operation>` print the text.
-func (s stage) answer(service, operation, text string) {
-	write(s.t, filepath.Join(s.dir, "aws-"+service+"-"+operation+".json"), text, 0o644)
-}
-
-// answerAfterOps makes `aws <service> <operation>` print the text once ops has run.
-func (s stage) answerAfterOps(service, operation, text string) {
-	write(s.t, filepath.Join(s.dir, "aws-"+service+"-"+operation+".after-ops.json"), text,
-		0o644)
-}
-
-// refuse makes `aws <service> <operation>` fail with the text.
-func (s stage) refuse(service, operation, text string) {
-	write(s.t, filepath.Join(s.dir, "aws-"+service+"-"+operation+".fail"), text, 0o644)
 }
 
 func (s stage) read(name string) string {
@@ -121,24 +90,28 @@ func (s stage) read(name string) string {
 	return string(data)
 }
 
-// awsCalls returns the calls of the aws stand-in without the options that every call has.
-func (s stage) awsCalls() []string {
-	data, err := os.ReadFile(filepath.Join(s.dir, "aws.calls"))
-	if os.IsNotExist(err) {
-		return nil
+// operations returns the operations that the account answered, in their order.
+func (s stage) operations() []string {
+	operations := []string{}
+	for _, call := range s.account.Calls() {
+		operations = append(operations, call.Operation)
 	}
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	calls := []string{}
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		const common = " --profile fixture --region us-west-2 --output json"
-		if !strings.HasSuffix(line, common) {
-			s.t.Fatalf("the call %q lacks the profile, the region or the output", line)
-		}
-		calls = append(calls, strings.TrimSuffix(line, common))
-	}
-	return calls
+	return operations
+}
+
+// hold makes the account hold the images and the snapshots.
+func (s stage) hold(images []awstest.Image, snapshots []awstest.Snapshot) {
+	s.account.Update(func(a *awstest.Account) { a.Images, a.Snapshots = images, snapshots })
+}
+
+// held returns the images and the snapshots that the account holds.
+func (s stage) held() ([]awstest.Image, []awstest.Snapshot) {
+	var images []awstest.Image
+	var snapshots []awstest.Snapshot
+	s.account.Update(func(a *awstest.Account) {
+		images, snapshots = slices.Clone(a.Images), slices.Clone(a.Snapshots)
+	})
+	return images, snapshots
 }
 
 // writeELF writes the header of a 64-bit ELF program for the machine.
@@ -158,7 +131,8 @@ func writeELF(t *testing.T, path string, machine elf.Machine) {
 }
 
 func testAWS() AWS {
-	return AWS{Profile: "fixture", Region: "us-west-2", Env: "prod", Run: realCLI}
+	return AWS{Profile: "fixture", Region: "us-west-2", Env: "prod",
+		SDK: NewSDK(&fakeClients{})}
 }
 
 func testBuild(t *testing.T, s stage) ImageBuild {
@@ -169,25 +143,46 @@ func testBuild(t *testing.T, s stage) ImageBuild {
 		Zone: "us-west-2a", Bucket: "unused-ops-bucket", Dir: s.dir}
 }
 
-const builtImage = `[{"id":"` + testImageID + `","snapshot":"` + testSnapshotID + `"}]`
-
-// opsMakesTheImage answers the look-up for the image with nothing before ops runs and with
-// the image after it.
-func (s stage) opsMakesTheImage() {
-	s.answer("ec2", "describe-images", "[]")
-	s.answerAfterOps("ec2", "describe-images", builtImage)
+// madeImage returns the image of the release v0.3.0 with the tag Name and the tags that
+// ops gives it from its configuration, and its snapshot, which has only its name.
+func madeImage(name string) ([]awstest.Image, []awstest.Snapshot) {
+	return []awstest.Image{{ID: testImageID, Name: "clanker-prod-v0-3-0",
+			SnapshotID: testSnapshotID, Tags: map[string]string{"Name": name, planTagKey: "prod"}}},
+		[]awstest.Snapshot{{ID: testSnapshotID,
+			Tags: map[string]string{"Name": "clanker-prod-v0-3-0"}}}
 }
 
-const lookForBuiltImage = "ec2 describe-images --owners self --filters " +
-	"Name=tag:Name,Values=clanker-prod-v0-3-0 Name=tag:CreatedBy,Values=ops --query " +
-	"Images[].{id:ImageId,snapshot:BlockDeviceMappings[0].Ebs.SnapshotId}"
+// opsMakesTheImage makes the account hold the image once ops has run.
+func (s stage) opsMakesTheImage() {
+	s.account.Update(func(a *awstest.Account) {
+		a.OnCall = func(awstest.Call) error {
+			if _, err := os.Stat(filepath.Join(s.dir, "ops.args")); err == nil && a.Images == nil {
+				a.Images, a.Snapshots = madeImage("clanker-prod-v0-3-0")
+			}
+			return nil
+		}
+	})
+}
+
+// checkLookUp checks that a call looks for the images of this account with the name of the
+// image of the release and the tag of the environment.
+func checkLookUp(t *testing.T, call awstest.Call) {
+	t.Helper()
+	want := map[string]string{"Owner.1": "self", "Filter.1.Name": "tag:Name",
+		"Filter.1.Value.1": "clanker-prod-v0-3-0", "Filter.2.Name": "tag:" + planTagKey,
+		"Filter.2.Value.1": "prod"}
+	for name, value := range want {
+		if got := call.Params.Get(name); got != value {
+			t.Errorf("%s of %s = %q, want %q", name, call.Operation, got, value)
+		}
+	}
+}
 
 func TestBuildImageRunsOpsWithTheReleaseKernelAndTagsTheImage(t *testing.T) {
 	s := newStage(t, true)
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIAFIXTUREKEY")
 	t.Setenv("AWS_PROFILE", "other")
 	s.opsMakesTheImage()
-	s.answer("ec2", "create-tags", "")
 	build := testBuild(t, s)
 
 	image, err := testAWS().BuildImage(context.Background(), build)
@@ -215,22 +210,23 @@ func TestBuildImageRunsOpsWithTheReleaseKernelAndTagsTheImage(t *testing.T) {
 			"and no key", env)
 	}
 
-	wantCalls := []string{
-		lookForBuiltImage,
-		lookForBuiltImage,
-		"ec2 create-tags --resources " + testImageID + " " + testSnapshotID +
-			" --tags Key=clanker_env,Value=prod",
+	wantCalls := []string{"ec2 DescribeImages", "ec2 DescribeImages", "ec2 CreateTags"}
+	if operations := s.operations(); !slices.Equal(operations, wantCalls) {
+		t.Fatalf("calls = %q, want %q", operations, wantCalls)
 	}
-	if calls := s.awsCalls(); !slices.Equal(calls, wantCalls) {
-		t.Fatalf("aws calls:\n%s\nwant:\n%s", strings.Join(calls, "\n"),
-			strings.Join(wantCalls, "\n"))
+	for _, call := range s.account.Calls("ec2 DescribeImages") {
+		checkLookUp(t, call)
+	}
+	images, snapshots := s.held()
+	if images[0].Tags[planTagKey] != "prod" || snapshots[0].Tags[planTagKey] != "prod" {
+		t.Fatalf("tags of the image %v and of the snapshot %v, want %s=prod on both",
+			images[0].Tags, snapshots[0].Tags, planTagKey)
 	}
 }
 
 func TestBuildImageWritesAConfigurationWithoutASecret(t *testing.T) {
 	s := newStage(t, true)
 	s.opsMakesTheImage()
-	s.answer("ec2", "create-tags", "")
 	if _, err := testAWS().BuildImage(context.Background(), testBuild(t, s)); err != nil {
 		t.Fatal(err)
 	}
@@ -244,20 +240,96 @@ func TestBuildImageWritesAConfigurationWithoutASecret(t *testing.T) {
 	wantCloud := opsCloudConfig{Zone: "us-west-2a", Flavor: "t4g.small",
 		BucketName: "unused-ops-bucket", ImageName: "clanker-prod-v0-3-0",
 		Tags: []opsTag{{Key: "clanker_env", Value: "prod"}}}
-	if !reflect.DeepEqual(config.CloudConfig, wantCloud) {
+	if config.CloudConfig == nil || !reflect.DeepEqual(*config.CloudConfig, wantCloud) {
 		t.Fatalf("CloudConfig = %+v, want %+v", config.CloudConfig, wantCloud)
 	}
-	wantArgs := []string{"up", "--cloud", "aws", "--env", "prod", "--demo=false",
+	checkImageConfig(t, config)
+}
+
+// checkImageConfig checks the part of a configuration of ops that every image of the core
+// has: no setting of an installation, and the same in every account.
+func checkImageConfig(t *testing.T, config opsConfig) {
+	t.Helper()
+	wantArgs := []string{"up", "--cloud", "aws", "--instance-settings", "--demo=false",
 		"--addr", "0.0.0.0:7070", "--exit-delay=2m"}
 	if !slices.Equal(config.Args, wantArgs) {
-		t.Fatalf("Args = %q, want %q", config.Args, wantArgs)
-	}
-	wantEnv := map[string]string{"CLANKER_PARAMETER_PATH": "/src/prod", "AWS_REGION": "us-west-2"}
-	if !reflect.DeepEqual(config.Env, wantEnv) {
-		t.Fatalf("Env = %v, want only the parameter path and the region", config.Env)
+		t.Fatalf("Args = %q, want %q: the core reads env from the user data", config.Args,
+			wantArgs)
 	}
 	if !slices.Equal(config.NameServers, []string{"169.254.169.253"}) {
 		t.Fatalf("NameServers = %q, want the Amazon DNS server", config.NameServers)
+	}
+	if !config.Uefi {
+		t.Fatal("the image has no UEFI boot, which Graviton needs")
+	}
+}
+
+// releaseImageConfig decodes the configuration of ops of the image of a release on a cloud,
+// which must hold no setting of an installation.
+func releaseImageConfig(t *testing.T, cloud, arch string) opsConfig {
+	t.Helper()
+	data, err := ReleaseImageConfig(cloud, arch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range []string{"CloudConfig", "Env", "prod", "us-west-2", "/src"} {
+		if strings.Contains(string(data), setting) {
+			t.Fatalf("the configuration of the image of a release has %q:\n%s", setting, data)
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var config opsConfig
+	if err := decoder.Decode(&config); err != nil {
+		t.Fatal(err)
+	}
+	return config
+}
+
+func TestTheImageOfAReleaseHoldsNoSettingOfAnInstallation(t *testing.T) {
+	checkImageConfig(t, releaseImageConfig(t, "aws", "arm64"))
+}
+
+// The image on Google Cloud boots with UEFI, asks the metadata server for names and reads no
+// settings: it has no --instance-settings, which reads the user data of EC2.
+func TestTheImageOfAReleaseForGoogleCloudStartsTheCoreOnGCP(t *testing.T) {
+	config := releaseImageConfig(t, "gcp", "arm64")
+	wantArgs := []string{"up", "--cloud", "gcp", "--demo=false", "--addr", "0.0.0.0:7070",
+		"--exit-delay=2m"}
+	if !slices.Equal(config.Args, wantArgs) {
+		t.Errorf("Args = %q, want %q", config.Args, wantArgs)
+	}
+	if !slices.Equal(config.NameServers, []string{"169.254.169.254"}) {
+		t.Errorf("NameServers = %q, want the metadata server of Compute Engine",
+			config.NameServers)
+	}
+	if !config.Uefi {
+		t.Error("the image has no UEFI boot, which an Arm instance of Compute Engine needs")
+	}
+	if _, err := ReleaseImageConfig("azure", "arm64"); err == nil ||
+		!strings.Contains(err.Error(), "use aws or gcp") {
+		t.Errorf("a cloud without an image: %v", err)
+	}
+}
+
+// The x86-64 image for Google Cloud is the fallback of the boot check: it starts the same core
+// but boots the way ops makes an image for Compute Engine, without UEFI.
+func TestTheX86ImageForGoogleCloudBootsWithoutUEFI(t *testing.T) {
+	arm, x86 := releaseImageConfig(t, "gcp", "arm64"), releaseImageConfig(t, "gcp", "amd64")
+	if x86.Uefi {
+		t.Error("the x86-64 image has UEFI boot")
+	}
+	x86.Uefi = true
+	if !reflect.DeepEqual(arm, x86) {
+		t.Errorf("the configurations differ beyond UEFI: %+v and %+v", arm, x86)
+	}
+}
+
+func TestAReleaseImageIsForGoogleCloudOrArmOnAWS(t *testing.T) {
+	for _, test := range [][2]string{{"aws", "amd64"}, {"gcp", "riscv64"}} {
+		if _, err := ReleaseImageConfig(test[0], test[1]); err == nil {
+			t.Errorf("ReleaseImageConfig(%q, %q) succeeded", test[0], test[1])
+		}
 	}
 }
 
@@ -290,8 +362,8 @@ func TestBuildImageRefusesInputsBeforeItRunsAnything(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(s.dir, "ops.args")); err == nil {
 				t.Fatal("ops ran")
 			}
-			if calls := s.awsCalls(); len(calls) != 0 {
-				t.Fatalf("aws ran: %q", calls)
+			if operations := s.operations(); len(operations) != 0 {
+				t.Fatalf("AWS was called: %q", operations)
 			}
 		})
 	}
@@ -322,7 +394,6 @@ func TestBuildImageFindsOpsInItsOwnDirectory(t *testing.T) {
 	}
 	write(t, filepath.Join(s.dir, ".ops", "bin", "ops"), fakeOps, 0o755)
 	s.opsMakesTheImage()
-	s.answer("ec2", "create-tags", "")
 	if _, err := testAWS().BuildImage(context.Background(), testBuild(t, s)); err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +403,6 @@ func TestBuildImageFindsOpsInItsOwnDirectory(t *testing.T) {
 func TestBuildImageReportsTheFailureOfOps(t *testing.T) {
 	s := newStage(t, true)
 	write(t, filepath.Join(s.dir, "ops.fail"), "failed creating image: AccessDenied", 0o644)
-	s.answer("ec2", "describe-images", "[]")
 	_, err := testAWS().BuildImage(context.Background(), testBuild(t, s))
 	if err == nil {
 		t.Fatal("the build did not fail")
@@ -343,8 +413,9 @@ func TestBuildImageReportsTheFailureOfOps(t *testing.T) {
 			t.Fatalf("error = %v, want %q in it", err, part)
 		}
 	}
-	if calls := s.awsCalls(); !slices.Equal(calls, []string{lookForBuiltImage}) {
-		t.Fatalf("aws calls = %q, want only the look-up before ops", calls)
+	if operations := s.operations(); !slices.Equal(operations,
+		[]string{"ec2 DescribeImages"}) {
+		t.Fatalf("calls = %q, want only the look-up before ops", operations)
 	}
 }
 
@@ -353,7 +424,6 @@ func TestBuildImageFailsWhenOpsLeftNoImage(t *testing.T) {
 	// ops 0.1.47 ends with the status 0 after some errors.
 	write(t, filepath.Join(s.dir, "ops.says"), "Error: failed converting configuration file",
 		0o644)
-	s.answer("ec2", "describe-images", "[]")
 	_, err := testAWS().BuildImage(context.Background(), testBuild(t, s))
 	if err == nil {
 		t.Fatal("the build did not fail")
@@ -368,7 +438,7 @@ func TestBuildImageFailsWhenOpsLeftNoImage(t *testing.T) {
 
 func TestBuildImageRefusesAReleaseWhoseImageExists(t *testing.T) {
 	s := newStage(t, true)
-	s.answer("ec2", "describe-images", builtImage)
+	s.hold(madeImage("clanker-prod-v0-3-0"))
 	_, err := testAWS().BuildImage(context.Background(), testBuild(t, s))
 	if err == nil || !strings.Contains(err.Error(), "clanker-prod-v0-3-0 exists already as "+
 		testImageID) {
@@ -382,7 +452,8 @@ func TestBuildImageRefusesAReleaseWhoseImageExists(t *testing.T) {
 func TestBuildImageReturnsTheImageWhenTheTagFails(t *testing.T) {
 	s := newStage(t, true)
 	s.opsMakesTheImage()
-	s.refuse("ec2", "create-tags", "An error occurred (UnauthorizedOperation)")
+	s.account.Fail("ec2 CreateTags", awstest.Error{Code: "UnauthorizedOperation",
+		Message: "You are not authorized to perform this operation."})
 	image, err := testAWS().BuildImage(context.Background(), testBuild(t, s))
 	if err == nil || !strings.Contains(err.Error(), "UnauthorizedOperation") ||
 		!strings.Contains(err.Error(), "tag the image "+testImageID) {
@@ -397,66 +468,61 @@ func recorded() Image {
 	return Image{Name: "clanker-prod-v0-3-0", ID: testImageID, SnapshotID: testSnapshotID}
 }
 
-const (
-	lookForImage = "ec2 describe-images --owners self --filters Name=image-id,Values=" +
-		testImageID + " --query Images[].{name:Tags[?Key=='Name']|[0].Value}"
-	deregister      = "ec2 deregister-image --image-id " + testImageID
-	lookForSnapshot = "ec2 describe-snapshots --owner-ids self --filters " +
-		"Name=snapshot-id,Values=" + testSnapshotID + " --query Snapshots[].SnapshotId"
-	deleteSnapshot = "ec2 delete-snapshot --snapshot-id " + testSnapshotID
-)
-
 func TestRemoveImageDeregistersTheImageAndThenDeletesItsSnapshot(t *testing.T) {
 	s := newStage(t, false)
-	s.answer("ec2", "describe-images", `[{"name":"clanker-prod-v0-3-0"}]`)
-	s.answer("ec2", "deregister-image", "")
-	s.answer("ec2", "describe-snapshots", `["`+testSnapshotID+`"]`)
-	s.answer("ec2", "delete-snapshot", "")
+	s.hold(madeImage("clanker-prod-v0-3-0"))
 	if err := testAWS().RemoveImage(context.Background(), recorded()); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{lookForImage, deregister, lookForSnapshot, deleteSnapshot}
-	if calls := s.awsCalls(); !slices.Equal(calls, want) {
-		t.Fatalf("aws calls:\n%s\nwant:\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	want := []string{"ec2 DescribeImages", "ec2 DeregisterImage", "ec2 DeleteSnapshot"}
+	if operations := s.operations(); !slices.Equal(operations, want) {
+		t.Fatalf("calls = %q, want %q", operations, want)
+	}
+	if images, snapshots := s.held(); len(images)+len(snapshots) != 0 {
+		t.Fatalf("the account holds %v and %v", images, snapshots)
 	}
 }
 
 func TestRemoveImageFinishesARemovalThatStoppedHalfway(t *testing.T) {
 	s := newStage(t, false)
-	s.answer("ec2", "describe-images", "[]")
-	s.answer("ec2", "describe-snapshots", `["`+testSnapshotID+`"]`)
-	s.answer("ec2", "delete-snapshot", "")
+	_, snapshots := madeImage("clanker-prod-v0-3-0")
+	s.hold(nil, snapshots)
 	if err := testAWS().RemoveImage(context.Background(), recorded()); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{lookForImage, lookForSnapshot, deleteSnapshot}
-	if calls := s.awsCalls(); !slices.Equal(calls, want) {
-		t.Fatalf("aws calls = %q, want %q", calls, want)
+	want := []string{"ec2 DescribeImages", "ec2 DeleteSnapshot"}
+	if operations := s.operations(); !slices.Equal(operations, want) {
+		t.Fatalf("calls = %q, want %q", operations, want)
+	}
+	if _, snapshots := s.held(); len(snapshots) != 0 {
+		t.Fatalf("the account holds %v", snapshots)
 	}
 }
 
 func TestRemoveImageWithNothingLeftChangesNothing(t *testing.T) {
 	s := newStage(t, false)
-	s.answer("ec2", "describe-images", "[]")
-	s.answer("ec2", "describe-snapshots", "[]")
 	if err := testAWS().RemoveImage(context.Background(), recorded()); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{lookForImage, lookForSnapshot}
-	if calls := s.awsCalls(); !slices.Equal(calls, want) {
-		t.Fatalf("aws calls = %q, want %q", calls, want)
+	want := []string{"ec2 DescribeImages", "ec2 DeleteSnapshot"}
+	if operations := s.operations(); !slices.Equal(operations, want) {
+		t.Fatalf("calls = %q, want %q", operations, want)
 	}
 }
 
 func TestRemoveImageRefusesAnImageWithAnotherName(t *testing.T) {
 	s := newStage(t, false)
-	s.answer("ec2", "describe-images", `[{"name":"someone-else"}]`)
+	s.hold(madeImage("someone-else"))
 	err := testAWS().RemoveImage(context.Background(), recorded())
 	if err == nil || !strings.Contains(err.Error(), "nothing was removed") {
 		t.Fatalf("error = %v, want a refusal", err)
 	}
-	if calls := s.awsCalls(); !slices.Equal(calls, []string{lookForImage}) {
-		t.Fatalf("aws calls = %q, want only the look-up", calls)
+	if operations := s.operations(); !slices.Equal(operations, []string{"ec2 DescribeImages"}) {
+		t.Fatalf("calls = %q, want only the look-up", operations)
+	}
+	if images, snapshots := s.held(); len(images) != 1 || len(snapshots) != 1 {
+		t.Fatalf("the account holds %v and %v, want the image and its snapshot", images,
+			snapshots)
 	}
 }
 
@@ -468,20 +534,35 @@ func TestRemoveImageRefusesARecordThatIsNotValid(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "record of the image is not valid") {
 		t.Fatalf("error = %v, want a refusal of the record", err)
 	}
-	if calls := s.awsCalls(); len(calls) != 0 {
-		t.Fatalf("aws ran: %q", calls)
+	if operations := s.operations(); len(operations) != 0 {
+		t.Fatalf("AWS was called: %q", operations)
 	}
 }
 
 func TestRemoveImageReportsAFailedCallWithItsContext(t *testing.T) {
 	s := newStage(t, false)
-	s.answer("ec2", "describe-images", `[{"name":"clanker-prod-v0-3-0"}]`)
-	s.answer("ec2", "deregister-image", "")
-	s.answer("ec2", "describe-snapshots", `["`+testSnapshotID+`"]`)
-	s.refuse("ec2", "delete-snapshot", "An error occurred (InvalidSnapshot.InUse)")
+	s.hold(madeImage("clanker-prod-v0-3-0"))
+	s.account.Fail("ec2 DeleteSnapshot", awstest.Error{Code: "InvalidSnapshot.InUse",
+		Message: "The snapshot " + testSnapshotID + " is currently in use by " + testImageID})
 	err := testAWS().RemoveImage(context.Background(), recorded())
 	if err == nil || !strings.Contains(err.Error(), "delete the snapshot "+testSnapshotID) ||
 		!strings.Contains(err.Error(), "InvalidSnapshot.InUse") {
 		t.Fatalf("error = %v, want the failed deletion with its snapshot", err)
+	}
+}
+
+func TestRemoveImageNeedsASignInWhenTheCredentialsEnded(t *testing.T) {
+	for _, operation := range []string{"ec2 DescribeImages", "ec2 DeregisterImage",
+		"ec2 DeleteSnapshot"} {
+		t.Run(operation, func(t *testing.T) {
+			s := newStage(t, false)
+			s.hold(madeImage("clanker-prod-v0-3-0"))
+			s.account.Fail(operation, awstest.Error{Code: "ExpiredToken",
+				Message: "The security token included in the request is expired"})
+			err := testAWS().RemoveImage(context.Background(), recorded())
+			if !errors.Is(err, ErrNeedsLogin) {
+				t.Fatalf("error = %v, want ErrNeedsLogin", err)
+			}
+		})
 	}
 }

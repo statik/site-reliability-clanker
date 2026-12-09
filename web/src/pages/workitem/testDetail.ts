@@ -19,8 +19,10 @@ export function testDetail(item: Partial<WorkItem> = {},
     work_item: workItem, plans: [], approvals: [], jobs: [], events: [], approvers_required: 1,
     valid_approvers: [], deferred_layers: [], layer_previews: [], grants: [],
     outcome: { state: workItem.state, from: "", by: "", reason: "", at: CREATED },
-    links: { retried_by: "", rolled_back_by: "" },
+    links: { retried_by: "", rolled_back_by: "", superseded_by: "" },
     run_again: { possible: false, reason: "WI-0001 is in state Detected", roles: ["admin"] },
+    verify_again: { possible: false, reason: "WI-0001 is in state Detected",
+      roles: ["approver", "admin"] },
     ...detail,
   };
 }

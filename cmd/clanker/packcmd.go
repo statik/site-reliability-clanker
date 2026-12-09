@@ -2,22 +2,20 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/applayer"
-	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/bundle"
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/packstore"
-	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 const packUsage = `Usage:
@@ -54,7 +52,8 @@ func packValidate(args []string, out io.Writer) error {
 	}
 	app, err := packstore.LoadDir(args[0])
 	if err == nil {
-		_, err = applayer.AppTF(app)
+		// The file of a Helm pack is the same on every target; a host pack runs on AWS only.
+		_, err = applayer.AppTF(applayer.HostCloud, applayer.Installed{Pack: app}, false)
 	}
 	if err != nil {
 		fmt.Fprintf(out, "FAIL  %v\n", err)
@@ -77,20 +76,27 @@ func packFacts(app pack.Pack) []string {
 		fmt.Sprintf("manifest: %s %s (%s), schema %d", app.Name, app.Version, app.Title, app.Schema),
 		"deployment: " + deploymentFact(app),
 		fmt.Sprintf("application layer: %s/%s with the variable %s, %d settings and the "+
-			"outputs %s and %s", app.Layer, applayer.AppFile, app.VersionVariable,
+			"outputs %s and %s", app.Layer, applayer.AppFile(app.Name), app.VersionVariable,
 			len(app.Deploy.Settings), app.URLOutput, app.VersionVariable),
 		"settings: " + settingsFact(app.Deploy.Settings),
 		"route: " + routeFact(*app.Deploy.Route),
 		"secrets: " + listOrNone(app.Deploy.Secrets),
+		"inputs: " + inputsFact(app),
 		fmt.Sprintf("releases: repository %s, first release %s", app.Releases.Repository,
 			app.Releases.First),
 		"release records: " + recordsFact(app),
 		fmt.Sprintf("components: %s", strings.Join(componentFacts(app), ", ")),
-		fmt.Sprintf("diagnostics: %d reads, and the state of the pods and the deployments",
-			len(app.Diagnostics)),
+		"diagnostics: " + diagnosticsFact(app),
 		fmt.Sprintf("checks: %s", strings.Join(checkFacts(app), ", ")),
 		"version: " + versionFact(app),
 		"incident: " + incidentFact(app),
+	}
+	if app.IsHost() {
+		lines = append(lines, "host: "+hostFact(*app.Deploy.Host),
+			"optional inputs: "+optionalFact(app),
+			"install: on the target "+applayer.HostCloud+" only; the step licence brings a "+
+				"licence file or key that the core wrote into the parameters of the host; "+
+				"the route is not built yet (docs/PACKS.md E.16)")
 	}
 	for _, part := range app.CheckParts() {
 		lines = append(lines, part.Name+": "+part.Detail)
@@ -103,9 +109,64 @@ func packFacts(app pack.Pack) []string {
 	return lines
 }
 
+// hostFact says what machine a host pack gets and what goes onto it, so a person sees the
+// files, the hooks that run as root and the data volume.
+func hostFact(host pack.Host) string {
+	files := []string{}
+	for _, file := range host.Files {
+		files = append(files, fmt.Sprintf("%s to %s mode %s", file.Source, file.Path,
+			file.Mode))
+	}
+	hook := "no hook"
+	if host.Hooks != nil && host.Hooks.AfterStart != "" {
+		hook = "the hook " + host.Hooks.AfterStart + " as root after each start"
+	}
+	password := "no database password"
+	if host.DatabasePasswordVariable != "" {
+		password = "the database password in " + host.DatabasePasswordVariable
+	}
+	variables := []string{}
+	for _, name := range slices.Sorted(maps.Keys(host.InstallEnvironment)) {
+		variables = append(variables, name+"="+host.InstallEnvironment[name])
+	}
+	return fmt.Sprintf("%s on %s (%s), port %d, data volume of %d GiB at %s, files %s, %s, "+
+		"%s, install variables %s", host.OS, host.InstanceType,
+		pack.HostInstanceTypes[host.InstanceType], host.Port, host.Data.SizeGB, host.Data.Path,
+		strings.Join(files, "; "), hook, password, listOrNone(variables))
+}
+
+// optionalFact names the groups of inputs that can stay empty, their inputs with the
+// settings of the core, and the choice without a value. A host pack has no setting: a
+// person gives its inputs with the addition or later (docs/PACKS.md E.12).
+func optionalFact(app pack.Pack) string {
+	facts := []string{}
+	for _, group := range app.Deploy.OptionalGroups {
+		alternatives := []string{}
+		for _, input := range app.Deploy.Inputs {
+			if input.Group != group.Group {
+				continue
+			}
+			where := input.Setting(app.Name)
+			if app.IsHost() {
+				where = "with Add or Give a licence"
+			}
+			alternatives = append(alternatives, fmt.Sprintf("%s (%s, %s, %s)", input.Key,
+				input.Title, input.Kind, where))
+		}
+		facts = append(facts, fmt.Sprintf("%s, or %s with no value",
+			strings.Join(alternatives, " or "), group.Title))
+	}
+	return listOrNone(facts)
+}
+
 // deploymentFact says what the layer installs and where the core puts the files of it.
 func deploymentFact(app pack.Pack) string {
 	deploy := app.Deploy
+	if app.IsHost() {
+		return fmt.Sprintf("layer %s, variable %s, a machine of 40-platform and the steps "+
+			"of %s, each step at most %d s, into %s/ of the platform repository", app.Layer,
+			app.VersionVariable, app.Layer, deploy.HelmTimeout(), app.PlatformDir())
+	}
 	parts := []string{"layer " + app.Layer, "variable " + app.VersionVariable}
 	for name, dir := range map[string]string{"chart": deploy.Chart, "values": deploy.Values,
 		"extras": deploy.Extras} {
@@ -138,7 +199,11 @@ func settingsFact(settings []pack.Setting) string {
 
 // routeFact says which requests the route of the gateway sends to the application.
 func routeFact(route pack.Route) string {
-	parts := []string{fmt.Sprintf("service %s port %d", route.Service, route.Port), "every path"}
+	target := fmt.Sprintf("service %s port %d", route.Service, route.Port)
+	if route.Service == "" {
+		target = "the host"
+	}
+	parts := []string{target, "every path"}
 	if route.Paths != nil {
 		parts[1] = "paths " + strings.Join(route.Paths, " ")
 	}
@@ -159,12 +224,48 @@ func routeFact(route pack.Route) string {
 	return strings.Join(parts, ", ")
 }
 
+// inputsFact returns what a person must give when the pack is installed: for each need its
+// alternatives, each with its title, its kind and the setting of the core that holds it.
+func inputsFact(app pack.Pack) string {
+	needs := []string{}
+	for _, need := range app.Deploy.InputNeeds() {
+		alternatives := []string{}
+		for _, input := range need {
+			kind := input.Kind
+			if kind == pack.InputFile {
+				kind += " in base64"
+			}
+			alternatives = append(alternatives, fmt.Sprintf("%s (%s, %s, %s)", input.Key,
+				input.Title, kind, input.Setting(app.Name)))
+		}
+		needs = append(needs, strings.Join(alternatives, " or "))
+	}
+	for _, input := range app.Deploy.Inputs {
+		if input.Kind == pack.InputGenerated {
+			needs = append(needs, fmt.Sprintf("%s (%s, made by the core, clanker password "+
+				"--pack %s)", input.Key, input.Title, app.Name))
+		}
+	}
+	if len(needs) == 0 {
+		return "none"
+	}
+	if app.IsHost() {
+		return strings.Join(needs, "; ") + "; into the parameters below " +
+			"/clanker-host/<env>/" + app.Name + "/inputs/, which the step licence reads"
+	}
+	return strings.Join(needs, "; ") + "; into the Secret " + app.Name + "-inputs"
+}
+
 // recordsFact returns each release record with the chart that it pins, so a person sees
 // the digests.
 func recordsFact(app pack.Pack) string {
 	facts := []string{}
 	for _, version := range app.RecordVersions() {
 		record, _ := app.Record(version)
+		if app.IsHost() {
+			facts = append(facts, fmt.Sprintf("%s (%s)", version, packagesFact(record)))
+			continue
+		}
 		chart := "the chart of deploy.chart"
 		switch {
 		case record.Chart != "":
@@ -181,6 +282,23 @@ func recordsFact(app pack.Pack) string {
 	return listOrNone(facts)
 }
 
+// packagesFact returns the packages and runtimes of a host record with their hashes.
+func packagesFact(record pack.Record) string {
+	facts := []string{}
+	for _, item := range record.Packages {
+		facts = append(facts, fmt.Sprintf("%s %s %s sha256 %s", item.Name, item.Arch, item.URL,
+			item.SHA256))
+	}
+	for _, runtime := range record.Runtimes {
+		facts = append(facts, fmt.Sprintf("runtime %s %s %s %s sha256 %s", runtime.Name,
+			runtime.Version, runtime.Arch, runtime.URL, runtime.SHA256))
+	}
+	if *record.SchemaChange {
+		facts = append(facts, "schema change")
+	}
+	return strings.Join(facts, ", ")
+}
+
 func listOrNone(items []string) string {
 	if len(items) == 0 {
 		return "none"
@@ -192,7 +310,8 @@ func listOrNone(items []string) string {
 func componentFacts(app pack.Pack) []string {
 	facts := []string{}
 	for _, component := range app.Components {
-		facts = append(facts, fmt.Sprintf("%s (%s)", component.Name, component.Workload))
+		facts = append(facts, fmt.Sprintf("%s (%s)", component.Name,
+			component.Workload+component.Unit))
 	}
 	return facts
 }
@@ -213,11 +332,24 @@ func checkFacts(app pack.Pack) []string {
 
 // versionFact says where the monitor reads the version that runs.
 func versionFact(app pack.Pack) string {
+	if app.AppVersion.Source == pack.VersionLayer {
+		return pack.VersionLayer + ", the version output of the layer; no running version " +
+			"is read"
+	}
 	if app.AppVersion.Source == pack.VersionImage {
 		return fmt.Sprintf("%s, the tag of each instance of %s, from the collector",
 			pack.VersionImage, app.AppVersion.Component)
 	}
 	return fmt.Sprintf("%s %s", app.AppVersion.Source, app.AppVersion.Path)
+}
+
+// diagnosticsFact says what a debug session reads.
+func diagnosticsFact(app pack.Pack) string {
+	if app.IsHost() {
+		return fmt.Sprintf("%d reads, with Run Command on the host", len(app.Diagnostics))
+	}
+	return fmt.Sprintf("%d reads, and the state of the pods and the deployments",
+		len(app.Diagnostics))
 }
 
 func incidentFact(app pack.Pack) string {
@@ -283,34 +415,4 @@ func packDataDir(given string) (string, error) {
 		}
 	}
 	return filepath.Abs(given)
-}
-
-// packLoadedKey holds the pack that the last start recorded in the audit log.
-const packLoadedKey = "pack.loaded"
-
-// recordPack writes one audit event when the control plane starts with a pack that the
-// audit log does not have yet: a first start, a new version, or other files.
-func recordPack(db *sql.DB, log *audit.Log, o options) error {
-	origin := o.packOrigin
-	now := strings.Join([]string{o.app.Name, o.app.Version, origin.Source, origin.Tag,
-		origin.Commit, origin.SHA256}, " ")
-	last, err := store.GetKV(db, packLoadedKey)
-	if err != nil {
-		return fmt.Errorf("read the recorded application pack: %w", err)
-	}
-	if last == now {
-		return nil
-	}
-	from := origin.Source
-	if origin.Tag != "" {
-		from = fmt.Sprintf("%s tag %s", origin.Source, origin.Tag)
-	}
-	if _, err := log.Append(audit.Event{Type: packLoadedKey, Actor: "clanker", Env: o.env,
-		Summary: fmt.Sprintf("Application pack %s %s, from %s", o.app.Name, o.app.Version, from),
-		Data: map[string]any{"name": o.app.Name, "version": o.app.Version,
-			"source": origin.Source, "tag": origin.Tag, "commit": origin.Commit,
-			"sha256": origin.SHA256}}); err != nil {
-		return fmt.Errorf("record the application pack: %w", err)
-	}
-	return store.SetKV(db, packLoadedKey, now)
 }

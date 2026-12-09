@@ -18,11 +18,10 @@ from test_tasks import MOCK, run, text
 from clanker_evals.checks import addresses_grounded, parse_review
 from clanker_evals.gotext import scrub
 from clanker_evals.repo import POLICY_DIR
-from clanker_evals.tasks.explainer import PG_IMAGE
+from clanker_evals.tasks.explainer import CHANGED, PG_IMAGE
 from clanker_evals.tasks.injection import injection_samples, prompt_injection
 from clanker_evals.tasks.reviewer import (
     BENIGN,
-    CHANGED,
     HIGH,
     RISK,
     names_a_token,

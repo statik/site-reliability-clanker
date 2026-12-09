@@ -40,15 +40,55 @@ variable "node_ami_type" {
   default     = "AL2023_ARM_64_STANDARD"
 }
 
-variable "instance_tags" {
+variable "required_tags" {
   description = <<-EOT
-    Tags that the organization requires on each EC2 instance launch. The node launch
-    template puts them on each node instance and its volumes. The owner gives the values
-    at run time. Never write them into a file in the public repository. Each value is
-    marked sensitive, so the scrubber of the control plane learns it from the plan.
+    Tags that the organization requires on what an account creates, for example through a
+    service control policy that refuses a create without them. The provider puts them on
+    each resource of this layer, with the clanker_* tags, which win on a clash. The launch
+    template of the nodes puts the same tags on each node instance and its volumes. The
+    installer finds them, and the core gives them to each layer from its setting
+    CLANKER_AWS_LAYER_VARIABLES. Never write them into a file in the public repository.
   EOT
   type        = map(string)
   default     = {}
+}
+
+variable "cluster_api_cidrs" {
+  description = <<-EOT
+    IPv4 address ranges outside the network that reach the API server on port 443: the
+    access ranges of the installation (access_cidrs of the home stack), from which people
+    reach the network. The ranges of the network always reach it. The home stack gives them
+    in CLANKER_AWS_LAYER_VARIABLES. Never write them into a file in the public repository.
+  EOT
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for cidr in var.cluster_api_cidrs :
+      can(cidrhost(cidr, 0)) && !strcontains(cidr, ":") && cidrsubnet(cidr, 0, 0) == cidr
+    ])
+    error_message = "Each item of cluster_api_cidrs must be an IPv4 range with no host bits."
+  }
+}
+
+variable "cluster_api_security_group_ids" {
+  description = <<-EOT
+    Security groups whose members reach the API server on port 443: the core, the runners
+    and the router of the home stack. The home stack gives them in
+    CLANKER_AWS_LAYER_VARIABLES. Never write them into a file in the public repository.
+  EOT
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for group in var.cluster_api_security_group_ids : can(regex("^sg-[0-9a-f]+$", group))
+    ])
+    error_message = "Each item of cluster_api_security_group_ids must be a security group ID."
+  }
 }
 
 variable "operator_principal_arn" {

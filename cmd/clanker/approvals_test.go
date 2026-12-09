@@ -68,16 +68,12 @@ func TestASettingThatIsNot1Or2StopsTheStart(t *testing.T) {
 func firstStart(t *testing.T, db *sql.DB, setting string) *forge.Forge {
 	t.Helper()
 	source := os.DirFS(packtest.Root(t))
-	app, err := loadPack(source, "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	seed, err := approvalsSetting("", settingOf(setting))
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := forge.New(db)
-	if err := seedForge(f, source, app, seed); err != nil {
+	if err := seedForge(f, source, placedPacks(t, options{source: source}), seed); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -100,7 +96,7 @@ func TestTheFirstStartWritesTheSettingIntoTheRunbooksRepository(t *testing.T) {
 		}
 		// The other files of the directory are there as before.
 		for _, path := range []string{"policy/tier.rego", "notifications/routes.json",
-			"jobs/restart-component.json"} {
+			"jobs/paperboat/restart-component.json"} {
 			if _, err := f.ReadFile(orchestrator.RunbooksRepo, "main", path); err != nil {
 				t.Errorf("setting %q: the runbooks repository has no %s: %v", setting, path,
 					err)

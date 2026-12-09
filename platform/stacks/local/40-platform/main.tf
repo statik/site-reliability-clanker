@@ -1,5 +1,15 @@
+# The rules of drift of the environment (docs/PLAN.md section 5.8): the Kubernetes provider
+# ignores the label and annotation keys that another tool owns.
+module "drift" {
+  source = "../../../modules/shared/drift"
+  file   = "${path.module}/../../../drift/${var.env_name}.json"
+}
+
 # The runner supplies the cluster credential in KUBE_CONFIG_PATH. The access broker issues it.
-provider "kubernetes" {}
+provider "kubernetes" {
+  ignore_labels      = module.drift.ignore_labels
+  ignore_annotations = module.drift.ignore_annotations
+}
 provider "helm" {}
 
 data "terraform_remote_state" "data" {
@@ -23,8 +33,8 @@ module "platform" {
   source = "../../../modules/shared/platform"
 
   env_name                = var.env_name
-  app_name                = var.app_name
-  workloads_namespace     = var.workloads_namespace
+  packs                   = var.packs
+  workloads_namespaces    = var.workloads_namespaces
   public_port             = var.public_port
   postgres_host           = local.data_outputs.postgres_host
   postgres_port           = local.data_outputs.postgres_port
@@ -36,9 +46,16 @@ module "platform" {
   public_address          = "localhost:${var.public_port}"
   collector_endpoint      = var.collector_endpoint
   collector_token         = var.collector_token
+  pack_inputs             = var.pack_inputs
+  pack_inputs_revision    = var.pack_inputs_revision
+  drift                   = module.drift.platform
 
   # Public DNS answers every name under this domain with 127.0.0.1, where the host port
   # serves the gateway. CoreDNS answers them in the cluster with the Service of Envoy.
   app_domain          = "127-0-0-1.sslip.io"
   rewrite_cluster_dns = true
+
+  # Before the destroy of the claim of a pack, `clanker claim release` ends the pods that
+  # still mount it. It reads the kubeconfig that the runner gives in KUBE_CONFIG_PATH.
+  claim_release = {}
 }

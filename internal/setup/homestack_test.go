@@ -27,7 +27,7 @@ func TestAStoppedRunInterruptsOpenTofuOnceAndWaits(t *testing.T) {
 	}
 	mark := filepath.Join(dir, "mark")
 	t.Setenv("MARK", mark)
-	home := awsHome{dir: dir}
+	home := stackHome{dir: dir}
 	if err := os.MkdirAll(home.stack(), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestTheHomeStackRunsTheChosenOpenTofuWithItsPluginCache(t *testing.T) {
 	mark, cache := filepath.Join(dir, "mark"), filepath.Join(dir, "plugin-cache")
 	t.Setenv("MARK", mark)
 	t.Setenv("TF_PLUGIN_CACHE_DIR", "/a/cache/of/the/shell")
-	home := awsHome{dir: dir}
+	home := stackHome{dir: dir}
 	if err := os.MkdirAll(home.stack(), 0o755); err != nil {
 		t.Fatal(err)
 	}

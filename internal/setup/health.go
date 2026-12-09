@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	scalingtypes "github.com/aws/aws-sdk-go-v2/service/autoscaling/types"
 
 	"github.com/statik/site-reliability-clanker/internal/release"
 )
@@ -18,6 +22,10 @@ import (
 // only through a private path into the network. The first check passes only for an
 // instance of the launch template version that the group uses: after an upgrade, the
 // instance of the old image can answer until the group replaced it.
+//
+// The load balancer checks /livez, the liveness: a healthy target is a core that runs, also
+// one that still starts or waits for the writer lock. /healthz is the readiness, so the
+// check passes only when /healthz answers 200 from this machine.
 func (r *installRun) checkHealth(ctx context.Context) error {
 	group := r.record.Outputs.AutoScalingGroup
 	if group == "" {
@@ -48,10 +56,15 @@ func (r *installRun) checkHealth(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !reached {
+	var answered notReady
+	switch {
+	case !reached && errors.As(last, &answered):
+		return fmt.Errorf("the core runs, but it is not ready: %s answers %v. Run the "+
+			"installation again when it is ready: it goes on from this check", url, last)
+	case !reached:
 		return fmt.Errorf("the load balancer reports the core healthy, but this machine "+
 			"cannot reach %s: %v. %s, then run the installation again: it goes on from "+
-			"this check", url, last, pathAdvice)
+			"this check", url, last, awsIdentityAdvice.path)
 	}
 	r.log("%s answers from this machine.", url)
 	return r.checkCoreVersion(url, reported)
@@ -84,27 +97,25 @@ type coreHealth struct {
 
 // readCoreHealth reads the group of the core and the health of its targets.
 func (r *installRun) readCoreHealth(ctx context.Context, group string) (coreHealth, error) {
-	var groups []struct {
-		Version   string `json:"version"`
-		Instances []struct {
-			ID      string `json:"id"`
-			Version string `json:"version"`
-		} `json:"instances"`
-	}
-	if err := r.aws.query(ctx, r.aws.Region, &groups, "autoscaling",
-		"describe-auto-scaling-groups", "--auto-scaling-group-names", group, "--query",
-		"AutoScalingGroups[].{version:LaunchTemplate.Version,"+
-			"instances:Instances[].{id:InstanceId,version:LaunchTemplate.Version}}"); err != nil {
+	groups, err := r.aws.scalingGroups(ctx, group)
+	if err != nil {
 		return coreHealth{}, fmt.Errorf("read the group %s of the core: %w", group, err)
 	}
 	if len(groups) != 1 {
 		return coreHealth{}, fmt.Errorf("the group %s of the core does not exist: run the "+
 			"installation again", group)
 	}
-	health := coreHealth{group: group, version: groups[0].Version,
-		instances: map[string]string{}}
-	for _, instance := range groups[0].Instances {
-		health.instances[instance.ID] = instance.Version
+	return r.healthOf(ctx, groups[0])
+}
+
+// healthOf reads the health of the targets of the core for a group that it read.
+func (r *installRun) healthOf(ctx context.Context, group scalingtypes.AutoScalingGroup) (
+	coreHealth, error) {
+	health := coreHealth{group: aws.ToString(group.AutoScalingGroupName),
+		version: templateVersion(group.LaunchTemplate), instances: map[string]string{}}
+	for _, instance := range group.Instances {
+		health.instances[aws.ToString(instance.InstanceId)] =
+			templateVersion(instance.LaunchTemplate)
 	}
 	targets, err := r.aws.targetHealth(ctx, r.record.Outputs.TargetGroup)
 	if err != nil {
@@ -113,6 +124,14 @@ func (r *installRun) readCoreHealth(ctx context.Context, group string) (coreHeal
 	}
 	health.targets = targets
 	return health, nil
+}
+
+// templateVersion returns the version of a launch template, or "" without one.
+func templateVersion(template *scalingtypes.LaunchTemplateSpecification) string {
+	if template == nil {
+		return ""
+	}
+	return aws.ToString(template.Version)
 }
 
 // current returns the ID of a healthy target that is an instance of the version of the
@@ -169,6 +188,12 @@ func (h coreHealth) describe() string {
 	return strings.Join(parts, "; ")
 }
 
+// notReady is the answer of a core that runs and is not ready: 503 with the reason that the
+// core gives, such as "waiting for the writer lock; held by …".
+type notReady struct{ reason string }
+
+func (e notReady) Error() string { return "HTTP 503: " + e.reason }
+
 // get asks the health path of the core and returns the release that the core names.
 func (r *installRun) get(ctx context.Context, url string) (string, error) {
 	client := r.HTTP
@@ -183,7 +208,11 @@ func (r *installRun) get(ctx context.Context, url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	response.Body.Close()
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusServiceUnavailable {
+		reason, _ := io.ReadAll(io.LimitReader(response.Body, 300))
+		return "", notReady{reason: strings.TrimSpace(string(reason))}
+	}
 	if response.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("HTTP %d", response.StatusCode)
 	}

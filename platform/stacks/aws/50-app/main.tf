@@ -1,11 +1,32 @@
 locals {
-  network  = data.terraform_remote_state.network.outputs
-  cluster  = data.terraform_remote_state.cluster.outputs
-  platform = data.terraform_remote_state.platform.outputs
+  layer     = "50-app"
+  bootstrap = data.terraform_remote_state.bootstrap.outputs
+  network   = data.terraform_remote_state.network.outputs
+  cluster   = data.terraform_remote_state.cluster.outputs
+  data      = data.terraform_remote_state.data.outputs
+  platform  = data.terraform_remote_state.platform.outputs
+
+  # The provider puts these tags on each resource of this layer: today the deploy documents
+  # of the host packs. A clanker_* tag wins over a required tag with the same key.
+  default_tags = merge(var.required_tags, {
+    clanker_env   = var.env_name
+    clanker_layer = local.layer
+    clanker_ttl   = local.bootstrap.clanker_ttl
+  })
 
   eks_token_args = [
-    "eks", "get-token", "--cluster-name", local.cluster.cluster_name, "--region", var.region,
+    "eks", "token", "--cluster", local.cluster.cluster_name, "--region", var.region,
   ]
+}
+
+data "terraform_remote_state" "bootstrap" {
+  backend = "s3"
+
+  config = {
+    bucket = var.state_location
+    key    = "${var.env_name}/00-bootstrap.tfstate"
+    region = var.region
+  }
 }
 
 data "terraform_remote_state" "network" {
@@ -28,6 +49,16 @@ data "terraform_remote_state" "cluster" {
   }
 }
 
+data "terraform_remote_state" "data" {
+  backend = "s3"
+
+  config = {
+    bucket = var.state_location
+    key    = "${var.env_name}/30-data.tfstate"
+    region = var.region
+  }
+}
+
 data "terraform_remote_state" "platform" {
   backend = "s3"
 
@@ -38,6 +69,16 @@ data "terraform_remote_state" "platform" {
   }
 }
 
+# The module of each host pack writes its deploy document of Run Command
+# (platform/modules/aws/host-app). A layer with only Helm packs makes no AWS resource.
+provider "aws" {
+  region = var.region
+
+  default_tags {
+    tags = local.default_tags
+  }
+}
+
 provider "helm" {
   kubernetes = {
     host                   = local.cluster.cluster_endpoint
@@ -45,25 +86,31 @@ provider "helm" {
 
     exec = {
       api_version = "client.authentication.k8s.io/v1beta1"
-      command     = "aws"
+      command     = var.eks_token_command
       args        = local.eks_token_args
     }
   }
 }
 
-module "app" {
-  source = "../../../modules/shared/app"
+# The inputs of the platform that the module of each pack gets. The control plane writes one
+# file app-<name>.tf for each pack of the environment (internal/applayer), with the module
+# app_<name> and the variables and outputs of that pack.
+locals {
+  app_platform = {
+    cloud             = "aws"
+    image_registry    = data.terraform_remote_state.network.outputs.image_registry
+    gateway_name      = data.terraform_remote_state.platform.outputs.gateway_name
+    gateway_namespace = data.terraform_remote_state.platform.outputs.gateway_namespace
+    public_address    = data.terraform_remote_state.platform.outputs.public_address
+    public_port       = data.terraform_remote_state.platform.outputs.public_port
+    app_domain        = data.terraform_remote_state.platform.outputs.app_domain
+  }
+  admin_token = ""
 
-  app                 = local.app
-  cloud               = "aws"
-  pack_dir            = "${path.root}/../../../../apps/${local.app.name}"
-  image_registry      = local.network.image_registry
-  app_namespace       = local.platform.app_namespace
-  app_secret_name     = local.platform.app_secret_name
-  shared_volume_claim = local.platform.shared_volume_claim
-  gateway_name        = local.platform.gateway_name
-  gateway_namespace   = local.platform.gateway_namespace
-  public_address      = local.platform.public_address
-  public_port         = local.platform.public_port
-  app_domain          = local.platform.app_domain
+  # The PostgreSQL of the host packs: their database and role have the name of the pack.
+  host_database = {
+    host    = local.data.postgres_host
+    port    = local.data.postgres_port
+    sslmode = local.data.postgres_sslmode
+  }
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
 	"github.com/statik/site-reliability-clanker/internal/store"
 	"github.com/statik/site-reliability-clanker/internal/store/storetest"
@@ -45,6 +46,7 @@ func withRunbooks(t *testing.T, identify func(*http.Request) (orchestrator.User,
 	log := audit.New(db, clock)
 	orch := &orchestrator.Orchestrator{DB: db, Forge: f, Audit: log, Clock: clock}
 	server := &Server{Forge: f, Orch: orch, Audit: log, Identify: identify}
+	t.Cleanup(server.WaitForBackground)
 	if identify != nil {
 		server.SignIn = http.NotFoundHandler()
 	}
@@ -76,7 +78,7 @@ func eventsOf(t *testing.T, orch *orchestrator.Orchestrator, eventType string) [
 
 func TestTheRunbookListHasTheDefinitions(t *testing.T) {
 	handler, orch := withRunbooks(t, nil)
-	if err := store.SetKV(orch.DB, "standing_approval.db-backup", "carol"); err != nil {
+	if err := store.SetKV(orch.DB, "standing_approval.paperboat/db-backup", "carol"); err != nil {
 		t.Fatal(err)
 	}
 	answer := ask(handler, "GET", "/api/v1/runbooks")
@@ -90,7 +92,8 @@ func TestTheRunbookListHasTheDefinitions(t *testing.T) {
 	if len(rows) != 4 {
 		t.Fatalf("%d rows: %s", len(rows), answer.Body)
 	}
-	backup := map[string]any{"name": "db-backup", "tier": "T1", "standing_approver": "carol",
+	backup := map[string]any{"name": "db-backup", "pack": "paperboat", "tier": "T1",
+		"standing_approver":  "carol",
 		"standing_signed_at": "",
 		"description": "Back up the Paperboat database, check the backup, apply the retention " +
 			"policy.",
@@ -120,13 +123,13 @@ func TestTheRunbookListHasTheDefinitions(t *testing.T) {
 func TestARunbookRequestThatDoesNotFitTheDefinitionGetsTheReason(t *testing.T) {
 	handler, orch := withRunbooks(t, nil)
 	cases := map[string]struct{ path, body, want string }{
-		"an unknown runbook": {"/api/v1/runbooks/delete-namespace", `{"env":"local"}`,
+		"an unknown runbook": {"/api/v1/runbooks/paperboat/delete-namespace", `{"env":"local"}`,
 			"has no definition"},
-		"a missing input": {"/api/v1/runbooks/restart-component", `{"env":"local"}`,
+		"a missing input": {"/api/v1/runbooks/paperboat/restart-component", `{"env":"local"}`,
 			"needs the input"},
-		"a value outside the set": {"/api/v1/runbooks/restart-component",
+		"a value outside the set": {"/api/v1/runbooks/paperboat/restart-component",
 			`{"env":"local","params":{"component":"postgres"}}`, "is not one of"},
-		"an input that is not declared": {"/api/v1/runbooks/db-backup",
+		"an input that is not declared": {"/api/v1/runbooks/paperboat/db-backup",
 			`{"env":"local","params":{"file":"/etc/passwd"}}`, "has no input"},
 	}
 	for label, tc := range cases {
@@ -148,9 +151,10 @@ func TestARunbookRequestThatDoesNotFitTheDefinitionGetsTheReason(t *testing.T) {
 
 func TestAnApproverSignsAndAnAdminRevokesAStandingApproval(t *testing.T) {
 	handler, orch := withRunbooks(t, nil)
-	path := "/api/v1/runbooks/db-backup/standing-approval"
+	path := "/api/v1/runbooks/paperboat/db-backup/standing-approval"
 	answer := send(handler, "POST", path, "alice", "")
-	signed := `{"runbook":"db-backup","signer":"alice","signed_at":"2026-11-21T02:00:00.000Z"}`
+	signed := `{"pack":"paperboat","runbook":"db-backup","signer":"alice",` +
+		`"signed_at":"2026-11-21T02:00:00.000Z"}`
 	if answer.Code != http.StatusOK || strings.TrimSpace(answer.Body.String()) != signed {
 		t.Fatalf("sign: status %d, body %s; want 200 with %s", answer.Code, answer.Body, signed)
 	}
@@ -170,7 +174,7 @@ func TestAnApproverSignsAndAnAdminRevokesAStandingApproval(t *testing.T) {
 	}
 
 	answer = send(handler, "DELETE", path, "carol", "")
-	revoked := `{"runbook":"db-backup","signer":"","signed_at":""}`
+	revoked := `{"pack":"paperboat","runbook":"db-backup","signer":"","signed_at":""}`
 	if answer.Code != http.StatusOK || strings.TrimSpace(answer.Body.String()) != revoked {
 		t.Fatalf("revoke: status %d, body %s; want 200 with %s", answer.Code, answer.Body,
 			revoked)
@@ -191,11 +195,11 @@ func TestASignedInPersonSignsAsThemselves(t *testing.T) {
 		return orchestrator.User{Name: "alice", Display: "Alice Ng", Role: "approver"}, nil
 	})
 	// ask names carol in the header of the demo, which means nothing with a sign-in.
-	answer := ask(handler, "POST", "/api/v1/runbooks/restart-component/standing-approval")
+	answer := ask(handler, "POST", "/api/v1/runbooks/paperboat/restart-component/standing-approval")
 	if answer.Code != http.StatusOK {
 		t.Fatalf("status %d, body %s", answer.Code, answer.Body)
 	}
-	if signer, err := orch.StandingApprover("restart-component"); signer != "alice" ||
+	if signer, err := orch.StandingApprover("paperboat", "restart-component"); signer != "alice" ||
 		err != nil {
 		t.Errorf("signer = %q, %v; want alice", signer, err)
 	}
@@ -206,7 +210,7 @@ func TestAStandingApprovalThatTheRulesDoNotAllowIsRefused(t *testing.T) {
 		"drop-database.json": {Data: []byte(`{"description":"Drop the database.","tier":"T3"}`)},
 		"drop-database.sh":   {Data: []byte("#!/bin/bash\n"), Mode: 0o755},
 	})
-	if err := orch.SignStandingApproval("restart-component", "carol"); err != nil {
+	if err := orch.SignStandingApproval("paperboat", "restart-component", "carol"); err != nil {
 		t.Fatal(err)
 	}
 	cases := map[string]struct {
@@ -225,8 +229,8 @@ func TestAStandingApprovalThatTheRulesDoNotAllowIsRefused(t *testing.T) {
 			"is not valid"},
 	}
 	for label, tc := range cases {
-		answer := send(handler, tc.method, "/api/v1/runbooks/"+tc.runbook+"/standing-approval",
-			tc.user, "")
+		answer := send(handler, tc.method,
+			"/api/v1/runbooks/paperboat/"+tc.runbook+"/standing-approval", tc.user, "")
 		if answer.Code != tc.status || !strings.Contains(answer.Body.String(), tc.want) {
 			t.Errorf("%s: status %d, body %s; want %d with %q", label, answer.Code, answer.Body,
 				tc.status, tc.want)
@@ -234,23 +238,38 @@ func TestAStandingApprovalThatTheRulesDoNotAllowIsRefused(t *testing.T) {
 	}
 	for runbook, want := range map[string]string{"db-backup": "", "drop-database": "",
 		"restart-component": "carol"} {
-		if signer, err := orch.StandingApprover(runbook); signer != want || err != nil {
+		signer, err := orch.StandingApprover("paperboat", runbook)
+		if signer != want || err != nil {
 			t.Errorf("%s has the standing approval of %q, %v; want %q", runbook, signer, err,
 				want)
 		}
 	}
 }
 
-func TestARunbookWithNoStandingApprovalIsRefusedAtOnce(t *testing.T) {
+func TestARunbookWithNoStandingApprovalWaitsForADecision(t *testing.T) {
 	handler, orch := withRunbooks(t, nil)
-	answer := send(handler, "POST", "/api/v1/runbooks/db-backup", "carol", `{"env":"local"}`)
-	if answer.Code != http.StatusConflict ||
-		!strings.Contains(answer.Body.String(), "an approver must sign one first") {
-		t.Errorf("status %d, body %s; want 409 with the reason", answer.Code, answer.Body)
+	orch.Envs = map[string]orchestrator.EnvConfig{"local": {Name: "local", Cloud: "local"}}
+	if err := store.SetLayerOutputs(orch.DB, "local", pack.TargetsLayer,
+		map[string]any{pack.TargetsOutput: map[string]any{"application": "shop",
+			"data": "shop-data"}}, "2026-11-21T02:00:00.000Z"); err != nil {
+		t.Fatal(err)
 	}
-	var items int
-	if err := orch.DB.QueryRow(`SELECT COUNT(*) FROM work_items`).Scan(&items); err != nil ||
-		items != 0 {
-		t.Errorf("%d work items after the refusal, %v", items, err)
+	answer := send(handler, "POST", "/api/v1/runbooks/paperboat/db-backup", "alice",
+		`{"env":"local"}`)
+	var wi orchestrator.WorkItem
+	if err := json.Unmarshal(answer.Body.Bytes(), &wi); err != nil ||
+		answer.Code != http.StatusOK || wi.State != orchestrator.StateAwaitingApproval ||
+		wi.Kind != "runbook:paperboat/db-backup" {
+		t.Fatalf("status %d, body %s; want the work item waiting for a decision", answer.Code,
+			answer.Body)
+	}
+	if answer := send(handler, "POST", "/api/v1/runbooks/paperboat/db-backup", "dave",
+		`{"env":"local"}`); answer.Code != http.StatusForbidden {
+		t.Errorf("a viewer starts a run: status %d, want 403", answer.Code)
+	}
+	if answer := send(handler, "POST", "/api/v1/runbooks/paperboat/db-backup", "alice",
+		`{"env":"moon"}`); answer.Code != http.StatusBadRequest {
+		t.Errorf("an unknown environment: status %d, body %s; want 400", answer.Code,
+			answer.Body)
 	}
 }

@@ -31,6 +31,32 @@ export function observationPath(env: string): string {
   return `/observation${query({ env })}`;
 }
 
+/** The path of the catalog of application packs for one environment, or for the first. */
+export function catalogPath(env: string): string {
+  return `/packs${query({ env })}`;
+}
+
+/** The path of the installed packs of one environment, or of one of them by name. */
+export function environmentPacksPath(env: string, name?: string): string {
+  const packs = `/environments/${encodeURIComponent(env)}/packs`;
+  return name === undefined ? packs : `${packs}/${encodeURIComponent(name)}`;
+}
+
+/** The path that answers the generated inputs of an installed pack with their values. */
+export function packCredentialsPath(env: string, name: string): string {
+  return `${environmentPacksPath(env, name)}/credentials`;
+}
+
+/** The path that saves the inputs of an installed host pack, such as a licence. */
+export function packInputsPath(env: string, name: string): string {
+  return `${environmentPacksPath(env, name)}/inputs`;
+}
+
+/** The path of a runbook of a pack, below which it runs and has its standing approval. */
+export function runbookPath(pack: string, name: string): string {
+  return `/runbooks/${encodeURIComponent(pack)}/${encodeURIComponent(name)}`;
+}
+
 /** Builds a query string from the defined, non-empty parameters. */
 export function query(params: Record<string, string | number | undefined>): string {
   const search = new URLSearchParams();

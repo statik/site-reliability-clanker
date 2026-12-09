@@ -1,0 +1,143 @@
+# Values of every target, at the paths of the published Connect chart. The chart is a chart
+# of another project: it gets no values of the platform, so these values connect it to the
+# objects that the platform makes for the pack by name (platform/CONTRACT.md section 4):
+# the Secret connect-db, the Secret connect-inputs, the ConfigMap connect-platform and the
+# claim connect-shared. The release record of each version sets the tag and the digest of
+# the image of the server and of the init container of the content jobs.
+
+# The deployment, the Service, the service account and its Role all have the name of the
+# pack.
+fullnameOverride: connect
+
+# Connect migrates its database at each start, and a licence key is activated once for each
+# pod. So the old pod stops before the new one starts.
+strategy:
+  type: Recreate
+
+# The container starts start.sh of the ConfigMap connect-start (extraObjects below) in
+# place of the startup script of the image. prestart.bash of the chart runs first, as
+# without args, and then runs start.sh in its place.
+args:
+  - /scripts/prestart.bash
+  - /etc/connect-start/start.sh
+
+sharedStorage:
+  # The ReadWriteMany claim of the platform holds the data directory. The content jobs
+  # mount it too, and a claim is in one namespace only: so the jobs run in the namespace
+  # of the application (backends.kubernetes.namespace stays empty), not in a namespace of
+  # their own.
+  create: false
+  mount: true
+  name: connect-shared
+
+backends:
+  kubernetes:
+    # Each piece of content runs as a Kubernetes Job beside the server (off-host
+    # execution). The chart makes a Role for it in the namespace of the application: jobs,
+    # pods, pods/exec, services. No ClusterRole: the content Services are ClusterIP.
+    enabled: true
+
+pod:
+  env:
+    # The database role of the pack, from the Secret of the platform. The URL has no
+    # password: Connect reads it from CONNECT_POSTGRES_PASSWORD. Kubernetes expands
+    # $(NAME) from the variables above it.
+    - name: PGHOST
+      valueFrom: {secretKeyRef: {name: connect-db, key: PGHOST}}
+    - name: PGPORT
+      valueFrom: {secretKeyRef: {name: connect-db, key: PGPORT}}
+    - name: PGDATABASE
+      valueFrom: {secretKeyRef: {name: connect-db, key: PGDATABASE}}
+    - name: PGUSER
+      valueFrom: {secretKeyRef: {name: connect-db, key: PGUSER}}
+    - name: PGSSLMODE
+      valueFrom: {secretKeyRef: {name: connect-db, key: PGSSLMODE}}
+    - name: CONNECT_POSTGRES_URL
+      value: postgres://$(PGUSER)@$(PGHOST):$(PGPORT)/$(PGDATABASE)?sslmode=$(PGSSLMODE)
+    - name: CONNECT_POSTGRES_PASSWORD
+      valueFrom: {secretKeyRef: {name: connect-db, key: PGPASSWORD}}
+    # The URL of the route, which the browser and the links of Connect use.
+    - name: CONNECT_SERVER_ADDRESS
+      valueFrom: {configMapKeyRef: {name: connect-platform, key: APP_URL}}
+    # The licence that a person gave at install: a key or a file (deploy.inputs). The
+    # startup script of the image activates a key with the licence service of Posit, or
+    # copies the file into the data directory. Both are optional here because only one
+    # of them is in the Secret.
+    - name: PCT_LICENSE
+      valueFrom: {secretKeyRef: {name: connect-inputs, key: license-key, optional: true}}
+    - name: PCT_LICENSE_FILE_PATH
+      value: /etc/connect-inputs/license.lic
+  volumes:
+    - name: connect-inputs
+      secret:
+        secretName: connect-inputs
+        optional: true
+        defaultMode: 0400
+        items:
+          - {key: license-file, path: license.lic}
+    - name: connect-start
+      configMap:
+        name: connect-start
+        defaultMode: 0555
+  volumeMounts:
+    - name: connect-inputs
+      mountPath: /etc/connect-inputs
+      readOnly: true
+    - name: connect-start
+      mountPath: /etc/connect-start
+      readOnly: true
+  # The time from SIGTERM to the kill. start.sh stops Connect at once; the startup script of
+  # the image then deactivates a licence key, with up to four calls to the licence service
+  # of Posit. A licence file needs no call.
+  terminationGracePeriodSeconds: 120
+
+# The startup script of the image runs Connect as its child and deactivates a licence key
+# in a trap when it exits. Bash is the first process of the container and has no handler
+# for SIGTERM, so it ignores the signal: Kubernetes then kills the pod at the end of the
+# grace period, and the trap never runs. start.sh runs the startup script as its child and
+# sends SIGTERM to the process connect when the pod stops. Connect stops, the startup
+# script ends and its trap deactivates the key. The chart has no value for a preStop hook.
+extraObjects:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: connect-start
+    data:
+      start.sh: |
+        #!/bin/bash
+        # Run the startup script of the image, and stop Connect when the pod stops.
+        set -euo pipefail
+
+        /usr/local/bin/startup.sh &
+        startup=$!
+
+        stop() {
+          echo "start.sh: the pod stops; stopping Connect" >&2
+          pkill -TERM -x connect || true
+        }
+        trap stop TERM INT
+
+        # wait returns early when a signal comes, so wait until the startup script ended.
+        status=0
+        while kill -0 "${startup}" 2>/dev/null; do
+          wait "${startup}" || status=$?
+        done
+        exit "${status}"
+
+config:
+  Database:
+    Provider: postgres
+  # Nobody registers an account. While Connect has no user, it still lets anyone make the
+  # first one, who becomes administrator: the Job of the extras chart makes that user with
+  # the password admin-password of connect-inputs before the route has a backend. With
+  # self-registration off, self_registration of the public settings is true only while no
+  # user exists, which is how the Job sees whether a first user exists.
+  Password:
+    SelfRegistration: false
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    memory: 4Gi

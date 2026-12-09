@@ -37,6 +37,20 @@ required_tags = {
 # --t3-approvers or the wizard says 2.
 t3_approvers = 1
 
+# The class of the database: db.t4g.micro for a test environment (the default), or
+# db.t4g.small for production.
+# database_instance_class = "db.t4g.small"
+
+# The days of the automatic backups of the database, 7 to 35 (default 7).
+# database_backup_days = 14
+
+# A standby database in a second zone (Multi-AZ), which about doubles its price.
+# database_multi_az = true
+
+# The runner images of this many releases stay in the runner repository, 2 or more
+# (default 5). The installer keeps the value of this file.
+# runner_releases_kept = 8
+
 # Optional: the OpenRouter API key of the core. Without it, and without bedrock_models, the
 # core uses recorded answers.
 # model_api_key = "sk-or-..."

@@ -116,3 +116,54 @@ run "registry_with_a_scheme_is_refused" {
 
   expect_failures = [var.image_registry]
 }
+
+# The provider block names local.default_tags. A mocked provider does not read the provider
+# block, so these runs check the local, and a Go test of cmd/clanker checks that the
+# provider block of each layer names it. The tag keys and values are fakes.
+run "default_tags_carry_the_required_tags" {
+  command = plan
+
+  variables {
+    required_tags = { team = "test-team-value", cost-center = "test-cost-value" }
+  }
+
+  assert {
+    condition = local.default_tags == {
+      team          = "test-team-value"
+      cost-center   = "test-cost-value"
+      clanker_env   = "test-env"
+      clanker_layer = "10-network"
+      clanker_ttl   = "168"
+    }
+    error_message = "The default tags must be the required tags and the clanker_* tags."
+  }
+}
+
+run "a_clanker_tag_wins_over_a_required_tag" {
+  command = plan
+
+  variables {
+    required_tags = { clanker_env = "must-not-win", clanker_ttl = "0", team = "test-team-value" }
+  }
+
+  assert {
+    condition = local.default_tags == {
+      team          = "test-team-value"
+      clanker_env   = "test-env"
+      clanker_layer = "10-network"
+      clanker_ttl   = "168"
+    }
+    error_message = "A clanker_* tag must win over a required tag with the same key."
+  }
+}
+
+run "without_required_tags_the_default_tags_are_the_clanker_tags" {
+  command = plan
+
+  assert {
+    condition = local.default_tags == {
+      clanker_env = "test-env", clanker_layer = "10-network", clanker_ttl = "168"
+    }
+    error_message = "Without required tags the default tags must be the three clanker_* tags."
+  }
+}

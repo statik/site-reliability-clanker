@@ -60,6 +60,10 @@ mock_provider "aws" {
     defaults = { address = "clanker-test.abcdefghijkl.us-west-2.rds.amazonaws.com" }
   }
 
+  mock_resource "aws_db_parameter_group" {
+    defaults = { name = "clanker-test-core-pg18-20261202000000000000000001" }
+  }
+
   mock_resource "aws_lb" {
     defaults = {
       arn      = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/test/1"
@@ -255,6 +259,34 @@ run "load_balancer_is_internal_with_tls" {
 
   assert {
     condition = (
+      aws_lb_listener_rule.keycloak_root.priority < aws_lb_listener_rule.keycloak.priority &&
+      [
+        for c in aws_lb_listener_rule.keycloak_root.condition :
+        c.host_header[0].values if length(c.host_header) > 0
+      ] == [toset(["src-test-idp.example.com"])] &&
+      [
+        for c in aws_lb_listener_rule.keycloak_root.condition :
+        c.path_pattern[0].values if length(c.path_pattern) > 0
+      ] == [toset(["/"])] &&
+      aws_lb_listener_rule.keycloak_root.action[0].type == "redirect" &&
+      aws_lb_listener_rule.keycloak_root.action[0].redirect[0].host == "src-test.example.com" &&
+      aws_lb_listener_rule.keycloak_root.action[0].redirect[0].path == "/" &&
+      aws_lb_listener_rule.keycloak_root.action[0].redirect[0].protocol == "HTTPS" &&
+      aws_lb_listener_rule.keycloak_root.action[0].redirect[0].status_code == "HTTP_302"
+    )
+    error_message = "Only the root of the Keycloak name must redirect to the dashboard."
+  }
+
+  assert {
+    condition = (
+      aws_lb_target_group.core.health_check[0].path == "/livez" &&
+      aws_lb_target_group.core.health_check[0].matcher == "200"
+    )
+    error_message = "The load balancer must check the liveness of the core, /livez, not /healthz."
+  }
+
+  assert {
+    condition = (
       aws_acm_certificate.this.domain_name == "src-test.example.com" &&
       aws_acm_certificate.this.subject_alternative_names == toset(["src-test-idp.example.com"]) &&
       toset(keys(aws_route53_record.validation)) ==
@@ -335,6 +367,20 @@ run "load_balancer_without_a_router_admits_the_vpc_and_the_access_ranges" {
     ])
     error_message = "Each rule must say whether it admits the VPC or an access range."
   }
+
+  # 20-cluster leaves out the ranges of the VPC, which it admits already.
+  assert {
+    condition = (
+      jsondecode(nonsensitive(
+        aws_ssm_parameter.core["CLANKER_AWS_LAYER_VARIABLES"].value
+      )).cluster_api_cidrs == var.access_cidrs &&
+      jsondecode(nonsensitive(
+        aws_ssm_parameter.core["CLANKER_AWS_LAYER_VARIABLES"].value
+        )).cluster_api_security_group_ids == [aws_security_group.core.id,
+      aws_security_group.runner.id]
+    )
+    error_message = "The API server must admit the access ranges, and no router without one."
+  }
 }
 
 run "an_access_range_must_be_an_ipv4_range" {
@@ -390,8 +436,9 @@ run "no_value_holds_an_instance_address" {
     condition = aws_ssm_parameter.core["CLANKER_DATABASE_URL"].value == join("", [
       "postgres://clanker:", random_password.database.result,
       "@clanker-test.abcdefghijkl.us-west-2.rds.amazonaws.com:5432/clanker?sslmode=require",
+      "&options=-c%20statement_timeout%3D5min",
     ])
-    error_message = "The database URL must name the RDS host and require TLS."
+    error_message = "The database URL must name the RDS host, require TLS and limit each statement."
   }
 }
 
@@ -447,10 +494,7 @@ run "settings_are_secure_parameters_below_one_path" {
   }
 
   assert {
-    condition = (
-      output.parameter_path == "/src/test" &&
-      output.core_image_env.CLANKER_PARAMETER_PATH == "/src/test"
-    )
+    condition     = output.parameter_path == "/src/test"
     error_message = "The outputs must name the parameter path."
   }
 }
@@ -465,12 +509,18 @@ run "the_layers_get_the_inputs_of_the_account" {
       existing_network_id         = "vpc-0123456789abcdef0"
       existing_private_subnet_ids = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
       image_registry              = "123456789012.dkr.ecr.us-west-2.amazonaws.com/clanker-test"
-      instance_tags = {
+      required_tags = {
         "example:team" = "platform", "example:owner" = "owner@example.com"
       }
       operator_principal_arn = "arn:aws:iam::123456789012:role/admin/operator"
+      dns_zone_id            = "ZZONETEST"
+      app_domain             = "src-test.example.com"
+      cluster_api_cidrs      = []
+      cluster_api_security_group_ids = [
+        aws_security_group.core.id, aws_security_group.runner.id, var.router_security_group_id,
+      ]
     }
-    error_message = "The layer inputs must be the network, the registry, the tags and the operator."
+    error_message = "The layer inputs must be the network, the registry, the tags, the operator, the zone and the domain of the record of the packs, and the paths to the API server."
   }
 
   assert {
@@ -585,8 +635,8 @@ run "bedrock_models_become_settings_and_a_statement_of_the_core" {
   }
 
   assert {
-    condition     = length(data.aws_iam_policy_document.core.statement) == 8
-    error_message = "With Bedrock the role of the core has its seven statements and the one for the models."
+    condition     = length(data.aws_iam_policy_document.core.statement) == 13
+    error_message = "With Bedrock the role of the core has its twelve statements and the one for the models."
   }
 
   assert {
@@ -688,13 +738,45 @@ run "only_the_core_and_keycloak_decrypt_the_settings" {
     condition = toset(flatten([
       for statement in data.aws_iam_policy_document.settings_key.statement : [
         for principal in statement.principals : principal.identifiers
-      ] if contains(statement.actions, "kms:Decrypt")
+      ] if contains(statement.actions, "kms:Decrypt") && statement.sid != "HostsReadTheirInputs"
       ])) == toset([
       "arn:aws:iam::123456789012:role/admin/operator",
       "arn:aws:iam::123456789012:role/clanker-test-core",
       "arn:aws:iam::123456789012:role/clanker-test-keycloak-execution",
     ])
-    error_message = "Only the operator, the core and Keycloak may decrypt with the key."
+    error_message = "Only the operator, the core and Keycloak may decrypt with the key, besides the hosts."
+  }
+
+  # The hosts of the environment decrypt only the inputs of the host packs, and only through
+  # Parameter Store: a role of another path or account, or another parameter, matches none
+  # of the conditions.
+  assert {
+    condition = anytrue([
+      for statement in data.aws_iam_policy_document.settings_key.statement :
+      statement.sid == "HostsReadTheirInputs" && toset(statement.actions) == toset(["kms:Decrypt"]) &&
+      toset([
+        for condition in statement.condition : jsonencode([condition.test, condition.variable, condition.values])
+        ]) == toset([
+        jsonencode(["ArnLike", "aws:PrincipalArn", ["arn:aws:iam::123456789012:role/clanker-workload/test/clanker-test-*-host"]]),
+        jsonencode(["StringEquals", "kms:CallerAccount", ["123456789012"]]),
+        jsonencode(["StringEquals", "kms:ViaService", ["ssm.us-west-2.amazonaws.com"]]),
+        jsonencode(["StringLike", "kms:EncryptionContext:PARAMETER_ARN", ["arn:aws:ssm:us-west-2:123456789012:parameter/clanker-host/test/*/inputs/*"]]),
+      ])
+    ])
+    error_message = "The hosts of the environment may decrypt only the inputs of the host packs, through Parameter Store."
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in data.aws_iam_policy_document.settings_key.statement :
+      statement.sid == "CoreWritesTheInputsOfTheHosts" &&
+      toset(statement.actions) == toset(["kms:Encrypt", "kms:GenerateDataKey"]) && anytrue([
+        for condition in statement.condition :
+        condition.variable == "kms:EncryptionContext:PARAMETER_ARN" &&
+        toset(condition.values) == toset(["arn:aws:ssm:us-west-2:123456789012:parameter/clanker-host/test/*/inputs/*"])
+      ])
+    ])
+    error_message = "The core may encrypt with the key only the inputs of the host packs."
   }
 
   assert {
@@ -791,8 +873,40 @@ run "the_core_role_has_only_its_statements" {
         actions   = toset(["iam:GetRequestAuthorizationDetails", "sts:DecodeAuthorizationMessage"])
         resources = toset(["*"])
       }
+      RehearseTheAppliesOfThisEnvironment = {
+        actions = toset(["iam:SimulatePrincipalPolicy"])
+        resources = toset([
+          "arn:aws:iam::123456789012:role/clanker/clanker-test-applier-10-network",
+          "arn:aws:iam::123456789012:role/clanker/clanker-test-applier-20-cluster",
+          "arn:aws:iam::123456789012:role/clanker/clanker-test-applier-30-data",
+          "arn:aws:iam::123456789012:role/clanker/clanker-test-applier-40-platform",
+          "arn:aws:iam::123456789012:role/clanker/clanker-test-applier-50-app",
+        ])
+      }
+      ReadTheScopeOfThisEnvironment = {
+        actions = toset(["iam:GetPolicy", "iam:GetPolicyVersion"])
+        resources = toset([
+          "arn:aws:iam::123456789012:policy/clanker-test-scope",
+          "arn:aws:iam::123456789012:policy/clanker-test-scope-tags",
+          "arn:aws:iam::123456789012:policy/clanker-test-scope-hosts",
+        ])
+      }
+      ReadTheCallsOfTheApplies = {
+        actions   = toset(["cloudtrail:LookupEvents"])
+        resources = toset(["*"])
+      }
+      WriteTheInputsOfTheHosts = {
+        actions = toset(["ssm:PutParameter", "ssm:DeleteParameter"])
+        resources = toset([
+          "arn:aws:ssm:us-west-2:123456789012:parameter/clanker-host/test/*/inputs/*",
+        ])
+      }
+      EncryptTheInputsOfTheHosts = {
+        actions   = toset(["kms:Encrypt", "kms:GenerateDataKey"])
+        resources = toset(["arn:aws:kms:us-west-2:123456789012:key/test"])
+      }
     }
-    error_message = "The role of the core must have exactly its seven statements."
+    error_message = "The role of the core must have exactly its twelve statements."
   }
 
   assert {
@@ -896,8 +1010,7 @@ run "the_database_is_private_and_everything_can_be_removed" {
 
   assert {
     condition = (
-      !aws_db_instance.core.deletion_protection && aws_db_instance.core.skip_final_snapshot &&
-      aws_db_instance.core.delete_automated_backups &&
+      aws_db_instance.core.skip_final_snapshot && aws_db_instance.core.delete_automated_backups &&
       aws_ecr_repository.runner.force_delete &&
       aws_ecr_repository.runner.name == "clanker-test/runner" &&
       aws_kms_key.settings.deletion_window_in_days == 7 &&
@@ -907,6 +1020,154 @@ run "the_database_is_private_and_everything_can_be_removed" {
     )
     error_message = "A destroy must remove the database, the repository and the records."
   }
+}
+
+run "the_database_keeps_a_week_of_backups_and_refuses_a_delete" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_db_instance.core.backup_retention_period == 7 && aws_db_instance.core.deletion_protection
+    )
+    error_message = "The database must keep 7 days of backups, with deletion protection."
+  }
+}
+
+run "the_input_keeps_the_backups_longer" {
+  command = apply
+
+  variables {
+    database_backup_days = 35
+  }
+
+  assert {
+    condition     = aws_db_instance.core.backup_retention_period == 35
+    error_message = "The input must set the days of the backups."
+  }
+}
+
+run "the_input_adds_a_standby_in_a_second_zone" {
+  command = apply
+
+  variables {
+    database_multi_az = true
+  }
+
+  assert {
+    condition     = aws_db_instance.core.multi_az
+    error_message = "The input must add a standby database in a second zone."
+  }
+}
+
+run "the_backups_last_a_week_or_more" {
+  command = plan
+
+  variables {
+    database_backup_days = 3
+  }
+
+  expect_failures = [var.database_backup_days]
+}
+
+run "the_database_has_its_own_parameters_and_grows_its_storage" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_db_parameter_group.core.family == "postgres18" &&
+      aws_db_parameter_group.core.name_prefix == "clanker-test-core-pg18-" &&
+      aws_db_instance.core.parameter_group_name == aws_db_parameter_group.core.name
+    )
+    error_message = "The database must use its own parameter group of the family of PostgreSQL 18."
+  }
+
+  assert {
+    condition = (
+      { for parameter in aws_db_parameter_group.core.parameter : parameter.name => parameter.value } ==
+      {
+        tcp_keepalives_idle                 = "30"
+        tcp_keepalives_interval             = "10"
+        tcp_keepalives_count                = "3"
+        idle_in_transaction_session_timeout = "60000"
+        log_lock_waits                      = "1"
+      }
+    )
+    error_message = "The parameter group must end a dead session within a minute, a stuck transaction after a minute, and log lock waits."
+  }
+
+  assert {
+    condition = alltrue([
+      for parameter in aws_db_parameter_group.core.parameter : parameter.apply_method == "immediate"
+    ])
+    error_message = "Each parameter must apply without a restart."
+  }
+
+  assert {
+    condition = (
+      aws_db_instance.core.allocated_storage == 20 &&
+      aws_db_instance.core.max_allocated_storage == 100
+    )
+    error_message = "The storage must start at 20 GiB and grow by itself up to 100 GiB."
+  }
+
+  assert {
+    condition = endswith(nonsensitive(aws_ssm_parameter.core["CLANKER_DATABASE_URL"].value),
+    "/clanker?sslmode=require&options=-c%20statement_timeout%3D5min")
+    error_message = "Each connection of the core must stop a statement after 5 minutes."
+  }
+}
+
+run "the_alarms_watch_the_database_without_an_action" {
+  command = apply
+
+  assert {
+    condition = (
+      { for key, alarm in aws_cloudwatch_metric_alarm.database :
+        alarm.alarm_name => "${alarm.metric_name} ${alarm.comparison_operator} ${alarm.threshold}"
+      } ==
+      {
+        "clanker-test-database-free-storage"    = "FreeStorageSpace LessThanThreshold 1073741824"
+        "clanker-test-database-cpu-credits"     = "CPUCreditBalance LessThanThreshold 20"
+        "clanker-test-database-connections"     = "DatabaseConnections GreaterThanThreshold 20"
+        "clanker-test-database-freeable-memory" = "FreeableMemory LessThanThreshold 104857600"
+      }
+    )
+    error_message = "The alarms must watch the free storage, the CPU credits, the connections and the free memory."
+  }
+
+  assert {
+    condition = alltrue([
+      for alarm in aws_cloudwatch_metric_alarm.database :
+      alarm.namespace == "AWS/RDS" && length(alarm.dimensions) == 1 &&
+      alarm.dimensions["DBInstanceIdentifier"] == "clanker-test-core" &&
+      alarm.period == 300 && alarm.evaluation_periods == 3 &&
+      length(coalesce(alarm.alarm_actions, [])) == 0 && length(coalesce(alarm.ok_actions, [])) == 0
+    ])
+    error_message = "Each alarm must watch the database of the core for 15 minutes and have no action."
+  }
+}
+
+run "a_production_database_is_a_db_t4g_small" {
+  command = apply
+
+  variables {
+    database_instance_class = "db.t4g.small"
+  }
+
+  assert {
+    condition     = aws_db_instance.core.instance_class == "db.t4g.small"
+    error_message = "The input must choose the class of the database."
+  }
+}
+
+run "the_database_has_one_of_the_two_offered_classes" {
+  command = plan
+
+  variables {
+    database_instance_class = "db.r7g.large"
+  }
+
+  expect_failures = [var.database_instance_class]
 }
 
 run "a_missing_realm_variable_fails_the_plan" {
@@ -954,12 +1215,38 @@ run "phase_two_starts_the_core_and_the_runners" {
 
   assert {
     condition = (
+      length(aws_launch_template.core[0].block_device_mappings) == 1 &&
+      aws_launch_template.core[0].block_device_mappings[0].device_name == "/dev/sda1" &&
+      aws_launch_template.core[0].block_device_mappings[0].ebs[0].volume_type == "gp3"
+    )
+    error_message = "The root volume of the core, /dev/sda1, must be gp3 whatever the image names."
+  }
+
+  assert {
+    condition = jsondecode(base64decode(aws_launch_template.core[0].user_data)) == {
+      env            = "test"
+      region         = var.region
+      parameter_path = "/src/test"
+    }
+    error_message = "The user data of the core must hold the settings of this installation only."
+  }
+
+  assert {
+    condition = (
       aws_autoscaling_group.core[0].min_size == 1 && aws_autoscaling_group.core[0].max_size == 1 &&
       aws_autoscaling_group.core[0].desired_capacity == 1 &&
       aws_autoscaling_group.core[0].health_check_type == "ELB" &&
       aws_autoscaling_group.core[0].target_group_arns == toset([aws_lb_target_group.core.arn])
     )
     error_message = "The core must be a group of one with the health check of the load balancer."
+  }
+
+  assert {
+    condition = (
+      aws_autoscaling_group.core[0].launch_template[0].version ==
+      tostring(aws_launch_template.core[0].latest_version)
+    )
+    error_message = "Phase 2 must give the group the latest version of the launch template."
   }
 
   assert {
@@ -990,6 +1277,40 @@ run "phase_two_starts_the_core_and_the_runners" {
   }
 }
 
+# Phase 1 of an upgrade applies the stack of the new release with the image that runs. A
+# change of the launch template, here its instance type, gives the template a new version,
+# and the group stays on the version that it runs: no instance refresh until phase 2.
+run "phase_one_of_an_upgrade_keeps_the_version_that_the_group_runs" {
+  command = plan
+
+  variables {
+    runner_image_digest          = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    core_image_id                = "ami-0123456789abcdef0"
+    core_instance_type           = "t4g.medium"
+    core_launch_template_version = "7"
+  }
+
+  assert {
+    condition = (
+      aws_launch_template.core[0].instance_type == "t4g.medium" &&
+      aws_autoscaling_group.core[0].launch_template[0].version == "7"
+    )
+    error_message = "Phase 1 must keep the group on the version of the launch template that it runs."
+  }
+}
+
+run "a_kept_version_of_the_launch_template_is_a_number" {
+  command = plan
+
+  variables {
+    runner_image_digest          = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    core_image_id                = "ami-0123456789abcdef0"
+    core_launch_template_version = "$Latest"
+  }
+
+  expect_failures = [var.core_launch_template_version]
+}
+
 run "the_core_image_needs_the_runner_image" {
   command = plan
 
@@ -998,4 +1319,117 @@ run "the_core_image_needs_the_runner_image" {
   }
 
   expect_failures = [aws_launch_template.core]
+}
+
+# ECR counts images. The runner repository keeps the exact tag of the release that runs by
+# a rule of its own, which no later rule can override, and the tagged images of the last
+# releases by their push. Each repository expires untagged images a day after their push.
+# No rule of the application matches a tagged image: the layer of the application deploys a
+# version by its tag.
+run "the_repositories_keep_the_images_that_run_and_expire_the_rest" {
+  command = plan
+
+  variables {
+    runner_image_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    runner_image_tag    = "v0.5.0"
+    core_image_id       = "ami-0123456789abcdef0"
+  }
+
+  assert {
+    condition = jsondecode(aws_ecr_lifecycle_policy.runner.policy).rules == [
+      {
+        rulePriority = 1
+        description  = "Keep the runner image of the release that runs"
+        selection = {
+          tagStatus      = "tagged"
+          tagPatternList = ["v0.5.0"]
+          countType      = "imageCountMoreThan"
+          countNumber    = 1
+        }
+        action = { type = "expire" }
+      },
+      {
+        rulePriority = 2
+        description  = "Keep the runner images of the last 5 releases"
+        selection = {
+          tagStatus      = "tagged"
+          tagPatternList = ["*"]
+          countType      = "imageCountMoreThan"
+          countNumber    = 5
+        }
+        action = { type = "expire" }
+      },
+      {
+        rulePriority = 3
+        description  = "Expire untagged images one day after their push"
+        selection = {
+          tagStatus   = "untagged"
+          countType   = "sinceImagePushed"
+          countUnit   = "days"
+          countNumber = 1
+        }
+        action = { type = "expire" }
+      },
+    ]
+    error_message = "The runner repository must keep the release that runs and the last 5."
+  }
+
+  assert {
+    condition = (
+      aws_ecr_lifecycle_policy.runner.repository == "clanker-test/runner" &&
+      aws_ecr_lifecycle_policy.application.repository == "clanker-test/paperboat"
+    )
+    error_message = "Each repository of the environment must have its lifecycle policy."
+  }
+
+  assert {
+    condition = jsondecode(aws_ecr_lifecycle_policy.application.policy).rules == [{
+      rulePriority = 1
+      description  = "Expire untagged images one day after their push"
+      selection = {
+        tagStatus   = "untagged"
+        countType   = "sinceImagePushed"
+        countUnit   = "days"
+        countNumber = 1
+      }
+      action = { type = "expire" }
+    }]
+    error_message = "The application repository must expire only untagged images."
+  }
+}
+
+run "phase_one_keeps_the_last_releases_without_a_tag_that_runs" {
+  command = plan
+
+  variables {
+    runner_releases_kept = 8
+  }
+
+  assert {
+    condition = [
+      for rule in jsondecode(aws_ecr_lifecycle_policy.runner.policy).rules :
+      [rule.rulePriority, rule.selection.tagStatus, rule.selection.countNumber]
+    ] == [[2, "tagged", 8], [3, "untagged", 1]]
+    error_message = "Without runner_image_tag the runner must keep the last releases only."
+  }
+}
+
+run "the_runner_repository_keeps_two_releases_or_more" {
+  command = plan
+
+  variables {
+    runner_releases_kept = 1
+  }
+
+  expect_failures = [var.runner_releases_kept]
+}
+
+run "the_runner_tag_that_runs_is_a_release" {
+  command = plan
+
+  variables {
+    runner_image_tag = "*"
+  }
+
+  expect_failures = [var.runner_image_tag]
 }

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# The licence manager of the stub application of scripts/verify/host-app-check.sh, in the
+# package ledger at /opt/ledger/bin/license-manager. Like a vendor's licence manager it
+# prints the key that it activates and shows the key in its status, so the check can see
+# that the steps hide it. "initialize" is what the package does at its install without the
+# install variable: it starts a trial.
+set -euo pipefail
+
+readonly state=/var/lib/ledger-licence data=/var/lib/ledger
+mkdir -p "$state"
+
+licensed_by_file() {
+  grep -qs valid-licence "$data"/*.lic
+}
+
+case ${1:-} in
+initialize)
+  date -u >"$state/trial-started"
+  ;;
+activate)
+  echo "Activating ${2:-}"
+  if [[ ${2:-} == BAD* ]]; then
+    echo "The licence ${2:-} is not valid"
+    exit 1
+  fi
+  printf '%s' "$2" >"$state/key"
+  echo "Activated"
+  ;;
+status)
+  echo "-- Local license status --"
+  if licensed_by_file; then
+    echo "License-Scope: File"
+    echo "Status: Activated"
+  elif [[ -s $state/key ]]; then
+    echo "License-Key: $(<"$state/key")"
+    echo "Status: Activated"
+  else
+    echo "Trial-Type: Verified"
+    echo "Status: Expired"
+    echo "Has-Trial: No"
+  fi
+  ;;
+*)
+  echo "usage: license-manager initialize|activate KEY|status" >&2
+  exit 2
+  ;;
+esac

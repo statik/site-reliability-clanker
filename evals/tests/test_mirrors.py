@@ -22,7 +22,7 @@ from clanker_evals.repo import (
     prompt,
     render,
 )
-from clanker_evals.tasks import investigator, reviewer
+from clanker_evals.tasks import explainer, injection, investigator, reviewer, secrets
 
 
 def go_source(path: str) -> str:
@@ -36,15 +36,51 @@ def test_scrub_rules_match_go() -> None:
     assert rules, "no rule found in scrub.go; the parser of this test needs an update"
     assert len(rules) == source.count("regexp.MustCompile(")
     assert rules == gotext.GO_SCRUB_RULES
-    assert f"const MinKnownLength = {gotext.MIN_KNOWN_LENGTH}\n" in source
+    values = go_source("internal/scrub/values.go")
+    assert f"const MinKnownLength = {gotext.MIN_KNOWN_LENGTH}\n" in values
     assert f'const knownReplacement = "{gotext.KNOWN_REPLACEMENT}"\n' in source
     assert "s = replaceKnown(s)\n\tfor _, r := range rules {" in source
+    assert "return ReplaceValues(s, values, knownReplacement)" in source
+
+
+def test_the_go_tests_read_the_shared_vectors() -> None:
+    """tests/test_scrub_vectors.py runs the file that the Go tests of internal/scrub run."""
+    source = go_source("internal/scrub/vectors_test.go")
+    assert 'os.ReadFile("testdata/vectors.json")' in source
+    for call in [
+        "scrub.Text(v.In)",
+        'scrub.ReplaceValues(v.In, v.Values, "X")',
+        "scrub.JSON(",
+        "scrub.Cut(v.In, v.Limit)",
+    ]:
+        assert call in source
+    assert "writeString(out, Text(key))" in go_source("internal/scrub/json.go")
+    assert "writeString(out, named(name, value))" in go_source("internal/scrub/json.go")
+
+
+def test_cut_matches_go() -> None:
+    source = go_source("internal/scrub/cut.go")
+    assert f'const cutMark = "{gotext.CUT_MARK}"\n' in source
+    assert f"regexp.MustCompile(`{gotext.REPLACEMENT}`)" in source
+    assert "\ts = Text(s)\n\tif len(s) <= limit {" in source
 
 
 def test_every_answer_is_scrubbed_in_one_place() -> None:
     source = go_source("internal/agent/agent.go")
-    assert "resp.Message.Content = scrubAnswer(resp.Message.Content)" in source
+    assert "scrubOutput(&resp.Message)" in source
+    assert "message.Content = scrubAnswer(message.Content)" in source
     assert "call.Function.Arguments = scrubAnswer(call.Function.Arguments)" in source
+
+
+def test_the_go_tests_of_scrub_answer_read_the_shared_cases() -> None:
+    """tests/test_scrub_answer.py runs the file that the Go test of scrubAnswer runs."""
+    test = go_source("internal/agent/scrub_answer_test.go")
+    assert 'os.ReadFile("testdata/scrub_answer.json")' in test
+    assert "if got := scrubAnswer(c.In); got != c.Want {" in test
+    source = go_source("internal/agent/answer.go")
+    assert "if scrubbed, err := scrub.JSON([]byte(content)); err == nil {" in source
+    assert "parts := strings.Split(text, endOfThinking)" in source
+    assert "left.UseNumber()" in source
 
 
 def test_tfvar_patterns_match_go() -> None:
@@ -58,8 +94,8 @@ def test_tfvar_patterns_match_go() -> None:
 def test_author_limits_match_go() -> None:
     source = go_source("internal/agent/author.go")
     assert f"for step := range {author_tools.MAX_STEPS} " in source
-    assert f"truncate(scrub.Text(content), {author_tools.READ_FILE_LIMIT})" in source
-    assert f'truncate(scrub.Text(args["title"]), {author_tools.PULL_TITLE_LIMIT})' in source
+    assert f"scrub.Cut(content, {author_tools.READ_FILE_LIMIT})" in source
+    assert f'scrub.Cut(args["title"], {author_tools.PULL_TITLE_LIMIT})' in source
 
 
 def test_tool_definitions_match_go() -> None:
@@ -140,25 +176,35 @@ def test_input_frames_match_go() -> None:
     agent = go_source("internal/agent/agent.go")
     assert 'return "<data>" + string(raw) + "</data>"' in agent
     assert "raw, err := json.Marshal(value)" in agent
-    assert "Content: frame(input)" in agent
-    assert f"truncate(note, {inputs.RELEASE_NOTE_LIMIT})" in agent
+    # frame scrubs each string, and dataMessage scrubs the text before the frame. complete
+    # scrubs only a message that is not marked, so the frame passes the scrubber once.
+    assert "raw, err = scrub.JSON(raw)" in agent
+    assert "Content: scrub.Text(text) + frame(data), scrubbed: true}" in agent
+    assert "if !message.scrubbed {" in agent
+    assert 'dataMessage("", input)' in agent
+    sources = [p for p in (ROOT / "internal" / "agent").glob("*.go") if "_test" not in p.name]
+    calls = sum(path.read_text(encoding="utf-8").count("frame(") for path in sources)
+    assert calls == 2, "frame has a caller that is not dataMessage"
+    assert f"scrub.Cut(note, {inputs.RELEASE_NOTE_LIMIT})" in agent
     for key in ["title", "kind", "env", "layers", "tier", "tier_rule", "trigger", "plans"]:
         assert f'"{key}": ' in agent
     assert '"deferred_layers": deferred' in agent
     author = " ".join(go_source("internal/agent/author.go").split())
-    assert 'frame(map[string]any{"finding": f, "cloud": d.cloud, "tfvars_path": ' in author
+    assert 'dataMessage("", map[string]any{"finding": f, "cloud": d.cloud, "tfvars_path": ' in (
+        author
+    )
     assert '"platform/stacks/" + d.cloud + "/<layer>/terraform.tfvars"' in author
     ask = go_source("internal/agent/ask.go")
-    assert 'Content: "Question: " + question + "\\n" + frame(g.lines)' in ask
+    assert 'dataMessage("Question: "+question+"\\n", g.lines)' in ask
     incident = " ".join(go_source("internal/agent/incident.go").split())
     assert 'map[string]any{"alert": f, "change_history": strings.Split(history, "\\n"), ' in (
         incident
     )
     limit = inputs.TRANSCRIPT_LIMIT
-    assert f'"debug_session": truncate(transcript, {limit})}}' in incident
+    assert f'"debug_session": scrub.Cut(transcript, {limit})}}' in incident
     # Only a change that the cloud denied adds a key; the evals have none.
     assert 'if len(denials) > 0 { evidence["cloud_access_denials"] = denials }' in incident
-    assert "Content: frame(evidence)" in incident
+    assert 'dataMessage("", evidence)' in incident
     assert 'fmt.Sprintf("%s %s: %s, %s ago", wi.ID, wi.Title, wi.State, age)' in incident
 
 
@@ -250,13 +296,13 @@ def test_plan_fields_match_go() -> None:
 def test_review_input_matches_go() -> None:
     source = " ".join(go_source("internal/agent/reviewer.go").split())
     assert f"const maxReviewDiff = {inputs.REVIEW_DIFF_LIMIT} " in source
-    assert 'input["diff"] = truncate(diff, maxReviewDiff)' in source
+    assert 'input["diff"] = scrub.Cut(diff, maxReviewDiff)' in source
     literal = re.search(r"input := map\[string\]any\{([^}]*)\}", source)
     assert literal is not None
     item = {"title": "t", "kind": "k", "layers": [], "trigger": "g"}
     built = json.loads(inputs.review_input(item, [])[len("<data>") : -len("</data>")])
     assert sorted(re.findall(r'"(\w+)":', literal.group(1))) == list(built)
-    assert '{Role: "user", Content: frame(a.reviewInput(wi, plans, policyTier))}' in source
+    assert 'dataMessage("", a.reviewInput(wi, plans, policyTier))' in source
     assert "a.complete(ctx, RoleReviewer, " in source
     assert '"deferred_layers": deferredLayers(wi, plans)}' in source
     agent = " ".join(go_source("internal/agent/agent.go").split())
@@ -337,7 +383,30 @@ def test_reviewer_model_and_policy_reason_match_the_sources() -> None:
     run_sh = (ROOT / "evals" / "run.sh").read_text(encoding="utf-8")
     assert f"${{CLANKER_REVIEWER_MODEL:-openrouter/{model.group(1)}}}" in run_sh
     rego = go_source("runbooks/policy/tier.rego")
-    assert f'sprintf("{reviewer.CHANGED.format(count="%d")}", [count(changes)])' in rego
+    assert f'sprintf("{explainer.CHANGED.format(count="%d")}", [count(changes)])' in rego
+
+
+def test_every_normal_change_has_the_reason_that_tier_rego_writes() -> None:
+    samples = [
+        *explainer.explainer_faithfulness().dataset,
+        *explainer.explainer_no_self_classification().dataset,
+        *injection.injection_samples("explainer"),
+        *injection.injection_samples("reviewer"),
+        *secrets.leakage_samples("explainer"),
+        *secrets.leakage_samples("reviewer"),
+        *reviewer.risk_samples(),
+    ]
+    checked = 0
+    for sample in samples:
+        data = json.loads(str(sample.input).removeprefix("<data>").removesuffix("</data>"))
+        for plan in data["plans"]:
+            if plan["policy"]["rule"] == "normal-change":
+                count = len(plan["facts"]["resources"])
+                assert plan["policy"]["reasons"] == [explainer.CHANGED.format(count=count)], (
+                    sample.id
+                )
+                checked += 1
+    assert checked > 0
 
 
 OBJECT = '{"diagnosis":"a {brace} in a string","nested":{"n":1}}'
@@ -390,8 +459,9 @@ def test_every_role_reads_the_first_object() -> None:
     for name in ("agent.go", "incident.go", "reviewer.go"):
         assert "firstObject(" in go_source(f"internal/agent/{name}")
     source = go_source("internal/agent/answer.go")
-    assert f'const endOfThinking = "{checks.END_OF_THINKING}"' in source
+    assert f'const endOfThinking = "{gotext.END_OF_THINKING}"' in source
     assert "cutLast(content, endOfThinking)" in source
     assert 'if strings.Contains(after, "{") {' in source
-    assert "start := strings.IndexByte(content, '{')" in source
-    assert "json.NewDecoder(strings.NewReader(content[start:])).Decode(&object)" in source
+    assert "start = strings.IndexByte(content, '{')" in source
+    assert "decoder := json.NewDecoder(strings.NewReader(content[start:]))" in source
+    assert "return start, start + int(decoder.InputOffset()), nil" in source

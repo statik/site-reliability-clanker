@@ -12,6 +12,16 @@ export const MOVING_STATES = [...PLANNING_STATES, "Approved", "Applying", "Verif
 
 const ALL_ACTIONS: DecisionAction[] = ["approve", "schedule", "request_changes", "reject"];
 
+/** A run of a runbook has no change to request: a person approves or rejects it. */
+const RUNBOOK_ACTIONS: DecisionAction[] = ["approve", "schedule", "reject"];
+
+/** Reports whether a work item is a run of a runbook, of kind runbook:<name>. */
+function isRunbook(item: WorkItemDetail["work_item"]): boolean {
+  return item.kind.startsWith("runbook:");
+}
+
+const RUNBOOKS_LINK = { to: "/runbooks", label: "Open the runbooks" };
+
 /** The roles that may open a debug session, as the server checks them. */
 export const DEBUG_ROLES: Role[] = ["approver", "admin"];
 
@@ -174,8 +184,11 @@ function againText(detail: WorkItemDetail): string {
   if (detail.links.retried_by !== "") {
     return `It runs again as ${detail.links.retried_by}.`;
   }
-  return detail.run_again.possible ? "To try again, use Run again at the top of the page."
-    : "The top of the page says what to do next.";
+  if (detail.run_again.possible) {
+    return "To try again, use Run again at the top of the page.";
+  }
+  return detail.verify_again.possible ? "To check it again, use Verify again at the top of " +
+    "the page." : "The top of the page says what to do next.";
 }
 
 function failedNote(detail: WorkItemDetail): Note {
@@ -245,6 +258,13 @@ function afterDecisionNote(detail: WorkItemDetail): Note {
       return rejectedNote(detail);
     case "ChangesRequested":
       return changesNote(detail);
+    case "Superseded":
+      return { title: "This work item was superseded.",
+        subtitle: supersededUpdate(detail)
+          ? `${supersededBy(detail)} brings a newer release of the platform code, with the ` +
+            "changes of this one. Nothing is left to decide."
+          : `${supersededBy(detail)} ended Done later, and its verification checked the ` +
+            "whole environment. Nothing is left to decide." };
     default:
       return { title: `State: ${stateLabel(state)}.`,
         subtitle: "No decision is possible in this state." };
@@ -254,11 +274,43 @@ function afterDecisionNote(detail: WorkItemDetail): Note {
 /** Says what happened to a work item that nobody can decide on now. */
 function closedNote(detail: WorkItemDetail): Note {
   const item = detail.work_item;
+  if (item.state === "NeedsHuman") {
+    return { title: "This incident does not need approval.",
+      subtitle: "A person decides its next step with the actions at the top of the page." };
+  }
+  if (isRunbook(item)) {
+    return runbookNote(detail);
+  }
   if ((item.layers ?? []).length === 0) {
     return { title: "This work item does not need approval.",
       subtitle: "It changes no layer of the environment, so there is nothing to decide." };
   }
   return item.rollback_of === "" ? afterDecisionNote(detail) : rollbackNote(detail);
+}
+
+/** What a run of a runbook does now, or did, for each state after its approval. */
+const RUNBOOK_AFTER: Record<string, string> = {
+  Approved: "It runs now.",
+  Applying: "It runs now.",
+  Done: "It ran.",
+  Failed: "Then it failed.",
+};
+
+/**
+ * Says who approved a run of a runbook: a standing approval, or the decision of approvers. A
+ * rejected run says who rejected it.
+ */
+function runbookNote(detail: WorkItemDetail): Note {
+  const item = detail.work_item;
+  if (item.state === "Rejected") {
+    return rejectedNote(detail);
+  }
+  const after = RUNBOOK_AFTER[item.state] ?? "";
+  if (item.tier_rule === "standing-approval") {
+    return { title: "A standing approval covers this run.",
+      subtitle: join(item.summary, "Nobody needs to decide.", after) };
+  }
+  return { title: "This run was approved.", subtitle: join(approvedText(detail), after) };
 }
 
 /**
@@ -268,15 +320,18 @@ function closedNote(detail: WorkItemDetail): Note {
  * the form is hidden and the note says what happened to the work item and who decided.
  *
  * @param role The role of the person, or undefined while the users are not loaded.
+ * @param name The name of the person, to tell the person who asked for a run of a runbook.
  */
-export function decisionGate(detail: WorkItemDetail, role: Role | undefined): DecisionGate {
+export function decisionGate(detail: WorkItemDetail, role: Role | undefined,
+  name?: string): DecisionGate {
   const item = detail.work_item;
   if (planning(detail)) {
     return { open: [], form: "disabled", note: { title: "The plan is still running.",
       subtitle: `${planProgress(detail)} The buttons turn on when the work item waits for ` +
         "approval. The page follows it by itself." } };
   }
-  const open: DecisionAction[] = item.state === "AwaitingApproval" ? ALL_ACTIONS
+  const waiting = isRunbook(item) ? RUNBOOK_ACTIONS : ALL_ACTIONS;
+  const open: DecisionAction[] = item.state === "AwaitingApproval" ? waiting
     : item.state === "Scheduled" ? ["reject"] : [];
   if (open.length === 0) {
     return { open, form: "hidden", note: closedNote(detail) };
@@ -285,12 +340,72 @@ export function decisionGate(detail: WorkItemDetail, role: Role | undefined): De
     return { open: [], form: "disabled", note: { title: "You are signed in as a viewer.",
       subtitle: "Only an approver or an admin can decide. The server refuses a viewer." } };
   }
+  if (isRunbook(item) && item.state === "AwaitingApproval") {
+    return runDecision(detail, open, name);
+  }
+  if (detail.author !== undefined && item.state === "AwaitingApproval") {
+    return changeDecision(detail, open, name);
+  }
   if (item.state === "Scheduled") {
     return { open, form: "open", note: { title: sentence(waitNote(item)),
       subtitle: join(approvedText(detail) || "The change is approved.", "To cancel the " +
         "apply, an approver or an admin can reject it. The other decisions are off.") } };
   }
   return { open, form: "open", note: null };
+}
+
+/** Says who asked for a run of a runbook and who may approve it. */
+function requesterText(detail: WorkItemDetail): string {
+  const requester = detail.requester;
+  if (requester === undefined) {
+    return "";
+  }
+  return requester.may_approve
+    ? `${requester.name} asked for it. The approval settings let one person approve alone, ` +
+      `so ${requester.name} may approve it too.`
+    : `${requester.name} asked for it, so another approver decides. ${requester.name} can ` +
+      "still reject it.";
+}
+
+/**
+ * The decision of a run of a runbook: approve or reject, and no change to request. The person
+ * who asked for it may only reject it, unless the approval settings let one person approve
+ * alone.
+ */
+function runDecision(detail: WorkItemDetail, open: DecisionAction[],
+  name: string | undefined): DecisionGate {
+  const requester = detail.requester;
+  if (requester !== undefined && requester.name === name && !requester.may_approve) {
+    return { open: ["reject"], form: "open", note: { title: "You asked for this run.",
+      subtitle: "The approval settings need another person to approve it. Ask another " +
+        "approver or an admin to decide on this page. You can still reject it." } };
+  }
+  return { open, form: "open", note: { title: "This run waits for a decision.",
+    subtitle: join(requesterText(detail), "Approve it to run the runbook with the inputs in " +
+      "section 1, or reject it. A run has no change to request.") } };
+}
+
+/**
+ * The decision on a change that a person proposed with a push. At tier T3 the author may only
+ * reject it, unless the approval settings let one person approve alone.
+ */
+function changeDecision(detail: WorkItemDetail, open: DecisionAction[],
+  name: string | undefined): DecisionGate {
+  const author = detail.author;
+  if (author === undefined) {
+    return { open, form: "open", note: null };
+  }
+  const branch = detail.pull?.branch ?? "a branch";
+  if (author.name === name && !author.may_approve) {
+    return { open: ["reject"], form: "open", note: { title: "You proposed this change.",
+      subtitle: "A change of tier T3 needs other people to approve it. Ask other approvers " +
+        "or an admin to decide on this page. You can still reject it." } };
+  }
+  return { open, form: "open", note: { title: `${author.name} proposed this change with a ` +
+    `push to ${branch}.`,
+  subtitle: author.may_approve ? `${author.name} may approve it too.`
+    : `A change of tier T3 needs other people than ${author.name} to approve it. ` +
+      `${author.name} can still reject it.` } };
 }
 
 /** Lists the people whose approval was for an older plan of the work item and no longer counts. */
@@ -301,7 +416,7 @@ export function outdatedApprovers(valid: string[], approvals: Approval[]): strin
   return [...new Set(names)].toSorted();
 }
 
-export type NextAction = "run-again" | "debug-session";
+export type NextAction = "run-again" | "verify-again" | "debug-session";
 
 /** What the top of the work item page says: what happened, and what a person can do next. */
 export interface NextStep {
@@ -315,6 +430,10 @@ export interface NextStep {
   link?: { to: string; label: string };
   /** The action that the page offers. */
   action?: NextAction;
+  /** A second action that the page offers next to the first one. */
+  alternative?: NextAction;
+  /** The page offers the actions of an incident that needs a human. */
+  incident?: boolean;
 }
 
 /** Says who or what made the last change of state of a work item, when, and why. */
@@ -336,29 +455,50 @@ const DEBUG_NEXT = "Open a debug session to find the cause. It reads the environ
 function otherKindStep(detail: WorkItemDetail): Partial<NextStep> | null {
   const kind = detail.work_item.kind;
   if (kind.startsWith("runbook:")) {
-    return { next: "Fix the cause, then start the runbook again on the Runbooks page.",
-      link: { to: "/runbooks", label: "Open the runbooks" } };
+    return { next: sentence(detail.run_again.reason ?? "this run cannot run again"),
+      link: RUNBOOKS_LINK };
   }
   if (kind === "debug-session") {
     return { next: "Open a new debug session.", action: "debug-session" };
   }
-  if (kind === "incident") {
-    return { next: `The investigator could not end the incident. ${DEBUG_NEXT} Or start a ` +
-      "runbook on the Runbooks page.", link: { to: "/runbooks", label: "Open the runbooks" },
-    action: "debug-session" };
-  }
   return null;
 }
 
+const VERIFY_NEXT = "Every layer was applied. Verify again checks the application again, " +
+  "without a new plan or apply. When it passes, this work item is done. To find the cause " +
+  "first, open a debug session. It reads the environment and changes nothing.";
+
+/**
+ * The next step of a work item that failed during its verification and cannot be verified
+ * again now: a debug session, and the work item that stands in the way.
+ */
+function verifyFailedStep(detail: WorkItemDetail, reason: string): Partial<NextStep> {
+  const { links, verify_again: verify } = detail;
+  const blocker = links.rolled_back_by === "" ? verify.blocker : links.rolled_back_by;
+  const why = verify.blocker === undefined ? "" : sentence(verify.reason ?? "");
+  return { next: join(reason, why), action: "debug-session",
+    ...(blocker === undefined ? {} : { link: workLink(blocker) }) };
+}
+
+const LAYERS_AGAIN = "Run again opens a new work item for the same layers, with a new plan " +
+  "and a new approval. This work item stays as it is.";
+
+const RUNBOOK_AGAIN = "Run again starts the runbook again with the same inputs on the same " +
+  "environment: at once under a standing approval, or after a new decision. This work item " +
+  "stays as it is.";
+
 /** The next step of a work item that failed or has changes requested. */
 function stoppedStep(detail: WorkItemDetail): Partial<NextStep> {
-  const { links, run_again: again, outcome } = detail;
+  const { links, run_again: again, verify_again: verify, outcome } = detail;
   if (links.retried_by !== "") {
     return { next: `It runs again as ${links.retried_by}.`, link: workLink(links.retried_by) };
   }
   if (again.possible) {
-    return { next: "Run again opens a new work item for the same layers, with a new plan and " +
-      "a new approval. This work item stays as it is.", action: "run-again" };
+    return { next: isRunbook(detail.work_item) ? RUNBOOK_AGAIN : LAYERS_AGAIN,
+      action: "run-again" };
+  }
+  if (verify.possible) {
+    return { next: VERIFY_NEXT, action: "verify-again", alternative: "debug-session" };
   }
   const other = otherKindStep(detail);
   if (other !== null) {
@@ -366,8 +506,7 @@ function stoppedStep(detail: WorkItemDetail): Partial<NextStep> {
   }
   const reason = sentence(again.reason ?? "nothing can continue this work item");
   if (outcome.from === "Verifying") {
-    const rollback = links.rolled_back_by === "" ? {} : { link: workLink(links.rolled_back_by) };
-    return { next: reason, action: "debug-session", ...rollback };
+    return verifyFailedStep(detail, reason);
   }
   return again.blocker === undefined ? { next: reason }
     : { next: reason, link: workLink(again.blocker) };
@@ -392,8 +531,92 @@ function approvalStep(detail: WorkItemDetail): NextStep {
     next: "An approver or an admin decides in section 9." };
 }
 
+/** The later work item that superseded this one, or "later work" when it is not known. */
+function supersededBy(detail: WorkItemDetail): string {
+  return detail.links.superseded_by === "" ? "Later work" : detail.links.superseded_by;
+}
+
+/** The states of a work item before its apply. */
+const UNAPPLIED_STATES = [...PLANNING_STATES, "AwaitingApproval", "ChangesRequested",
+  "Approved", "Scheduled"];
+
+/**
+ * Reports whether a superseded work item is an update of the platform code that a newer
+ * update replaced before its apply. The other superseded work item had failed.
+ */
+function supersededUpdate(detail: WorkItemDetail): boolean {
+  return UNAPPLIED_STATES.includes(detail.outcome.from);
+}
+
+/** The reason of the last failure of a work item, from its events, or "". */
+function failureReason(detail: WorkItemDetail): string {
+  const failure = (detail.events ?? []).findLast((event) =>
+    event.type === "workitem.state_changed" && event.data?.["to"] === "Failed");
+  const reason = failure?.data?.["reason"];
+  return typeof reason === "string" ? reason : "";
+}
+
+/**
+ * A failed work item whose layers later work applied and verified: its failure needs no
+ * attention. Or an update of the platform code that a newer update replaced before its
+ * apply: nothing of it was applied. The page links the later work.
+ */
+function supersededStep(detail: WorkItemDetail): NextStep {
+  const by = detail.links.superseded_by;
+  const next = supersededUpdate(detail)
+    ? "Nothing of this work item was applied, and its pull request is closed. The newer " +
+      "work item brings its changes. Nothing more to do here."
+    : join(because("This work item failed before", failureReason(detail)),
+      "Its failure needs no attention. Nothing more to do.");
+  return { kind: "info", title: `Superseded by ${by === "" ? "later work" : by}.`,
+    happened: sentence(detail.outcome.reason.replace(/\.+$/, "")), next,
+    ...(by === "" ? {} : { link: workLink(by) }) };
+}
+
+/**
+ * The reason of the failed verification when the core refused the rollback that would follow
+ * it, or undefined. The refusal is the reason of the last change to Failed, so a later Verify
+ * again that failed is not taken for it.
+ */
+function refusedRollbackCause(detail: WorkItemDetail): string | undefined {
+  const { outcome } = detail;
+  const refusal = (detail.events ?? []).findLast((event) => event.type === "rollback.refused");
+  if (refusal === undefined || outcome.from !== "Verifying" ||
+    refusal.data?.["reason"] !== outcome.reason) {
+    return undefined;
+  }
+  const cause = refusal.data?.["verify_reason"];
+  return typeof cause === "string" ? cause : "";
+}
+
+/** A failed work item: what failed, and how it can go on. */
+function failedStep(detail: WorkItemDetail): NextStep {
+  const happened = outcomeText(detail.outcome);
+  const step: NextStep = { kind: "error", title: "This work item failed.", happened, next: "",
+    ...stoppedStep(detail) };
+  const cause = refusedRollbackCause(detail);
+  if (cause === undefined) {
+    return step;
+  }
+  return { ...step, title: "The verification failed. The change was not rolled back.",
+    happened: join(because("The verification failed", cause), happened) };
+}
+
+/** An incident that the investigator could not mitigate waits for a person to decide. */
+function needsHumanStep(detail: WorkItemDetail): NextStep {
+  return { kind: "warning", title: "This incident needs a human decision.",
+    happened: outcomeText(detail.outcome),
+    next: "Resolve it with a note when nothing more is needed. Or run a routine runbook, " +
+      "open a debug session to look closer, or ask the Author to propose a change. Each step " +
+      "is recorded here, and the incident waits until a person resolves it.",
+    incident: true };
+}
+
 /** Says what a work item does while it moves on by itself. */
 function movingTitle(item: WorkItemDetail["work_item"]): string {
+  if (isRunbook(item)) {
+    return "The runbook runs.";
+  }
   if (item.state === "Verifying") {
     return "The change is being verified.";
   }
@@ -431,6 +654,11 @@ function closedStep(detail: WorkItemDetail): NextStep {
       "environment later, start a new deployment on the Overview.",
     link: { to: "/", label: "Open the Overview" } };
   }
+  if (isRunbook(item)) {
+    return { kind: "info", title: "Rejected.", happened,
+      next: "Nothing runs. To run it later, start it again on the Runbooks page.",
+      link: RUNBOOKS_LINK };
+  }
   return { kind: "info", title: "Rejected.", happened,
     next: "Nothing runs. To make this change, open a new pull request." };
 }
@@ -450,10 +678,13 @@ export function nextStep(detail: WorkItemDetail): NextStep {
         happened: sentence(waitNote(item)),
         next: "It applies by itself then. To cancel, reject it in section 9." };
     case "Failed":
-      return { kind: "error", title: "This work item failed.",
-        happened: outcomeText(detail.outcome), next: "", ...stoppedStep(detail) };
+      return failedStep(detail);
     case "ChangesRequested":
       return changesStep(detail);
+    case "NeedsHuman":
+      return needsHumanStep(detail);
+    case "Superseded":
+      return supersededStep(detail);
     case "Done":
     case "RolledBack":
     case "Rejected":

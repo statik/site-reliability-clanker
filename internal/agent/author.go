@@ -77,7 +77,7 @@ func (a *Agent) toolReadFile(args map[string]string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("file %s is not in %s", args["path"], repo)
 	}
-	return truncate(scrub.Text(content), 6000), nil
+	return scrub.Cut(content, 6000), nil
 }
 
 func (a *Agent) toolSetTfvar(d *draft, args map[string]string) (string, error) {
@@ -130,7 +130,7 @@ func (a *Agent) toolOpenPull(d *draft, args map[string]string) (string, error) {
 		return "", fmt.Errorf("the pull request is already open")
 	}
 	pr, err := a.Forge.OpenPull(forge.PullRequest{Repo: orchestrator.PlatformRepo,
-		Branch: d.branch, Title: truncate(scrub.Text(args["title"]), 120),
+		Branch: d.branch, Title: scrub.Cut(args["title"], 120),
 		Body: scrub.Text(args["body"]), Author: "clanker-author"}, a.now())
 	if err != nil {
 		return "", err
@@ -172,8 +172,8 @@ func (a *Agent) Draft(ctx context.Context, f detect.Finding) (orchestrator.WorkI
 	d := &draft{finding: f, cloud: a.Orch.Envs[f.Env].Cloud, branch: draftBranch(f)}
 	messages := []ChatMessage{
 		{Role: "system", Content: a.App.Render(authorSystem)},
-		{Role: "user", Content: frame(map[string]any{"finding": f, "cloud": d.cloud,
-			"tfvars_path": "platform/stacks/" + d.cloud + "/<layer>/terraform.tfvars"})},
+		dataMessage("", map[string]any{"finding": f, "cloud": d.cloud,
+			"tfvars_path": "platform/stacks/" + d.cloud + "/<layer>/terraform.tfvars"}),
 	}
 	for step := range 8 {
 		resp, err := a.complete(ctx, RoleAuthor, "", Request{ReplayKey: "author_" + f.Key,
@@ -208,8 +208,10 @@ func (a *Agent) submit(ctx context.Context, d *draft) (orchestrator.WorkItem, er
 	if kind == "" {
 		kind = "change"
 	}
+	// A change that a person asked for through the MCP server records it.
 	wi, err := a.Orch.Create(orchestrator.NewWorkItem{Title: d.pull.Title, Kind: kind,
-		Env: d.finding.Env, Trigger: d.finding.Title, Actor: RoleAuthor})
+		Env: d.finding.Env, Trigger: d.finding.Title, Actor: RoleAuthor,
+		RequestedVia: orchestrator.RequestedViaOf(ctx)})
 	if err != nil {
 		return orchestrator.WorkItem{}, err
 	}
@@ -239,6 +241,7 @@ func (a *Agent) submit(ctx context.Context, d *draft) (orchestrator.WorkItem, er
 // forecast becomes a typed change, and another finding with a fix goes to the Author. It is
 // the OnFinding callback of the detector.
 func (a *Agent) HandleFinding(ctx context.Context, f detect.Finding) {
+	a = a.forFinding(f)
 	var err error
 	switch f.Detail["kind"] {
 	case "incident":

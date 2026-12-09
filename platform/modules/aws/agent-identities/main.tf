@@ -20,18 +20,24 @@ locals {
   scope_policy_names = {
     names = "${local.name_prefix}-scope"
     tags  = "${local.name_prefix}-scope-tags"
+    hosts = "${local.name_prefix}-scope-hosts"
   }
   scope_policy_arns = [
     for name in values(local.scope_policy_names) : "${local.iam_arn_prefix}:policy/${name}"
   ]
+
+  # The policy that keeps the roles of 20-cluster to the cluster of this environment
+  # (scope_workload.tf). 20-cluster attaches it by this name.
+  workload_scope_name = "${local.name_prefix}-scope-workload"
+  workload_scope_arn  = "${local.iam_arn_prefix}:policy/${local.workload_scope_name}"
 
   standing_roles = toset(["observer", "planner"])
 
   applier_roles = { for layer in var.applier_layers : "applier-${layer}" => layer }
 
   # Roles with no standing use. The value is the layer that the session must name, or "" when
-  # the role is not tied to a layer. The runbook role has no IAM policy: its sessions only
-  # sign the tokens of the cluster, and 20-cluster gives it its rights in Kubernetes.
+  # the role is not tied to a layer. On Kubernetes the sessions of the runbook role only sign
+  # the tokens of the cluster; its IAM policy is for the hosts that a layer makes.
   gated_roles = merge(local.applier_roles, { debugger = "", runbook = "" })
 }
 
@@ -131,6 +137,12 @@ resource "aws_iam_role_policy" "debugger" {
   policy = data.aws_iam_policy_document.debugger.json
 }
 
+resource "aws_iam_role_policy" "runbook" {
+  name   = "hosts"
+  role   = aws_iam_role.gated["runbook"].id
+  policy = data.aws_iam_policy_document.runbook.json
+}
+
 resource "aws_iam_role_policy" "applier" {
   for_each = local.applier_roles
 
@@ -139,8 +151,9 @@ resource "aws_iam_role_policy" "applier" {
   policy = data.aws_iam_policy_document.applier[each.value].json
 }
 
-# Every agent role gets both scope policies. The roles that 20-cluster creates for EKS, the
-# nodes and the EFS CSI driver get the boundary only: see scope.tf.
+# Every agent role gets the three scope policies. The roles that 20-cluster creates for EKS,
+# the nodes and the EFS CSI driver get the boundary and clanker-<env>-scope-workload, which
+# 20-cluster attaches: see scope.tf and scope_workload.tf.
 resource "aws_iam_role_policy_attachment" "scope" {
   for_each = {
     for pair in setproduct(

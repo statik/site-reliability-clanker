@@ -192,7 +192,9 @@ func TestAWorkItemRunsAgainOnlyWhenNoOpenWorkChangesOneOfItsLayers(t *testing.T)
 	}
 }
 
-func TestOnlyAStoppedDeploymentOfLayersRunsAgain(t *testing.T) {
+// A stopped deployment of layers runs again. A run of a runbook runs again only with the
+// record of its inputs (see runbookrun_test.go), and other work without layers never does.
+func TestOnlyAStoppedDeploymentOfLayersOrRunOfARunbookRunsAgain(t *testing.T) {
 	o := approvalOrchestrator(t, noSettingsFile)
 	o.Envs = map[string]EnvConfig{"local": localEnv}
 	cases := []struct {
@@ -201,12 +203,14 @@ func TestOnlyAStoppedDeploymentOfLayersRunsAgain(t *testing.T) {
 		cause                   error
 		reason                  string
 	}{
-		{"WI-0001", "runbook:db-backup", StateFailed, `[]`, false, ErrInvalid, "changes no layer"},
+		{"WI-0001", "runbook:paperboat/db-backup", StateFailed, `[]`, false, ErrConflict,
+			"no record of the inputs"},
 		{"WI-0002", KindBlankSlate, StateDone, `["10-network"]`, false, ErrConflict, "state Done"},
 		{"WI-0003", KindBlankSlate, StateRolledBack, `["20-cluster"]`, false, ErrConflict,
 			"state RolledBack"},
 		{"WI-0004", "drift", StateChangesRequested, `["30-data"]`, true, nil, ""},
 		{"WI-0005", KindBlankSlate, StateFailed, `["40-platform"]`, true, nil, ""},
+		{"WI-0006", KindDebugSession, StateFailed, `[]`, false, ErrInvalid, "changes no layer"},
 	}
 	for _, c := range cases {
 		wi := storeItem(t, o, c.id, c.kind, c.state, "local", c.layers)

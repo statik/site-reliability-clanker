@@ -50,7 +50,9 @@ struct ApprovalDetailView: View {
     let item = detail.workItem
     SummarySection(item: item).id("summary")
     if item.state != .awaitingApproval {
-      StateNoticeSection(item: item)
+      // Once an apply started, the progress at the end of the page shows the refusal.
+      StateNoticeSection(
+        item: item, refusal: model.progress.hasStarted ? "" : model.progress.refusal)
     }
     ImpactSection(explanation: item.explanation).id("impact")
     TierSection(item: item, plans: detail.currentPlans).id("tier")
@@ -154,11 +156,15 @@ private struct SummarySection: View {
 
 private struct StateNoticeSection: View {
   let item: WorkItem
+  let refusal: String
 
   var body: some View {
     Section {
       Label(text, systemImage: "info.circle")
         .font(.callout)
+      if !refusal.isEmpty {
+        RefusalLabel(text: refusal)
+      }
     }
   }
 
@@ -168,6 +174,12 @@ private struct StateNoticeSection: View {
       "Approved. The apply waits for the window at \(Timestamps.display(item.scheduledFor))."
     case .approved, .applying, .verifying:
       "Approved. The apply was released; progress is at the end of this page."
+    case .needsHuman:
+      "This incident needs a human decision. Resolve it, run a runbook or open a debug "
+        + "session on the dashboard."
+    case .superseded:
+      "Later work replaced this work item, so it needs no attention. It does not wait for a "
+        + "decision."
     default:
       "This work item is \(item.state.label.lowercased()). It does not wait for a decision."
     }

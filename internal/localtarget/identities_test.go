@@ -8,15 +8,16 @@ import (
 )
 
 func TestTheBindingsAreInTheNamespacesOfTheTargets(t *testing.T) {
-	text := string(appIdentities(pack.Targets{Namespace: "harbor", DataNamespace: "harbor-store",
-		WorkloadsNamespace: "harbor-workloads"}))
+	text := string(appIdentities([]pack.Targets{{Namespace: "harbor", DataNamespace: "harbor-store",
+		WorkloadsNamespace: "harbor-workloads"}}))
 	if strings.Contains(text, "{{") {
 		t.Fatalf("a placeholder is left:\n%s", text)
 	}
 	inApp := strings.Count(text, "namespace: harbor}")
 	inData := strings.Count(text, "namespace: harbor-store}")
 	inWorkloads := strings.Count(text, "namespace: harbor-workloads}")
-	if inApp != strings.Count(string(appIdentitiesManifest), "{{namespace}}") || inApp == 0 ||
+	if inApp != strings.Count(string(appIdentitiesManifest), "namespace: {{namespace}}}") ||
+		inApp == 0 ||
 		inData != strings.Count(string(dataIdentitiesManifest), "{{data_namespace}}") ||
 		inData == 0 || inWorkloads != 1 {
 		t.Errorf("%d bindings in harbor, %d in harbor-store and %d in harbor-workloads:\n%s",
@@ -32,8 +33,8 @@ func TestTheBindingsAreInTheNamespacesOfTheTargets(t *testing.T) {
 // layer gets admin there, for the Role of the chart; the runbook and the debugger get
 // nothing.
 func TestOnlyTheApplierHasRightsInTheWorkloadsNamespace(t *testing.T) {
-	text := string(appIdentities(pack.Targets{Namespace: "coder", DataNamespace: "clanker-data",
-		WorkloadsNamespace: "coder-workloads"}))
+	text := string(appIdentities([]pack.Targets{{Namespace: "coder", DataNamespace: "clanker-data",
+		WorkloadsNamespace: "coder-workloads"}}))
 	there := []string{}
 	for _, document := range strings.Split(text, "---\n") {
 		if strings.Contains(document, "namespace: coder-workloads}") {
@@ -58,8 +59,10 @@ func TestOnlyTheApplierHasRightsInTheWorkloadsNamespace(t *testing.T) {
 }
 
 func TestATargetWithNoDataNamespaceGetsNoBindingForOne(t *testing.T) {
-	text := string(appIdentities(pack.Targets{Namespace: "harbor"}))
-	if strings.Contains(text, "{{") || strings.Contains(text, "pods/exec") ||
+	text := string(appIdentities([]pack.Targets{{Namespace: "harbor"}}))
+	if strings.Contains(text, "{{") ||
+		strings.Count(text, "pods/exec") != strings.Count(string(appIdentitiesManifest),
+			"pods/exec") ||
 		strings.Count(text, "\nkind: ") != strings.Count(string(appIdentitiesManifest),
 			"\nkind: ") {
 		t.Errorf("the bindings have a placeholder or the rights of the data namespace:\n%s", text)
@@ -72,8 +75,8 @@ func TestATargetWithNoDataNamespaceGetsNoBindingForOne(t *testing.T) {
 // With no targets, the layer of the platform is not applied and no namespace exists.
 func TestNoBindingIsMadeBeforeTheTargetsAreKnown(t *testing.T) {
 	known := false
-	c := Credentials{Targets: func(env string) (pack.Targets, bool) {
-		return pack.Targets{Namespace: "harbor-" + env}, known
+	c := Credentials{Targets: func(env string) ([]pack.Targets, bool) {
+		return []pack.Targets{{Namespace: "harbor-" + env}}, known
 	}}
 	if got := c.bindings("local"); got != nil {
 		t.Errorf("bindings before the targets are known:\n%s", got)
@@ -82,4 +85,55 @@ func TestNoBindingIsMadeBeforeTheTargetsAreKnown(t *testing.T) {
 	if got := string(c.bindings("local")); !strings.Contains(got, "namespace: harbor-local}") {
 		t.Errorf("the bindings are not in the namespace of the environment:\n%s", got)
 	}
+}
+
+// Each pack gets the bindings in its namespaces. The packs share the data namespace, which
+// gets its bindings once.
+func TestEachPackGetsTheBindingsInItsNamespaces(t *testing.T) {
+	text := string(appIdentities([]pack.Targets{
+		{Namespace: "paperboat", DataNamespace: "clanker-data"},
+		{Namespace: "coder", DataNamespace: "clanker-data", WorkloadsNamespace: "coder-workloads"},
+	}))
+	perApp := strings.Count(string(appIdentitiesManifest), "namespace: {{namespace}}}")
+	perData := strings.Count(string(dataIdentitiesManifest), "{{data_namespace}}")
+	if strings.Count(text, "namespace: paperboat}") != perApp ||
+		strings.Count(text, "namespace: coder}") != perApp ||
+		strings.Count(text, "namespace: clanker-data}") != perData ||
+		strings.Count(text, "namespace: coder-workloads}") != 1 {
+		t.Errorf("the bindings of two packs:\n%s", text)
+	}
+}
+
+// The runbook identity may exec into the data pod <namespace>-data-0 of a pack, which mounts
+// the claim and runs no program of its own, and into no other pod of the namespace.
+func TestTheRunbookExecsOnlyIntoTheDataPodOfAPack(t *testing.T) {
+	text := string(appIdentities([]pack.Targets{{Namespace: "connect"}}))
+	exec := "  - apiGroups: [\"\"]\n    resources: [\"pods/exec\"]\n" +
+		"    resourceNames: [\"connect-data-0\"]\n    verbs: [\"create\", \"get\"]\n"
+	if strings.Count(text, "pods/exec") != 1 || !strings.Contains(text, exec) {
+		t.Errorf("the runbook role does not exec into connect-data-0 alone:\n%s", text)
+	}
+	runbook := strings.Split(text, "---\n")[1]
+	if !strings.Contains(runbook, "kind: Role\nmetadata: {name: clanker-runbook, "+
+		"namespace: connect}") || !strings.Contains(runbook, exec) {
+		t.Errorf("the exec rule is not in the runbook role of the namespace:\n%s", runbook)
+	}
+}
+
+// kubectl rollout status in the restart runbooks watches the deployment. Without watch it
+// logs an error for each refused watch.
+func TestTheRunbookRoleCanWatchTheDeploymentsItRestarts(t *testing.T) {
+	text := string(appIdentities([]pack.Targets{{Namespace: "harbor"}}))
+	want := "  - apiGroups: [\"apps\"]\n    resources: [\"deployments\"]\n" +
+		"    verbs: [\"get\", \"list\", \"watch\", \"patch\"]\n"
+	for _, document := range strings.Split(text, "---\n") {
+		if !strings.Contains(document, "kind: Role\nmetadata: {name: clanker-runbook,") {
+			continue
+		}
+		if !strings.Contains(document, want) {
+			t.Errorf("the runbook role cannot watch deployments:\n%s", document)
+		}
+		return
+	}
+	t.Fatalf("no runbook role in harbor:\n%s", text)
 }

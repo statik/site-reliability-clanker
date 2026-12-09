@@ -1,0 +1,18 @@
+# The control plane writes this file. Before the layer had several packs, the objects of its
+# one pack were in the module platform itself. These moves take them into the module of the
+# first pack, {{.Name}}, with no change. A move of an object that is not in the state does
+# nothing.
+{{- range .Module}}
+
+moved {
+  from = module.platform.{{.}}
+  to = module.platform.module.pack[{{quote $.Name}}].{{.}}
+}
+{{- end}}
+{{- range .Root}}
+
+moved {
+  from = {{.}}
+  to = {{.}}[{{quote $.Name}}]
+}
+{{- end}}

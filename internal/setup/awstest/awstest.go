@@ -61,12 +61,52 @@ type Account struct {
 	Quotas        map[string]float64
 	DefaultQuotas map[string]float64
 	LoadBalancers []LoadBalancer
-	EKSClusters   []string
+	// EKSClusters are the names that ListClusters gives. EKSEndpoints are the clusters that
+	// DescribeCluster knows; it refuses another name with ResourceNotFoundException.
+	EKSClusters  []string
+	EKSEndpoints []EKSEndpoint
 	// Maximums are the maximums of the data points of a CloudWatch metric by its name.
 	Maximums          map[string][]float64
 	Zones             []Zone
 	Buckets           []Bucket
 	InferenceProfiles []InferenceProfile
+	Groups            []Group
+	// TargetGroups are the targets of each target group by its ARN.
+	TargetGroups map[string][]Target
+	// TargetGroupList are the target groups that DescribeTargetGroups lists.
+	TargetGroupList []TargetGroup
+	// Consoles are the console outputs of the instances by their IDs.
+	Consoles map[string]string
+	// RegistryToken is the password of the registry of the account for the user AWS.
+	RegistryToken string
+	// Repositories are the images of the ECR repositories by name. With AllRepositories a
+	// repository that it does not name exists without images.
+	Repositories    map[string][]RepositoryImage
+	AllRepositories bool
+	// ClusterStatus is the status of an ECS cluster by its ARN, ACTIVE when it has none.
+	ClusterStatus map[string]string
+	Tasks         []Task
+	Policies      []Policy
+	// InstanceProfiles, LogGroups and Aliases are names of IAM, CloudWatch Logs and KMS.
+	InstanceProfiles []string
+	LogGroups        []string
+	Aliases          []string
+	// Keys are the states of the KMS keys by their ARNs.
+	Keys map[string]string
+	// TagPolicy is the content of the effective tag policy of the account, or "" when no
+	// tag policy applies. NoOrganization says that the account is in no organization.
+	TagPolicy      string
+	NoOrganization bool
+	// Tagged are the tags of the resources that the tagging API finds, by their ARNs.
+	Tagged    map[string]map[string]string
+	Images    []Image
+	Snapshots []Snapshot
+	// DBInstances are the RDS DB instances and DBSnapshots their snapshots. An instance that
+	// a snapshot restores gets the endpoint RestoredAddress and RestoredPort.
+	DBInstances     []DBInstance
+	DBSnapshots     []DBSnapshot
+	RestoredAddress string
+	RestoredPort    int
 	// PageSize is the number of items of a page of a list, 2 when it is 0.
 	PageSize int
 	// Log gets one line for each call, when it is set.
@@ -79,6 +119,8 @@ type Account struct {
 	mu       sync.Mutex
 	calls    []Call
 	failures []failure
+	// snapshotsMade counts the snapshots of RDS that the account created.
+	snapshotsMade int
 }
 
 // Call is one call that the account answered.

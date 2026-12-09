@@ -19,7 +19,7 @@ import (
 )
 
 // layerVariablesEnv holds the inputs of the layers on AWS that belong to one account, such
-// as existing_network_id, image_registry or instance_tags: a JSON object from the name of a
+// as existing_network_id, image_registry or required_tags: a JSON object from the name of a
 // variable to its value. A value is a string, a list of strings or a map of strings.
 // Parameter Store can give the setting like the other settings. The values can be personal
 // or tell about the account, so the scrubber learns each one.
@@ -28,7 +28,12 @@ const layerVariablesEnv = "CLANKER_AWS_LAYER_VARIABLES"
 // coreInputs are the variables that the core gives the layers itself. The setting cannot
 // give them.
 var coreInputs = []string{"env_name", "state_location", "region", "admin_token",
-	"collector_endpoint", "collector_token"}
+	"collector_endpoint", "collector_token", "pack_inputs", "pack_inputs_revision"}
+
+// publicInputs are the variables of the setting that the scrubber does not learn: app_domain
+// is the host name of the dashboard and the domain of the addresses of the packs, which the
+// links of a notification and the URL of a pack show.
+var publicInputs = []string{"app_domain"}
 
 var (
 	variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
@@ -41,7 +46,8 @@ var (
 
 // layerVariables reads the setting and returns the variables of the jobs of the layers, as
 // TF_VAR_<name> to the value. Without the setting it returns none. It gives the scrubber
-// every value before any plan exists. A name that no layer declares, that a
+// every value but those of publicInputs before any plan exists. A name that no layer
+// declares, that a
 // terraform.tfvars file of a layer sets (the file wins over TF_VAR_), or that the core sets
 // itself stops the start.
 func layerVariables(source fs.FS, cloud string, getenv func(string) string) (
@@ -57,19 +63,10 @@ func layerVariables(source fs.FS, cloud string, getenv func(string) string) (
 	if err := checkLayerVariables(source, cloud, variables); err != nil {
 		return nil, fmt.Errorf("%s: %w", layerVariablesEnv, err)
 	}
-	short := []string{}
 	for name, list := range values {
-		for _, value := range list {
-			scrub.Add(value)
-			if len(value) < scrub.MinKnownLength {
-				short = append(short, name)
-			}
+		if !slices.Contains(publicInputs, name) {
+			scrub.Add(list...)
 		}
-	}
-	if len(short) > 0 {
-		slog.Warn("values of these layer variables are shorter than the scrubber needs: a "+
-			"model or a notification can see them", "variables", slices.Compact(slices.Sorted(
-			slices.Values(short))), "min_length", scrub.MinKnownLength)
 	}
 	jobVariables := map[string]string{}
 	for name, value := range variables {

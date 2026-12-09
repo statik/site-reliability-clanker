@@ -36,16 +36,23 @@ const (
 // pack builds its images, and the inputs of home.tfvars against the inputs that the run
 // writes. For the release of this binary, runnerDigest and coreSum are the digest of its
 // runner image and the SHA-256 of its core, which the record must show; both are empty for
-// a build from a checkout.
+// a build from a checkout. bootstrapCode is the SHA-256 of the code of 00-bootstrap that
+// the run applies, and settings the SHA-256 of each setting that its phase 2 writes from
+// the inputs, as the record keeps them.
 type runFacts struct {
-	record       installRecord
-	release      string
-	runnerDigest string
-	coreSum      string
-	nanos        string
-	appBuild     bool
-	saved        HomeVars
-	chosen       HomeVars
+	record        installRecord
+	release       string
+	runnerDigest  string
+	coreSum       string
+	nanos         string
+	appBuild      bool
+	saved         HomeVars
+	chosen        HomeVars
+	bootstrapCode string
+	settings      map[string]string
+	// databaseCode is the SHA-256 of the settings of the database in the home stack that the
+	// run applies.
+	databaseCode string
 }
 
 // fromRelease reports whether the run deploys the release of this binary.
@@ -193,6 +200,10 @@ func upgradeReview(plan *AWSPlan, facts runFacts) []Change {
 	images, touched := imageChanges(facts)
 	changes := append(versionChange(facts), images...)
 	changes = append(changes, inputChanges(facts.saved, facts.chosen)...)
+	applied, parts := appliedChanges(facts)
+	changes, touched = append(changes, applied...), append(touched, parts...)
+	database, parts := databaseChanges(facts)
+	changes, touched = append(changes, database...), append(touched, parts...)
 	if len(changes) == 0 {
 		return []Change{{actionKeep, fmt.Sprintf("Everything. The images of %s with Nanos "+
 			"%s run, and the inputs are those of the last run: the run changes nothing.",
@@ -265,6 +276,146 @@ func runnerChanges(facts runFacts) ([]Change, []string) {
 			[]string{partRunners}
 	}
 	return []Change{}, []string{}
+}
+
+// appliedChanges compares 00-bootstrap and the settings that the run applies with what the
+// record shows of the last run. The installer applies 00-bootstrap on each run: the line
+// says Change when its code differs. It returns the lines and the parts of the plan that
+// they cover.
+func appliedChanges(facts runFacts) ([]Change, []string) {
+	changes, touched := []Change{}, []string{}
+	code := partBootstrap + ", from the code of " + facts.release
+	switch facts.record.BootstrapCode {
+	case "":
+		changes = append(changes, Change{actionChange, code + " (the last apply is not " +
+			"recorded)", TargetAWS})
+		touched = append(touched, partBootstrap)
+	case facts.bootstrapCode:
+	default:
+		changes = append(changes, Change{actionChange, code, TargetAWS})
+		touched = append(touched, partBootstrap)
+	}
+	if line, changed := settingChange(facts.record.Settings, facts.settings); changed {
+		changes = append(changes, Change{actionChange, line, TargetAWS})
+		touched = append(touched, partParameters)
+	}
+	return changes, touched
+}
+
+// firstDatabaseSettings is the line of the settings of the database when the record does
+// not show them: the run gives an earlier database its own parameter group, which RDS
+// applies only at a restart, backups for the chosen days and deletion protection.
+func firstDatabaseSettings(days int) string {
+	return fmt.Sprintf("The settings of the database (the last apply is not recorded): its "+
+		"own parameter group, with TCP keepalives that end a dead session within a minute, "+
+		"an end to a transaction that waits for a minute, and a log of lock waits; a limit "+
+		"of 5 minutes for each statement of the control plane; storage that grows by itself "+
+		"up to 100 GiB; automatic backups for %d days, with point-in-time restore; deletion "+
+		"protection, which only the removal turns off; and four alarms in CloudWatch. RDS "+
+		"applies a new parameter group only at a restart, so the database restarts once "+
+		"before phase 2, for about a minute. The control plane that runs loses its database "+
+		"for that time, the auto scaling group can replace it once, and phase 2 then "+
+		"replaces it.", days)
+}
+
+// databaseChanges compares the database of the run with the last run: its class, its
+// standby in a second zone and the days of its backups, which are inputs, and its settings
+// in the code of the home stack.
+// A run that changes the release takes a snapshot before phase 2. It returns the lines and
+// the part of the plan that they cover.
+func databaseChanges(facts runFacts) ([]Change, []string) {
+	changes, touched := []Change{}, []string{}
+	from := cmp.Or(facts.saved.DatabaseClass, DefaultDatabaseClass)
+	to := cmp.Or(facts.chosen.DatabaseClass, DefaultDatabaseClass)
+	if to != from {
+		changes = append(changes, Change{actionChange, "The class of the database: " + to +
+			" (the last run: " + from + "). RDS changes it in place in phase 1: the " +
+			"database and the dashboard are away for a few minutes.", TargetAWS})
+	}
+	if facts.chosen.MultiAZ != facts.saved.MultiAZ {
+		changes = append(changes, Change{actionChange, multiAZChange(facts.chosen.MultiAZ),
+			TargetAWS})
+	}
+	days := cmp.Or(facts.chosen.BackupDays, DefaultBackupDays)
+	if last := cmp.Or(facts.saved.BackupDays, DefaultBackupDays); days != last {
+		changes = append(changes, Change{actionChange, fmt.Sprintf("The days of the "+
+			"automatic backups of the database: %d (the last run: %d). RDS changes them "+
+			"online.", days, last), TargetAWS})
+	}
+	switch facts.record.DatabaseCode {
+	case facts.databaseCode:
+	case "":
+		changes = append(changes, Change{actionChange, firstDatabaseSettings(days), TargetAWS})
+	default:
+		changes = append(changes, Change{actionChange, "The settings of the database, from " +
+			"the code of " + facts.release + ". A new value of a parameter applies without a " +
+			"restart; the database restarts before phase 2 only when RDS asks for it.",
+			TargetAWS})
+	}
+	if len(changes) > 0 {
+		touched = append(touched, partDatabase)
+	}
+	return append(changes, upgradeSnapshotChange(facts)...), touched
+}
+
+// multiAZChange says how the standby database in a second zone changes. RDS adds or
+// removes it online.
+func multiAZChange(on bool) string {
+	if on {
+		return "A standby database in a second zone (Multi-AZ): on (the last run: off). RDS " +
+			"adds it online, without a restart, in phase 1, which then takes 10 to 30 minutes " +
+			"more. The database costs about twice as much."
+	}
+	return "A standby database in a second zone (Multi-AZ): off (the last run: on). RDS " +
+		"removes it online, without a restart."
+}
+
+// upgradeSnapshotChange says that a run that changes the release of the core takes a
+// snapshot of the database before phase 2.
+func upgradeSnapshotChange(facts runFacts) []Change {
+	running := facts.record.runningRelease()
+	if running == "" || running == facts.release {
+		return nil
+	}
+	return []Change{{actionAdd, "A snapshot of the database before phase 2, " +
+		snapshotPrefix(facts.record.Env, upgradeKind) + identifierPart(running) + "-to-" +
+		identifierPart(facts.release) + "-<time>. The installer keeps the newest " +
+		strconv.Itoa(upgradeSnapshotsKept) + " snapshots of upgrades.", TargetAWS}}
+}
+
+// settingChange compares the digests of the settings that the run writes with those of
+// the last run, by name. The line names the settings that change and never shows a value.
+func settingChange(recorded, next map[string]string) (string, bool) {
+	if recorded == nil {
+		return partParameters + " (the settings of the last run are not recorded)", true
+	}
+	changed := changedSettings(recorded, next)
+	switch len(changed) {
+	case 0:
+		return "", false
+	case 1:
+		return partParameters + " (1 setting changes: " + changed[0] + ")", true
+	}
+	return fmt.Sprintf("%s (%d settings change: %s)", partParameters, len(changed),
+		strings.Join(changed, ", ")), true
+}
+
+// changedSettings names the settings whose digest differs, that the run adds, or that it
+// no longer writes, sorted.
+func changedSettings(recorded, next map[string]string) []string {
+	changed := []string{}
+	for name := range next {
+		if recorded[name] != next[name] {
+			changed = append(changed, name)
+		}
+	}
+	for name := range recorded {
+		if _, kept := next[name]; !kept {
+			changed = append(changed, name)
+		}
+	}
+	slices.Sort(changed)
+	return changed
 }
 
 // now names what runs now, when it is known.
@@ -362,8 +513,7 @@ func approversOf(vars HomeVars) string {
 // runFacts reads what the review compares for an installation that exists: the release
 // that the run deploys and its pack, home.tfvars and the inputs of this run. It reads only
 // this machine.
-func (s *Server) runFacts(ctx context.Context, state State, home awsHome,
-	record installRecord) (runFacts, error) {
+func (s *Server) runFacts(ctx context.Context, state State, home stackHome, record installRecord) (runFacts, error) {
 	facts, app, err := s.deployed(ctx, state)
 	if err != nil {
 		return runFacts{}, err
@@ -374,9 +524,16 @@ func (s *Server) runFacts(ctx context.Context, state State, home awsHome,
 	}
 	chosen := merge(s.installInput(), saved)
 	chosen.Application = app.Name
-	facts.record, facts.nanos = record, cmp.Or(state.Nanos, DefaultNanos)
+	facts.record, facts.nanos = record, cmp.Or(state.Nanos, releaseNanos(s.cfg.Release))
 	facts.appBuild, facts.saved, facts.chosen = app.Deploy.Build != "", saved, chosen
-	return facts, nil
+	if facts.bootstrapCode, err = s.installer.bootstrapCode(); err != nil {
+		return runFacts{}, err
+	}
+	if facts.databaseCode, err = databaseCode(); err != nil {
+		return runFacts{}, err
+	}
+	facts.settings, err = settingDigests(chosen, record.Outputs)
+	return facts, err
 }
 
 // deployed reads the release that a run of the state deploys and its pack: the release of

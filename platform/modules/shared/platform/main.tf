@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.10"
+  required_version = ">= 1.11"
 
   required_providers {
     kubernetes = {
@@ -27,42 +27,10 @@ locals {
   gateway_namespace  = "clanker-gateway"
   envoy_namespace    = "envoy-gateway-system"
   envoy_service_name = "clanker-envoy"
-}
 
-resource "kubernetes_namespace_v1" "app" {
-  metadata {
-    name   = var.app_name
-    labels = merge(local.labels, local.application_label)
-  }
-}
-
-# The pods that the application starts. They can have any spec, so they are not in the
-# namespace of the application, where a pod could mount the Secret <name>-db. The namespace
-# has no label of the application: the Gateway admits no route from it.
-resource "kubernetes_namespace_v1" "workloads" {
-  count = var.workloads_namespace ? 1 : 0
-
-  metadata {
-    name   = "${var.app_name}-workloads"
-    labels = local.labels
-  }
-}
-
-resource "kubernetes_persistent_volume_claim_v1" "shared" {
-  metadata {
-    name      = "${var.app_name}-shared"
-    namespace = kubernetes_namespace_v1.app.metadata[0].name
-    labels    = local.labels
-  }
-
-  spec {
-    access_modes       = ["ReadWriteMany"]
-    storage_class_name = var.rwx_storage_class
-
-    resources {
-      requests = { storage = "${var.shared_fs_capacity_gb}Gi" }
-    }
-  }
+  # The labels and annotations that each namespace keeps by the rules of drift.
+  kept_labels      = var.drift.namespace_labels
+  kept_annotations = var.drift.namespace_annotations
 }
 
 # The entry point of the target. Envoy Gateway brings the CRDs of the Gateway API and of
@@ -71,8 +39,9 @@ resource "kubernetes_persistent_volume_claim_v1" "shared" {
 # exist before the apply of this layer.
 resource "kubernetes_namespace_v1" "gateway" {
   metadata {
-    name   = local.gateway_namespace
-    labels = local.labels
+    name        = local.gateway_namespace
+    labels      = merge(local.labels, lookup(local.kept_labels, local.gateway_namespace, {}))
+    annotations = lookup(local.kept_annotations, local.gateway_namespace, null)
   }
 }
 
@@ -83,6 +52,38 @@ resource "helm_release" "envoy_gateway" {
   repository       = "oci://docker.io/envoyproxy"
   chart            = "gateway-helm"
   version          = "v1.10.0"
+}
+
+locals {
+  # Two Envoy pods, so that the loss of a node or a zone leaves one. The spread over the
+  # zones is a preference only: the nodes of kind have no zone label, and a cluster in one
+  # zone must still run both pods. Envoy Gateway copies the constraint as it is, so the
+  # constraint names the labels of the Envoy pods of this Gateway. With pod-template-hash
+  # the constraint counts only the pods of one rollout, so a rollout also ends with one pod
+  # in each zone.
+  envoy_deployment = {
+    replicas = 2
+    pod = {
+      topologySpreadConstraints = [{
+        maxSkew           = 1
+        topologyKey       = "topology.kubernetes.io/zone"
+        whenUnsatisfiable = "ScheduleAnyway"
+        labelSelector = {
+          matchLabels = {
+            "gateway.envoyproxy.io/owning-gateway-name"      = local.gateway_name
+            "gateway.envoyproxy.io/owning-gateway-namespace" = local.gateway_namespace
+          }
+        }
+        matchLabelKeys = ["pod-template-hash"]
+      }]
+    }
+  }
+
+  # NodePort (local target): the host port maps to the node port on one node only, so every
+  # node must forward to Envoy. LoadBalancer: only a node with a ready Envoy pod passes the
+  # health check of the load balancer, there is no second hop, and Envoy sees the address
+  # of the client.
+  envoy_traffic_policy = var.node_port > 0 ? "Cluster" : "Local"
 }
 
 resource "helm_release" "gateway" {
@@ -101,11 +102,14 @@ resource "helm_release" "gateway" {
     }
     envoyProxyName = "clanker"
     envoyService = {
-      name        = local.envoy_service_name
-      type        = var.node_port > 0 ? "NodePort" : "LoadBalancer"
-      nodePort    = var.node_port
-      annotations = var.service_annotations
+      name                  = local.envoy_service_name
+      type                  = var.node_port > 0 ? "NodePort" : "LoadBalancer"
+      nodePort              = var.node_port
+      externalTrafficPolicy = local.envoy_traffic_policy
+      annotations           = var.service_annotations
     }
+    envoyDeployment = local.envoy_deployment
+    envoyPDB        = { minAvailable = 1 }
   })]
 
   depends_on = [helm_release.envoy_gateway]
@@ -149,7 +153,7 @@ locals {
   public_address = var.public_address != "" ? var.public_address : local.cloud_address
 }
 
-# The collector of the cluster. It reads the state of the workloads in the namespace of the
+# The collector of the cluster. It reads the state of the workloads in the namespace of each
 # application and sends it to the control plane. The token is not in the configuration: the
 # collector reads it from its environment.
 locals {
@@ -163,7 +167,7 @@ locals {
       k8s_cluster = {
         auth_type                   = "serviceAccount"
         collection_interval         = "15s"
-        namespaces                  = [kubernetes_namespace_v1.app.metadata[0].name]
+        namespaces                  = [for name in var.packs : module.pack[name].namespace]
         node_conditions_to_report   = []
         allocatable_types_to_report = []
       }
@@ -193,8 +197,9 @@ resource "kubernetes_namespace_v1" "observe" {
   count = local.collector_count
 
   metadata {
-    name   = "clanker-observe"
-    labels = local.labels
+    name        = "clanker-observe"
+    labels      = merge(local.labels, lookup(local.kept_labels, "clanker-observe", {}))
+    annotations = lookup(local.kept_annotations, "clanker-observe", null)
   }
 }
 
@@ -205,28 +210,6 @@ resource "kubernetes_service_account_v1" "collector" {
     name      = local.collector_name
     namespace = kubernetes_namespace_v1.observe[0].metadata[0].name
     labels    = local.labels
-  }
-}
-
-resource "kubernetes_role_binding_v1" "collector_view" {
-  count = local.collector_count
-
-  metadata {
-    name      = local.collector_name
-    namespace = kubernetes_namespace_v1.app.metadata[0].name
-    labels    = local.labels
-  }
-
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "ClusterRole"
-    name      = "view"
-  }
-
-  subject {
-    kind      = "ServiceAccount"
-    name      = kubernetes_service_account_v1.collector[0].metadata[0].name
-    namespace = kubernetes_namespace_v1.observe[0].metadata[0].name
   }
 }
 
@@ -332,5 +315,5 @@ resource "kubernetes_deployment_v1" "collector" {
     }
   }
 
-  depends_on = [kubernetes_role_binding_v1.collector_view]
+  depends_on = [module.pack]
 }

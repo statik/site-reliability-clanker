@@ -7,14 +7,22 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
 	"github.com/aws/aws-sdk-go-v2/service/bedrock"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
+	logs "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
+	"github.com/aws/aws-sdk-go-v2/service/ebs"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	elb "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/aws/aws-sdk-go-v2/service/organizations"
+	"github.com/aws/aws-sdk-go-v2/service/rds"
+	tagging "github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi"
 	"github.com/aws/aws-sdk-go-v2/service/route53"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
@@ -37,6 +45,15 @@ func serviceEndpoint(serviceID string) *string {
 func newEC2(cfg aws.Config) *ec2.Client {
 	return ec2.NewFromConfig(cfg, func(o *ec2.Options) {
 		if endpoint := serviceEndpoint(ec2.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newEBS returns a client of the EBS direct APIs with a configuration of the session.
+func newEBS(cfg aws.Config) *ebs.Client {
+	return ebs.NewFromConfig(cfg, func(o *ebs.Options) {
+		if endpoint := serviceEndpoint(ebs.ServiceID); endpoint != nil {
 			o.BaseEndpoint = endpoint
 		}
 	})
@@ -138,6 +155,72 @@ func newBedrock(cfg aws.Config) *bedrock.Client {
 func newBedrockRuntime(cfg aws.Config) *bedrockruntime.Client {
 	return bedrockruntime.NewFromConfig(cfg, func(o *bedrockruntime.Options) {
 		if endpoint := serviceEndpoint(bedrockruntime.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newAutoScaling returns a client of EC2 Auto Scaling with a configuration of the session.
+func newAutoScaling(cfg aws.Config) *autoscaling.Client {
+	return autoscaling.NewFromConfig(cfg, func(o *autoscaling.Options) {
+		if endpoint := serviceEndpoint(autoscaling.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newECR returns a client of ECR with a configuration of the session.
+func newECR(cfg aws.Config) *ecr.Client {
+	return ecr.NewFromConfig(cfg, func(o *ecr.Options) {
+		if endpoint := serviceEndpoint(ecr.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newLogs returns a client of CloudWatch Logs with a configuration of the session.
+func newLogs(cfg aws.Config) *logs.Client {
+	return logs.NewFromConfig(cfg, func(o *logs.Options) {
+		if endpoint := serviceEndpoint(logs.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newRDS returns a client of RDS with a configuration of the session.
+func newRDS(cfg aws.Config) *rds.Client {
+	return rds.NewFromConfig(cfg, func(o *rds.Options) {
+		if endpoint := serviceEndpoint(rds.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newKMS returns a client of KMS with a configuration of the session.
+func newKMS(cfg aws.Config) *kms.Client {
+	return kms.NewFromConfig(cfg, func(o *kms.Options) {
+		if endpoint := serviceEndpoint(kms.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newOrganizations returns a client of AWS Organizations with a configuration of the session.
+// The SDK sends its calls to the endpoint of the partition, us-east-1 for AWS, from any
+// region.
+func newOrganizations(cfg aws.Config) *organizations.Client {
+	return organizations.NewFromConfig(cfg, func(o *organizations.Options) {
+		if endpoint := serviceEndpoint(organizations.ServiceID); endpoint != nil {
+			o.BaseEndpoint = endpoint
+		}
+	})
+}
+
+// newTagging returns a client of the Resource Groups Tagging API with a configuration of the
+// session.
+func newTagging(cfg aws.Config) *tagging.Client {
+	return tagging.NewFromConfig(cfg, func(o *tagging.Options) {
+		if endpoint := serviceEndpoint(tagging.ServiceID); endpoint != nil {
 			o.BaseEndpoint = endpoint
 		}
 	})

@@ -10,10 +10,15 @@ output "port" {
 
 output "admin_secret_ref" {
   description = "Secret Manager secret that holds the password of the postgres user."
-  value       = google_secret_manager_secret.admin_password.id
+  value       = var.admin_secret
 
   # A reader of this output needs a secret version.
   depends_on = [google_secret_manager_secret_version.admin_password]
+}
+
+output "instance_name" {
+  description = "Name of the Cloud SQL instance."
+  value       = google_sql_database_instance.this.name
 }
 
 output "postgres_version" {

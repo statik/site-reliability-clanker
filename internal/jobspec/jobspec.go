@@ -63,6 +63,28 @@ func (s AWSSession) GoString() string { return s.String() }
 // LogValue is what a structured log prints.
 func (s AWSSession) LogValue() slog.Value { return slog.StringValue(s.String()) }
 
+// GCPToken is the OAuth access token of one agent account on Google Cloud: the Google
+// credential of one job, from the access broker. The JSON form carries the token, because
+// that is how a runner gets it. The text and log forms carry only the account and the
+// expiry, so that a log line or an error message with a token in it holds no secret.
+type GCPToken struct {
+	AccessToken    string    `json:"access_token"`
+	ServiceAccount string    `json:"service_account"`
+	Expires        time.Time `json:"expires"`
+}
+
+// String returns the account and the expiry.
+func (t GCPToken) String() string {
+	return "Google token of " + t.ServiceAccount + ", expires " +
+		t.Expires.UTC().Format(time.RFC3339)
+}
+
+// GoString is what the verb %#v prints.
+func (t GCPToken) GoString() string { return t.String() }
+
+// LogValue is what a structured log prints.
+func (t GCPToken) LogValue() slog.Value { return slog.StringValue(t.String()) }
+
 // Spec is the part of a job that travels as JSON.
 type Spec struct {
 	Kind  string `json:"kind"`
@@ -78,6 +100,9 @@ type Spec struct {
 	// AWS is the AWS credential of this job, from the access broker. It is nil when the
 	// job has none. It is in the specification of this job only.
 	AWS *AWSSession `json:"aws,omitempty"`
+	// GCP is the Google Cloud credential of this job, from the access broker. It is nil when
+	// the job has none. It is in the specification of this job only.
+	GCP *GCPToken `json:"gcp,omitempty"`
 	// PlanSHA256 is the approved hash of the plan of an apply job.
 	PlanSHA256 string `json:"plan_sha256,omitempty"`
 	// Runbook is the name of the script of a runbook job, and Params are its parameters.
@@ -96,6 +121,46 @@ type Spec struct {
 	// Backend holds the settings of the state backend, as `tofu init -backend-config`
 	// takes them. It is empty on the local target, where the runner keeps the state.
 	Backend map[string]string `json:"backend,omitempty"`
+	// Inspect asks a plan job of a drift check to read, after the plan, the metadata of
+	// each Kubernetes object in the state of the layer and of each object of InspectMore,
+	// such as a Secret that another tool supplies. The job prints and returns only the
+	// metadata of an object, never its data.
+	Inspect     bool        `json:"inspect,omitempty"`
+	InspectMore []ObjectRef `json:"inspect_more,omitempty"`
+}
+
+// ObjectRef names one Kubernetes object: its resource as kubectl names it, such as
+// "secret" or "deployment.apps", its namespace (empty for a cluster object) and its name.
+type ObjectRef struct {
+	Resource  string `json:"resource"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+}
+
+// Object is the metadata of one Kubernetes object that a plan job read for a drift check:
+// its labels, the keys of its annotations, and who wrote which field. It holds no value of
+// an annotation, which can be a copy of the data of a Secret, and no data.
+type Object struct {
+	ObjectRef
+	// Address is the address of the resource in the state, or empty for an object of
+	// InspectMore.
+	Address        string            `json:"address,omitempty"`
+	Labels         map[string]string `json:"labels,omitempty"`
+	AnnotationKeys []string          `json:"annotation_keys,omitempty"`
+	Managers       []FieldManager    `json:"managers,omitempty"`
+	// Missing is true when the object does not exist. Failure says why the read failed.
+	Missing bool   `json:"missing,omitempty"`
+	Failure string `json:"failure,omitempty"`
+}
+
+// FieldManager is one entry of the managedFields of an object: the program that wrote the
+// fields, how and when, and the paths of the fields, such as metadata.labels.team or
+// data.PASSWORD.
+type FieldManager struct {
+	Manager   string   `json:"manager"`
+	Operation string   `json:"operation,omitempty"`
+	Time      string   `json:"time,omitempty"`
+	Fields    []string `json:"fields,omitempty"`
 }
 
 // LogValue is what a structured log prints: the specification without its credentials. A
@@ -104,7 +169,16 @@ func (s Spec) LogValue() slog.Value {
 	// The type without methods stops the log from asking for the value again.
 	type withoutCredentials Spec
 	printed := withoutCredentials(s)
-	printed.KubeConfig, printed.AWS = "", nil
+	printed.KubeConfig, printed.AWS, printed.GCP = "", nil, nil
+	// A variable can hold a secret, such as a token or the licence of a pack: only its name
+	// is printed.
+	printed.Variables = nil
+	if len(s.Variables) > 0 {
+		printed.Variables = map[string]string{}
+		for name := range s.Variables {
+			printed.Variables[name] = "[hidden]"
+		}
+	}
 	return slog.AnyValue(printed)
 }
 
@@ -138,6 +212,10 @@ type Result struct {
 	// after a runbook job: each value of a runbook job is text.
 	Outputs  map[string]any  `json:"outputs,omitempty"`
 	Commands []CommandOutput `json:"commands,omitempty"`
+	// Inspected is true when a plan job with Inspect read the objects of its layer, and
+	// Objects are those objects. A runner of an older release reads none.
+	Inspected bool     `json:"inspected,omitempty"`
+	Objects   []Object `json:"objects,omitempty"`
 	// Plan and PlanJSON are the plan file of a plan job and its JSON form. They travel
 	// apart from the JSON of the result.
 	Plan     []byte `json:"-"`

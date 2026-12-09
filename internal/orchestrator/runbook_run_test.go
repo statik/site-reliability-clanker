@@ -81,7 +81,8 @@ func runbookOrchestrator(t *testing.T, extra fs.FS) (*Orchestrator, *fakeRunners
 func setTargets(t *testing.T, o *Orchestrator, env string, targets map[string]any) {
 	t.Helper()
 	if err := store.SetLayerOutputs(o.DB, env, pack.TargetsLayer,
-		map[string]any{pack.TargetsOutput: targets}, "2026-11-25T12:00:00Z"); err != nil {
+		map[string]any{pack.TargetsOutput: map[string]any{o.App.Name: targets}},
+		"2026-11-25T12:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -131,7 +132,7 @@ func TestRunbooksFailsOnADefinitionThatIsNotValid(t *testing.T) {
 		t.Fatalf("error = %v, want one that names the runbook", err)
 	}
 	// A run reads only its own definition, so the other runbooks still work.
-	if _, err := o.CheckRunbook("db-backup", nil); err != nil {
+	if _, err := o.CheckRunbook("paperboat", "db-backup", nil); err != nil {
 		t.Errorf("db-backup beside a bad definition: %v", err)
 	}
 }
@@ -158,12 +159,13 @@ func TestARequestIsRefusedBeforeAWorkItemOrAGrantExists(t *testing.T) {
 		"a tier above the standing approval": {"drop-database", nil, "covers only tier T1"},
 	}
 	for label, tc := range cases {
-		_, err := o.RunRunbook(context.Background(), RunbookRequest{Env: "local", Name: tc.name,
+		_, err := o.RunRunbook(context.Background(), RunbookRequest{Pack: "paperboat",
+			Env: "local", Name: tc.name,
 			Params: tc.params, Actor: "carol"})
 		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: error = %v, want an invalid request with %q", label, err, tc.want)
 		}
-		if _, err := o.CheckRunbook(tc.name, tc.params); !errors.Is(err, ErrInvalid) {
+		if _, err := o.CheckRunbook("paperboat", tc.name, tc.params); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: the check alone gives %v", label, err)
 		}
 	}
@@ -182,15 +184,19 @@ func TestARunStopsBeforeAWorkItemForOtherFaults(t *testing.T) {
 		request RunbookRequest
 		want    string
 	}{
-		"a definition that is not valid": {RunbookRequest{Env: "local", Name: "broken"},
+		"a definition that is not valid": {RunbookRequest{Pack: "paperboat",
+			Env: "local", Name: "broken"},
 			"is not valid"},
-		"no standing approval": {RunbookRequest{Env: "local", Name: "restore-drill"},
+		"no standing approval": {RunbookRequest{Pack: "paperboat",
+			Env: "local", Name: "restore-drill"},
 			"has no standing approval"},
-		"a definition without a script": {RunbookRequest{Env: "local", Name: "no-script"},
+		"a definition without a script": {RunbookRequest{Pack: "paperboat",
+			Env: "local", Name: "no-script"},
 			"no script"},
-		"an unknown environment": {RunbookRequest{Env: "moon", Name: "restart-component",
+		"an unknown environment": {RunbookRequest{Pack: "paperboat",
+			Env: "moon", Name: "restart-component",
 			Params: web}, "is not configured"},
-		"an environment without targets": {RunbookRequest{Env: "bare",
+		"an environment without targets": {RunbookRequest{Pack: "paperboat", Env: "bare",
 			Name: "restart-component", Params: web}, "has no output targets"},
 	}
 	for label, tc := range cases {
@@ -205,7 +211,7 @@ func TestARunStopsBeforeAWorkItemForOtherFaults(t *testing.T) {
 func sign(t *testing.T, o *Orchestrator, names ...string) {
 	t.Helper()
 	for _, name := range names {
-		if err := o.SignStandingApproval(name, "carol"); err != nil {
+		if err := o.SignStandingApproval("paperboat", name, "carol"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -227,11 +233,11 @@ func TestAStandingApprovalNeedsARunbookThatItCanCover(t *testing.T) {
 	o, _ := runbookOrchestrator(t, extraRunbooks)
 	for name, want := range map[string]string{"delete-namespace": "has no definition",
 		"drop-database": "covers only tier T1", "broken": "is not valid"} {
-		err := o.SignStandingApproval(name, "carol")
+		err := o.SignStandingApproval("paperboat", name, "carol")
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: error = %v, want one with %q", name, err, want)
 		}
-		if approver, err := o.StandingApprover(name); approver != "" || err != nil {
+		if approver, err := o.StandingApprover("paperboat", name); approver != "" || err != nil {
 			t.Errorf("%s has the standing approval of %q, %v", name, approver, err)
 		}
 	}
@@ -243,30 +249,31 @@ func TestAnApproverSignsAndRevokesAStandingApproval(t *testing.T) {
 		('alice', 'Alice Chen', 'approver', 'alice@example.com')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.SignStandingApproval("db-backup", "alice"); err != nil {
+	if err := o.SignStandingApproval("paperboat", "db-backup", "alice"); err != nil {
 		t.Fatal(err)
 	}
-	signed := StandingApproval{Runbook: "db-backup", Signer: "alice",
+	signed := StandingApproval{Pack: "paperboat", Runbook: "db-backup", Signer: "alice",
 		SignedAt: "2026-11-21T02:00:00.000Z"}
-	if got, err := o.StandingApproval("db-backup"); err != nil || got != signed {
+	if got, err := o.StandingApproval("paperboat", "db-backup"); err != nil || got != signed {
 		t.Errorf("standing approval = %+v, %v; want %+v", got, err, signed)
 	}
-	if err := o.RevokeStandingApproval("db-backup", "carol"); err != nil {
+	if err := o.RevokeStandingApproval("paperboat", "db-backup", "carol"); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := o.StandingApproval("db-backup"); err != nil ||
-		got != (StandingApproval{Runbook: "db-backup"}) {
+	if got, err := o.StandingApproval("paperboat", "db-backup"); err != nil ||
+		got != (StandingApproval{Pack: "paperboat", Runbook: "db-backup"}) {
 		t.Errorf("standing approval after the revocation = %+v, %v; want none", got, err)
 	}
 	if data := eventData(t, o, "standing_approval.revoked"); data["runbook"] != "db-backup" ||
 		data["signer"] != "alice" {
 		t.Errorf("revocation recorded %v, want the runbook and the signer alice", data)
 	}
-	err := o.RevokeStandingApproval("db-backup", "carol")
+	err := o.RevokeStandingApproval("paperboat", "db-backup", "carol")
 	if !errors.Is(err, ErrConflict) {
 		t.Errorf("a second revocation: error = %v, want ErrConflict", err)
 	}
-	_, err = o.RunRunbook(context.Background(), RunbookRequest{Env: "local", Name: "db-backup",
+	_, err = o.RunRunbook(context.Background(), RunbookRequest{Pack: "paperboat",
+		Env: "local", Name: "db-backup",
 		Actor: "carol"})
 	if err == nil || !strings.Contains(err.Error(), "has no standing approval") {
 		t.Errorf("a run after the revocation: error = %v, want a refusal", err)
@@ -282,23 +289,24 @@ func TestOnlyAnApproverOrAnAdminSignsOrRevokesAStandingApproval(t *testing.T) {
 	}
 	sign(t, o, "restart-component")
 	for _, user := range []string{"dave", "mallory"} {
-		if err := o.SignStandingApproval("db-backup", user); !errors.Is(err, ErrForbidden) {
+		err := o.SignStandingApproval("paperboat", "db-backup", user)
+		if !errors.Is(err, ErrForbidden) {
 			t.Errorf("%s signs: error = %v, want ErrForbidden", user, err)
 		}
-		err := o.RevokeStandingApproval("restart-component", user)
+		err = o.RevokeStandingApproval("paperboat", "restart-component", user)
 		if !errors.Is(err, ErrForbidden) {
 			t.Errorf("%s revokes: error = %v, want ErrForbidden", user, err)
 		}
 	}
-	if approver, err := o.StandingApprover("db-backup"); approver != "" || err != nil {
+	if approver, err := o.StandingApprover("paperboat", "db-backup"); approver != "" || err != nil {
 		t.Errorf("db-backup has the standing approval of %q, %v", approver, err)
 	}
-	if approver, err := o.StandingApprover("restart-component"); approver != "carol" ||
+	if approver, err := o.StandingApprover("paperboat", "restart-component"); approver != "carol" ||
 		err != nil {
 		t.Errorf("restart-component has the standing approval of %q, %v; want carol",
 			approver, err)
 	}
-	err := o.RevokeStandingApproval("../kv", "carol")
+	err := o.RevokeStandingApproval("paperboat", "../kv", "carol")
 	if !errors.Is(err, ErrInvalid) {
 		t.Errorf("a revocation of a name that is not valid: error = %v, want ErrInvalid", err)
 	}
@@ -310,7 +318,8 @@ func runBackup(t *testing.T, reported map[string]any) (*Orchestrator, *fakeRunne
 	o, runners := runbookOrchestrator(t, nil)
 	sign(t, o, "db-backup")
 	runners.result = jobspec.Result{Status: jobspec.StatusOK, Outputs: reported}
-	wi, err := o.RunRunbook(context.Background(), RunbookRequest{Env: "local", Name: "db-backup",
+	wi, err := o.RunRunbook(context.Background(), RunbookRequest{Pack: "paperboat",
+		Env: "local", Name: "db-backup",
 		Actor: "carol"})
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +331,7 @@ var backupOutputs = map[string]any{"backup_file": "/backups/paperboat-1.dump", "
 
 func TestARunGivesTheRunnerTheRunbookAtTheCommitOfTheWorkItem(t *testing.T) {
 	_, runners, wi := runBackup(t, backupOutputs)
-	want := WorkItem{State: StateDone, Tier: "T1", Kind: "runbook:db-backup"}
+	want := WorkItem{State: StateDone, Tier: "T1", Kind: "runbook:paperboat/db-backup"}
 	if got := (WorkItem{State: wi.State, Tier: wi.Tier, Kind: wi.Kind}); !reflect.DeepEqual(got,
 		want) {
 		t.Errorf("work item = %+v, want %+v", got, want)
@@ -330,7 +339,8 @@ func TestARunGivesTheRunnerTheRunbookAtTheCommitOfTheWorkItem(t *testing.T) {
 	if len(runners.jobs) != 1 {
 		t.Fatalf("the runner got %d jobs", len(runners.jobs))
 	}
-	wantJob := jobspec.Spec{Kind: jobspec.KindRunbook, Env: "local", Runbook: "db-backup",
+	wantJob := jobspec.Spec{Kind: jobspec.KindRunbook, Env: "local",
+		Runbook:    "paperboat/db-backup",
 		CheckoutID: "runbooks/" + wi.Commit, Namespace: "shop", DataNamespace: "shop-data"}
 	if !reflect.DeepEqual(runners.jobs[0], wantJob) {
 		t.Errorf("runner job = %+v, want %+v", runners.jobs[0], wantJob)
@@ -344,7 +354,7 @@ func TestARunOnAnEnvironmentWithoutADataNamespaceHasOnlyTheApplication(t *testin
 	o.Envs["prod"] = EnvConfig{Name: "prod", Cloud: "aws"}
 	setTargets(t, o, "prod", map[string]any{"application": "shop", "data": ""})
 	sign(t, o, "restart-component")
-	wi, err := o.RunRunbook(context.Background(), RunbookRequest{Env: "prod",
+	wi, err := o.RunRunbook(context.Background(), RunbookRequest{Pack: "paperboat", Env: "prod",
 		Name: "restart-component", Params: map[string]string{"component": "api"},
 		Actor: "carol"})
 	if err != nil || wi.State != StateDone {
@@ -389,11 +399,11 @@ func TestARunRecordsItsTypedOutputs(t *testing.T) {
 
 func TestARunRecordsTheInputsThatItGot(t *testing.T) {
 	o, runners := runbookOrchestrator(t, nil)
-	if err := o.SignStandingApproval("restart-component", "carol"); err != nil {
+	if err := o.SignStandingApproval("paperboat", "restart-component", "carol"); err != nil {
 		t.Fatal(err)
 	}
 	params := map[string]string{"component": "worker"}
-	if _, err := o.RunRunbook(context.Background(), RunbookRequest{Env: "local",
+	if _, err := o.RunRunbook(context.Background(), RunbookRequest{Pack: "paperboat", Env: "local",
 		Name: "restart-component", Params: params, Actor: "investigator"}); err != nil {
 		t.Fatal(err)
 	}
@@ -439,11 +449,11 @@ func TestARunThatReportsOtherOutputsFails(t *testing.T) {
 
 func TestAFailedScriptFailsTheWorkItem(t *testing.T) {
 	o, runners := runbookOrchestrator(t, nil)
-	if err := o.SignStandingApproval("db-maintenance", "carol"); err != nil {
+	if err := o.SignStandingApproval("paperboat", "db-maintenance", "carol"); err != nil {
 		t.Fatal(err)
 	}
 	runners.err = errors.New("runbook db-maintenance: exit status 1")
-	wi, err := o.RunRunbook(context.Background(), RunbookRequest{Env: "local",
+	wi, err := o.RunRunbook(context.Background(), RunbookRequest{Pack: "paperboat", Env: "local",
 		Name: "db-maintenance", Actor: "carol"})
 	if err != nil || wi.State != StateFailed {
 		t.Fatalf("state %s, %v; want a failed work item", wi.State, err)

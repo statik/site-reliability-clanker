@@ -15,6 +15,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/release"
+	"github.com/statik/site-reliability-clanker/internal/setup/stack"
 )
 
 var (
@@ -28,7 +29,7 @@ type installRun struct {
 	*Installer
 	in      InstallInput
 	vars    HomeVars
-	home    awsHome
+	home    stackHome
 	aws     AWS
 	record  installRecord
 	out     *lineWriter
@@ -96,15 +97,12 @@ func (i *Installer) begin(in InstallInput, report *Report) (*installRun, error) 
 		r.output.add(line)
 		report.Line(line)
 	}}
-	run := i.CLI
-	if run == nil {
-		run = realCLI
-	}
-	r.aws = AWS{Profile: in.Profile, Region: vars.Region, Env: in.Env, Run: run, SDK: i.SDK}
+	r.aws = AWS{Profile: in.Profile, Region: vars.Region, Env: in.Env, SDK: i.SDK}
 	if in.Keys != nil {
 		r.aws.Keys = watchedKeys{Keys: in.Keys, live: r.redact.live}
 	}
-	r.stack = homeStack{home: home, env: in.Env, session: r.aws, out: r.out, redact: r.redact,
+	r.stack = homeStack{home: home, env: in.Env, session: r.aws, files: stack.AWS,
+		varsFile: home.vars(), guard: guardPlan, out: r.out, redact: r.redact,
 		planned: report.Plan}
 	r.program = program{out: r.out, redact: r.redact}
 	return r, nil
@@ -200,8 +198,8 @@ func (r *installRun) signInAdvice() string {
 	if r.aws.usesKeys() {
 		return "Sign in again, then run the installation again: it goes on from this step"
 	}
-	return fmt.Sprintf("Sign in with `aws sso login --profile %s`, or with the tool that "+
-		"gives the profile its credentials, and run it again", r.aws.Profile)
+	return fmt.Sprintf("Sign in to the profile %s again, with Sign in of the wizard or with "+
+		"the tool that gives the profile its credentials, and run it again", r.aws.Profile)
 }
 
 // expiredSignIn matches the errors of AWS and of the programs that call it when the
@@ -223,21 +221,25 @@ func (i *Installer) Install(ctx context.Context, in InstallInput, report Report)
 	if err != nil {
 		return InstallResult{}, err
 	}
+	// A new installation makes a new database: the final snapshot of a removal before it
+	// stays in RDS, and the record no longer names it.
+	r.record.FinalSnapshot = ""
 	err = r.steps(ctx, report, InstallSteps, []func(context.Context) error{r.preflight,
 		r.checkInputs, r.phaseOne, r.checkIdentity, r.pushRunner, r.pushApplication,
-		r.buildCore, r.bootstrap,
-		r.phaseTwo, r.checkHealth})
+		r.buildCore, r.bootstrap, r.snapshotBeforeUpgrade, r.applyDatabaseParameters,
+		r.phaseTwo, r.checkHealth, r.pruneImages})
 	if err != nil {
 		return InstallResult{}, err
 	}
-	r.record.Installed = true
+	r.record.Installed, r.record.UpgradeSnapshot = true, ""
 	if err := r.save(); err != nil {
 		return InstallResult{}, err
 	}
 	result := r.result()
 	r.log("The control plane runs at %s.", result.DashboardURL)
-	r.log("Sign in as %s, or as the approver %s. To copy the password of the admin: %s",
-		result.AdminEmail, result.ApproverEmail, passwordCommand(r.in.Env, "admin"))
+	r.log("Open the dashboard: it sends you to the sign-in. Username %s, or %s for the "+
+		"approver. To copy the password of the admin: %s", result.AdminEmail,
+		result.ApproverEmail, passwordCommand(r.in.Env, "admin"))
 	r.log("It costs about %.2f USD each week until you remove it.", result.WeeklyUSD)
 	r.out.Flush()
 	return result, nil
@@ -247,7 +249,7 @@ func (r *installRun) result() InstallResult {
 	outputs := r.record.Outputs
 	return InstallResult{DashboardURL: outputs.CoreURL, KeycloakURL: outputs.IDPURL,
 		AdminEmail: outputs.AdminEmail, ApproverEmail: outputs.ApproverEmail,
-		Directory: r.home.dir, WeeklyUSD: weeklyPrice()}
+		Directory: r.home.dir, WeeklyUSD: weeklyPrice(r.vars)}
 }
 
 // session checks the names, the sign-in and the account. The log names the role of the
@@ -408,7 +410,27 @@ func (r *installRun) checkNetwork(ctx context.Context) error {
 	for _, line := range r.aws.probeNetwork(ctx, r.Dial, v.Network, v.Subnets).lines() {
 		r.log("%s", line)
 	}
+	r.logClusterReach(ctx)
 	return nil
+}
+
+// logClusterReach reports the path from this machine to the API server of the cluster of
+// an environment that has one (#398). It never stops the run: a run can be what opens the
+// path, with a new access range that the next platform update admits. The removal stops
+// instead when it needs the path (CheckClusterReach).
+func (r *installRun) logClusterReach(ctx context.Context) {
+	result, err := r.aws.probeCluster(ctx, r.Dial, r.in.Env)
+	if err != nil {
+		r.log("The test from this machine to the API server of the cluster did not run: %v.",
+			err)
+		return
+	}
+	if !result.found {
+		return
+	}
+	for _, line := range result.lines() {
+		r.log("%s", line)
+	}
 }
 
 // checkNetworkIDs checks the IDs of the network and of the subnets, and the access ranges,
@@ -491,11 +513,11 @@ func checkAccessCIDRs(ranges []string) error {
 	return nil
 }
 
-// checkNanos takes the default release of Nanos when none is chosen, and checks the
-// version.
+// checkNanos takes the kernel of the release, or DefaultNanos for a build from a checkout,
+// when none is chosen, and checks the version.
 func (r *installRun) checkNanos() error {
 	if r.in.Nanos == "" {
-		r.in.Nanos = DefaultNanos
+		r.in.Nanos = releaseNanos(r.manifest)
 	}
 	if !nanosVersionPattern.MatchString(r.in.Nanos) {
 		return fmt.Errorf("the Nanos version %q is not valid: use the version of a release, "+
@@ -523,9 +545,9 @@ func (r *installRun) checkRoom(ctx context.Context, zone Zone) error {
 	return nil
 }
 
-// checkTags checks the required tags with a dry run of a launch. A rule that names a tag
-// that the input lacks stops the run. A refusal for another reason does not: the dry run
-// uses a public image, which a rule of the organization can refuse by itself.
+// checkTags checks the required tags before anything is created: each one has a value, the
+// tag policy of the organization allows it, and a dry run of a launch with them names no
+// tag that the input lacks.
 func (r *installRun) checkTags(ctx context.Context) error {
 	for key, value := range r.vars.Tags {
 		if strings.TrimSpace(key) == "" || value == "" {
@@ -534,6 +556,42 @@ func (r *installRun) checkTags(ctx context.Context) error {
 	}
 	r.log("The required tags: %s. Their values are not shown.",
 		strings.Join(slices.Sorted(maps.Keys(r.vars.Tags)), ", "))
+	if err := r.checkTagPolicy(ctx); err != nil {
+		return err
+	}
+	return r.checkLaunchTags(ctx)
+}
+
+// checkTagPolicy stops the run when the effective tag policy of the organization refuses a
+// key or a value of the required tags on a resource type: AWS would refuse the resource in
+// the middle of the home stack. A policy that cannot be read does not stop the run; the dry
+// run of a launch checks the tags alone.
+func (r *installRun) checkTagPolicy(ctx context.Context) error {
+	policy := r.aws.TagPolicy(ctx)
+	if !policy.Known {
+		r.log("%s.", policy.Note)
+		return nil
+	}
+	refused, reported := policy.Check(r.vars.Tags)
+	for _, line := range reported {
+		r.log("%s. AWS does not enforce it: it accepts the tag and reports the resources "+
+			"as noncompliant.", line)
+	}
+	if len(refused) > 0 {
+		return fmt.Errorf("%s. Change the tags on Names and tags", strings.Join(refused, "; "))
+	}
+	if len(policy.Rules) == 0 {
+		r.log("No tag policy of the organization applies to this account.")
+		return nil
+	}
+	r.log("The tag policy of the organization allows the required tags.")
+	return nil
+}
+
+// checkLaunchTags checks the required tags with a dry run of a launch. A rule that names a
+// tag that the input lacks stops the run. A refusal for another reason does not: the dry
+// run uses a public image, which a rule of the organization can refuse by itself.
+func (r *installRun) checkLaunchTags(ctx context.Context) error {
 	check, err := r.aws.CheckLaunch(ctx, r.account, r.vars.Subnets[0], r.vars.Tags)
 	r.logReasons(check.Denial)
 	switch {
@@ -567,11 +625,67 @@ func (r *installRun) phaseOne(ctx context.Context) error {
 	if err := r.stack.prepare(ctx); err != nil {
 		return err
 	}
-	if err := r.stack.apply(ctx, "phase 1", r.record.Applied); err != nil {
+	phase, err := r.keepCore(ctx)
+	if err != nil {
+		return err
+	}
+	phase.RunnerTag = r.appliedRunnerTag(phase)
+	if err := r.stack.apply(ctx, "phase 1", phase); err != nil {
 		return err
 	}
 	return r.readOutputs(ctx)
 }
+
+// appliedRunnerTag returns the tag of the runner image that the last phase 2 applied, which
+// the lifecycle policy of its repository keeps. A record of an earlier version names none:
+// the runner of the record has it while its digest is the applied one.
+func (r *installRun) appliedRunnerTag(phase phaseVars) string {
+	if phase.RunnerTag == "" && phase.RunnerDigest != "" &&
+		phase.RunnerDigest == r.record.Runner.Digest {
+		return r.record.Runner.Release
+	}
+	return phase.RunnerTag
+}
+
+// keepCore returns the inputs of phase 1. When the record shows a core and the load
+// balancer reports it healthy, phase 1 keeps its group on the version of the launch
+// template that it runs. The stack of a new release can change the launch template, such as
+// its user data or its tags: without this, phase 1 would replace the core with the old image
+// and the new template, and phase 2 would replace it again. The old core would also start
+// again on settings of the new release that phase 1 wrote, which it may not read. Now phase
+// 2 replaces the core once. A core that is not healthy, such as after a phase 2 that failed,
+// is not kept: phase 1 returns the group to the image of the last phase 2 that passed.
+func (r *installRun) keepCore(ctx context.Context) (phaseVars, error) {
+	phase := r.record.Applied
+	group := r.record.Outputs.AutoScalingGroup
+	if phase.CoreImage == "" || group == "" {
+		return phase, nil
+	}
+	groups, err := r.aws.scalingGroups(ctx, group)
+	if err != nil {
+		return phase, fmt.Errorf("read the group %s of the core before phase 1: %w", group, err)
+	}
+	if len(groups) != 1 {
+		return phase, nil
+	}
+	health, err := r.healthOf(ctx, groups[0])
+	if err != nil {
+		return phase, err
+	}
+	if health.current() == "" || !templateNumber.MatchString(health.version) {
+		r.log("The load balancer reports no healthy core of version %s of the launch template "+
+			"of the group %s, so phase 1 does not keep that version.", health.version, group)
+		return phase, nil
+	}
+	phase.KeptTemplate = health.version
+	r.log("Phase 1 keeps the core as it runs: the group %s stays on version %s of the "+
+		"launch template. Phase 2 replaces the core.", group, health.version)
+	return phase, nil
+}
+
+// templateNumber matches a version of a launch template by its number, not $Latest or
+// $Default.
+var templateNumber = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 func (r *installRun) readOutputs(ctx context.Context) error {
 	outputs, err := r.stack.outputs(ctx)
@@ -586,16 +700,29 @@ func (r *installRun) readOutputs(ctx context.Context) error {
 	return r.save()
 }
 
+// bootstrap applies 00-bootstrap on each run, and records the SHA-256 of the code that it
+// applied, which the review of the next run compares. It gets the zone and the domain of the
+// record of the applications, so that applier-40-platform may change that record.
 func (r *installRun) bootstrap(ctx context.Context) error {
+	code, err := r.bootstrapCode()
+	if err != nil {
+		return err
+	}
 	outputs := r.record.Outputs
-	return r.Layers.Bootstrap(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile, Keys: r.aws.Keys,
-		Region: r.aws.Region, BrokerPrincipal: outputs.CoreRole,
+	err = r.Layers.Bootstrap(ctx, LayerRequest{Env: r.in.Env, Profile: r.in.Profile,
+		Keys: r.aws.Keys, Region: r.aws.Region, BrokerPrincipal: outputs.CoreRole,
 		ParameterPath: outputs.ParameterPath, KMSKey: outputs.ParameterKey,
-		DataDir: r.home.layers(), Tofu: r.stack.opentofu, Log: r.out})
+		DataDir: r.home.layers(), Variables: recordVariables(r.vars, outputs),
+		Tofu: r.stack.opentofu, Log: r.out})
+	if err != nil {
+		return err
+	}
+	r.record.BootstrapCode = code
+	return r.save()
 }
 
 // phaseTwo applies the home stack with the runner image and the image of the core. The
-// apply ends when the core answers /healthz behind the load balancer, or when the watch of
+// apply ends when the core answers /livez behind the load balancer, or when the watch of
 // the core finds that it does not start. When the group of the core already runs an
 // instance, a new image starts an instance refresh that ends after the apply: the step
 // waits for it. The record keeps the inputs before the wait, so that a run after an
@@ -606,7 +733,12 @@ func (r *installRun) phaseTwo(ctx context.Context) error {
 		return errors.New("the runner image or the image of the core is missing: run the " +
 			"installation from its first step")
 	}
-	phase := phaseVars{RunnerDigest: r.record.Runner.Digest, CoreImage: image.ID}
+	phase := phaseVars{RunnerDigest: r.record.Runner.Digest, RunnerTag: r.record.Runner.Release,
+		CoreImage: image.ID}
+	settings, err := settingDigests(r.vars, r.record.Outputs)
+	if err != nil {
+		return err
+	}
 	before, err := r.refreshBefore(ctx)
 	if err != nil {
 		return err
@@ -614,7 +746,12 @@ func (r *installRun) phaseTwo(ctx context.Context) error {
 	if err := r.applyPhaseTwo(ctx, phase); err != nil {
 		return err
 	}
-	r.record.Applied = phase
+	// A record of an earlier version names no image that passed the health check. The image
+	// of its finished installation did, and the pruning keeps it as the image before.
+	if len(r.record.CheckedImages) == 0 && r.record.finished() {
+		r.record.CheckedImages = []string{r.record.Applied.CoreImage}
+	}
+	r.record.Applied, r.record.Settings = phase, settings
 	if err := r.save(); err != nil {
 		return err
 	}

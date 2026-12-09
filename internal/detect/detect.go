@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/audit"
@@ -16,6 +15,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/monitor"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
@@ -60,10 +60,47 @@ type Detector struct {
 	Forge   *forge.Forge
 	Monitor *monitor.Monitor
 	Clock   Clock
-	// App is the application pack of the environments.
+	// App is the application pack that the checks of releases and of health read.
+	// ForPack returns the detector of another pack.
 	App pack.Pack
+	// Packs returns the installed packs of an environment. The checks of releases and of
+	// health run for each one. Nil: the environment has App only.
+	Packs func(env string) ([]pack.Pack, error)
 	// OnFinding receives each new finding. The agent takes it from there.
 	OnFinding func(ctx context.Context, f Finding)
+	// Trail reads the calls of the STS session of an apply grant from the trail of the
+	// cloud. Nil: the detector reads no trail, as on the local target.
+	Trail func(ctx context.Context, q TrailQuery) ([]permtable.Call, error)
+}
+
+// ForPack returns a detector of the same environments for another pack.
+func (d *Detector) ForPack(p pack.Pack) *Detector {
+	other := *d
+	other.App = p
+	if d.Monitor != nil {
+		other.Monitor = d.Monitor.ForPack(p)
+	}
+	return &other
+}
+
+// eachPack runs a check of one pack for each installed pack of env, and returns the first
+// error after it ran them all.
+func (d *Detector) eachPack(ctx context.Context, env string,
+	check func(*Detector, context.Context, string) error) error {
+	packs := []pack.Pack{d.App}
+	if d.Packs != nil {
+		var err error
+		if packs, err = d.Packs(env); err != nil {
+			return err
+		}
+	}
+	var first error
+	for _, p := range packs {
+		if err := check(d.ForPack(p), ctx, env); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 func (d *Detector) open(ctx context.Context, f Finding) error {
@@ -101,7 +138,8 @@ func (d *Detector) record(f Finding) (bool, error) {
 		return false, fmt.Errorf("record finding %s: %w", f.Key, err)
 	}
 	if _, err := d.Audit.Append(audit.Event{Type: "finding.opened", Actor: "detector:" + f.Detector,
-		Env: f.Env, Summary: f.Title, Data: map[string]any{"key": f.Key, "detail": f.Detail}}); err != nil {
+		Env: f.Env, Summary: f.Title,
+		Data: map[string]any{"key": f.Key, "detail": f.Detail}}); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -154,10 +192,15 @@ func (d *Detector) runningVersion(env, layer, output string) string {
 // platform repository. It goes to a person: only a reviewed pull request adds a record.
 const ReleaseRecordKind = "release-record"
 
-// CheckReleases opens a finding when the releases repository of the application has a
-// release newer than the one that runs. For a pack with release records, a release whose
-// record is not in the platform repository gets a finding for a person instead.
+// CheckReleases opens a finding when the releases repository of a pack has a release newer
+// than the one that runs. For a pack with release records, a release whose record is not in
+// the platform repository gets a finding for a person instead. It checks each pack.
 func (d *Detector) CheckReleases(ctx context.Context, env string) error {
+	return d.eachPack(ctx, env, (*Detector).checkReleasesOfPack)
+}
+
+// checkReleasesOfPack is CheckReleases for the pack of the detector.
+func (d *Detector) checkReleasesOfPack(ctx context.Context, env string) error {
 	app := d.App
 	running := d.runningVersion(env, app.Layer, app.VersionVariable)
 	if running == "" || !d.Forge.Exists(app.Releases.Repository) {
@@ -186,9 +229,9 @@ func (d *Detector) openUpgrade(ctx context.Context, env, version, running string
 		return err
 	}
 	return d.open(ctx, Finding{Detector: "release", Env: env,
-		Key:   fmt.Sprintf("release:%s:%s", env, version),
+		Key:   fmt.Sprintf("release:%s:%s:%s", env, app.Name, version),
 		Title: fmt.Sprintf("%s %s is published; %s runs %s", app.Title, version, env, running),
-		Detail: map[string]any{"kind": "app-upgrade", "layer": app.Layer,
+		Detail: map[string]any{"kind": "app-upgrade", "layer": app.Layer, "pack": app.Name,
 			"variable": app.VersionVariable, "value": version, "running": running,
 			"release_note": app.ReleaseNote(version)}})
 }
@@ -199,10 +242,10 @@ func (d *Detector) openUpgrade(ctx context.Context, env, version, running string
 func (d *Detector) askForRecord(env, version, running string) error {
 	app := d.App
 	return d.OpenForPerson(Finding{Detector: "release", Env: env,
-		Key: fmt.Sprintf("release-record:%s:%s", env, version),
+		Key: fmt.Sprintf("release-record:%s:%s:%s", env, app.Name, version),
 		Title: fmt.Sprintf("%s %s is published; add its record %s in a pull request",
 			app.Title, version, app.RecordPath(version)),
-		Detail: map[string]any{"kind": ReleaseRecordKind, "version": version,
+		Detail: map[string]any{"kind": ReleaseRecordKind, "pack": app.Name, "version": version,
 			"running": running, "record": app.RecordPath(version),
 			"release_note": app.ReleaseNote(version)}})
 }
@@ -297,93 +340,68 @@ func (d *Detector) CheckAdvisories(ctx context.Context, env string) error {
 	return nil
 }
 
-// CheckDrift plans every applied layer at the head of main. A plan with changes means that
-// the environment differs from the code. The work item of the check becomes the
-// reconciliation and waits for approval; without changes it closes as a tier T0 check.
-func (d *Detector) CheckDrift(ctx context.Context, env string) (orchestrator.WorkItem, error) {
-	layers := []string{}
-	for _, layer := range []string{"30-data", "40-platform", "50-app"} {
-		if d.runningLayer(env, layer) {
-			layers = append(layers, layer)
-		}
-	}
-	if len(layers) == 0 {
-		return orchestrator.WorkItem{}, fmt.Errorf("drift check of %s: no layer is applied", env)
-	}
-	wi, err := d.Orch.Create(orchestrator.NewWorkItem{Title: "Drift check and reconciliation",
-		Kind: "drift", Env: env, Layers: layers, Actor: "detector:drift",
-		Trigger: "Nightly plan of every layer against the code on main"})
-	if err != nil {
-		return orchestrator.WorkItem{}, err
-	}
-	wi, err = d.Orch.PlanWorkItem(ctx, wi.ID)
-	if err != nil {
-		return wi, err
-	}
-	if wi.State != orchestrator.StateAwaitingApproval {
-		return wi, nil
-	}
-	plans, err := d.Orch.Plans(wi.ID, false)
-	if err != nil {
-		return wi, err
-	}
-	drifted := []string{}
-	for _, p := range plans {
-		for _, rc := range p.Facts.Resources {
-			drifted = append(drifted, rc.Address)
-		}
-		for _, name := range p.Facts.Outputs {
-			drifted = append(drifted, p.Layer+" output "+name)
-		}
-	}
-	err = d.open(ctx, Finding{Detector: "drift", Env: env,
-		Key:    fmt.Sprintf("drift:%s:%s", env, wi.ID),
-		Title:  fmt.Sprintf("Drift in %s: %s differs from the code", env, strings.Join(drifted, ", ")),
-		Detail: map[string]any{"kind": "drift", "resources": drifted, "work_item": wi.ID}})
-	if err != nil {
-		return wi, err
-	}
-	return wi, d.SetWorkItem(fmt.Sprintf("drift:%s:%s", env, wi.ID), wi.ID, "drafted")
-}
-
 func (d *Detector) runningLayer(env, layer string) bool {
 	outputs, err := store.LayerOutputs(d.DB, env, layer)
 	return err == nil && len(outputs) > 0
 }
 
-// CheckHealth opens an incident finding when the last three samples each have an error rate
-// over twenty percent and no change is in progress.
+// CheckHealth opens an incident finding for a pack when its last three samples each have
+// an error rate over twenty percent and no change is in progress. It checks each pack.
 func (d *Detector) CheckHealth(ctx context.Context, env string) error {
+	return d.eachPack(ctx, env, (*Detector).checkHealthOfPack)
+}
+
+// checkHealthOfPack is CheckHealth for the pack of the detector.
+func (d *Detector) checkHealthOfPack(ctx context.Context, env string) error {
 	samples, err := d.Monitor.History(env, "", "", 3)
 	if err != nil || len(samples) < 3 {
 		return err
 	}
-	for _, s := range samples {
-		if s.Total == 0 || float64(s.Total-s.OK)/float64(s.Total) <= 0.2 {
-			return nil
-		}
+	if !allSamplesFail(samples) {
+		return nil
 	}
 	items, err := d.Orch.List()
 	if err != nil {
 		return err
 	}
-	for _, wi := range items {
-		busy := wi.State == orchestrator.StateApplying || wi.State == orchestrator.StateVerifying
-		openIncident := wi.Kind == "incident" && wi.State != orchestrator.StateDone &&
-			wi.State != orchestrator.StateFailed
-		if wi.Env == env && (busy || openIncident) {
-			return nil
-		}
+	if environmentHeld(items, env) {
+		return nil
 	}
 	last := samples[len(samples)-1]
 	return d.open(ctx, Finding{Detector: "health", Env: env,
-		// One incident for each environment and hour, so an incident that waits for a human
-		// does not open again on every check.
-		Key: fmt.Sprintf("incident:%s:%s", env, last.TS[:13]),
+		// One incident for each pack, environment and hour, so an incident that waits for a
+		// human does not open again on every check.
+		Key: fmt.Sprintf("incident:%s:%s:%s", env, d.App.Name, last.TS[:13]),
 		Title: fmt.Sprintf("%s in %s fails %d of %d %s requests", d.App.Title, env,
 			last.Total-last.OK, last.Total, d.App.PrimaryCheck().Name),
-		Detail: map[string]any{"kind": "incident", "ok": last.OK, "total": last.Total,
-			"p95_ms": last.P95MS, "version": last.Version}})
+		Detail: map[string]any{"kind": "incident", "pack": d.App.Name, "ok": last.OK,
+			"total": last.Total, "p95_ms": last.P95MS, "version": last.Version}})
+}
+
+// allSamplesFail reports whether each sample has an error rate over twenty percent.
+func allSamplesFail(samples []monitor.Sample) bool {
+	for _, s := range samples {
+		if s.Total == 0 || float64(s.Total-s.OK)/float64(s.Total) <= 0.2 {
+			return false
+		}
+	}
+	return true
+}
+
+// environmentHeld reports whether a change is in progress in the environment or an incident
+// is open there.
+func environmentHeld(items []orchestrator.WorkItem, env string) bool {
+	for _, wi := range items {
+		busy := wi.State == orchestrator.StateApplying || wi.State == orchestrator.StateVerifying
+		// An incident that needs a human is open: a person already decides about the
+		// environment, so no second incident opens until that person resolves it.
+		openIncident := wi.Kind == orchestrator.KindIncident &&
+			wi.State != orchestrator.StateDone && wi.State != orchestrator.StateFailed
+		if wi.Env == env && (busy || openIncident) {
+			return true
+		}
+	}
+	return false
 }
 
 // Run executes the cheap checks on an interval until ctx ends. The drift check is not part of
@@ -403,21 +421,19 @@ func (d *Detector) Run(ctx context.Context, envs []string, interval time.Duratio
 	}
 }
 
-// RunChecks runs the release, advisory, health and storage checks once.
+// RunChecks runs the release, advisory, health, storage and licence checks once.
 func (d *Detector) RunChecks(ctx context.Context, env string) {
 	type namedCheck struct {
 		name string
 		run  func(context.Context, string) error
 	}
 	checks := []namedCheck{{"advisory", d.CheckAdvisories}, {"release", d.CheckReleases},
-		{"health", d.CheckHealth}, {"storage", d.CheckStorage}}
+		{"health", d.CheckHealth}, {"storage", d.CheckStorage}, {"licence", d.CheckLicences}}
 	for _, check := range checks {
 		name := check.name
 		if err := check.run(ctx, env); err != nil {
-			if _, auditErr := d.Audit.Append(audit.Event{Type: "detector.failed",
-				Actor: "detector:" + name, Env: env, Summary: err.Error()}); auditErr != nil {
-				panic(fmt.Sprintf("audit log is not writable, stopping: %v", auditErr))
-			}
+			d.Audit.MustAppend(audit.Event{Type: "detector.failed", Actor: "detector:" + name,
+				Env: env, Summary: err.Error()})
 		}
 	}
 }

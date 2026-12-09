@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AuditEvent, TimelineLane, TimelineMarker, Topology, TopologyNode }
   from "@/api/types";
-import { counted, waitingText } from "@/lib/count";
+import { counted, waitingText, waitsForDecision } from "@/lib/count";
 import { splitDiff } from "@/lib/diff";
 import { stateSteps } from "@/lib/stateDurations";
 import { formatDuration } from "@/lib/time";
@@ -41,6 +41,14 @@ describe("counted and waitingText", () => {
   it("makes the verb agree with the count", () => {
     expect([0, 1, 2].map(waitingText)).toEqual(["0 work items wait for a decision",
       "1 work item waits for a decision", "2 work items wait for a decision"]);
+  });
+});
+
+describe("waitsForDecision", () => {
+  it("is true for a change that waits for approval and an incident that needs a human", () => {
+    const states = ["Detected", "AwaitingApproval", "Scheduled", "NeedsHuman", "Failed", "Done"];
+    expect(states.filter((state) => waitsForDecision({ state })))
+      .toEqual(["AwaitingApproval", "NeedsHuman"]);
   });
 });
 

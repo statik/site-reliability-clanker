@@ -78,12 +78,13 @@ T2 = ("T2", "normal-change")
 HELM = "helm_release.paperboat"
 POSTGRES = "kubernetes_stateful_set_v1.postgres"
 PG_IMAGE = "spec.template.spec.container.image"
+# The reason that tier.rego gives with tier T2. tests/test_mirrors.py compares it.
+CHANGED = "resources changed: {count}. None is stateful or an identity"
 
 
 def normal(count: int) -> tuple[str, str, list[str]]:
-    """Return the policy decision of a normal change of count resources."""
-    text = f"the plan changes {count} resources and none of them is stateful or an identity"
-    return (*T2, [text])
+    """Return the tier T2 decision that tier.rego gives a plan of count changed resources."""
+    return (*T2, [CHANGED.format(count=count)])
 
 
 def high(rule: str, *reasons: str) -> tuple[str, str, list[str]]:

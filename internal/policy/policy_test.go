@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/open-policy-agent/opa/v1/rego"
 )
 
 // realRules reads the rules of the repository, test files too, as the forge gives them.
@@ -66,6 +68,36 @@ func TestEvaluateGivesTheTierOfTheRealRules(t *testing.T) {
 		}
 		if got.Refused() {
 			t.Errorf("%s: the plan guard refused the plan: %v", c.name, got.Refusals)
+		}
+	}
+}
+
+// The plans of package planfacts are real output of OpenTofu. A plan that destroys or
+// replaces is a change, never the tier T0 of a plan that changes nothing, and it is outside
+// the create-only envelope. The tier rules do not count a forget as a change, but it is
+// outside the envelope too; planfacts.Parse refuses such a plan before the policy runs.
+func TestEvaluateTreatsEachDestroyOfARealPlanAsAChange(t *testing.T) {
+	cases := map[string]struct {
+		tier, rule string
+	}{
+		"every-action": {"T2", "normal-change"},
+		"destroy-only": {"T2", "normal-change"},
+		"forget":       {"T0", "no-changes"},
+	}
+	rules := realRules(t)
+	for fixture, want := range cases {
+		raw, err := os.ReadFile("../planfacts/testdata/plans/" + fixture + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Evaluate(context.Background(), Input{Kind: "change", Layer: "50-app",
+			Env: "test-env", PlanJSON: raw, Modules: rules})
+		if err != nil {
+			t.Fatalf("%s: %v", fixture, err)
+		}
+		if got.Tier != want.tier || got.Rule != want.rule || got.CreateOnly {
+			t.Errorf("%s: tier %s, rule %s, create_only %v; want %s, %s, false", fixture,
+				got.Tier, got.Rule, got.CreateOnly, want.tier, want.rule)
 		}
 	}
 }
@@ -132,5 +164,50 @@ func TestEvaluateFailsClearlyOnBadInput(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: error = %v, want one that contains %q", name, err, c.want)
 		}
+	}
+}
+
+// settingsTier is the tier that the real rules give a change of the approval settings.
+func settingsTier(t *testing.T, before, after map[string]any) string {
+	t.Helper()
+	options := append(ruleModules(realRules(t)), rego.Query("data.clanker.tier.decision.tier"),
+		rego.Input(map[string]any{"kind": "approval-settings",
+			"approvals": map[string]any{"before": before, "after": after}}))
+	results, err := rego.New(options...).Eval(context.Background())
+	if err != nil || len(results) == 0 {
+		t.Fatalf("no tier for a change of the approval settings: %v", err)
+	}
+	tier, _ := results[0].Expressions[0].Value.(string)
+	return tier
+}
+
+// The tier rules and ParseApprovals give a file without mcp_approve_tiers the same list: a
+// change from that list to no key, and back, does not widen it.
+func TestTheTierRulesHaveTheDefaultOfMCPApprovals(t *testing.T) {
+	named := map[string]any{"t3_approvers": 2, "mcp_approve_tiers": defaultMCPTiers}
+	unnamed := map[string]any{"t3_approvers": 2}
+	if got := settingsTier(t, named, unnamed); got != "T2" {
+		t.Errorf("from %v to no key: tier %s, want T2", defaultMCPTiers, got)
+	}
+	if got := settingsTier(t, unnamed, named); got != "T2" {
+		t.Errorf("from no key to %v: tier %s, want T2", defaultMCPTiers, got)
+	}
+	none := map[string]any{"t3_approvers": 2, "mcp_approve_tiers": []string{}}
+	if got := settingsTier(t, none, unnamed); got != "T3" {
+		t.Errorf("from no tier to no key: tier %s, want T3", got)
+	}
+}
+
+// The tier rules and Approvals give a repository without the settings file the same number
+// of approvers of tier T3, two: a change to one lowers it, a change to two does not.
+func TestTheTierRulesHaveTheDefaultNumberOfT3Approvers(t *testing.T) {
+	if got := (Approvals{}).Required("T3"); got != 2 {
+		t.Fatalf("a repository without the file needs %d approvers of tier T3, want 2", got)
+	}
+	if got := settingsTier(t, map[string]any{}, map[string]any{"t3_approvers": 1}); got != "T3" {
+		t.Errorf("from no file to one approver: tier %s, want T3", got)
+	}
+	if got := settingsTier(t, map[string]any{}, map[string]any{"t3_approvers": 2}); got != "T2" {
+		t.Errorf("from no file to two approvers: tier %s, want T2", got)
 	}
 }

@@ -20,11 +20,16 @@ const (
 	// fixtureRouterGroup is the security group of the Tailscale router of the network.
 	fixtureRouterGroup = "sg-0f1c7e02"
 	fixtureRegion      = "us-west-2"
+	// fixtureTagPolicy is the effective tag policy of the account: the value of the tag
+	// example:owner ends in @example.com on a launch and on a KMS key.
+	fixtureTagPolicy = `{"tags":{"example:owner":{"tag_key":"example:owner",` +
+		`"tag_value":["*@example.com"],"enforced_for":["ec2:instance","kms:ALL_SUPPORTED"]}}}`
 )
 
 // Fixture returns the account of the stand-ins of web/scripts/fixtures/aws-account: one
 // network in us-west-2 that a Tailscale subnet router serves. A dry run of a launch needs
-// the tag example:owner. It reads the variables of the stand-ins at each call, as they do:
+// the tag example:owner, and the tag policy allows values that end in @example.com for it.
+// It reads the variables of the stand-ins at each call, as they do:
 //
 //   - SRC_FIXTURE_SHARED=1: another account owns the network and shares its subnets. This
 //     account sees no route table and no router of it, owns no security group in it, and
@@ -45,7 +50,7 @@ const (
 //     delegated zone of the account has. Without it the account asks DNS for them.
 func Fixture() *Account {
 	a := &Account{Regions: []string{fixtureRegion, "us-east-1"},
-		RequiredTags:   []string{"example:owner"},
+		RequiredTags: []string{"example:owner"}, TagPolicy: fixtureTagPolicy,
 		EncodedRefusal: "ENCODED-FIXTURE-MESSAGE-" + strings.Repeat("0", 900)}
 	a.OnCall = func(call Call) error {
 		state := os.Getenv("SRC_FIXTURE_STATE")
@@ -55,10 +60,17 @@ func Fixture() *Account {
 			return err
 		}
 		a.countSmall(call, state)
+		if state != "" {
+			a.watched(call, state)
+		}
 		if err := appendLog(os.Getenv("SRC_FIXTURE_LOG"), call); err != nil {
 			return err
 		}
-		return failOnce(state, "aws "+call.Operation)
+		if err := failOnce(state, "aws "+call.Operation); err != nil || state == "" {
+			return err
+		}
+		removed(call, state)
+		return nil
 	}
 	a.network(false)
 	a.services()
@@ -166,10 +178,12 @@ var envName = regexp.MustCompile(`(?m)^env_name = "(.*)"$`)
 
 // made sets what the home stack and the layers made, as the stand-ins mark it in the state
 // directory: the role of the core and the record of the core in the delegated zone when
-// the home stack holds resources, and the two buckets of 00-bootstrap. They carry the tag
+// the home stack holds resources, with its database, whose parameter group is in sync and
+// which has deletion protection until the removal turns it off (database-unprotected), the
+// two buckets of 00-bootstrap, the core and the images of the registry. They carry the tag
 // of the environment of the last plan of the home stack.
 func (a *Account) made(state string) {
-	a.Roles, a.Buckets = []Role{{Name: "Operator"}}, nil
+	a.Roles, a.Buckets, a.DBInstances = []Role{{Name: "Operator"}}, nil, nil
 	if state == "" {
 		return
 	}
@@ -186,6 +200,10 @@ func (a *Account) made(state string) {
 		if len(a.Zones) > 0 {
 			a.Zones[0].Records = []string{"src-fixture.example.com."}
 		}
+		a.DBInstances = []DBInstance{{Region: fixtureRegion, ID: "clanker-" + env + "-core",
+			Status: "available", ParameterGroup: "clanker-" + env + "-core-pg18-fixture",
+			ApplyStatus: "in-sync", Storage: 20,
+			DeletionProtection: !exists(filepath.Join(state, "database-unprotected"))}}
 	}
 	if exists(filepath.Join(state, "buckets")) {
 		for _, kind := range []string{"state", "evidence"} {
@@ -193,6 +211,10 @@ func (a *Account) made(state string) {
 				DefaultID, Region: fixtureRegion, Tags: tags})
 		}
 	}
+	a.core(state, env)
+	a.repositories(state)
+	a.held(state, env)
+	a.stored(state, env)
 }
 
 // countSmall gives the small subnet of SRC_FIXTURE_SMALL_SUBNET 10 free addresses until the
@@ -240,9 +262,9 @@ func appendLog(path string, call Call) error {
 	return err
 }
 
-// failOnce fails a call once when its text starts with SRC_FIXTURE_FAIL or
-// SRC_FIXTURE_EXPIRE, as the fail_once and expire_once of fixture-lib.sh do: a marker in
-// the state directory makes it once for all the stand-ins.
+// failOnce fails a call once when its text starts with SRC_FIXTURE_FAIL, as fail_once of
+// fixture-lib.sh does, or with SRC_FIXTURE_EXPIRE: a marker in the state directory makes it
+// once for all the stand-ins.
 func failOnce(state, text string) error {
 	if state == "" {
 		return nil

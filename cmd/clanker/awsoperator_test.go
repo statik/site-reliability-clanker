@@ -15,7 +15,7 @@ import (
 
 func TestBootstrapOnAWSMovesTheStateIntoTheBucketAndWritesTheSetting(t *testing.T) {
 	f := newOperatorFake(t)
-	if err := bootstrapAWS(context.Background(), f.options(), f.aws, io.Discard); err != nil {
+	if err := bootstrapAWS(context.Background(), f.options(), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	vars := "-var=broker_principal=arn:aws:iam::000000000000:role/test-core " +
@@ -27,7 +27,9 @@ func TestBootstrapOnAWSMovesTheStateIntoTheBucketAndWritesTheSetting(t *testing.
 	want := []string{
 		"00-bootstrap|local-backend|init -no-color -input=false -backend-config=path=" +
 			f.localState(),
-		"00-bootstrap|local-backend|apply -no-color -input=false -auto-approve " + vars,
+		"00-bootstrap|local-backend|plan -no-color -input=false -out=PLAN " + vars,
+		"00-bootstrap|local-backend|show -json PLAN",
+		"00-bootstrap|local-backend|apply -no-color -input=false PLAN",
 		"00-bootstrap|local-backend|output -json",
 		"00-bootstrap|own-backend|init -no-color -input=false -migrate-state -force-copy " + s3,
 		"00-bootstrap|own-backend|init -no-color -input=false " + s3,
@@ -52,25 +54,26 @@ func TestBootstrapOnAWSMovesTheStateIntoTheBucketAndWritesTheSetting(t *testing.
 // below the parameter path, in the form that the control plane reads.
 func checkWrittenSetting(t *testing.T, f *operatorFake) {
 	t.Helper()
-	wantPut := []string{"ssm", "put-parameter", "--name", "/src/test/CLANKER_AWS_BOOTSTRAP",
-		"--type", "SecureString", "--key-id", "alias/test"}
-	if len(f.put) < len(wantPut) || !slices.Equal(f.put[:len(wantPut)], wantPut) ||
-		!slices.Contains(f.put, "--overwrite") {
-		t.Errorf("put-parameter was called with %q", f.put)
+	put := f.put()
+	if put == nil || put.Params.Get("Name") != "/src/test/CLANKER_AWS_BOOTSTRAP" ||
+		put.Params.Get("Type") != "SecureString" || put.Params.Get("KeyId") != "alias/test" ||
+		put.Params.Get("Overwrite") != "true" {
+		t.Fatalf("PutParameter was called with %+v", put)
 	}
-	parsed, err := awstarget.ParseBootstrap(f.value)
+	value := put.Params.Get("Value")
+	parsed, err := awstarget.ParseBootstrap(value)
 	if err != nil {
-		t.Fatalf("the control plane cannot read the setting %s: %v", f.value, err)
+		t.Fatalf("the control plane cannot read the setting %s: %v", value, err)
 	}
-	if parsed.Outputs["evidence_bucket"] != "evidence" || strings.Contains(f.value, "secret") {
-		t.Errorf("the setting is %s, want the outputs without the sensitive one", f.value)
+	if parsed.Outputs["evidence_bucket"] != "evidence" || strings.Contains(value, "secret") {
+		t.Errorf("the setting is %s, want the outputs without the sensitive one", value)
 	}
 }
 
 func TestBootstrapOnAWSRunsWithTheSessionOfTheProfile(t *testing.T) {
 	f := newOperatorFake(t)
 	t.Setenv("AWS_ACCESS_KEY_ID", "key-of-the-shell")
-	if err := bootstrapAWS(context.Background(), f.options(), f.aws, io.Discard); err != nil {
+	if err := bootstrapAWS(context.Background(), f.options(), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	session, err := os.ReadFile(filepath.Join(f.dir, "session"))
@@ -80,9 +83,9 @@ func TestBootstrapOnAWSRunsWithTheSessionOfTheProfile(t *testing.T) {
 	if got := strings.TrimSpace(string(session)); got != "test-profile|" {
 		t.Errorf("tofu ran with the profile and the key %q, want the profile and no key", got)
 	}
-	for _, call := range f.awsCalls[:2] {
-		if !strings.HasSuffix(call, "--profile test-profile --region us-east-1 --output json") {
-			t.Errorf("the aws program was called without the profile: %q", call)
+	for _, call := range f.account.Calls() {
+		if call.Key != "AKIAFIXTUREOPERATOR1" || call.Region != "us-east-1" {
+			t.Errorf("AWS was called without the keys of the profile in its region: %+v", call)
 		}
 	}
 }
@@ -93,7 +96,7 @@ func TestBootstrapOnAWSLeavesNothingInTheSourceFiles(t *testing.T) {
 	f.write(filepath.Join(stack, ".terraform", "terraform.tfstate"), `{"backend":"old"}`)
 	f.write(filepath.Join(stack, "terraform.tfstate"), appliedState)
 	before := listFiles(t, f.source)
-	if err := bootstrapAWS(context.Background(), f.options(), f.aws, io.Discard); err != nil {
+	if err := bootstrapAWS(context.Background(), f.options(), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if after := listFiles(t, f.source); !slices.Equal(before, after) {
@@ -125,7 +128,7 @@ func TestBootstrapOnAWSAppliesWithTheStateThatTheBucketHolds(t *testing.T) {
 	f := newOperatorFake(t)
 	f.stateInBucket = true
 	f.write(f.s3Path("00-bootstrap"), appliedState)
-	if err := bootstrapAWS(context.Background(), f.options(), f.aws, io.Discard); err != nil {
+	if err := bootstrapAWS(context.Background(), f.options(), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	for _, call := range f.calls() {
@@ -142,16 +145,14 @@ func TestBootstrapOnAWSMovesALocalStateFromAnEarlierRunAgain(t *testing.T) {
 	f := newOperatorFake(t)
 	f.stateInBucket = true
 	f.write(f.localState(), appliedState)
-	if err := bootstrapAWS(context.Background(), f.options(), f.aws, io.Discard); err != nil {
+	if err := bootstrapAWS(context.Background(), f.options(), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.callsOf("00-bootstrap", "init -no-color -input=false -migrate-state")) != 1 {
 		t.Errorf("the local state was not moved into the bucket: %q", f.calls())
 	}
-	for _, call := range f.awsCalls {
-		if strings.HasPrefix(call, "s3api head-object") {
-			t.Error("the bucket was asked, but the local state is newer than a copy there")
-		}
+	if f.account.Called("s3 HeadObject") {
+		t.Error("the bucket was asked, but the local state is newer than a copy there")
 	}
 }
 
@@ -159,11 +160,11 @@ func TestBootstrapOnAWSWithoutAKMSKeyWritesNoParameter(t *testing.T) {
 	f := newOperatorFake(t)
 	o := f.options()
 	o.kmsKey = ""
-	if err := bootstrapAWS(context.Background(), o, f.aws, io.Discard); err != nil {
+	if err := bootstrapAWS(context.Background(), o, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if f.put != nil {
-		t.Errorf("put-parameter was called with %q", f.put)
+	if put := f.put(); put != nil {
+		t.Errorf("PutParameter was called with %+v", put)
 	}
 }
 
@@ -187,11 +188,11 @@ func TestBootstrapOnAWSChecksTheFlagsBeforeAnyCall(t *testing.T) {
 			f := newOperatorFake(t)
 			o := f.options()
 			change(&o)
-			if err := bootstrapAWS(context.Background(), o, f.aws, io.Discard); err == nil {
+			if err := bootstrapAWS(context.Background(), o, io.Discard); err == nil {
 				t.Fatal("no error")
 			}
-			if len(f.awsCalls) != 0 || len(f.calls()) != 0 {
-				t.Fatalf("calls before the flags were checked: aws %q, tofu %q", f.awsCalls,
+			if len(f.awsCalls()) != 0 || len(f.calls()) != 0 {
+				t.Fatalf("calls before the flags were checked: aws %q, tofu %q", f.awsCalls(),
 					f.calls())
 			}
 		})
@@ -210,7 +211,7 @@ func withLayerStates(f *operatorFake) {
 func TestDestroyOnAWSDestroysTheLayersWithResourcesAfterCheckingEach(t *testing.T) {
 	f := newOperatorFake(t)
 	withLayerStates(f)
-	if err := destroyAWS(context.Background(), f.options(), f.aws, io.Discard); err != nil {
+	if err := destroyAWS(context.Background(), f.options(), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	destroyed, pulls, lastPull, firstDestroy := destroyOrder(f.calls())
@@ -221,7 +222,7 @@ func TestDestroyOnAWSDestroysTheLayersWithResourcesAfterCheckingEach(t *testing.
 		t.Errorf("%d layers were checked, the last at call %d and the first destroy at %d: "+
 			"want all 6 checked before any destroy", pulls, lastPull, firstDestroy)
 	}
-	if destroys := f.callsOf("30-data", "destroy"); !strings.HasSuffix(destroys[0],
+	if destroys := f.callsOf("30-data", destroyCall); !strings.HasSuffix(destroys[0],
 		"-var=env_name=test-env -var=region=us-east-1 "+
 			"-var=state_location=clanker-test-env-state-000000000000") {
 		t.Errorf("the destroy of 30-data has not the variables of the job: %q", destroys[0])
@@ -252,7 +253,7 @@ func destroyOrder(calls []string) ([]string, int, int, int) {
 		if strings.HasPrefix(parts[2], "state pull") {
 			pulls, lastPull = pulls+1, i
 		}
-		if strings.HasPrefix(parts[2], "destroy") {
+		if strings.HasPrefix(parts[2], destroyCall) {
 			destroyed = append(destroyed, parts[0])
 			if firstDestroy < 0 {
 				firstDestroy = i
@@ -266,12 +267,12 @@ func TestDestroyOnAWSDestroysNothingWhenALayerCannotBeRead(t *testing.T) {
 	f := newOperatorFake(t)
 	withLayerStates(f)
 	f.write(f.s3Path("20-cluster"), "unreadable")
-	err := destroyAWS(context.Background(), f.options(), f.aws, io.Discard)
+	err := destroyAWS(context.Background(), f.options(), io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "check layer 20-cluster") {
 		t.Fatalf("error = %v, want one that names 20-cluster", err)
 	}
 	for _, call := range f.calls() {
-		if strings.Contains(call, "|destroy") || strings.Contains(call, "-migrate-state") {
+		if strings.Contains(call, "-destroy") || strings.Contains(call, "-migrate-state") {
 			t.Errorf("a failed check was followed by %q", call)
 		}
 	}
@@ -281,7 +282,7 @@ func TestDestroyOnAWSDestroysNothingWhenTheBootstrapStateCannotBeRead(t *testing
 	f := newOperatorFake(t)
 	withLayerStates(f)
 	f.write(f.s3Path("00-bootstrap"), "unreadable")
-	err := destroyAWS(context.Background(), f.options(), f.aws, io.Discard)
+	err := destroyAWS(context.Background(), f.options(), io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "check layer 00-bootstrap") {
 		t.Fatalf("error = %v, want one that names 00-bootstrap", err)
 	}
@@ -293,7 +294,7 @@ func TestDestroyOnAWSDestroysNothingWhenTheBootstrapStateCannotBeRead(t *testing
 func TestDestroyOnAWSUsesALocalStateOfBootstrapWithoutABucket(t *testing.T) {
 	f := newOperatorFake(t)
 	f.write(f.localState(), stateWithoutBucket)
-	if err := destroyAWS(context.Background(), f.options(), f.aws, io.Discard); err != nil {
+	if err := destroyAWS(context.Background(), f.options(), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	for _, layer := range upperLayersTopDown() {
@@ -305,7 +306,7 @@ func TestDestroyOnAWSUsesALocalStateOfBootstrapWithoutABucket(t *testing.T) {
 	if len(moves) != 0 {
 		t.Errorf("the local state was replaced by a move: %q", moves)
 	}
-	if len(f.callsOf("00-bootstrap", "destroy")) != 1 || exists(t, f.localState()) {
+	if len(f.callsOf("00-bootstrap", destroyCall)) != 1 || exists(t, f.localState()) {
 		t.Errorf("00-bootstrap was not destroyed from its local state: %q", f.calls())
 	}
 }
@@ -314,7 +315,7 @@ func TestTheCheckSaysWhetherItReadTheLayersAboveBootstrap(t *testing.T) {
 	for local, want := range map[string]bool{stateWithoutBucket: false, appliedState: true} {
 		f := newOperatorFake(t)
 		f.write(f.localState(), local)
-		target, err := openAWSTarget(context.Background(), f.options(), f.aws, io.Discard)
+		target, err := openAWSTarget(context.Background(), f.options(), io.Discard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -346,10 +347,10 @@ func TestDestroyOnAWSChecksTheLayersWhenTheLocalStateHasTheBucket(t *testing.T) 
 	f.write(f.localState(), appliedState)
 	f.write(f.s3Path("10-network"), appliedState)
 	f.write(f.s3Path("00-bootstrap"), "unreadable")
-	if err := destroyAWS(context.Background(), f.options(), f.aws, io.Discard); err != nil {
+	if err := destroyAWS(context.Background(), f.options(), io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.callsOf("10-network", "destroy")) != 1 {
+	if len(f.callsOf("10-network", destroyCall)) != 1 {
 		t.Errorf("10-network was not destroyed: %q", f.calls())
 	}
 	if len(f.callsOf("00-bootstrap", "init -no-color -input=false -migrate-state")) != 0 {
@@ -361,11 +362,11 @@ func TestDestroyOnAWSChecksTheBrokerPrincipalBeforeAnyCall(t *testing.T) {
 	f := newOperatorFake(t)
 	o := f.options()
 	o.brokerPrincipal = "core"
-	if err := destroyAWS(context.Background(), o, f.aws, io.Discard); err == nil {
+	if err := destroyAWS(context.Background(), o, io.Discard); err == nil {
 		t.Fatal("no error for a broker principal that is not a role ARN")
 	}
-	if len(f.awsCalls) != 0 || len(f.calls()) != 0 {
-		t.Fatalf("calls before the flags were checked: aws %q, tofu %q", f.awsCalls, f.calls())
+	if len(f.awsCalls()) != 0 || len(f.calls()) != 0 {
+		t.Fatalf("calls before the flags were checked: aws %q, tofu %q", f.awsCalls(), f.calls())
 	}
 }
 
@@ -383,7 +384,7 @@ func TestTheBootstrapStackHasTheStateBucketModule(t *testing.T) {
 }
 
 func TestDestroyOfAnotherCloudIsRefused(t *testing.T) {
-	err := destroy(context.Background(), options{cloud: "gcp"})
+	err := destroy(context.Background(), options{cloud: "azure"})
 	if err == nil || !strings.Contains(err.Error(), "not enabled") {
 		t.Fatalf("error = %v, want a refusal", err)
 	}
@@ -393,11 +394,11 @@ func TestBootstrapOnAWSStopsWhenTheOutputsAreNotAValidSetting(t *testing.T) {
 	f := newOperatorFake(t)
 	f.write(filepath.Join(f.dir, "outputs.json"),
 		`{"evidence_bucket": {"sensitive": false, "type": "string", "value": "evidence"}}`)
-	err := bootstrapAWS(context.Background(), f.options(), f.aws, io.Discard)
+	err := bootstrapAWS(context.Background(), f.options(), io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "CLANKER_AWS_BOOTSTRAP") {
 		t.Fatalf("error = %v, want a refusal of the setting", err)
 	}
-	if f.put != nil {
-		t.Errorf("a setting that is not valid was written: %q", f.put)
+	if put := f.put(); put != nil {
+		t.Errorf("a setting that is not valid was written: %+v", put)
 	}
 }

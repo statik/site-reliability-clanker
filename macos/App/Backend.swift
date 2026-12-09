@@ -1,12 +1,14 @@
 import Foundation
 
-/// Runs the `clanker setup` program that is inside the app bundle.
+/// Runs the program `clanker` that is inside the app bundle: `clanker setup --app` for the
+/// wizard, or `clanker tunnel` for the window of the tunnel.
 ///
 /// The program gets its own process group. A stop sends the interrupt signal to the group,
 /// as Ctrl+C does in a terminal, so the program and the tools that it started stop together.
 final class Backend {
     enum Event {
-        /// The wizard listens. The address has the token of this run.
+        /// The program printed its address: the wizard with the token of this run, or the
+        /// proxy of the tunnel.
         case ready(URL)
         /// The program ended. The text is the last part of its output.
         case exited(status: Int32, output: String)
@@ -25,13 +27,21 @@ final class Backend {
     private var announced = false
     private var tail = ""
     private let log: FileHandle?
+    private let arguments: [String]
+    private let announcement: (String) -> URL?
     let logURL: URL
 
-    init() {
+    /// `announcement` finds the address in the output of the program.
+    init(
+        arguments: [String] = ["setup", "--app"], logName: String = "clanker.log",
+        announcement: @escaping (String) -> URL? = Backend.wizardAddress(in:)
+    ) {
+        self.arguments = arguments
+        self.announcement = announcement
         let folder = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Logs/Site Reliability Clanker")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        logURL = folder.appendingPathComponent("clanker.log")
+        logURL = folder.appendingPathComponent(logName)
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
         log = try? FileHandle(forWritingTo: logURL)
     }
@@ -126,7 +136,8 @@ final class Backend {
     /// Ends a program that an earlier start of the app left, for example after a forced
     /// quit. Such a program holds the ports, and a new one cannot start beside it.
     private func endLeftovers() {
-        let old = Backend.pids(matching: "MacOS/clanker setup --app")
+        let command = (["MacOS/clanker"] + arguments.prefix(2)).joined(separator: " ")
+        let old = Backend.pids(matching: command)
         guard !old.isEmpty else { return }
         old.forEach { Backend.signal($0, SIGINT) }
         let deadline = Date().addingTimeInterval(15)
@@ -182,8 +193,7 @@ final class Backend {
 
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = ToolPath.value()
-        let arguments = [binary, "setup", "--app"]
-        var argv = arguments.map { strdup($0) } + [nil]
+        var argv = ([binary] + arguments).map { strdup($0) } + [nil]
         var envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer {
             argv.forEach { free($0) }
@@ -220,7 +230,7 @@ final class Backend {
     private func consume(_ text: String) {
         lock.lock()
         tail = String((tail + text).suffix(4000))
-        let found = announced ? nil : Backend.wizardAddress(in: tail)
+        let found = announced ? nil : announcement(tail)
         if found != nil { announced = true }
         lock.unlock()
         if let found {

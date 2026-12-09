@@ -5,6 +5,16 @@
 locals {
   # 00-bootstrap names the agent roles clanker-<env>-<identity> on this path.
   agent_role_arns = "arn:${local.partition}:iam::${local.account_id}:role/clanker/${local.name}-*"
+  # The applier roles of the layers that the agent roles apply.
+  applier_role_arns = [
+    for layer in ["10-network", "20-cluster", "30-data", "40-platform", "50-app"] :
+    "arn:${local.partition}:iam::${local.account_id}:role/clanker/${local.name}-applier-${layer}"
+  ]
+  # The scope policies that 00-bootstrap attaches to each agent role.
+  scope_policy_arns = [
+    for part in ["scope", "scope-tags", "scope-hosts"] :
+    "arn:${local.partition}:iam::${local.account_id}:policy/${local.name}-${part}"
+  ]
 
   ecs_arn             = "arn:${local.partition}:ecs:${local.arn_suffix}"
   cluster_arn         = "${local.ecs_arn}:cluster/${local.name}"
@@ -122,6 +132,58 @@ data "aws_iam_policy_document" "core" {
     effect    = "Allow"
     actions   = ["iam:GetRequestAuthorizationDetails", "sts:DecodeAuthorizationMessage"]
     resources = ["*"]
+  }
+
+  # Before an approval the core asks the IAM simulator whether the applier role of a layer
+  # may make the calls of the apply of a plan. Only the appliers of this environment.
+  statement {
+    sid       = "RehearseTheAppliesOfThisEnvironment"
+    effect    = "Allow"
+    actions   = ["iam:SimulatePrincipalPolicy"]
+    resources = local.applier_role_arns
+  }
+
+  # The simulator takes only the resources of the Service Authorization Reference. For a call
+  # that AWS checks on another resource, such as a path ARN of EKS, the rehearsal reads the
+  # scope policies of this environment and evaluates them on that resource itself.
+  statement {
+    sid       = "ReadTheScopeOfThisEnvironment"
+    effect    = "Allow"
+    actions   = ["iam:GetPolicy", "iam:GetPolicyVersion"]
+    resources = local.scope_policy_arns
+  }
+
+  # After each apply the core reads the calls of the session of its grant from the event
+  # history of CloudTrail, and records each action that the permission table does not list.
+  # LookupEvents has no resource type, so it cannot be limited to the sessions of the
+  # appliers: it reads the management events of the account in each region.
+  statement {
+    sid       = "ReadTheCallsOfTheApplies"
+    effect    = "Allow"
+    actions   = ["cloudtrail:LookupEvents"]
+    resources = ["*"]
+  }
+
+  # The core writes the inputs of the host packs, such as a licence that a person gives after
+  # the install, and removes them with the pack (docs/PACKS.md E.6 and E.12). It reads none.
+  statement {
+    sid       = "WriteTheInputsOfTheHosts"
+    effect    = "Allow"
+    actions   = ["ssm:PutParameter", "ssm:DeleteParameter"]
+    resources = [local.host_inputs_arn]
+  }
+
+  statement {
+    sid       = "EncryptTheInputsOfTheHosts"
+    effect    = "Allow"
+    actions   = ["kms:Encrypt", "kms:GenerateDataKey"]
+    resources = [aws_kms_key.settings.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = [local.ssm_service]
+    }
   }
 
   # Converse needs bedrock:InvokeModel; the stream of an answer needs the second action.

@@ -6,6 +6,7 @@ import type { Role, WorkItem, WorkItemDetail } from "@/api/types";
 import { AppLink, ErrorNote } from "@/components/common";
 import { stateLabel } from "@/components/status";
 import { DEBUG_ROLES, nextStep } from "@/pages/workitem/guide";
+import { IncidentActions } from "@/pages/workitem/IncidentActions";
 import type { NextAction } from "@/pages/workitem/guide";
 import { useSession } from "@/state/session";
 
@@ -21,6 +22,10 @@ function offerFor(action: NextAction, detail: WorkItemDetail): Offer {
   if (action === "run-again") {
     return { label: "Run again", roles: detail.run_again.roles,
       path: `/work-items/${encodeURIComponent(item.id)}/run-again`, body: {} };
+  }
+  if (action === "verify-again") {
+    return { label: "Verify again", roles: detail.verify_again.roles,
+      path: `/work-items/${encodeURIComponent(item.id)}/verify-again`, body: {} };
   }
   return { label: "Open a debug session", roles: DEBUG_ROLES, path: "/debug-sessions",
     body: { env: item.env,
@@ -38,8 +43,19 @@ function refusalFor(offer: Offer, role: Role | undefined, pastTime: boolean): st
   return "";
 }
 
-/** The button of the next step. It opens the new work item when the server made one. */
-function ActionButton({ action, detail }: { action: NextAction; detail: WorkItemDetail }) {
+interface ActionProps {
+  action: NextAction;
+  detail: WorkItemDetail;
+  kind: "primary" | "secondary";
+  /** Loads the page again when the action changed this work item. */
+  onChanged: () => void;
+}
+
+/**
+ * The button of a next step. It opens the new work item when the server made one, and loads
+ * the page again when the server changed this work item.
+ */
+function ActionButton({ action, detail, kind, onChanged }: ActionProps) {
   const { user, asOf } = useSession();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
@@ -50,14 +66,15 @@ function ActionButton({ action, detail }: { action: NextAction; detail: WorkItem
     setBusy(true);
     setError(null);
     apiPost<WorkItem>(offer.path, offer.body).then(
-      (created) => navigate(`/work/${encodeURIComponent(created.id)}`),
+      (answered) => answered.id === detail.work_item.id ? onChanged()
+        : navigate(`/work/${encodeURIComponent(answered.id)}`),
       (failure: unknown) => setError(errorMessage(failure)),
     ).finally(() => setBusy(false));
   };
   return (
     <div className="app-stack-tight">
       <div className="app-row">
-        <Button kind="primary" size="md" disabled={busy || refusal !== ""} onClick={take}>
+        <Button kind={kind} size="md" disabled={busy || refusal !== ""} onClick={take}>
           {offer.label}
         </Button>
         {refusal !== "" && <span className="app-secondary">{refusal}</span>}
@@ -71,7 +88,10 @@ function ActionButton({ action, detail }: { action: NextAction; detail: WorkItem
  * The top of the work item page: what happened to the work item, who or what made the last
  * change, and what a person can do next, with the action on the page when there is one.
  */
-export function NextStep({ detail }: { detail: WorkItemDetail }) {
+export function NextStep({ detail, onChanged }: {
+  detail: WorkItemDetail;
+  onChanged: () => void;
+}) {
   const step = nextStep(detail);
   return (
     <section className="app-section" aria-label="What happened and what comes next">
@@ -80,7 +100,11 @@ export function NextStep({ detail }: { detail: WorkItemDetail }) {
           title={step.title} subtitle={step.happened} />
         {step.next !== "" && <p className="app-prose">{step.next}</p>}
         {step.link !== undefined && <AppLink to={step.link.to}>{step.link.label}</AppLink>}
-        {step.action !== undefined && <ActionButton action={step.action} detail={detail} />}
+        {step.action !== undefined && <ActionButton action={step.action} detail={detail}
+          kind="primary" onChanged={onChanged} />}
+        {step.alternative !== undefined && <ActionButton action={step.alternative}
+          detail={detail} kind="secondary" onChanged={onChanged} />}
+        {step.incident === true && <IncidentActions detail={detail} onChanged={onChanged} />}
       </Tile>
     </section>
   );

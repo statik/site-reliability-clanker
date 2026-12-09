@@ -10,15 +10,14 @@ import {
 } from "@carbon/react";
 import { Stamp, Undo } from "@carbon/icons-react";
 import { apiDelete, apiPost, errorMessage } from "@/api/client";
-import type { Runbook, StandingApproval, User } from "@/api/types";
+import { runbookPath } from "@/api/urls";
+import type { Overview, Runbook, StandingApproval, User } from "@/api/types";
 import { ErrorNote, Loaded, PageHeader, ScrollRegion } from "@/components/common";
 import { StatusTag, TierTag } from "@/components/status";
 import { useApi } from "@/hooks/useApi";
 import { formatTime } from "@/lib/time";
+import { RunRunbook, STANDING_TIER } from "@/pages/runbooks/RunRunbook";
 import { useSession } from "@/state/session";
-
-/** The only tier that a standing approval covers, as runbook.StandingTier on the server. */
-const STANDING_TIER = "T1";
 
 export interface StandingControl {
   sign: boolean;
@@ -49,7 +48,7 @@ export function standingControl(user: User | null, runbook: Runbook): StandingCo
 /** Who signed the standing approval of a runbook and when, in one sentence. */
 export function signature(runbook: Runbook, users: User[]): string {
   if (runbook.standing_approver === "") {
-    return "Nobody signed a standing approval. The runbook cannot run.";
+    return "Nobody signed a standing approval. A run waits for a decision.";
   }
   const signer = users.find((user) => user.name === runbook.standing_approver);
   const name = signer?.display ?? runbook.standing_approver;
@@ -59,10 +58,11 @@ export function signature(runbook: Runbook, users: User[]): string {
   return `Signed by ${name} on ${formatTime(runbook.standing_signed_at)}.`;
 }
 
-function RunbookRow({ runbook, user, users, busy, act }: {
+function RunbookRow({ runbook, user, users, environments, busy, act }: {
   runbook: Runbook;
   user: User | null;
   users: User[];
+  environments: string[] | null;
   busy: boolean;
   act: (runbook: Runbook, action: "sign" | "revoke") => void;
 }) {
@@ -72,7 +72,7 @@ function RunbookRow({ runbook, user, users, busy, act }: {
     <StructuredListRow>
       <StructuredListCell>
         <p>{runbook.title ?? runbook.name}</p>
-        <p className="app-mono app-secondary">{runbook.name}</p>
+        <p className="app-mono app-secondary">{runbook.pack}/{runbook.name}</p>
       </StructuredListCell>
       <StructuredListCell noWrap><TierTag tier={runbook.tier} size="sm" /></StructuredListCell>
       <StructuredListCell>{runbook.description}</StructuredListCell>
@@ -94,31 +94,40 @@ function RunbookRow({ runbook, user, users, busy, act }: {
           </Button>
         </div>
       </StructuredListCell>
+      <StructuredListCell>
+        <RunRunbook runbook={runbook} user={user} environments={environments} />
+      </StructuredListCell>
     </StructuredListRow>
   );
 }
 
-/** The runbooks with their standing approvals, and the controls to sign and to revoke. */
-export function RunbookList({ runbooks, user, users, reload }: {
+/**
+ * The runbooks with their standing approvals, the controls to sign and to revoke, and a run
+ * on one of the deployed environments.
+ */
+export function RunbookList({ runbooks, user, users, environments, reload }: {
   runbooks: Runbook[];
   user: User | null;
   users: User[];
+  /** The deployed environments, or null while they are not loaded. */
+  environments: string[] | null;
   reload: () => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const act = (runbook: Runbook, action: "sign" | "revoke") => {
-    const path = `/runbooks/${runbook.name}/standing-approval`;
-    setBusy(runbook.name);
+    const path = `${runbookPath(runbook.pack, runbook.name)}/standing-approval`;
+    const ref = `${runbook.pack}/${runbook.name}`;
+    setBusy(ref);
     setError(null);
     setDone(null);
     const request = action === "sign" ? apiPost<StandingApproval>(path, {})
       : apiDelete<StandingApproval>(path);
     request.then(
       () => setDone(action === "sign"
-        ? `You signed the standing approval of ${runbook.name}.`
-        : `You revoked the standing approval of ${runbook.name}.`),
+        ? `You signed the standing approval of ${ref}.`
+        : `You revoked the standing approval of ${ref}.`),
       (failure: unknown) => setError(errorMessage(failure)),
     ).finally(() => {
       setBusy(null);
@@ -143,12 +152,13 @@ export function RunbookList({ runbooks, user, users, reload }: {
               <StructuredListCell head>What it does</StructuredListCell>
               <StructuredListCell head>Standing approval</StructuredListCell>
               <StructuredListCell head>Change</StructuredListCell>
+              <StructuredListCell head>Run</StructuredListCell>
             </StructuredListRow>
           </StructuredListHead>
           <StructuredListBody>
             {runbooks.map((runbook) => (
-              <RunbookRow key={runbook.name} runbook={runbook} user={user} users={users}
-                busy={busy !== null} act={act} />
+              <RunbookRow key={`${runbook.pack}/${runbook.name}`} runbook={runbook} user={user}
+                users={users} environments={environments} busy={busy !== null} act={act} />
             ))}
           </StructuredListBody>
         </StructuredListWrapper>
@@ -157,22 +167,32 @@ export function RunbookList({ runbooks, user, users, reload }: {
   );
 }
 
-/** The runbooks of the runbooks repository and who approved their runs. */
+/** The runbooks of the runbooks repository, who approved their runs, and a run of each. */
 export function RunbooksPage() {
   const { user, users } = useSession();
   const runbooks = useApi<Runbook[]>("/runbooks", {
     live: (event) => event.type.startsWith("standing_approval."),
     ignoreAsOf: true,
   });
+  const overview = useApi<Overview>("/overview", { ignoreAsOf: true });
+  // A run needs the targets of the environment, which the deployment writes.
+  const environments = overview.data === null ? null : (overview.data.environments ?? [])
+    .filter((env) => env.deployed).map((env) => env.name);
   return (
     <>
       <PageHeader title="Runbooks">
-        A runbook is a reviewed job from the runbooks repository. It runs only under a
-        standing approval: an approver or an admin signs it once, and it covers every later
-        run until somebody revokes it. Each run still gets its own short-lived grant.
+        A runbook is a reviewed job from the runbooks repository. With a standing approval it
+        runs at once: an approver or an admin signs it once, and it covers every later run
+        until somebody revokes it. Without one, a run waits for the decision of an approver.
+        Each run gets its own short-lived grant.
       </PageHeader>
+      {overview.error !== null && (
+        <ErrorNote title="Could not load the environments, so Run is off."
+          message={overview.error} />
+      )}
       <Loaded state={runbooks} what="the runbooks">
         {(data) => <RunbookList runbooks={data} user={user} users={users}
+          environments={environments}
           reload={runbooks.reload} />}
       </Loaded>
     </>

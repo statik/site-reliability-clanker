@@ -14,6 +14,14 @@ let package = Package(
             // The same language mode as the build of the app in package.sh.
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
-        .testTarget(name: "UpdatesTests", dependencies: ["Updates"], path: "Tests"),
+        .target(
+            name: "Wizard", path: "App/Wizard", swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
+            name: "Tunnel", path: "App/Tunnel", swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "AppTests", dependencies: ["Updates", "Wizard", "Tunnel"], path: "Tests"
+        ),
     ]
 )

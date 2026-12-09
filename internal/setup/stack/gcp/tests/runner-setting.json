@@ -1,0 +1,37 @@
+{
+  "project": "test-project",
+  "region": "us-central1",
+  "container": "runner",
+  "runners": {
+    "planner": {
+      "job": "clanker-test-core-planner",
+      "email": "clanker-test-core-rp@test-project.iam.gserviceaccount.com",
+      "unique_id": "100000000000000000001"
+    },
+    "applier-10-network": {
+      "job": "clanker-test-core-applier-10-network",
+      "email": "clanker-test-core-r10@test-project.iam.gserviceaccount.com",
+      "unique_id": "100000000000000000010"
+    },
+    "applier-20-cluster": {
+      "job": "clanker-test-core-applier-20-cluster",
+      "email": "clanker-test-core-r20@test-project.iam.gserviceaccount.com",
+      "unique_id": "100000000000000000020"
+    },
+    "applier-30-data": {
+      "job": "clanker-test-core-applier-30-data",
+      "email": "clanker-test-core-r30@test-project.iam.gserviceaccount.com",
+      "unique_id": "100000000000000000030"
+    },
+    "applier-40-platform": {
+      "job": "clanker-test-core-applier-40-platform",
+      "email": "clanker-test-core-r40@test-project.iam.gserviceaccount.com",
+      "unique_id": "100000000000000000040"
+    },
+    "applier-50-app": {
+      "job": "clanker-test-core-applier-50-app",
+      "email": "clanker-test-core-r50@test-project.iam.gserviceaccount.com",
+      "unique_id": "100000000000000000050"
+    }
+  }
+}

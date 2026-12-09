@@ -19,45 +19,60 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/tofu"
 )
 
-// awsHome is the directory of one environment on AWS on this machine.
-type awsHome struct{ dir string }
+// stackHome is the directory of one environment of a cloud on this machine.
+type stackHome struct{ dir string }
 
-func (h awsHome) stack() string  { return filepath.Join(h.dir, "stack") }
-func (h awsHome) vars() string   { return filepath.Join(h.dir, "home.tfvars") }
-func (h awsHome) state() string  { return filepath.Join(h.dir, "home.tfstate") }
-func (h awsHome) data() string   { return filepath.Join(h.dir, "tfdata") }
-func (h awsHome) record() string { return filepath.Join(h.dir, "install.json") }
-func (h awsHome) layers() string { return filepath.Join(h.dir, "layers") }
-func (h awsHome) build() string  { return filepath.Join(h.dir, "build") }
+func (h stackHome) stack() string  { return filepath.Join(h.dir, "stack") }
+func (h stackHome) vars() string   { return filepath.Join(h.dir, "home.tfvars") }
+func (h stackHome) state() string  { return filepath.Join(h.dir, "home.tfstate") }
+func (h stackHome) data() string   { return filepath.Join(h.dir, "tfdata") }
+func (h stackHome) record() string { return filepath.Join(h.dir, "install.json") }
+func (h stackHome) layers() string { return filepath.Join(h.dir, "layers") }
+func (h stackHome) build() string  { return filepath.Join(h.dir, "build") }
+
+// jsonVars holds the inputs of the home stack on Google Cloud, which OpenTofu reads as JSON.
+func (h stackHome) jsonVars() string { return filepath.Join(h.dir, "home.tfvars.json") }
 
 // plan holds a plan of the home stack from its check until its apply. It holds the values
 // of the plan in clear, passwords too, so only its owner reads it, and it is removed after.
-func (h awsHome) plan() string { return filepath.Join(h.dir, "home.tfplan") }
+func (h stackHome) plan() string { return filepath.Join(h.dir, "home.tfplan") }
 
 // HomeOutputs are the outputs of the home stack that are not secret.
 type HomeOutputs struct {
-	CoreURL          string            `json:"core_url"`
-	IDPURL           string            `json:"idp_url"`
-	OIDCIssuer       string            `json:"oidc_issuer"`
-	AdminEmail       string            `json:"admin_email"`
-	ApproverEmail    string            `json:"approver_email"`
-	ParameterPath    string            `json:"parameter_path"`
-	ParameterKey     string            `json:"parameter_key_arn"`
-	CoreRole         string            `json:"core_role_arn"`
-	RunnerRepository string            `json:"runner_repository_url"`
-	ImageRegistry    string            `json:"image_registry"`
-	Cluster          string            `json:"cluster_arn"`
-	TargetGroup      string            `json:"core_target_group_arn"`
-	AutoScalingGroup string            `json:"core_autoscaling_group"`
-	CoreImageEnv     map[string]string `json:"core_image_env"`
+	CoreURL          string `json:"core_url"`
+	IDPURL           string `json:"idp_url"`
+	OIDCIssuer       string `json:"oidc_issuer"`
+	AdminEmail       string `json:"admin_email"`
+	ApproverEmail    string `json:"approver_email"`
+	ParameterPath    string `json:"parameter_path"`
+	ParameterKey     string `json:"parameter_key_arn"`
+	CoreRole         string `json:"core_role_arn"`
+	RunnerRepository string `json:"runner_repository_url"`
+	ImageRegistry    string `json:"image_registry"`
+	Cluster          string `json:"cluster_arn"`
+	TargetGroup      string `json:"core_target_group_arn"`
+	AutoScalingGroup string `json:"core_autoscaling_group"`
+	CoreGroup        string `json:"core_security_group_id"`
+	RunnerGroup      string `json:"runner_security_group_id"`
 }
 
-// homeStack runs OpenTofu in the copy of the home stack, with the state of the environment
-// and the sign-in and the region of session.
+// stackSession gives one OpenTofu process the sign-in of a cloud: base without other
+// credentials, with those of the session.
+type stackSession interface {
+	environment(ctx context.Context, base []string) ([]string, error)
+}
+
+// homeStack runs OpenTofu in the copy of the home stack of a cloud, with the state of the
+// environment and the sign-in of session.
 type homeStack struct {
-	home    awsHome
+	home    stackHome
 	env     string
-	session AWS
+	session stackSession
+	// files are the files of the stack (stack.AWS or stack.GCP), varsFile the file of its
+	// inputs, and guard the plan guard of the stack.
+	files    func() (fs.FS, error)
+	varsFile string
+	guard    func(data []byte, env, title string) (PlanSummary, error)
 	// opentofu is the OpenTofu of the run, which its preflight chooses.
 	opentofu tofu.Program
 	// out gets the output of OpenTofu, line by line and redacted. errors are redacted too.
@@ -67,11 +82,16 @@ type homeStack struct {
 	planned func(PlanSummary)
 }
 
-// phaseVars are the inputs of phase 2: the digest of the runner image and the image of the
+// phaseVars are the inputs of phase 2: the digest of the runner image and its tag, the
+// release, which the lifecycle policy of its repository never expires, and the image of the
 // core. Empty means phase 1.
 type phaseVars struct {
 	RunnerDigest string `json:"runner_digest,omitempty"`
+	RunnerTag    string `json:"runner_tag,omitempty"`
 	CoreImage    string `json:"core_image,omitempty"`
+	// KeptTemplate is the version of the launch template of the core that its group keeps in
+	// phase 1 of a run on an installation that exists. The record never holds it.
+	KeptTemplate string `json:"-"`
 }
 
 func (p phaseVars) args() []string {
@@ -79,8 +99,14 @@ func (p phaseVars) args() []string {
 	if p.RunnerDigest != "" {
 		args = append(args, "-var=runner_image_digest="+p.RunnerDigest)
 	}
+	if p.RunnerTag != "" {
+		args = append(args, "-var=runner_image_tag="+p.RunnerTag)
+	}
 	if p.CoreImage != "" {
 		args = append(args, "-var=core_image_id="+p.CoreImage)
+	}
+	if p.KeptTemplate != "" {
+		args = append(args, "-var=core_launch_template_version="+p.KeptTemplate)
 	}
 	return args
 }
@@ -143,7 +169,7 @@ func (s homeStack) tofu(ctx context.Context, capture io.Writer, args ...string) 
 // prepare writes a new copy of the stack from the files that this binary carries, and
 // initializes it with the state file of the environment.
 func (s homeStack) prepare(ctx context.Context) error {
-	files, err := stack.AWS()
+	files, err := s.files()
 	if err != nil {
 		return fmt.Errorf("open the files of the home stack: %w", err)
 	}
@@ -206,7 +232,7 @@ func (s homeStack) guarded(ctx context.Context, title string, options []string) 
 		}
 	}()
 	args := append([]string{"plan", "-no-color", "-input=false", "-out=" + file,
-		"-var-file=" + s.home.vars()}, options...)
+		"-var-file=" + s.varsFile}, options...)
 	if err := s.tofu(ctx, nil, args...); err != nil {
 		return err
 	}
@@ -221,7 +247,7 @@ func (s homeStack) guarded(ctx context.Context, title string, options []string) 
 }
 
 // check reads the plan of a file with `tofu show -json`, which prints its values in clear,
-// so the JSON goes to no log. It reports the summary and refuses what guardPlan refuses.
+// so the JSON goes to no log. It reports the summary and refuses what the guard refuses.
 func (s homeStack) check(ctx context.Context, title, file string) error {
 	if err := os.Chmod(file, 0o600); err != nil {
 		return fmt.Errorf("make the plan %s readable only by you: %w", file, err)
@@ -230,7 +256,7 @@ func (s homeStack) check(ctx context.Context, title, file string) error {
 	if err := s.tofu(ctx, &shown, "show", "-json", "-no-color", file); err != nil {
 		return err
 	}
-	summary, err := guardPlan(shown.Bytes(), s.env, title)
+	summary, err := s.guard(shown.Bytes(), s.env, title)
 	fmt.Fprintln(s.out, summary.String())
 	if s.planned != nil {
 		s.planned(summary)
@@ -241,7 +267,8 @@ func (s homeStack) check(ctx context.Context, title, file string) error {
 // destroy destroys the stack through a guarded plan and checks that its state holds no
 // resource.
 func (s homeStack) destroy(ctx context.Context, phase phaseVars) error {
-	if err := s.guarded(ctx, "removal", append([]string{"-destroy"}, phase.args()...)); err != nil {
+	options := append([]string{"-destroy"}, phase.args()...)
+	if err := s.guarded(ctx, removalTitle, options); err != nil {
 		return err
 	}
 	left, err := s.resources(ctx)
@@ -264,19 +291,27 @@ func (s homeStack) resources(ctx context.Context) ([]string, error) {
 	return strings.Fields(listed.String()), nil
 }
 
-// outputs reads the outputs of the stack that are not secret. `tofu output -json` prints
-// the secret ones too, so its output goes to no log.
+// outputs reads the outputs of the home stack on AWS that are not secret.
 func (s homeStack) outputs(ctx context.Context) (HomeOutputs, error) {
+	var outputs HomeOutputs
+	err := s.publicOutputs(ctx, &outputs)
+	return outputs, err
+}
+
+// publicOutputs reads the outputs of the stack that are not secret into a struct with the
+// names of the outputs as JSON names. `tofu output -json` prints the secret ones too, so
+// its output goes to no log.
+func (s homeStack) publicOutputs(ctx context.Context, into any) error {
 	var printed bytes.Buffer
 	if err := s.tofu(ctx, &printed, "output", "-json", "-no-color"); err != nil {
-		return HomeOutputs{}, err
+		return err
 	}
 	var all map[string]struct {
 		Sensitive bool            `json:"sensitive"`
 		Value     json.RawMessage `json:"value"`
 	}
 	if err := json.Unmarshal(printed.Bytes(), &all); err != nil {
-		return HomeOutputs{}, fmt.Errorf("read the outputs of the home stack: %w", err)
+		return fmt.Errorf("read the outputs of the home stack: %w", err)
 	}
 	public := map[string]json.RawMessage{}
 	for name, output := range all {
@@ -286,11 +321,10 @@ func (s homeStack) outputs(ctx context.Context) (HomeOutputs, error) {
 	}
 	text, err := json.Marshal(public)
 	if err != nil {
-		return HomeOutputs{}, fmt.Errorf("read the outputs of the home stack: %w", err)
+		return fmt.Errorf("read the outputs of the home stack: %w", err)
 	}
-	var outputs HomeOutputs
-	if err := json.Unmarshal(text, &outputs); err != nil {
-		return HomeOutputs{}, fmt.Errorf("read the outputs of the home stack: %w", err)
+	if err := json.Unmarshal(text, into); err != nil {
+		return fmt.Errorf("read the outputs of the home stack: %w", err)
 	}
-	return outputs, nil
+	return nil
 }

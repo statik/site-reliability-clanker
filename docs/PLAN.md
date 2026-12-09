@@ -185,7 +185,7 @@ readable, and lets credentials be scoped per layer.
 | `20-cluster` | Control plane, node pools, cluster add-ons | Monthly | Medium |
 | `30-data` | Postgres, file system, buckets, backup policy | Monthly | High |
 | `40-platform` | Gateway, cert-manager, secrets operator, observability | Monthly | Medium |
-| `50-app` | Paperboat Helm release and config | Weekly | Low to medium |
+| `50-app` | The Helm releases and config of each installed application pack | Weekly | Low to medium |
 
 ### 4.3 Conformance suite
 
@@ -238,11 +238,36 @@ stateDiagram-v2
   Applying --> Verifying
   Verifying --> Done
   Applying --> Failed
+  Verifying --> Failed
+  Failed --> Verifying: Verify again
+  Failed --> Superseded: later work verified its layers
+  AwaitingApproval --> Superseded: update of a newer release
+  AwaitingApproval --> Superseded: drift check after a change of the rules of drift
   Verifying --> RolledBack
   Applying --> Planned: plan stale, re-plan
+  Drafting --> NeedsHuman: incident escalated or mitigation failed
+  NeedsHuman --> Done: Resolve with a note
   Rejected --> [*]
   Done --> [*]
 ```
+
+An incident is a work item without layers. The Investigator diagnoses it in `Drafting`. When
+no routine runbook mitigates it, or when a step fails or does not help, such as a mitigation
+after which the error rate stays high, the incident waits in `NeedsHuman` and says what was
+tried and why it did not help. An approver or an admin can resolve it with a note, run a routine runbook under its standing approval,
+open a debug session, or ask the Author to propose a change. Each action is recorded on the
+incident. Only Resolve ends it.
+
+A failed work item becomes `Superseded` when a later work item of its environment ends
+`Done` after it applied at least one of its layers, every layer that the failed one did not
+apply, and passed its verification. The verification checks the whole environment, so it
+also verifies the layers that the failed one applied. A superseded failure needs no
+attention, and the lists and the counts do not show it as a failure.
+
+An update of the platform code that did not start its apply also becomes `Superseded` when
+the update of a newer release of its environment waits for approval or ends `Done`. The newer
+update has the changes of the older one. The older update gets no decision: its pull request
+is closed, its plans are superseded, and it does not count as waiting.
 
 ### 5.2 Agent design
 
@@ -275,6 +300,11 @@ Safeguards:
   for authoring and investigation, a cheaper one for triage and summaries).
 - The key is entered once at bootstrap, stored in the secret store, and never written to git or
   shown to runners.
+- On Google Cloud the model is Gemini on Vertex AI, through the same OpenAI-compatible
+  client, with the access token of the service account of the instance and no key. Pro
+  class for authoring, investigation, review and explanation, Flash-Lite for triage only. On AWS
+  it is Claude on Amazon Bedrock. The agent roles were evaluated with Claude, so Gemini
+  needs an eval run before it is trusted for approvals.
 - Per-work-item and per-day spend caps enforced by the agent runtime; every call logs model,
   token counts, cost and the work item it served.
 - Full prompt and response transcripts are kept as evidence attached to the work item.
@@ -334,10 +364,11 @@ Constraints:
 
 ### 5.5 Pinned toolchain
 
-- **Runner image.** The image that executes `tofu`, Helm, `kubectl` and the AWS CLI against
-  real environments is `build/runner/Dockerfile` (`make runner-image`), decided in #133. It
-  replaces the Nix runner image, which was never built. Each tool is pinned to a version and
-  to the SHA-256 of its download, each base image to a digest, and the providers of the AWS
+- **Runner image.** The image that executes `tofu`, Helm and `kubectl` against real
+  environments is `build/runner/Dockerfile` (`make runner-image`), decided in #133. It has
+  no AWS CLI: `clanker eks token` gives the token of an EKS cluster (#285). It replaces the
+  Nix runner image, which was never built. Each tool is pinned to a version and to the
+  SHA-256 of its download, each base image to a digest, and the providers of the AWS
   stacks are in the image. The `clanker` binary in it comes from the same commit as the core.
   Each release pushes it to `ghcr.io`, and the installer copies it by its digest (section 12,
   "Release artifacts").
@@ -371,7 +402,7 @@ own format:
 1. **The model works when a runbook is written and reviewed, not each time it runs.** At run
    time the control plane selects a reviewed runbook by name and fills in checked values. No
    model writes a command.
-2. **Each runbook has a typed definition.** `jobs/<name>.json` in the runbooks repository is
+2. **Each runbook has a typed definition.** `jobs/<pack>/<name>.json` in the runbooks repository is
    beside the script `<name>.sh`. The files come from the application pack (section 5.7). It holds a description, the tier that the runbook needs, the inputs with the
    list of values that each one permits, and the typed outputs. `runbooks/README.md` has the
    format.
@@ -379,6 +410,12 @@ own format:
    that has no definition, with an input that the definition does not name, or with a value
    that is not in the list, is refused before there is a work item or a grant.
 4. **Each run records its inputs, its outputs and its result** in the audit log.
+5. **A standing approval runs it at once; otherwise a person decides.** A run of a tier T1
+   runbook with a signed standing approval starts at once. Any other run waits for the
+   decision of the approvers of its tier, at least one, and then runs the script of the
+   requested commit with the requested inputs. The person who asked for the run counts
+   among them only when one person approves alone (section 6.3). A failed run runs again
+   with the same inputs.
 
 Not built: a change to a runbook cannot go through a pull request. Pull requests work only on
 the platform repository, so the main branch of the `runbooks` repository does not change
@@ -389,8 +426,15 @@ approved, and a standing approval must then name the commit of the runbook that 
 
 **Decided 2026-11-19 by the owner:** S.R.C. is separate from the application that it looks
 after. Paperboat is an example application. Everything that the control plane knows about
-an application comes from an application pack. A pack is a directory in a git repository, a
-version of a pack is a tag and a hash of its content, and one environment has one pack.
+an application comes from an application pack. A pack is a directory in a git repository, and
+a version of a pack is a tag and a hash of its content.
+
+**Decided 2026-12-02 by the owner (issue #315):** an environment runs several packs side by
+side. This replaces "one pack for each environment" of 2026-11-25. The layer `50-app` keeps
+one state, with one module for each installed pack; a change of one pack plans only the
+module of that pack. Each pack has its own namespace, database, route and runbooks, and
+the dashboard adds and removes a pack with a work item. `docs/PACKS.md` part C has the
+design.
 
 A pack holds these parts:
 
@@ -431,7 +475,6 @@ Not built:
 - A new version of a pack cannot replace the pack of an environment that runs. This has the
   same cause as the note at the end of section 5.6: only the platform repository takes pull
   requests.
-- Several packs in one environment.
 - A pack for an application that does not run on Kubernetes. The components, the health
   checks, the reads of a debug session and the credentials of a pack are those of
   Kubernetes.
@@ -439,6 +482,120 @@ Not built:
   gather health and observability data on every runtime, also on servers in a data
   centre. **Chosen 2026-11-20 by the owner:** the OpenTelemetry Collector gathers that
   data. The other parts of the proposal are not decided.
+
+**Decided 2026-12-03 by the owner (#328):** the runtime on hosts that a layer makes on
+AWS, with Posit Connect on a virtual machine as its first pack (`docs/PACKS.md` part E). A
+pack of the kind `host` brings packages pinned by URL and SHA-256, configuration files with
+fixed placeholders, and hooks; the core brings the layer code. `40-platform` makes one
+machine for each host pack (Ubuntu 24.04, `r7g.large`, a data volume that survives a new
+instance), and `50-app` installs and upgrades the software in place through AWS Systems
+Manager Run Command, with a database dump and a snapshot before each upgrade. The route
+goes through the gateway to a Service with an EndpointSlice. Debug sessions and runbooks use
+fixed documents of Run Command, and no agent role gets a shell. At the install the person
+chooses Evaluate or Use a licence; both modes are equal. While a host pack is in the mode
+Evaluate, no plan replaces its machine, and the core refuses a second copy. One host costs
+about 20.40 USD a week. For hosts on AWS this replaces the application layer that the pack
+brings and the SSH certificate of `docs/PACKS.md` B.7. Steps 1 to 4 of its build order are
+built: the rights, the manifest, the machine, and the step `install` with the pack
+`packs/connect-vm`. The first live run waits for the owner.
+
+### 5.8 Drift: reconcile, keep or delegate
+
+**Built for #394.** A drift check plans the applied layers `30-data`, `40-platform` and
+`50-app` at the head of `main`. A plan with changes means that the environment differs from
+the code. Not every difference is an error: the security tools of a customer change things
+on purpose, such as a policy engine (Kyverno, Gatekeeper) that adds labels, or the External
+Secrets Operator or Sealed Secrets that write a Secret. The drift check therefore tells three
+cases apart, and each has a reviewed action.
+
+| Case | Action | What it does | Tier |
+|---|---|---|---|
+| Unexpected change | Reconcile | Approve the drift check. Its plan puts the code back | The policy, from the plan |
+| Change to keep | Keep this change | A pull request adds the labels and annotations to the list `keep` of the rules of drift. The platform module merges them into the namespace | T2 at least |
+| Owned by another tool | Delegate to another owner | A pull request adds the keys or Secrets to the list `delegate`, with the owner and the reason | T3 at least |
+
+**The rules of drift** are one file for each environment in the platform repository,
+`platform/drift/<env>.json` (`internal/drift`). No file means no rules. Each entry has a
+reason, the person who asked for it and the work item of the pull request that added it.
+The approvers of that work item are the approvers of the entry: an approval binds to the
+commit, so the file cannot name them. Every change of the file is a pull request:
+
+- The core checks the file in each pull request that changes it, also one written by hand.
+  It refuses a pattern that matches a key of the platform (a key that starts with
+  `clanker`), a key that is kept and delegated, a Secret other than `<pack>-inputs`, and an
+  entry that the pull request adds and that names another work item. A pull request that
+  runs again (Run again) keeps the work item of its entries, and the approvers of the
+  work item that ran it again count for them.
+- Rules on `main` that are not valid count as none where the core only reads them, such
+  as at its start, and the log says so. Keep this change and Delegate refuse them: mend
+  them in a pull request first.
+- The tier floor depends on the changed file, not on the kind of the work item: T3 when the
+  list `delegate` changes, T2 when only `keep` changes. The floor is in Go, like the floor
+  `deferred-layers`, because the Rego is in the `runbooks` repository, which cannot change on
+  a running installation. Such a pull request waits for approval also when its plans change
+  nothing. A T3 floor also waits for a maintenance window when the approval settings have
+  one, although its apply changes nothing in most cases.
+- After the merge, the audit event `drift.rules_changed` names the added entries and the
+  approvers. Each drift check of the environment that did not start its apply becomes
+  `Superseded`: it planned with the old rules, so its apply could undo what the new rules
+  keep or delegate. The next check plans again.
+- The person who asks for Keep this change or a delegation can approve it, as for the
+  addition of a pack: the rule for the author of a pushed proposal (`docs/GIT.md`) does
+  not apply to a pull request that the core writes.
+- A failed verification does not roll back a change of the rules: the rollback would
+  undo what they keep or delegate under the old approvals. Fix forward with a pull
+  request.
+
+**How a delegation reaches the plan.** The layers `30-data` and `40-platform` read the file
+(`platform/modules/shared/drift`) and give the delegated patterns to the Kubernetes provider
+as `ignore_labels` and `ignore_annotations`. A pattern is a key, or every key of a prefix,
+such as `policy.example.com/*`. The provider leaves such a key out of the state, the plan
+and the apply of every object it manages, unless the code sets that key. So no work item
+removes it: neither the reconciliation nor any other change of the layer. This is a setting
+of the provider and not generated `ignore_changes`, which cannot come from a value and would
+put lines of one environment into modules that all environments share. A filter of the plan
+would only hide the difference: the saved plan of the next change would still remove it.
+
+**A Secret by reference.** A delegated Secret is not made. For now only the Secret of the
+inputs of a pack, `<pack>/<pack>-inputs`, can come from another owner: the core then asks for
+no inputs of the pack (`docs/PACKS.md` D.7). The other Secrets of the platform hold values
+that the platform needs itself, such as the password of the database role.
+
+**The drift report** of each check is stored with its work item, also when the plans are
+clean, and the audit event `drift.checked` counts its lines. The plan job of a drift check
+also reads each Kubernetes object in the state of the layer, and each delegated Secret,
+with `kubectl get -o jsonpath={.metadata}` and the read-only credential of the plan. The
+API server sends the whole object, but kubectl prints only `.metadata`, so the job never
+prints or returns `.data`. It keeps no value of an annotation outside a namespace, because
+an annotation can hold a copy of the data of a Secret. The report lists:
+
+- each difference of the plans: the object, the label, annotation or attribute, the value in
+  the environment and in the code, and the field managers of `managedFields` that wrote the
+  field, such as "changed by policy-engine". The manager of the provider, `HashiCorp`, is
+  left out;
+- each delegated key or Secret in the environment: "owned by kyverno", the reason, the work
+  item and its approvers, and whether a delegated Secret exists yet.
+
+A runner of an older release reads no objects; the report then says so. Objects that Helm
+makes in `50-app`, and sidecars that a webhook injects into pods, never reach a plan: the
+Helm provider does not compare the objects of a release.
+
+`POST /api/v1/environments/{env}/drift-check` runs a check now. Nothing runs it each night
+yet: only this route and the scene `drift` of the simulator call it.
+
+Not built:
+
+- Keep this change for anything other than labels and annotations of the namespaces of
+  `40-platform`. Another difference has no Keep: change the code in a pull request.
+- Delegation and Keep for cloud resources. A later step could merge tags from the same file
+  into the default tags of the provider.
+- The start check of the packs of `--pack` runs before the core reads the rules, so it still
+  asks for the inputs of a pack whose Secret another tool supplies.
+- Only drift checks become `Superseded` after a change of the rules. Another open work item
+  with a plan of `30-data` or `40-platform` from before the change, such as a pull request
+  that a push opened, keeps its plan.
+- No control in the dashboard removes a delegation or delegates a Secret ahead: use the
+  API.
 
 ## 6. Permissions and just-in-time access
 
@@ -479,6 +636,19 @@ issues credentials that expire with the grant and are revoked when the job ends.
 | Guard rail | Permission boundary on every agent role | Deny policies, org constraints | Role-assignment conditions limiting what the broker may assign | RBAC per namespace | Role membership |
 | Audit correlation | Work item ID as role session name | Impersonation chain in audit logs | Assignment description and tags | Token audience and audit log | Session `application_name` |
 
+On AWS the core rehearses the permissions of each plan before the approval. It maps the
+resource changes of the plan through the permission table `platform/stacks/aws/permissions.yaml`
+of the platform code at the commit of the plan, and asks the IAM simulator
+(`iam:SimulatePrincipalPolicy`) whether the applier role of the layer may make each call.
+For a call that AWS checks on a resource that the simulator does not take, such as a path
+ARN of EKS, the core also evaluates the scope policies of the environment on that resource
+itself. A call that the rehearsal refuses is a warning on the approval page and in the approval
+request: "This apply would be refused: <action> on <resource> by <what refuses it>". The
+warning does not block the approval, because the simulator can be wrong both ways. After
+each apply the core reads the calls of the STS session of the grant from CloudTrail, also
+the calls that a service made with the rights of the session, and opens a finding for each
+action that the table does not list yet, so that the table stays complete.
+
 ### 6.3 Risk tiers
 
 Assigned by policy from the plan. A model never lowers a tier. Since 2026-11-17 an adversarial review can raise it: after the policy engine sets the tier, the Reviewer role (a second model call with its own prompt) reads the plans and the diff and looks for reasons for a higher tier. The orchestrator takes the higher of the two tiers. When the review fails, the tier of the policy engine stands. The owner asked for this step.
@@ -486,9 +656,9 @@ Assigned by policy from the plan. A model never lowers a tier. Since 2026-11-17 
 | Tier | Meaning | Examples | Approval |
 |---|---|---|---|
 | T0 | Read-only | Detectors, diagnostics, Q&A | None |
-| T1 | Routine and reversible | Restart a deployment, run a backup verification, scale within set bounds | Covered by a standing approval a human signed once; each use logged |
-| T2 | Normal change | App release, node pool roll, add-on upgrade, parameter change | One approver |
-| T3 | High risk | Anything replacing or destroying stateful resources, database major version, network or IAM changes | Two approvers, or one when the approval settings say so, and a maintenance window |
+| T1 | Routine and reversible | Restart a deployment, run a backup verification, scale within set bounds | Covered by a standing approval a human signed once; each use logged. A run of a runbook without a standing approval waits for the decision of one approver other than the person who asked for it, or of that person when one person approves alone |
+| T2 | Normal change | App release, node pool roll, add-on upgrade, parameter change, a change of the kept labels of the rules of drift (section 5.8) | One approver |
+| T3 | High risk | Anything replacing or destroying stateful resources, database major version, network or IAM changes, a change of the delegations of the rules of drift (section 5.8) | Two approvers, or one when the approval settings say so, and a maintenance window |
 
 The number of approvers for tier T3 comes from the file `policy/approvals.json` of the
 `runbooks` repository: `{"t3_approvers": 2}`. The allowed values are 1 and 2. A repository
@@ -498,6 +668,22 @@ give it, with 1 as their default. A file that is not valid is an error: no work 
 is approved and the broker issues no apply grant until the file is correct. The
 orchestrator and the broker each read the file when they need the number. No other tier
 has a setting.
+
+The same file says whether one person approves alone: `{"t3_approvers": 1}` is the setting
+of a team of one, as the wizard describes it. It decides who approves a run of a runbook
+that no standing approval covers. Such a run needs the approvers of its tier and at least
+one. With 2, the person who asked for the run does not count: another approver decides,
+and the broker refuses a grant without enough approvers besides that person. With 1, the
+person who asked may approve the run, and its page says so. A change has no such rule: its
+author is the Author role or the person behind a pull request, and the approvers of its
+tier decide.
+
+The same file names the tiers that a person may approve through the MCP server of the
+control plane (`docs/MCP.md`): `mcp_approve_tiers`, by default T1, T2 and T3, and `[]` for
+none (#432, chosen by the owner on 2026-12-04). An approval through MCP is the approval of the
+person of the token, under every rule above. It is refused for a work item that the same
+person asked for through MCP, at every tier. A change of the file that lets a person approve
+tier T2 or T3 through MCP is of tier T3 by the tier rules.
 
 The maintenance windows for tier T3 come from the file `policy/maintenance-windows.json`
 of the `runbooks` repository. Each window is weekly: days, a start time, a length in
@@ -780,7 +966,8 @@ Defaults are chosen so work can start; each is cheap to change before the milest
 | Control-plane language | Go backend; front end is React because Carbon's primary library is React | TypeScript backend as well | M0 |
 | Approving from chat | **Chosen 2026-11-17 by the owner (issue #49):** a person approves or rejects a tier T2 change inside Slack or Microsoft Teams, on one shared core. The chat account is linked once to a user through the OIDC sign-in. Each click is verified with the signature of the platform and mapped to that user, and the audit log records both identities. A tier T3 change shows its summary and a link in chat and is decided on the approval page. Built and tested with fakes and test keys only; not tested against the real platforms | Not offered, with messages that link to the dashboard (the first default), or signed, single-use approve links | M6 |
 | Slack integration depth | **Chosen 2026-11-17 by the owner (issue #49):** a Slack app (Web API and interactive messages) when its three settings are present. It takes the place of the incoming webhook. Without the settings, the incoming webhook stays. Threading is not built | Incoming webhook only | M2 |
-| Forge | **Chosen 2026-11-16, storage changed 2026-11-17:** a small forge built into the control plane. A git library does the history work in the process. The objects, the references and the pull requests are rows in the database of the control plane. The forge has its own three-way merge, because the library merges only by fast-forward. It serves clone and push over the smart HTTP protocol. **Chosen 2026-12-02 by the owner (issue #258):** when the core starts and the platform code of its release differs from the platform code of the release that it imported last, it opens a pull request "Update the platform code to release X" in its forge. The branch `upstream` holds the platform code of the last imported release, built as the seed builds it. A new release is a commit on `upstream`, and the branch `platform-update/<release>-<commit>` merges it with `main` by the three-way merge, so the changes on `main` stay. An install from before this choice gets `upstream` at the first commit of `main` at its first start that can plan. A file that both sides changed in ways that do not combine keeps the version of `main`; the title, the description and the trigger of the work item name it, and the event `platform.update_conflicts` records it. The pull request goes through the pipeline as a work item of kind `platform-update` in the one environment of the core: it plans only the layers that it changes and that have state (outputs, or an apply that ran). It leaves out `00-bootstrap` on a cloud, which the installer applies from the same release, and it is not rolled back automatically. When no such layer exists, or when its plans change nothing, the core merges it without an approval, and the next blank-slate deployment applies the code of the layers without state. A start with the same release, or after the pull request of the release was opened or closed, opens nothing. Only the core writes `upstream` and the release branches. The `runbooks` repository is not updated: a pull request cannot change it | Forgejo, Gitea, or an external GitHub/GitLab | M2 |
+| Forge | **Chosen 2026-11-16, storage changed 2026-11-17:** a small forge built into the control plane. A git library does the history work in the process. The objects, the references and the pull requests are rows in the database of the control plane. The forge has its own three-way merge, because the library merges only by fast-forward. It serves clone and push over the smart HTTP protocol. **Chosen 2026-12-02 by the owner (issue #258):** when the core starts and the platform code of its release differs from the platform code of the release that it imported last, it opens a pull request "Update the platform code to release X" in its forge. The branch `upstream` holds the platform code of the last imported release, built as the seed builds it. A new release is a commit on `upstream`, and the branch `platform-update/<release>-<commit>` merges it with `main` by the three-way merge, so the changes on `main` stay. An install from before this choice gets `upstream` at the first commit of `main` at its first start that can plan. A file that both sides changed in ways that do not combine keeps the version of `main`; the title, the description and the trigger of the work item name it, and the event `platform.update_conflicts` records it. The mode and the content of a file merge apart, as in git, so the files that the addition of a pack writes without the executable bit take the content changes of a release (issue #395). A file of `main` whose content is the copy that a release on `upstream` gave the same path counts as unchanged, so the copy of the new release replaces it with no conflict: an earlier update can keep an old copy as a conflict, and the record of the release tree after an addition keeps the files of `main` (issue #395). The pull request goes through the pipeline as a work item of kind `platform-update` in the one environment of the core: it plans only the layers that it changes and that have state (outputs, or an apply that ran). It leaves out `00-bootstrap` on a cloud, which the installer applies from the same release, and it is not rolled back automatically. When no such layer exists, or when its plans change nothing, the core merges it without an approval, and the next blank-slate deployment applies the code of the layers without state. A start with the same release, or after the pull request of the release was opened or closed, opens nothing. Only the core writes `upstream` and the release branches. **Built 2026-12-04 for #378:** the `runbooks` repository gets the same path. Its release tree is `runbooks/` of the release, with the approvals file of the setting, and `jobs/<pack>/` of each installed pack at the version of the release. Its pull request "Update the runbooks and the policies to release X" is a work item of kind `runbooks-update`, which a person approves at the tier of the rules at `main` (row "Changes by git push"); it never merges without an approval. An addition or a removal records the release tree of the runbooks on its `upstream` too. A repository from before this change gets `upstream` at the head of `main` at the start, after the move of the runbooks of the first pack, because only the core wrote to that `main` | Forgejo, Gitea, or an external GitHub/GitLab | M2 |
+| Changes by git push | **Asked by the owner in #396, built 2026-12-03:** an admin or an approver proposes a change of the platform code with plain git (`docs/GIT.md`). git sends a token as its password: a personal access token of 1 to 90 days that the person makes in Settings, or the token of `clanker login` with its credential helper. Both are in one table that keeps only their hash, and the person lists and revokes them (an admin all of them). Only a branch `propose/<name>` of `platform-live` or `runbooks` takes a push; the first push makes the person its owner, and only the owner pushes to it again, force-pushes or removes it. The push opens a pull request and a work item of kind `change` with the person as the author, on the path of every change. A new push plans the same work item again; a conflict with `main` asks the author to rebase. At tier T3 the approval of the author does not count, unless one person approves alone; the broker checks it too. A refusal comes back as report-status, which git shows. **Built 2026-12-04 for #378:** in `runbooks` the work item has the kind `runbooks-change` and no layers. Its plan checks the files of the branch, merged with `main`, in the process: the Rego files compile in strict mode without the builtins that reach the network or the process, and the approval settings, the windows, the routes and the runbooks parse. Its tier comes from the rules at `main`, at least T2; a change of a rule file, of a runbook with a standing approval, a wider `mcp_approve_tiers` or fewer `t3_approvers` is T3, and so is a change that the rules at `main` do not classify. Its apply is the merge at the approved commit, after a new check when `main` moved; its verification loads the policy at the new head of `main`, which the core reads at each use. Without a sign-in the demo keeps `POST /forge/pulls` | A push option, which the forge does not offer; a credential helper on OIDC only | M2 |
 | Control-plane database | **Chosen 2026-11-17 by the owner:** PostgreSQL on every target, outside the process of the control plane. On AWS it is a managed database. On the local target `clanker up` runs it in a Docker container. The repositories of the forge go into the same database | Embedded SQLite (the choice of 2026-11-16, removed), or DynamoDB | M2 |
 | First deployment | **Chosen 2026-11-16:** one approval for the blank-slate work item. A layer that cannot be planned before the layer below it exists is planned at apply time and runs only if its plan creates resources and changes or destroys nothing | One approval for each layer | M3 |
 | Workload name | Paperboat, kept after the change from document sharing to fish rental | A fish-themed name | M7 |
@@ -788,8 +975,8 @@ Defaults are chosen so work can start; each is cheap to change before the milest
 | Core and runners | **Chosen 2026-11-17 by the owner:** a unikernel cannot start another program. The control plane therefore splits. The core (API, dashboard, database, audit log, orchestrator, policy, forge) starts no program: policy uses OPA as a library and the forge uses a git library. Each OpenTofu, Helm or runbook job runs in a short-lived runner that the core starts with the grant of that job: a process on the local target (built), a Linux container on a cloud (not built). The runner gets its one job from the core over HTTP with a token | The unikernel serves only the dashboard and forwards the rest to a Linux worker that stays running | M3 |
 | State of the cloud control plane | **Chosen 2026-11-17 by the owner:** all state is in the external PostgreSQL database, so the unikernel keeps nothing on its disk and the auto scaling group can replace it at any time | A copy of an embedded database in S3 (chosen and replaced on the same day), or a persistent disk | M3 |
 | Access to the dashboard | **Changed 2026-11-17 by the owner:** the core signs people in itself with OpenID Connect (authorization code flow with PKCE) against any provider with a discovery document, so that the same sign-in works on every cloud and on a laptop. The load balancer only ends TLS. A role comes from the users table by email. Clients that are not a browser use a device grant flow that the core runs. The core no longer trusts a header for the user | Sign-in at the load balancer (the choice earlier on the same day: it works only on AWS), a private tunnel, or a public port with an address allow-list | M3 |
-| Machine image of the control plane | **Chosen 2026-11-17 by the owner:** the setup wizard builds the Nanos image with the `ops` tool and imports it into the user's account | Public images that the project publishes in each region | M3 |
-| Release artifacts | **Chosen 2026-12-02, asked by the owner (#259, #261):** the owner builds each release on the release Mac with `make` (a release workflow on GitHub Actions is not wanted for now): `make release-images` pushes the runner image and the application images for linux/arm64 to `ghcr.io/statik/site-reliability-clanker`, and every binary of the release except `clanker-linux-arm64` carries a manifest with their digests and the SHA-256 of `clanker-linux-arm64`, the binary of the core. The app and the released `clanker` deploy their own release: the installer copies the images by digest into ECR and makes the machine image of the core with `ops` from the checked `clanker-linux-arm64`, with no Docker and no checkout. A build from a checkout stays, as an option for development. The installer trusts no tag and no download that the manifest does not pin. A run of an older release than the core that runs needs an explicit confirmation | Build every image on the person's machine from a checkout (the way until 2026-12-02), a release workflow on GitHub Actions with a self-hosted Mac, or images in ECR Public | M3 |
+| Machine image of the control plane | **Chosen 2026-11-17 by the owner:** the setup wizard builds the Nanos image with the `ops` tool and imports it into the user's account. **Changed 2026-12-02, asked by the owner (#269):** a person with only the app needs no `aws`, `tofu` or `ops`. Each release brings the raw Nanos disk image of its core as the asset `clanker-core-arm64.img.gz`, built with `ops` on the release Mac with the kernel that the release pins (`release.Nanos`); the manifest pins its SHA-256, its sizes and the kernel. The installer streams it into an EBS snapshot with the EBS direct APIs (`StartSnapshot`, `PutSnapshotBlock`, `CompleteSnapshot`, each block and the snapshot with a SHA-256) and registers the image with EC2, through the AWS SDK: no S3 bucket and no `vmimport` role. The image holds no setting of an installation, so the core reads its environment, its region and the path of its settings from the user data of its instance. Another kernel, and a build from a checkout, still use `ops` | Public images that the project publishes in each region; VM Import from S3 | M3 |
+| Release artifacts | **Chosen 2026-12-02, asked by the owner (#259, #261):** the owner builds each release on the release Mac with `make` (a release workflow on GitHub Actions is not wanted for now): `make release-images` pushes the runner image and the application images for linux/arm64 to `ghcr.io/statik/site-reliability-clanker`, and every binary of the release except `clanker-linux-arm64` carries a manifest with their digests and the SHA-256 of `clanker-linux-arm64`, the binary of the core. The app and the released `clanker` deploy their own release: the installer copies the images by digest into ECR and makes the machine image of the core from the disk image of the release (see "Machine image of the control plane"), with no Docker and no checkout. A build from a checkout stays, as an option for development. The installer trusts no tag and no download that the manifest does not pin. A run of an older release than the core that runs needs an explicit confirmation | Build every image on the person's machine from a checkout (the way until 2026-12-02), a release workflow on GitHub Actions with a self-hosted Mac, or images in ECR Public | M3 |
 | First run | **Chosen 2026-11-17 by the owner:** a wizard in the browser, served on the loopback address by the downloaded `clanker` binary. AWS is the first cloud | A native macOS application, or a wizard in the terminal | M3 |
 | Broker trust for the prototype | One scoped credential per cloud | Workload identity federation from day one | M3 |
 | Models per role | Configurable, set at bootstrap | Single model for everything | M4 |

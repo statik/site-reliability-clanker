@@ -191,9 +191,8 @@ func TestTwoClicksAtTheSameMomentDecideOnce(t *testing.T) {
 
 func TestTheRequestClosesWhenTheChangeIsDecidedElsewhere(t *testing.T) {
 	each(t, func(t *testing.T, w *world, c chat) {
-		ctx, stop := context.WithCancel(context.Background())
-		defer stop()
-		go w.service.Run(ctx)
+		runLoop(t, w.service.Run)
+		ctx := context.Background()
 		w.workItem("WI-0001", "T2")
 		w.workItem("WI-0002", "T2")
 		w.announce(c, "WI-0001")
@@ -219,6 +218,50 @@ func TestTheRequestClosesWhenTheChangeIsDecidedElsewhere(t *testing.T) {
 		if n := len(c.closed()); n != 2 {
 			t.Errorf("a second sweep changed %d requests more", n-2)
 		}
+	})
+}
+
+// supersede records that a newer work item superseded a work item, as the orchestrator does.
+func (w *world) supersede(id, by string) {
+	w.t.Helper()
+	if _, err := w.log.Append(audit.Event{Type: "workitem.superseded", Actor: "orchestrator",
+		WorkItem: id, Summary: id + " is superseded by " + by,
+		Data: map[string]any{"superseded_by": by}}); err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := w.orch.Transition(id, orchestrator.StateSuperseded, "orchestrator",
+		by+" updates the platform code to a newer release"); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// The requests of superseded changes name the newer one, also the request of a change that
+// got one of its two approvals before, and a click on one is refused with that name.
+func TestTheRequestOfASupersededChangeNamesTheNewerOne(t *testing.T) {
+	each(t, func(t *testing.T, w *world, c chat) {
+		ctx := context.Background()
+		w.workItem("WI-0001", "T3")
+		w.workItem("WI-0002", "T2")
+		w.announce(c, "WI-0001")
+		w.announce(c, "WI-0002")
+		w.link(c, "alice", "WI-0002")
+		if _, err := w.orch.Decide(ctx, "WI-0001", orchestrator.Decision{User: "bob",
+			Decision: "approve"}); err != nil {
+			t.Fatal(err)
+		}
+		w.supersede("WI-0001", "WI-0003")
+		w.supersede("WI-0002", "WI-0003")
+		w.service.Sweep(ctx)
+		closed := c.closed()
+		check(t, len(closed) == 2, "closed requests: %v", closed)
+		for _, request := range closed {
+			check(t, has(request, "Superseded by WI-0003") && !has(request, "Approved by") &&
+				!has(request, c.mark()), "the closed request: %s", request)
+		}
+		answer := w.click(c, "alice", "WI-0002", "approve")
+		check(t, has(answer, "WI-0002 does not wait for approval: WI-0003 superseded it"),
+			"a click on the superseded change: %s", answer)
+		check(t, len(w.decisions("WI-0002")) == 0, "a click on the superseded change decided")
 	})
 }
 
@@ -249,22 +292,30 @@ func TestTheNotifierGivesARequestForApprovalToTheApp(t *testing.T) {
 			Audience: "approvers", Urgency: "immediate"}}}
 		notifier := notify.New(w.db, w.log, fixedClock{}, w.url, []notify.Adapter{adapter},
 			func() (notify.Rules, error) { return rules, nil })
-		ctx, stop := context.WithCancel(context.Background())
-		defer stop()
-		go notifier.Run(ctx)
+		halt := runLoop(t, notifier.Run)
 		w.workItem("WI-0001", "T2")
 		// The notifier subscribes in its own goroutine. An event before that is lost, so the
-		// event is sent until the request is there.
+		// event is sent until the notifier recorded a delivery. The app remembers the request
+		// after the chat has it, so the test stops the notifier only after the whole delivery.
 		w.eventually("the request is posted", func() bool {
 			if _, err := w.log.Append(audit.Event{Type: "approval.requested", Actor: "orchestrator",
 				WorkItem: "WI-0001", Summary: "Approval needed: Upgrade Paperboat",
-				Data: map[string]any{"tier": "T2", "sentence": "Upgrade Paperboat to 1.1.0."}}); err != nil {
+				Data: map[string]any{"tier": "T2", "sentence": "Upgrade Paperboat to 1.1.0.",
+					"destroys": []string{"destroy terraform_data.old in 50-app"}}}); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(50 * time.Millisecond)
-			return c.offers("WI-0001")
+			var sent int
+			if err := w.db.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE channel = $1
+				AND status = 'sent'`, c.name()).Scan(&sent); err != nil {
+				t.Fatal(err)
+			}
+			return sent > 0
 		})
-		stop()
+		halt()
+		if !c.offers("WI-0001") {
+			t.Fatal("the delivery was recorded, and the chat has no request with its actions")
+		}
 		w.link(c, "alice", "WI-0001")
 		if answer := w.click(c, "alice", "WI-0001", "approve"); !strings.Contains(answer, "is recorded") {
 			t.Fatalf("the click on the request of the notifier: %s", answer)
@@ -277,6 +328,10 @@ func TestTheNotifierGivesARequestForApprovalToTheApp(t *testing.T) {
 		if !strings.Contains(content, "Upgrade Paperboat to 1.1.0.") ||
 			strings.Contains(content, "cannot approve from this message") {
 			t.Errorf("the request of the notifier: %s", content)
+		}
+		if !strings.Contains(content,
+			`["Destroys or replaces","1: destroy terraform_data.old in 50-app"]`) {
+			t.Errorf("the request does not name what the plans destroy: %s", content)
 		}
 	})
 }

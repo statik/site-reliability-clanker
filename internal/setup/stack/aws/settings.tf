@@ -11,6 +11,14 @@ locals {
   idp_parameter_path = "${local.parameter_path}/idp"
   parameter_arn      = "arn:${local.partition}:ssm:${local.arn_suffix}:parameter"
   ssm_service        = "ssm.${var.region}.amazonaws.com"
+
+  # The inputs of the host packs, such as a licence, which the core writes and the instance
+  # role of each host reads (docs/PACKS.md E.6): /clanker-host/<env>/<pack>/inputs/<key>.
+  host_inputs_arn = "${local.parameter_arn}/clanker-host/${var.env_name}/*/inputs/*"
+  # The instance roles of the hosts, which 40-platform makes below the path of the workload
+  # roles of 00-bootstrap.
+  host_role_arns = format("arn:%s:iam::%s:role/clanker-workload/%s/clanker-%s-*-host",
+  local.partition, local.account_id, var.env_name, var.env_name)
 }
 
 resource "random_password" "client_secret" {
@@ -91,13 +99,22 @@ locals {
 
   # CLANKER_AWS_LAYER_VARIABLES: the inputs of layers 10 to 50 that belong to this account.
   # The core gives each one to the jobs of the layers as TF_VAR_<name>. The operator is the
-  # role of the person who applies this stack, without the session.
+  # role of the person who applies this stack, without the session. dns_zone_id and
+  # app_domain are for the record *.<app_domain> of 40-platform, the host names of the packs:
+  # app_domain is the name of the dashboard. The two cluster_api_* inputs are for the
+  # private API server of 20-cluster: the paths of people into the network that the load
+  # balancer admits, and the groups of the core and of its runners.
   layer_variables = jsonencode({
     existing_network_id         = var.vpc_id
     existing_private_subnet_ids = var.private_subnet_ids
     image_registry              = local.image_registry
-    instance_tags               = var.required_tags
+    required_tags               = var.required_tags
     operator_principal_arn      = data.aws_iam_session_context.operator.issuer_arn
+    dns_zone_id                 = var.zone_id
+    app_domain                  = lower(local.core_host)
+    cluster_api_cidrs           = var.access_cidrs
+    cluster_api_security_group_ids = compact([aws_security_group.core.id,
+    aws_security_group.runner.id, var.router_security_group_id])
   })
 
   idp_settings = {
@@ -185,6 +202,71 @@ data "aws_iam_policy_document" "settings_key" {
       test     = "StringLike"
       variable = "kms:EncryptionContext:PARAMETER_ARN"
       values   = ["${local.parameter_arn}${local.parameter_path}/*"]
+    }
+  }
+
+  # The core writes the inputs of the host packs with the key, and reads none of them.
+  statement {
+    sid       = "CoreWritesTheInputsOfTheHosts"
+    effect    = "Allow"
+    actions   = ["kms:Encrypt", "kms:GenerateDataKey"]
+    resources = ["*"]
+
+    principals {
+      type        = "AWS"
+      identifiers = [aws_iam_role.core.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = [local.ssm_service]
+    }
+
+    condition {
+      test     = "StringLike"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values   = [local.host_inputs_arn]
+    }
+  }
+
+  # The instance role of a host decrypts the inputs of the host packs through Systems
+  # Manager, and nothing else of the key. The roles do not exist when this stack is applied,
+  # so the statement names them by the pattern of their ARN; the policy of each role lets it
+  # read only the parameters of its own pack.
+  statement {
+    sid       = "HostsReadTheirInputs"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt"]
+    resources = ["*"]
+
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:PrincipalArn"
+      values   = [local.host_role_arns]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:CallerAccount"
+      values   = [local.account_id]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = [local.ssm_service]
+    }
+
+    condition {
+      test     = "StringLike"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values   = [local.host_inputs_arn]
     }
   }
 

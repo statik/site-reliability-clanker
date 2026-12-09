@@ -18,6 +18,7 @@ data "aws_iam_policy_document" "boundary" {
       "autoscaling:*",
       "cloudwatch:*",
       "ec2:*",
+      "ec2messages:*",
       "ecr:*",
       "eks:*",
       "eks-auth:*",
@@ -29,9 +30,54 @@ data "aws_iam_policy_document" "boundary" {
       "rds:*",
       "s3:*",
       "secretsmanager:*",
+      "ssm:*",
+      "ssmmessages:*",
       "sts:GetCallerIdentity",
       "tag:Get*",
     ]
+    resources = ["*"]
+  }
+
+  # Route 53 only for the record of the applications of the packs (dns.tf).
+  dynamic "statement" {
+    for_each = local.apps_record_rights
+
+    content {
+      sid       = "TheRecordOfTheApplicationsOnly"
+      effect    = "Allow"
+      actions   = ["route53:ChangeResourceRecordSets"]
+      resources = [local.dns_zone_arn]
+
+      dynamic "condition" {
+        for_each = local.apps_record_conditions
+
+        content {
+          test     = condition.value.test
+          variable = condition.value.variable
+          values   = condition.value.values
+        }
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.apps_record_rights
+
+    content {
+      sid       = "ReadTheZoneOfTheApplications"
+      effect    = "Allow"
+      actions   = ["route53:GetChange", "route53:GetHostedZone", "route53:ListResourceRecordSets"]
+      resources = [local.dns_zone_arn, local.dns_changes]
+    }
+  }
+
+  # Hosts that a layer makes are reached with Run Command and documents of the core
+  # (docs/PACKS.md E.10). No role with this boundary opens a shell on a host. The instance
+  # role of a host has the boundary too and needs no session of its own.
+  statement {
+    sid       = "NoSessionsOnHosts"
+    effect    = "Deny"
+    actions   = ["ssm:ResumeSession", "ssm:StartSession"]
     resources = ["*"]
   }
 
@@ -83,7 +129,8 @@ data "aws_iam_policy_document" "boundary" {
     resources = ["*"]
   }
 
-  # The scope policies of the agent roles (scope.tf) are as much a guard as the boundary.
+  # The scope policies of the agent roles (scope.tf) and of the roles of the cluster
+  # (scope_workload.tf) are as much a guard as the boundary.
   statement {
     sid    = "NoBoundaryEdit"
     effect = "Deny"
@@ -93,7 +140,7 @@ data "aws_iam_policy_document" "boundary" {
       "iam:DeletePolicyVersion",
       "iam:SetDefaultPolicyVersion",
     ]
-    resources = concat([local.boundary_arn], local.scope_policy_arns)
+    resources = concat([local.boundary_arn], local.scope_policy_arns, [local.workload_scope_arn])
   }
 
   statement {
@@ -149,9 +196,9 @@ data "aws_iam_policy_document" "boundary" {
 
   # Parameter Store checks GetParametersByPath against the requested path only, so a
   # recursive read of / or of any parent of core_parameter_path would still return the
-  # settings. No layer reads parameters by path, so the call is denied on every path.
-  # No layer reads a parameter at all, so the Allow statement above has no ssm action;
-  # this statement and the one before keep the settings closed if a later change adds one.
+  # settings. No layer reads parameters by path, so the call is denied on every path. The
+  # layers read and write only the parameters of their hosts (scope-hosts), and this
+  # statement and the one before keep the settings of the control plane closed.
   statement {
     sid       = "NoParameterReadsByPath"
     effect    = "Deny"

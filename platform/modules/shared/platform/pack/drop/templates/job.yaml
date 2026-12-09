@@ -1,0 +1,50 @@
+# The Job of the removal. Helm makes it only when the release is uninstalled, waits for it,
+# and deletes it when it succeeds. It reads the credential of the administrator from the
+# Secret of the Job that made the database.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-drop
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+data:
+  drop.sql: |
+{{ .Values.sql | indent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-drop
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "1"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 4
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: psql
+          image: {{ .Values.image | quote }}
+          command: ["psql", "--no-psqlrc", "--file=/sql/drop.sql"]
+          envFrom:
+            - secretRef:
+                name: {{ .Values.secret | quote }}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: sql, mountPath: /sql, readOnly: true}
+      volumes:
+        - name: sql
+          configMap:
+            name: {{ .Release.Name }}-drop

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path"
 	"slices"
 	"sync"
 	"time"
@@ -17,15 +19,27 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
 	"github.com/statik/site-reliability-clanker/internal/pack"
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 	"github.com/statik/site-reliability-clanker/internal/planfacts"
 	"github.com/statik/site-reliability-clanker/internal/policy"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
-// Work item states, from section 5.1 of the plan.
 // KindBlankSlate is the kind of the work item that deploys an environment for the
 // first time.
 const KindBlankSlate = "blank-slate"
+
+// KindPackAdd and KindPackRemove are the kinds of the work items that add an application
+// pack to an environment and remove one with its database (docs/PACKS.md C.5).
+const (
+	KindPackAdd    = "pack-add"
+	KindPackRemove = "pack-remove"
+)
+
+// KindDebugSession is the kind of the work item of a read-only debug session.
+const KindDebugSession = "debug-session"
+
+// Work item states, from section 5.1 of the plan.
 
 const (
 	StateDetected         = "Detected"
@@ -41,6 +55,19 @@ const (
 	StateFailed           = "Failed"
 	StateRolledBack       = "RolledBack"
 	StateRejected         = "Rejected"
+	// StateNeedsHuman is the state of an incident that the Investigator could not mitigate
+	// with a routine runbook. It waits until a person resolves it.
+	StateNeedsHuman = "NeedsHuman"
+	// StateSuperseded is the state of a work item that later work replaced, so it needs no
+	// attention (supersede.go). It comes in two ways:
+	//   - A failed work item: a later work item applied the layers that it did not apply,
+	//     and at least one of its layers, and then passed its verification of the whole
+	//     environment.
+	//   - An update of the platform code that did not start its apply: the update of a newer
+	//     release of the same environment waits for approval or ended Done. The newer one has
+	//     its changes. Its pull request is closed and its plans are superseded, so nobody can
+	//     approve it.
+	StateSuperseded = "Superseded"
 )
 
 // Errors that the API maps to HTTP status codes.
@@ -63,9 +90,15 @@ const PlatformRepo = "platform-live"
 // RunbooksRepo is the forge repository with runbook jobs and policies.
 const RunbooksRepo = "runbooks"
 
-// RunbookJobsDir is the directory of that repository with one definition and one script
-// for each runbook. The runbooks of the application pack go there.
+// RunbookJobsDir is the directory of that repository with the runbooks of each application
+// pack: jobs/<pack>/ has one definition <name>.json and one script <name>.sh for each.
 const RunbookJobsDir = "jobs"
+
+// runbookPath returns the path of a file of a runbook in the runbooks repository, with the
+// extension ".json" of the definition or ".sh" of the script.
+func runbookPath(pack, name, extension string) string {
+	return path.Join(RunbookJobsDir, pack, name+extension)
+}
 
 // Explanation is the prose on the approval page. The facts next to it come from the plan.
 type Explanation struct {
@@ -86,11 +119,16 @@ type Explanation struct {
 
 // WorkItem is one unit of work on the dashboard.
 type WorkItem struct {
-	ID           string      `json:"id"`
-	Title        string      `json:"title"`
-	Kind         string      `json:"kind"`
-	Env          string      `json:"env"`
-	Layers       []string    `json:"layers"`
+	ID     string   `json:"id"`
+	Title  string   `json:"title"`
+	Kind   string   `json:"kind"`
+	Env    string   `json:"env"`
+	Layers []string `json:"layers"`
+	// Packs are the application packs whose files alone the change touches in the
+	// application layer. The plan of that layer has their modules only, and the check
+	// after the apply checks them. Empty: the change plans the whole layer and the check
+	// after the apply checks every pack of the environment.
+	Packs        []string    `json:"packs"`
 	State        string      `json:"state"`
 	Tier         string      `json:"tier"`
 	TierRule     string      `json:"tier_rule"`
@@ -114,15 +152,18 @@ type WorkItem struct {
 
 // Plan is a saved plan for one layer of a work item.
 type Plan struct {
-	ID         int64           `json:"id"`
-	WorkItem   string          `json:"work_item"`
-	Layer      string          `json:"layer"`
-	Commit     string          `json:"commit"`
-	SHA256     string          `json:"plan_sha256"`
-	Facts      planfacts.Facts `json:"facts"`
-	Policy     policy.Decision `json:"policy"`
-	Superseded bool            `json:"superseded"`
-	CreatedAt  string          `json:"created_at"`
+	ID       int64           `json:"id"`
+	WorkItem string          `json:"work_item"`
+	Layer    string          `json:"layer"`
+	Commit   string          `json:"commit"`
+	SHA256   string          `json:"plan_sha256"`
+	Facts    planfacts.Facts `json:"facts"`
+	Policy   policy.Decision `json:"policy"`
+	// Rehearsal is what the IAM simulator says about the calls of the apply of the plan.
+	// It is nil when the core did not rehearse the plan, as on the local target.
+	Rehearsal  *permtable.Rehearsal `json:"rehearsal,omitempty"`
+	Superseded bool                 `json:"superseded"`
+	CreatedAt  string               `json:"created_at"`
 }
 
 // Approval is one decision by a human.
@@ -160,6 +201,9 @@ type EnvConfig struct {
 	Cloud string `json:"cloud"`
 	// Region is the region of an environment on a cloud. It is empty on the local target.
 	Region string `json:"region,omitempty"`
+	// Project is the ID of the project of an environment on Google Cloud. It is empty on
+	// the other targets.
+	Project string `json:"project,omitempty"`
 	// Backend holds the settings of the state backend of the layers on a cloud, without the
 	// key of a layer: the output state_backend of layer 00-bootstrap. It is empty on the
 	// local target, and on a cloud before layer 00-bootstrap exists.
@@ -168,6 +212,31 @@ type EnvConfig struct {
 	// TF_VAR_<name> to the value. Only the jobs of the layers get them. The common inputs
 	// of the platform contract replace a variable of the same name.
 	Variables map[string]string `json:"-"`
+	// NoRunner says why the control plane cannot start a runner for the environment, or is
+	// empty when it can. Then each step that needs a runner, such as a plan, an apply or a
+	// run of a runbook, fails at its start with this reason: no grant is issued, no job is
+	// recorded and nothing pretends to run.
+	NoRunner string `json:"no_runner,omitempty"`
+}
+
+// ErrNoRunner is the error of a step that needs a runner in an environment that has none
+// (EnvConfig.NoRunner). Its text is the reason of the environment.
+var ErrNoRunner = errors.New("the environment has no runner")
+
+// noRunner is the reason of an environment without a runner, as an error that is
+// ErrNoRunner.
+type noRunner struct{ reason string }
+
+func (e noRunner) Error() string { return e.reason }
+
+func (e noRunner) Is(target error) bool { return target == ErrNoRunner }
+
+// needsRunner returns the reason of the environment as an error when it has no runner.
+func (o *Orchestrator) needsRunner(env string) error {
+	if reason := o.Envs[env].NoRunner; reason != "" {
+		return noRunner{reason: reason}
+	}
+	return nil
 }
 
 // OnCloud reports whether the environment is on a cloud and not on the local target.
@@ -186,16 +255,30 @@ func (e EnvConfig) BlankSlateLayers() []string {
 // awsCloud is the cloud of an environment on AWS.
 const awsCloud = "aws"
 
+// gcpCloud is the cloud of an environment on Google Cloud.
+const gcpCloud = "gcp"
+
+// OnlyPushedChanges reports whether only the changes that people push run plans in the
+// environment. Then the control plane proposes no work of its own: no blank-slate deployment
+// at its first start and no nightly drift check.
+//
+// It is true on Google Cloud only, by the decision of the owner of 2026-12-07 in #388: until
+// slice 8 builds the layers above 10-network there, the core on Google Cloud makes no
+// blank-slate deployment proposal and runs no nightly drift check. Slice 8 removes this
+// switch and the checks of it.
+func (e EnvConfig) OnlyPushedChanges() bool { return e.Cloud == gcpCloud }
+
 // awsApplyWindow is the apply window of a layer on AWS. It is the longest session that STS
 // gives when the role of the control plane assumes an agent role (role chaining), and
 // creating a cluster with its add-ons can take close to 30 minutes.
 const awsApplyWindow = time.Hour
 
 // ApplyWindow returns how long the apply grant of one layer lasts, and with it the
-// credential of the target. On AWS it is one hour. Elsewhere it is policy.WindowReserve,
-// the time that must be left in a maintenance window when an apply starts.
+// credential of the target. On AWS and Google Cloud it is one hour, the longest credential
+// that each gives. Elsewhere it is policy.WindowReserve, the time that must be left in a
+// maintenance window when an apply starts.
 func (e EnvConfig) ApplyWindow() time.Duration {
-	if e.Cloud == awsCloud {
+	if e.Cloud == awsCloud || e.Cloud == gcpCloud {
 		return awsApplyWindow
 	}
 	return policy.WindowReserve
@@ -222,6 +305,16 @@ type Hooks struct {
 	// apply: one block of lines for each denial. Nil explains nothing, as on the local
 	// target.
 	Denials func(ctx context.Context, output string) []string
+	// PacksChanged runs after the pull request of an addition or a removal of a pack
+	// merged and the core recorded the packs of the environment. An error fails the work
+	// item.
+	PacksChanged func(ctx context.Context, env string) error
+	// Rehearse asks the cloud whether the applier role of a layer may make the calls of the
+	// apply of a plan, with the permission table of the platform code of the plan. It
+	// never fails: a rehearsal that cannot run says why. Nil rehearses nothing, as on the
+	// local target.
+	Rehearse func(ctx context.Context, env EnvConfig, layer string, table permtable.Table,
+		changes []permtable.Change) permtable.Rehearsal
 }
 
 // Tiers are the risk tiers, from the lowest to the highest. They sort as text.
@@ -260,8 +353,26 @@ type Orchestrator struct {
 	Runners Executor
 	Broker  *broker.Broker
 	Clock   Clock
-	// App is the application pack of the environments.
+	// App is the first application pack of the environments, for the parts that read one.
 	App pack.Pack
+	// Catalog has each pack that the control plane can install, by its name.
+	Catalog map[string]CatalogPack
+	// PlatformSource is the platform directory of the source files of the release of the
+	// core. The addition and the removal of a pack write the layer files from it.
+	PlatformSource fs.FS
+	// PackInputs says why a pack cannot run with the settings of the core, for example a
+	// licence that no setting has (deploy.inputs), or returns nil. Nil: every pack can.
+	PackInputs func(p pack.Pack) error
+	// InputRevisions is the revision of the inputs of each pack from the settings of the
+	// core (packinputs.Revision), as the jobs get it. ApplyNewInputs compares it with the
+	// last apply of 40-platform. A pack with no inputs has none, and a host pack has none:
+	// its revision is in the database (hostinputs.go).
+	InputRevisions map[string]uint32
+	// HostInputs writes the inputs of host packs into the parameters of their hosts, and
+	// InputSecrets makes their generated values and revisions. Nil: this core gives no host
+	// pack an input, as on the local target.
+	HostInputs   HostInputStore
+	InputSecrets InputSecrets
 	// DataDir is the data directory of the control plane. The API hides it in job logs.
 	DataDir string
 	Envs    map[string]EnvConfig
@@ -272,9 +383,12 @@ type Orchestrator struct {
 	envLocks sync.Map
 	// applies counts the applies that run in the background.
 	applies sync.WaitGroup
-	// decideLocks holds one lock for each work item that somebody decided on.
+	// decideLocks holds one lock for each work item that somebody decided on, or that a newer
+	// update of the platform code superseded (lockDecisions).
 	decideLocks sync.Map
 	idMu        sync.Mutex
+	// afterDueList is a test seam that runs after RunDue lists the work items.
+	afterDueList func()
 	// startMu makes the check for open work and the creation of a work item one step.
 	startMu sync.Mutex
 }
@@ -294,17 +408,20 @@ func (o *Orchestrator) now() string { return store.FormatTime(o.Clock.Now()) }
 
 const workItemColumns = `id, title, kind, env, layers, state, tier, tier_rule, trigger, pr_id,
 	commit_sha, base_commit, summary, explanation, scheduled_for, maintenance_window,
-	rollback_of, retry_of, created_at, updated_at`
+	rollback_of, retry_of, created_at, updated_at, packs`
 
 func scanWorkItem(row interface{ Scan(...any) error }) (WorkItem, error) {
 	var wi WorkItem
-	var layers, explanation string
+	var layers, explanation, packs string
 	err := row.Scan(&wi.ID, &wi.Title, &wi.Kind, &wi.Env, &layers, &wi.State, &wi.Tier,
 		&wi.TierRule, &wi.Trigger, &wi.PRID, &wi.Commit, &wi.BaseCommit, &wi.Summary,
 		&explanation, &wi.ScheduledFor, &wi.MaintenanceWindow, &wi.RollbackOf, &wi.RetryOf,
-		&wi.CreatedAt, &wi.UpdatedAt)
+		&wi.CreatedAt, &wi.UpdatedAt, &packs)
 	if err != nil {
 		return WorkItem{}, err
+	}
+	if err := json.Unmarshal([]byte(packs), &wi.Packs); err != nil {
+		return WorkItem{}, fmt.Errorf("decode packs of %s: %w", wi.ID, err)
 	}
 	if err := json.Unmarshal([]byte(layers), &wi.Layers); err != nil {
 		return WorkItem{}, fmt.Errorf("decode layers of %s: %w", wi.ID, err)
@@ -347,13 +464,14 @@ func (o *Orchestrator) List() ([]WorkItem, error) {
 func (o *Orchestrator) save(wi WorkItem) error {
 	layers, _ := json.Marshal(wi.Layers)
 	explanation, _ := json.Marshal(wi.Explanation)
+	packs, _ := json.Marshal(packList(wi.Packs))
 	wi.UpdatedAt = o.now()
 	_, err := o.DB.Exec(`UPDATE work_items SET title=$1, layers=$2, state=$3, tier=$4, tier_rule=$5,
 		pr_id=$6, commit_sha=$7, base_commit=$8, summary=$9, explanation=$10, scheduled_for=$11,
-		rollback_of=$12, updated_at=$13, maintenance_window=$14 WHERE id=$15`,
+		rollback_of=$12, updated_at=$13, maintenance_window=$14, packs=$15 WHERE id=$16`,
 		wi.Title, string(layers), wi.State, wi.Tier, wi.TierRule, wi.PRID, wi.Commit,
 		wi.BaseCommit, wi.Summary, string(explanation), wi.ScheduledFor, wi.RollbackOf,
-		wi.UpdatedAt, wi.MaintenanceWindow, wi.ID)
+		wi.UpdatedAt, wi.MaintenanceWindow, string(packs), wi.ID)
 	if err != nil {
 		return fmt.Errorf("save work item %s: %w", wi.ID, err)
 	}
@@ -370,6 +488,19 @@ type NewWorkItem struct {
 	Actor   string
 	// RetryOf names the work item that the new one runs again, or is empty.
 	RetryOf string
+	// Packs are the packs of the work item (WorkItem.Packs).
+	Packs []string
+	// RequestedVia is set when a person asked for the work item through the MCP server.
+	// The event workitem.created records it before the work item can wait for a decision.
+	RequestedVia *RequestedVia
+}
+
+// packList returns the packs of a work item, an empty list for none.
+func packList(packs []string) []string {
+	if packs == nil {
+		return []string{}
+	}
+	return packs
 }
 
 // Create records a new work item in state Detected.
@@ -393,10 +524,12 @@ func (o *Orchestrator) Create(n NewWorkItem) (WorkItem, error) {
 		wi.Layers = []string{}
 	}
 	layers, _ := json.Marshal(wi.Layers)
+	wi.Packs = packList(n.Packs)
+	packs, _ := json.Marshal(wi.Packs)
 	_, err := o.DB.Exec(`INSERT INTO work_items (id, title, kind, env, layers, state, trigger,
-		retry_of, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		retry_of, created_at, updated_at, packs) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 		wi.ID, wi.Title, wi.Kind, wi.Env, string(layers), wi.State, wi.Trigger, wi.RetryOf, now,
-		now)
+		now, string(packs))
 	if err != nil {
 		return WorkItem{}, fmt.Errorf("insert work item %s: %w", wi.ID, err)
 	}
@@ -404,19 +537,18 @@ func (o *Orchestrator) Create(n NewWorkItem) (WorkItem, error) {
 	if wi.RetryOf != "" {
 		data["retry_of"] = wi.RetryOf
 	}
+	if n.RequestedVia != nil {
+		data["requested_via"] = n.RequestedVia.record()
+	}
 	o.emit(audit.Event{Type: "workitem.created", Actor: n.Actor, Env: wi.Env, WorkItem: wi.ID,
 		Summary: wi.Title, Data: data})
 	return wi, nil
 }
 
-// emit appends an audit event. A failure to write the audit log stops the process: the
-// control plane must not act without a record.
+// emit appends an audit event. A failure to write the audit log stops the work: the control
+// plane must not act without a record (see audit.Log.MustAppend).
 func (o *Orchestrator) emit(e audit.Event) audit.Event {
-	saved, err := o.Audit.Append(e)
-	if err != nil {
-		panic(fmt.Sprintf("audit log is not writable, stopping: %v", err))
-	}
-	return saved
+	return o.Audit.MustAppend(e)
 }
 
 func (o *Orchestrator) setState(wi *WorkItem, state, actor, reason string) error {
@@ -432,13 +564,22 @@ func (o *Orchestrator) setState(wi *WorkItem, state, actor, reason string) error
 		WorkItem: wi.ID, Summary: fmt.Sprintf("%s: %s → %s", wi.Title, from, state),
 		Data: map[string]any{"from": from, "to": state, "reason": reason, "tier": wi.Tier,
 			"kind": wi.Kind, "title": wi.Title}})
+	if ended := *wi; slices.Contains(endStates, state) {
+		// In the background: a caller can hold the lock of the start of work items.
+		o.applies.Go(func() { o.applyNewInputsAfter(context.Background(), ended) })
+	}
 	return nil
 }
+
+// endStates are the states in which a work item ends.
+var endStates = []string{StateDone, StateFailed, StateRolledBack, StateRejected,
+	StateSuperseded}
 
 // closeFindings marks the findings of a work item when the work item ends.
 func (o *Orchestrator) closeFindings(wi WorkItem) error {
 	outcome := map[string]string{StateDone: "resolved", StateRolledBack: "rolled back",
-		StateFailed: "failed", StateRejected: "rejected"}[wi.State]
+		StateFailed: "failed", StateRejected: "rejected",
+		StateSuperseded: "superseded"}[wi.State]
 	if outcome == "" {
 		return nil
 	}
@@ -452,7 +593,7 @@ func (o *Orchestrator) closeFindings(wi WorkItem) error {
 // Plans returns the plans of a work item. Superseded plans are included when all is set.
 func (o *Orchestrator) Plans(workItem string, all bool) ([]Plan, error) {
 	query := `SELECT id, work_item, layer, commit_sha, plan_sha256, facts,
-		policy, superseded, created_at FROM plans WHERE work_item = $1`
+		policy, rehearsal, superseded, created_at FROM plans WHERE work_item = $1`
 	if !all {
 		query += ` AND superseded = 0`
 	}
@@ -464,20 +605,35 @@ func (o *Orchestrator) Plans(workItem string, all bool) ([]Plan, error) {
 	plans := []Plan{}
 	for rows.Next() {
 		var p Plan
-		var facts, decision string
+		var facts, decision, rehearsal string
 		if err := rows.Scan(&p.ID, &p.WorkItem, &p.Layer, &p.Commit, &p.SHA256, &facts,
-			&decision, &p.Superseded, &p.CreatedAt); err != nil {
+			&decision, &rehearsal, &p.Superseded, &p.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan plan: %w", err)
 		}
-		if err := json.Unmarshal([]byte(facts), &p.Facts); err != nil {
-			return nil, fmt.Errorf("decode facts of plan %d: %w", p.ID, err)
-		}
-		if err := json.Unmarshal([]byte(decision), &p.Policy); err != nil {
-			return nil, fmt.Errorf("decode policy of plan %d: %w", p.ID, err)
+		if err := p.decode(facts, decision, rehearsal); err != nil {
+			return nil, err
 		}
 		plans = append(plans, p)
 	}
 	return plans, rows.Err()
+}
+
+// decode reads the JSON columns of a plan. An empty rehearsal leaves Rehearsal nil.
+func (p *Plan) decode(facts, decision, rehearsal string) error {
+	if err := json.Unmarshal([]byte(facts), &p.Facts); err != nil {
+		return fmt.Errorf("decode facts of plan %d: %w", p.ID, err)
+	}
+	if err := json.Unmarshal([]byte(decision), &p.Policy); err != nil {
+		return fmt.Errorf("decode policy of plan %d: %w", p.ID, err)
+	}
+	if rehearsal == "" {
+		return nil
+	}
+	p.Rehearsal = &permtable.Rehearsal{}
+	if err := json.Unmarshal([]byte(rehearsal), p.Rehearsal); err != nil {
+		return fmt.Errorf("decode the rehearsal of plan %d: %w", p.ID, err)
+	}
+	return nil
 }
 
 // Approvals returns the decisions on a work item, oldest first.

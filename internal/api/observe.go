@@ -60,12 +60,12 @@ func (s *Server) postMetrics(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, badRequest("%v", err)
 	}
-	targets, err := s.Orch.Targets(env)
+	all, err := s.Orch.AllTargets(env)
 	if err != nil {
 		return nil, statusError{http.StatusServiceUnavailable, fmt.Errorf(
 			"the targets of the environment %s are not known yet: %w", env, err)}
 	}
-	if _, err := s.Monitor.RecordObservation(env, targets, points); err != nil {
+	if err := s.Monitor.RecordObservations(env, all, points); err != nil {
 		return nil, err
 	}
 	return map[string]any{}, nil

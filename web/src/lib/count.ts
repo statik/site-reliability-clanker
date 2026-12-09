@@ -12,3 +12,14 @@ export function counted(count: number, singular: string, plural = `${singular}s`
 export function waitingText(count: number): string {
   return `${counted(count, "work item")} ${count === 1 ? "waits" : "wait"} for a decision`;
 }
+
+/** The states in which a work item waits for a decision of a person, as on the server. */
+const WAITING_STATES = ["AwaitingApproval", "NeedsHuman"];
+
+/**
+ * Reports whether a work item waits for a decision of a person: a change that waits for
+ * approval, or an incident that needs a human.
+ */
+export function waitsForDecision(item: { state: string }): boolean {
+  return WAITING_STATES.includes(item.state);
+}

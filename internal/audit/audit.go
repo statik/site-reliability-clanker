@@ -101,6 +101,17 @@ func (l *Log) Append(e Event) (Event, error) {
 	return e, nil
 }
 
+// MustAppend appends e for work that must not go on without its record. When the append
+// fails, store.Unwritable stops that work: the process, or only the goroutine of the work
+// when the database does not answer.
+func (l *Log) MustAppend(e Event) Event {
+	saved, err := l.Append(e)
+	if err != nil {
+		store.Unwritable(l.db, "audit log", err)
+	}
+	return saved
+}
+
 // Subscribe returns a channel that receives each new event, and a function to stop.
 // A slow subscriber loses events instead of blocking the log.
 func (l *Log) Subscribe() (<-chan Event, func()) {

@@ -38,3 +38,15 @@ variable "ttl_hours" {
     error_message = "ttl_hours must be 0 or more."
   }
 }
+
+variable "dns_zone_id" {
+  description = "ID of the public Route 53 zone of the installation, for the record *.<app_domain> of 40-platform. The installer gives it with app_domain. Empty: no record, and no agent role gets a right in Route 53."
+  type        = string
+  default     = ""
+}
+
+variable "app_domain" {
+  description = "Domain of the host names of the packs, src-<env>.<zone>. applier-40-platform may change only the record *.<app_domain>. Empty with dns_zone_id empty."
+  type        = string
+  default     = ""
+}

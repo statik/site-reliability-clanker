@@ -5,13 +5,15 @@
 # runs a plan, an apply with a changed plan file and the apply of the plan. Then it stops a
 # runner container with `docker stop` in the middle of an apply, as ECS stops a task, and
 # the runner must interrupt OpenTofu so that it saves its state and releases its lock.
-# Then the check reads the state from the bucket with the AWS CLI of the image.
+# Then the check reads the state from the bucket with the AWS CLI of this machine: the image
+# has none.
 #
 # Usage: scripts/verify/runner-image-check.sh
 #
 # It needs Docker Desktop, because a container reaches the harness on the host as
-# host.docker.internal. It also needs Go, pnpm and git. It makes its own image tag, network
-# and MinIO container and removes them at the end. It does not touch the local demo.
+# host.docker.internal. It also needs Go, pnpm, git and the AWS CLI v2. It makes its own
+# image tag, network and MinIO container and removes them at the end. It does not touch the
+# local demo.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -49,12 +51,13 @@ in_image() {
   docker run --rm --platform linux/arm64 --entrypoint "${program}" "${image}" "$@"
 }
 
-# aws_cli runs the AWS CLI of the image against the MinIO container.
+# aws_cli runs the AWS CLI of this machine against the MinIO container. It reads no
+# configuration and no credential of the person.
 aws_cli() {
-  docker run --rm --platform linux/arm64 --network "${network}" \
-    --env AWS_ACCESS_KEY_ID="${access_key}" --env AWS_SECRET_ACCESS_KEY="${secret_key}" \
-    --env AWS_DEFAULT_REGION=us-east-1 --env AWS_ENDPOINT_URL=http://minio:9000 \
-    --entrypoint aws "${image}" "$@"
+  env -i PATH="${PATH}" HOME="${work}" AWS_CONFIG_FILE=/dev/null \
+    AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true \
+    AWS_ACCESS_KEY_ID="${access_key}" AWS_SECRET_ACCESS_KEY="${secret_key}" \
+    AWS_DEFAULT_REGION=us-east-1 AWS_ENDPOINT_URL="http://${minio_address}" aws "$@"
 }
 
 echo "== build the image ${image}"
@@ -78,8 +81,17 @@ echo "clanker $(in_image clanker version)"
 echo "${tofu_version}"
 in_image kubectl version --client | head -1
 echo "helm $(in_image helm version --short)"
-in_image aws --version
 in_image git --version
+if in_image aws --version >/dev/null 2>&1; then
+  fail "the image has the AWS command line"
+fi
+# clanker gives the token of an EKS cluster to the layers and to kubectl. It signs the token
+# with these made-up keys and calls nothing.
+token="$(docker run --rm --platform linux/arm64 --env AWS_ACCESS_KEY_ID=AKIACHECK0000000001 \
+  --env AWS_SECRET_ACCESS_KEY=check-secret --env AWS_EC2_METADATA_DISABLED=true \
+  --entrypoint clanker "${image}" eks token --cluster check --region us-east-1 |
+  jq -r .status.token)" || true
+[[ "${token}" == k8s-aws-v1.* ]] || fail "clanker eks token in the image printed no token"
 if out="$(docker run --rm --platform linux/arm64 "${image}" 2>&1)"; then
   fail "the runner started with no core and no token"
 elif [[ "${out}" != *"CLANKER_CORE_URL"* ]]; then
@@ -109,8 +121,9 @@ echo "tool digest of the image: ${digest}"
 echo "== MinIO with the bucket ${bucket}"
 docker network create "${network}" >/dev/null
 docker run -d --name "${minio}" --network "${network}" --network-alias minio \
-  --env MINIO_ROOT_USER="${access_key}" --env MINIO_ROOT_PASSWORD="${secret_key}" \
-  "${minio_image}" >/dev/null
+  -p 127.0.0.1::9000 --env MINIO_ROOT_USER="${access_key}" \
+  --env MINIO_ROOT_PASSWORD="${secret_key}" "${minio_image}" >/dev/null
+minio_address="$(docker port "${minio}" 9000/tcp | head -n 1)"
 for attempt in $(seq 1 30); do
   if aws_cli s3api create-bucket --bucket "${bucket}" >/dev/null 2>&1; then
     break

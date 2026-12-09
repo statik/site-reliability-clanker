@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/statik/site-reliability-clanker/internal/setup/awstest"
 )
 
 func TestInstallShowsEachPlanBeforeItAppliesIt(t *testing.T) {
@@ -41,7 +43,7 @@ func TestInstallRefusesAPlanThatChangesAResourceOfAnotherOwner(t *testing.T) {
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_FOREIGN", "aws_security_group.shared")
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 3 of 10") ||
+	if err == nil || !strings.Contains(err.Error(), "step 3 of 13") ||
 		!strings.Contains(err.Error(), "it would update aws_security_group.shared "+
 			"(sg-0f1c7e99), which does not carry the tag clanker_env") {
 		t.Fatalf("err = %v, want the refusal of the plan of phase 1", err)
@@ -63,7 +65,7 @@ func TestUninstallRefusesToDestroyAResourceOfAnotherOwner(t *testing.T) {
 	}
 	t.Setenv("SRC_FIXTURE_FOREIGN", "aws_security_group.shared")
 	err := s.uninstall()
-	if err == nil || !strings.Contains(err.Error(), "step 5 of 7") ||
+	if err == nil || !strings.Contains(err.Error(), "step 7 of 10") ||
 		!strings.Contains(err.Error(), "the plan of the home stack (removal)") ||
 		!strings.Contains(err.Error(), "aws_security_group.shared (sg-0f1c7e99)") {
 		t.Fatalf("err = %v, want the refusal of the removal", err)
@@ -77,11 +79,71 @@ func TestUninstallRefusesToDestroyAResourceOfAnotherOwner(t *testing.T) {
 	}
 }
 
+// The removal needs the private API server of the cluster (#398). A machine that does not
+// reach it stops in the first step, before the core stops.
+func TestUninstallStopsBeforeTheCoreWhenThisMachineDoesNotReachTheAPIServer(t *testing.T) {
+	s := newInstallStage(t)
+	if _, err := s.install(s.input()); err != nil {
+		t.Fatal(err)
+	}
+	s.account.EKSEndpoints = []awstest.EKSEndpoint{{Name: "clanker-fixture",
+		Endpoint: "https://" + testAPIServer, VPC: awstest.FixtureVPC}}
+	withResolver(t, map[string][]string{testAPIServer: {"10.9.0.5"}})
+	dial, dialed := fakeDial(map[string]error{"10.9.0.5:443": timedOut()})
+	installer := s.installer()
+	installer.Dial = dial
+	err := installer.Uninstall(context.Background(), InstallInput{Env: "fixture",
+		Profile: "fixture-operator"}, s.report())
+	if err == nil || !strings.Contains(err.Error(), "step 1 of 10") ||
+		!strings.Contains(err.Error(), "cannot reach the private API server of the EKS "+
+			"cluster clanker-fixture") {
+		t.Fatalf("err = %v, want the stop of step 1", err)
+	}
+	if !slices.Equal(*dialed, []string{"tcp 10.9.0.5:443"}) {
+		t.Errorf("dialed = %v", *dialed)
+	}
+	if s.account.Called("autoscaling UpdateAutoScalingGroup") {
+		t.Error("the removal stopped the core before it stopped")
+	}
+}
+
+// An installation reports the path to the private endpoint while the public endpoint is
+// still on, and goes on when this machine does not reach it.
+func TestInstallReportsThePathToThePrivateEndpointAndGoesOn(t *testing.T) {
+	s := newInstallStage(t)
+	s.account.EKSEndpoints = []awstest.EKSEndpoint{{Name: "clanker-fixture",
+		Endpoint: "https://" + testAPIServer, VPC: awstest.FixtureVPC, Public: true}}
+	// The fixture sets the interfaces of the network on each call.
+	arrange := s.account.OnCall
+	s.account.OnCall = func(call awstest.Call) error {
+		err := arrange(call)
+		s.account.Interfaces = append(s.account.Interfaces, awstest.Interface{
+			Region: "us-west-2", VPC: awstest.FixtureVPC, IP: "10.9.0.6", Type: "interface",
+			Status: "in-use", Description: "Amazon EKS clanker-fixture"})
+		return err
+	}
+	dial, _ := fakeDial(map[string]error{"10.9.0.6:443": timedOut()})
+	installer := s.installer()
+	installer.Dial = dial
+	if _, err := installer.Install(context.Background(), s.input(), s.report()); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.lines, "\n"))
+	}
+	want := "The test from this machine to the API server of the cluster: this machine does " +
+		"not reach the private endpoint of the API server of clanker-fixture. The removal " +
+		"uses the public endpoint for now; once it is off, the removal needs this path. The " +
+		"platform update that turns it off also admits the access ranges and the groups of " +
+		"the core, the runners and the router, so a path through one of them answers only " +
+		"after that update."
+	if !slices.Contains(s.lines, want) {
+		t.Errorf("the log lacks %q:\n%s", want, strings.Join(s.lines, "\n"))
+	}
+}
+
 func TestInstallRefusesASubnetWithoutRoomAndChecksAgainOnTheNextRun(t *testing.T) {
 	s := newInstallStage(t)
 	t.Setenv("SRC_FIXTURE_SMALL_SUBNET", "subnet-0b")
 	_, err := s.install(s.input())
-	if err == nil || !strings.Contains(err.Error(), "step 2 of 10") ||
+	if err == nil || !strings.Contains(err.Error(), "step 2 of 13") ||
 		!strings.Contains(err.Error(), "the subnet subnet-0b has 10 free addresses, and "+
 			"each chosen subnet needs 16") {
 		t.Fatalf("err = %v, want the refusal of the small subnet", err)

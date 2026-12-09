@@ -1,6 +1,8 @@
 package setup
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,6 +73,88 @@ func statePassword(path, user string) (string, bool, error) {
 			path)
 	}
 	return password, true, nil
+}
+
+// SigningKey returns the signing key of the broker of an environment on AWS, from the
+// parameter CLANKER_SIGNING_KEY that the home stack writes. The core makes the generated
+// inputs of the packs from it (internal/packinputs), so `clanker password --pack` makes the
+// same values on this machine. It reads the state file of the home stack, so it needs no
+// AWS sign-in. No error holds the key.
+func (i *Installer) SigningKey(env string) ([]byte, error) {
+	home, err := i.home(env)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(home.state())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("this machine has no state of the home stack of the "+
+			"environment %s on AWS: %s does not exist", env, home.state())
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the state of the home stack: %w", err)
+	}
+	encoded, found, err := stateParameter(data, signingKeySetting)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", home.state(), err)
+	}
+	if !found {
+		return nil, fmt.Errorf("the state of the home stack of %s has no parameter %s yet: "+
+			"the installation makes it when it applies phase 1", env, signingKeySetting)
+	}
+	key, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(key) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("the parameter %s in the state of the home stack of %s is not "+
+			"an Ed25519 key in base64", signingKeySetting, env)
+	}
+	return key, nil
+}
+
+// signingKeySetting is the setting of the core that holds the signing key of the broker.
+const signingKeySetting = "CLANKER_SIGNING_KEY"
+
+// stateResource is a resource of a state file of OpenTofu, with the value attribute of its
+// instances.
+type stateResource struct {
+	Mode      string `json:"mode"`
+	Type      string `json:"type"`
+	Name      string `json:"name"`
+	Instances []struct {
+		IndexKey   any `json:"index_key"`
+		Attributes struct {
+			Value string `json:"value"`
+		} `json:"attributes"`
+	} `json:"instances"`
+}
+
+// stateParameter returns the value of a setting of the core, the parameter of the resource
+// aws_ssm_parameter.core with that key, from a state file of the home stack. The errors
+// never quote the file.
+func stateParameter(data []byte, setting string) (string, bool, error) {
+	var state struct {
+		Resources []stateResource `json:"resources"`
+	}
+	if json.Unmarshal(data, &state) != nil {
+		return "", false, errors.New("it is not a state file that OpenTofu wrote. When an " +
+			"installation runs, try again after it")
+	}
+	for _, resource := range state.Resources {
+		if resource.Mode == "managed" && resource.Type == "aws_ssm_parameter" &&
+			resource.Name == "core" {
+			value, found := resource.value(setting)
+			return value, found, nil
+		}
+	}
+	return "", false, nil
+}
+
+// value returns the value attribute of the instance of the resource with the key.
+func (r stateResource) value(key string) (string, bool) {
+	for _, instance := range r.Instances {
+		if instance.IndexKey == key && instance.Attributes.Value != "" {
+			return instance.Attributes.Value, true
+		}
+	}
+	return "", false
 }
 
 // postPassword answers the password of one user of Keycloak of the environment on AWS.

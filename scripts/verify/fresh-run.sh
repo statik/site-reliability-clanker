@@ -13,8 +13,12 @@ repo="$(cd "$(dirname "$0")/../.." && pwd)"
 keep="$(mktemp -d)"
 cd "${repo}" || exit 1
 
-pkill -f "clanker up" || true
-pkill -f "clanker setup" || true
+# Stop only the control plane that runs in this checkout. Another checkout, and the core of
+# aws-emulator-check.sh, have other working directories.
+for pid in $(pgrep -f "clanker (up|setup)" || true); do
+  dir="$(lsof -a -d cwd -Fn -p "${pid}" 2>/dev/null | sed -n 's/^n//p')"
+  if [ "${dir}" = "${repo}" ]; then kill "${pid}" || true; fi
+done
 sleep 2
 
 echo "== destroy the local environment"

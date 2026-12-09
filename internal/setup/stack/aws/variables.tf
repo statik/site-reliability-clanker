@@ -113,6 +113,49 @@ variable "core_instance_type" {
   default     = "t4g.small"
 }
 
+variable "database_instance_class" {
+  description = <<-EOT
+    The class of the database of the core: db.t4g.micro for a test environment, or
+    db.t4g.small for production. RDS changes the class in place, and the database is away
+    for a few minutes.
+  EOT
+  type        = string
+  default     = "db.t4g.micro"
+
+  validation {
+    condition     = contains(["db.t4g.micro", "db.t4g.small"], var.database_instance_class)
+    error_message = "database_instance_class must be db.t4g.micro or db.t4g.small."
+  }
+}
+
+variable "database_multi_az" {
+  description = <<-EOT
+    A standby database in a second zone (Multi-AZ), which takes over when the database or
+    its zone fails. It about doubles the price of the database. RDS adds or removes it
+    online.
+  EOT
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "database_backup_days" {
+  description = <<-EOT
+    The days that RDS keeps the automatic backups of the database, 7 to 35. The database
+    can go back to any second of them.
+  EOT
+  type        = number
+  default     = 7
+
+  validation {
+    condition = (
+      var.database_backup_days >= 7 && var.database_backup_days <= 35 &&
+      floor(var.database_backup_days) == var.database_backup_days
+    )
+    error_message = "database_backup_days must be a whole number from 7 to 35."
+  }
+}
+
 variable "runner_image_digest" {
   description = <<-EOT
     Phase 2. Digest of the runner image in the repository that this stack creates, for
@@ -130,6 +173,41 @@ variable "runner_image_digest" {
   }
 }
 
+variable "runner_image_tag" {
+  description = <<-EOT
+    Phase 2. The tag of the runner image of runner_image_digest: its release. The lifecycle
+    policy of the runner repository never expires the image with this tag. Default null: the
+    policy has no such rule.
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition = (
+      var.runner_image_tag == null ||
+      can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", var.runner_image_tag))
+    )
+    error_message = "runner_image_tag must be a release: letters, digits, dots, underscores, hyphens."
+  }
+}
+
+variable "runner_releases_kept" {
+  description = <<-EOT
+    The runner images of this many releases stay in the runner repository: the tagged images
+    pushed last. 2 or more, so that the release that runs and the one before it stay for a
+    rollback.
+  EOT
+  type        = number
+  default     = 5
+
+  validation {
+    condition = (
+      var.runner_releases_kept >= 2 && floor(var.runner_releases_kept) == var.runner_releases_kept
+    )
+    error_message = "runner_releases_kept must be a whole number of 2 or more."
+  }
+}
+
 variable "core_image_id" {
   description = <<-EOT
     Phase 2. ID of the Nanos image (AMI) of the core. Without it there is no instance. It
@@ -141,6 +219,26 @@ variable "core_image_id" {
   validation {
     condition     = var.core_image_id == null || can(regex("^ami-[0-9a-f]+$", var.core_image_id))
     error_message = "core_image_id must be the ID of an image."
+  }
+}
+
+variable "core_launch_template_version" {
+  description = <<-EOT
+    The version of the launch template of the core that its group keeps, or null for the
+    latest version. Phase 1 of a run on an installation that exists sets the version that
+    the group runs: a change of the launch template in phase 1, such as new user data or
+    new tags, then starts no instance refresh. Phase 2 leaves it null, so the group replaces
+    the core once, with the new image and the new launch template together.
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition = (
+      var.core_launch_template_version == null ||
+      can(regex("^[1-9][0-9]*$", var.core_launch_template_version))
+    )
+    error_message = "core_launch_template_version must be the number of a version."
   }
 }
 

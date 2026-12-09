@@ -1,6 +1,6 @@
-output "app_namespace" {
-  value       = module.platform.app_namespace
-  description = "Namespace of the application. It has the name of the pack."
+output "packs" {
+  value       = module.platform.packs
+  description = "The objects of each pack by its name: its namespace, its namespace <name>-workloads or \"\", the Secret <name>-db with the credential of its database role, and its ReadWriteMany claim."
 }
 
 output "gateway_name" {
@@ -28,26 +28,23 @@ output "app_domain" {
   description = "Domain of the host names of the applications. Names under it reach the gateway from the host and from a pod."
 }
 
-output "app_secret_name" {
-  value       = module.platform.app_secret_name
-  description = "Kubernetes secret in app_namespace with the credential of the database role of the application."
-}
-
-output "shared_volume_claim" {
-  value       = module.platform.shared_volume_claim
-  description = "ReadWriteMany PersistentVolumeClaim in app_namespace."
-}
-
 output "targets" {
   value = {
-    application = module.platform.app_namespace
-    data        = local.data_outputs.data_namespace
-    workloads   = module.platform.workloads_namespace
+    for name, pack in module.platform.packs : name => {
+      application = pack.namespace
+      data        = local.data_outputs.data_namespace
+      workloads   = pack.workloads_namespace
+    }
   }
-  description = "Where the application runs: the namespace of its components and the namespace of its data services."
+  description = "Where each pack runs, by the name of the pack: the namespace of its components, the namespace of its data services and the namespace <name>-workloads or \"\"."
 }
 
 output "collector_namespace" {
   value       = module.platform.collector_namespace
   description = "Namespace of the collector. Empty when there is no collector."
+}
+
+output "pack_inputs_revision" {
+  value       = module.platform.pack_inputs_revision
+  description = "Revision of the inputs of each pack that this apply wrote into <name>-inputs: a keyed hash that tells nothing about a value. At each start the core compares it with the revision of its settings and opens a work item that applies the new inputs when they differ."
 }

@@ -6,7 +6,8 @@ Run it from the root of the checkout after scripts/verify/fresh-run.sh:
 
 It restarts the control plane on the local target with --demo=false and the sign-in (the
 fake identity provider). The approver alice signs in and revokes the standing approval of
-db-backup, and a run of db-backup is refused. A viewer cannot sign. Then alice signs the
+db-backup, and a run of db-backup waits for a decision; alice rejects it. A viewer cannot
+sign. Then alice signs the
 standing approval through the API, and db-backup runs to its end under her signature. At
 the end it restarts the control plane as the demo. It stops only the control plane that
 listens on the port of the demo.
@@ -30,8 +31,9 @@ SIGN_IN = {
     "CLANKER_OIDC_ISSUER": IDP, "CLANKER_OIDC_CLIENT_ID": "clanker",
     "CLANKER_OIDC_CLIENT_SECRET": "check", "CLANKER_PUBLIC_URL": BASE,
     "CLANKER_ADMIN_EMAIL": "carol@example.com"}
+PACK = "paperboat"
 RUNBOOK = "db-backup"
-APPROVAL = f"/runbooks/{RUNBOOK}/standing-approval"
+APPROVAL = f"/runbooks/{PACK}/{RUNBOOK}/standing-approval"
 
 failures = []
 
@@ -115,11 +117,12 @@ def start_control_plane(args, extra):
 
 
 def runbook_row(client):
-    return next(row for row in client.api("GET", "/runbooks") if row["name"] == RUNBOOK)
+    return next(row for row in client.api("GET", "/runbooks")
+                if row["name"] == RUNBOOK and row["pack"] == PACK)
 
 
 def refusals(alice, dave):
-    """A viewer cannot sign, and a runbook with no standing approval does not run."""
+    """A viewer cannot sign, and a runbook with no standing approval waits for a decision."""
     status, answer = dave.call("POST", APPROVAL)
     check(status == 403, f"a viewer cannot sign: {status} {answer}")
     before = runbook_row(alice)["standing_approver"]
@@ -127,9 +130,13 @@ def refusals(alice, dave):
         answer = alice.api("DELETE", APPROVAL)
         check(answer["signer"] == "", f"alice revoked the signature of {before}")
     check(runbook_row(alice)["standing_approver"] == "", "the list shows no standing approval")
-    status, answer = alice.call("POST", f"/runbooks/{RUNBOOK}", {"env": "local"})
-    check(status == 409 and "has no standing approval" in str(answer),
-          f"a run with no standing approval is refused: {status} {answer}")
+    status, answer = alice.call("POST", f"/runbooks/{PACK}/{RUNBOOK}", {"env": "local"})
+    waits = status == 200 and isinstance(answer, dict) and answer.get("state") == "AwaitingApproval"
+    check(waits, f"a run with no standing approval waits for a decision: {status} {answer}")
+    if waits:
+        rejected = alice.api("POST", f"/work-items/{answer['id']}/decision",
+                             {"decision": "reject", "comment": "checked by the script"})
+        check(rejected["state"] == "Rejected", f"alice rejected the run: {rejected['state']}")
     return before
 
 
@@ -143,11 +150,11 @@ def sign_and_run(alice):
           f"the list shows the signer and the time: {row['standing_approver']} "
           f"{row['standing_signed_at']}")
     known = {item["id"] for item in alice.api("GET", "/work-items")}
-    alice.api("POST", f"/runbooks/{RUNBOOK}", {"env": "local"})
+    alice.api("POST", f"/runbooks/{PACK}/{RUNBOOK}", {"env": "local"})
 
     def new_run():
         return [item for item in alice.api("GET", "/work-items")
-                if item["id"] not in known and item["kind"] == f"runbook:{RUNBOOK}"]
+                if item["id"] not in known and item["kind"] == f"runbook:{PACK}/{RUNBOOK}"]
 
     eventually("the run of the runbook starts", lambda: len(new_run()) == 1, limit=60)
     item = new_run()[0]["id"]

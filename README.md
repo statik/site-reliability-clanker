@@ -59,14 +59,16 @@ step asks for a new one, and the step goes on after it.
 
 A released program deploys its own release on AWS: it copies the runner image and the images
 of the application of that release from `ghcr.io` by their digests, and makes the machine
-image of the core with `ops` from `clanker-linux-arm64` of the same release. The digests and
-the SHA-256 of that binary are in the program itself, so the installer trusts no tag and no
-download that they do not name. It needs `aws` and `ops`, and no Docker, no OpenTofu and no
-checkout. A release runs one pinned release of OpenTofu (`internal/tofu/opentofu.sums`): the
-app carries it, and the terminal binary downloads it once into
-`~/.clanker/tools/tofu/<version>` and checks it against the SHA-256 that the binary carries.
-The providers stay in `~/.clanker/plugin-cache`. `clanker-linux-arm64` is the binary of the
-core and carries no release, so on a Linux arm64 machine the installer builds from a checkout.
+image of the core from the disk image of the same release, which it writes into an EBS
+snapshot with the AWS SDK. The digests and the SHA-256 of that disk image are in the program
+itself, so the installer trusts no tag and no download that they do not name. It needs
+`aws`, and no `ops`, no Docker, no OpenTofu and no checkout. A release runs one pinned
+release of OpenTofu (`internal/tofu/opentofu.sums`): the app carries it, and the terminal
+binary downloads it once into `~/.clanker/tools/tofu/<version>` and checks it against the
+SHA-256 that the binary carries. The providers stay in `~/.clanker/plugin-cache`. Another
+Nanos kernel than the one of the release (`--nanos`) is for development and makes the image
+with `ops`. `clanker-linux-arm64` is the binary of the core and carries no release, so on a
+Linux arm64 machine the installer builds from a checkout.
 
 For development, the AWS flow builds the images from a checkout instead: `--source DIR`, or
 the option "Build from a checkout of S.R.C. (development)" of the wizard. A program that
@@ -74,6 +76,34 @@ the option "Build from a checkout of S.R.C. (development)" of the wizard. A prog
 and `pnpm`, and runs the `tofu` on your `PATH`. The release v0.4.0 is older than the AWS flow and has no images. The network must
 exist. What the flow creates, and how it is removed, is in
 `internal/setup/stack/aws/README.md`.
+
+### Google Cloud: the tunnel of the app
+
+On Google Cloud, a person with no private path into the network can reach the dashboard
+through an IAP TCP tunnel to the relay port of the core. The core forwards the port to the
+internal load balancer on 443. TLS stays end to end, and public DNS does not change. The
+wizard cannot create a control plane on Google Cloud yet. When it can, the home stack must
+have:
+
+- a firewall rule for ingress from `35.235.240.0/20` to TCP 8443, whose only target is the
+  core's service account;
+- `CLANKER_RELAY_ADDR=0.0.0.0:8443` and `CLANKER_RELAY_TARGET=<load balancer address>:443` in
+  the environment of the core.
+
+Each person who uses the tunnel needs `roles/iap.tunnelResourceAccessor` on the project with
+the IAM condition `destination.port == 8443`, and `compute.instances.list` (for example
+`roles/compute.viewer`). Then:
+
+```
+./bin/clanker tunnel --cloud gcp --project ID --zone ZONE --group CORE_GROUP \
+  --dashboard src-ENV.example.com --keycloak src-ENV-idp.example.com
+```
+
+The command prints the address of a proxy on 127.0.0.1. The proxy tunnels only to those two
+names on port 443. In the macOS app (macOS 14 or later), Open Dashboard Through Tunnel… asks
+for the same values, runs the command and shows the dashboard in a window that uses the proxy.
+A close of the window stops the tunnel. `docs/HANDOFF.md`, "The tunnel of the desktop app on Google Cloud", has
+the details and what is not verified yet.
 
 ## Run the local demo
 
@@ -111,7 +141,7 @@ environment chooses the number:
 
 | Where | How |
 |---|---|
-| The wizard | The choice "People who must approve a high-risk (T3) change" on the first page, for both targets. The default is 1: you approve a high-risk change alone. With 2, a second person must approve each one too |
+| The wizard | The choice "People who must approve a high-risk (T3) change" on the first page, for both targets. The default is 1: you approve a high-risk change alone, and a runbook run that you ask for. With 2, a second person must approve each one too, and another person approves each runbook run that you ask for |
 | `clanker install --cloud aws` | `--t3-approvers 1` or `--t3-approvers 2`. Without the flag the installer keeps the value of `home.tfvars`, or writes 1. The home stack makes the value the parameter `CLANKER_T3_APPROVERS` |
 | `clanker up` | The setting `CLANKER_T3_APPROVERS`: 1 or 2. Another value stops the start |
 
@@ -185,7 +215,7 @@ The credentials depend on where the control plane runs:
   line has the same choice: `clanker install --cloud aws --model-provider bedrock`, with
   `--bedrock-model ROLE=ID` for a role that needs another profile.
 - On this machine, `clanker up` uses the AWS credentials of the environment: the keys in
-  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or the AWS CLI profile in `AWS_PROFILE`.
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or the AWS profile in `AWS_PROFILE`.
   It reads them once at the start, and stops with an error when it finds none or the
   session of the profile has expired.
 
@@ -194,6 +224,37 @@ at most 16000 tokens, because the thinking of the model counts against the same 
 waits 5 minutes for one answer. The cost of each call comes from the on-demand list prices
 of the default profiles and of their `global.` profiles. A call to another model records no
 cost, so the limit of 5 million tokens applies to it.
+
+The agent can also use Gemini on Vertex AI in a Google Cloud project, through the
+OpenAI-compatible route of Vertex AI. It needs no API key: each call carries the access token
+of the service account of the instance, which the agent reads from the metadata server. So
+this mode works only on Compute Engine.
+
+| Setting | Meaning |
+|---|---|
+| `CLANKER_LLM_PROVIDER` | `vertex` uses Gemini on Vertex AI. |
+| `CLANKER_LLM_PROJECT` | The project that Google bills for each call. Without it the agent uses `GOOGLE_CLOUD_PROJECT`. One of the two is necessary. |
+| `CLANKER_LLM_REGION` | The location of Vertex AI, `global` when it is not set. Another location, such as `us-central1`, uses its regional endpoint, which costs 10% more. |
+| `CLANKER_LLM_MODEL` | The ID of a Gemini model for every role, for example `gemini-3.5-flash`, without the prefix `google/`. |
+| `CLANKER_LLM_MODEL_<ROLE>` | The ID of a Gemini model for one role. |
+
+Without a model setting, the Triage role uses `gemini-3.5-flash-lite`, and the other roles
+use `gemini-3.1-pro-preview`. A preview model can stop to answer: Vertex AI then answers 404,
+and the agent says to set another model for the role.
+
+On Google Cloud, the home stack writes these settings to Secret Manager:
+`CLANKER_LLM_PROVIDER=vertex`, the project of the installation, and the location `global`. A
+model goes into the settings only for a role that `clanker install --cloud gcp --vertex-model
+ROLE=ID` names. The core calls Vertex AI with the token of its service account, which has the
+permission `aiplatform.endpoints.predict` on the project and no other right in Vertex AI.
+After phase 1, the installer calls each model of the core once with your sign-in, and stops
+with what to do when the Vertex AI API is off, a model is not in the project, or the
+sign-in lacks the permission.
+
+The dashboard and the audit log show this mode as `vertex`. A model of Gemini has no approval
+power: a mitigation of an incident that Gemini proposes does not run under the standing
+approval of its runbook. The incident waits for a person, who starts the runbook on the
+incident page or decides another step.
 
 Stop a running control plane before you start `make demo` again: `pkill -f "clanker up"`.
 
@@ -236,11 +297,20 @@ make lint
 
 ## Status of the cloud targets
 
-Only the `local` target was applied and tested in a real environment.
+The `local` target runs the whole scripted month on one Mac.
 
-On AWS, the installer, the wizard, the home stack, `clanker bootstrap --cloud aws`,
-`clanker destroy --cloud aws` and the core in AWS mode ran only against stand-ins of AWS on
-one machine (see `scripts/verify/README.md`). They have not run in an AWS account yet. The
-owner runs the first installation.
+On AWS, a test environment has run in a real account since 2026-11-30: the installer and
+the wizard with their upgrades, the home stack, `00-bootstrap`, the layers `10-network` to
+`50-app`, and the packs Paperboat, JupyterHub and Coder. The removal of an environment ran
+only against stand-ins of AWS on one machine (see `scripts/verify/README.md`).
 
-The `gcp` and `azure` stacks pass `tofu validate`. `clanker bootstrap` refuses those clouds.
+On Google Cloud, a test home has run in a real project since 2026-12-04: phase 1 of the home
+stack, the core on Compute Engine (phase 2), `00-bootstrap`, the runners as Cloud Run jobs,
+which planned and applied a minimal `10-network`, and Gemini on Vertex AI for the model
+roles. The layers `20-cluster` to `50-app` of the `gcp` stack pass `tofu validate` and were
+never applied. No removal ran in a real project.
+
+The `azure` stack passes `tofu validate`. `clanker bootstrap` refuses Azure.
+
+See "The AWS installer and the live run" and "The core on Google Cloud" in
+`docs/HANDOFF.md`.

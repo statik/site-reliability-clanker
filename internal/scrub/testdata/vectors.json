@@ -1,0 +1,1420 @@
+{
+  "about": [
+    "Test vectors of internal/scrub. internal/scrub/vectors_test.go and",
+    "evals/tests/test_scrub_vectors.py run each case, so the scrubber and its Python mirror",
+    "in evals/src/clanker_evals/gotext.py give the same output.",
+    "text: scrub.Text, with the values of known registered by scrub.Add. secret is a text",
+    "that the output must not have.",
+    "values: scrub.ReplaceValues, with the replacement X.",
+    "json: scrub.JSON, with the values of known registered by scrub.Add.",
+    "cut: scrub.Cut, with the limit in bytes."
+  ],
+  "text": [
+    {
+      "name": "database URL",
+      "in": "postgres://postgres:hunter2secret@postgres.svc:5432/paperboat",
+      "want": "postgres://postgres:[REDACTED]@postgres.svc:5432/paperboat",
+      "secret": "hunter2secret"
+    },
+    {
+      "name": "JWT",
+      "in": "token eyJhbGciOiJSUzI1NiIs.eyJpc3MiOiJrdWJlcm5ldGVz.c2lnbmF0dXJlX2hlcmVfMTIz end",
+      "want": "token [REDACTED-TOKEN] end",
+      "secret": "eyJpc3MiOiJrdWJlcm5ldGVz"
+    },
+    {
+      "name": "AWS key",
+      "in": "key AKIAIOSFODNN7EXAMPLE used",
+      "want": "key [REDACTED-AWS-KEY] used",
+      "secret": "AKIAIOSFODNN7EXAMPLE"
+    },
+    {
+      "name": "API key",
+      "in": "Authorization: Bearer sk-or-v1-abcdef0123456789abcdef",
+      "want": "Authorization: Bearer [REDACTED-API-KEY]",
+      "secret": "abcdef0123456789abcdef"
+    },
+    {
+      "name": "Slack webhook",
+      "in": "post to https://hooks.slack.com/services/T000/B000/XXXXXXXX",
+      "want": "post to [REDACTED-WEBHOOK]",
+      "secret": "T000/B000"
+    },
+    {
+      "name": "Discord webhook",
+      "in": "https://discord.com/api/webhooks/1234/abcd-EFGH_ijkl",
+      "want": "[REDACTED-WEBHOOK]",
+      "secret": "abcd-EFGH_ijkl"
+    },
+    {
+      "name": "password assignment",
+      "in": "password = \"s3cretValue\"",
+      "want": "password = \"[REDACTED]\"",
+      "secret": "s3cretValue"
+    },
+    {
+      "name": "env style",
+      "in": "API_KEY=abc123def456",
+      "want": "API_KEY=[REDACTED]",
+      "secret": "abc123def456"
+    },
+    {
+      "name": "prefixed name",
+      "in": "ADMIN_TOKEN=local-demo-token-123",
+      "want": "ADMIN_TOKEN=[REDACTED]",
+      "secret": "local-demo-token-123"
+    },
+    {
+      "name": "joined name",
+      "in": "PGPASSWORD=sup3rs3cret",
+      "want": "PGPASSWORD=[REDACTED]",
+      "secret": "sup3rs3cret"
+    },
+    {
+      "name": "JSON key",
+      "in": "{\"password\":\"jsonS3cret\"}",
+      "want": "{\"password\":\"[REDACTED]\"}",
+      "secret": "jsonS3cret"
+    },
+    {
+      "name": "JSON key inside a JSON string",
+      "in": "{\"logs\":\"{\\\"m\\\":\\\"x\\\",\\\"password\\\":\\\"nestedS3cret\\\"}\"}",
+      "want": "{\"logs\":\"{\\\"m\\\":\\\"x\\\",\\\"password\\\":\\\"[REDACTED]\\\"}\"}",
+      "secret": "nestedS3cret"
+    },
+    {
+      "name": "JSON key escaped two times",
+      "in": "{\\\\\\\"password\\\\\\\":\\\\\\\"deepS3cret\\\\\\\"}",
+      "want": "{\\\\\\\"password\\\\\\\":\\\\\\\"[REDACTED]\\\\\\\"}",
+      "secret": "deepS3cret"
+    },
+    {
+      "name": "a value that ends with an escaped backslash in JSON",
+      "in": "{\"password\":\"cnry-bs-1001\\\\\"}",
+      "want": "{\"password\":\"[REDACTED]\"}",
+      "secret": "cnry-bs-1001"
+    },
+    {
+      "name": "a value that ends with an escaped backslash, in JSON inside a JSON string",
+      "in": "{\\\"password\\\":\\\"cnry-bs-1002\\\\\\\\\\\"}",
+      "want": "{\\\"password\\\":\\\"[REDACTED]\\\"}",
+      "secret": "cnry-bs-1002"
+    },
+    {
+      "name": "a value with an escaped quote escaped two times after it",
+      "in": "log \\\\\\\"token\\\\\\\":\\\\\\\"cnry-bs-1003\\\\\\\", ok",
+      "want": "log \\\\\\\"token\\\\\\\":\\\\\\\"[REDACTED]\\\\\\\", ok",
+      "secret": "cnry-bs-1003"
+    },
+    {
+      "name": "a value with backslashes before a space",
+      "in": "password=cnry-bs-1004\\\\ next",
+      "want": "password=[REDACTED] next",
+      "secret": "cnry-bs-1004"
+    },
+    {
+      "name": "a value with backslashes at the end of the text",
+      "in": "password=cnry-bs-1005\\\\",
+      "want": "password=[REDACTED]",
+      "secret": "cnry-bs-1005"
+    },
+    {
+      "name": "a value with backslashes inside it",
+      "in": "secret=cnry\\\\bs\\\\\\1006 next",
+      "want": "secret=[REDACTED] next",
+      "secret": "1006"
+    },
+    {
+      "name": "value with a backslash",
+      "in": "password=back\\slashS3cret",
+      "want": "password=[REDACTED]",
+      "secret": "slashS3cret"
+    },
+    {
+      "name": "bearer token",
+      "in": "Authorization: Bearer opaque-token-value-9911",
+      "want": "Authorization: Bearer [REDACTED]",
+      "secret": "opaque-token-value-9911"
+    },
+    {
+      "name": "URL password with a slash",
+      "in": "postgres://app:pa/ss/w0rd@db:5432/x",
+      "want": "postgres://app:[REDACTED]@db:5432/x",
+      "secret": "pa/ss/w0rd"
+    },
+    {
+      "name": "other webhook",
+      "in": "https://outlook.example.com/webhook/abc123def",
+      "want": "[REDACTED-WEBHOOK]",
+      "secret": "abc123def"
+    },
+    {
+      "name": "mail password",
+      "in": "SMTP_PASS: cnry-smtp-1183-bf",
+      "want": "SMTP_PASS: [REDACTED]",
+      "secret": "cnry-smtp-1183-bf"
+    },
+    {
+      "name": "GitHub token",
+      "in": "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      "want": "[REDACTED-TOKEN]",
+      "secret": "abcdefghijklmnopqrstuvwxyz"
+    },
+    {
+      "name": "URL without a user name",
+      "in": "redis://:r3disS3cret@cache:6379",
+      "want": "redis://:[REDACTED]@cache:6379",
+      "secret": "r3disS3cret"
+    },
+    {
+      "name": "connection string",
+      "in": "Server=db;Uid=app;Pwd=c0nnS3cret;",
+      "want": "Server=db;Uid=app;Pwd=[REDACTED]",
+      "secret": "c0nnS3cret"
+    },
+    {
+      "name": "basic authorization",
+      "in": "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+      "want": "Authorization: Basic [REDACTED]",
+      "secret": "dXNlcjpwYXNzd29yZA"
+    },
+    {
+      "name": "key name",
+      "in": "ADMIN_KEY=adm1nK3yValue",
+      "want": "ADMIN_KEY=[REDACTED]",
+      "secret": "adm1nK3yValue"
+    },
+    {
+      "name": "private key",
+      "in": "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
+      "want": "[REDACTED-PRIVATE-KEY]",
+      "secret": "MIIEow"
+    },
+    {
+      "name": "URL password",
+      "in": "postgres://app:hunter2@db:5432/x",
+      "want": "postgres://app:[REDACTED]@db:5432/x"
+    },
+    {
+      "name": "URL scheme in capitals",
+      "in": "HTTPS://user:pw@example.com/",
+      "want": "HTTPS://user:[REDACTED]@example.com/"
+    },
+    {
+      "name": "short JWT",
+      "in": "jwt eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2Q",
+      "want": "jwt [REDACTED-TOKEN]"
+    },
+    {
+      "name": "AWS key between words",
+      "in": "key AKIAABCDEFGHIJKLMNOP end",
+      "want": "key [REDACTED-AWS-KEY] end"
+    },
+    {
+      "name": "API key alone",
+      "in": "sk-abcdefghijklmnop1234",
+      "want": "[REDACTED-API-KEY]"
+    },
+    {
+      "name": "Slack webhook alone",
+      "in": "https://hooks.slack.com/services/T0/B0/abc",
+      "want": "[REDACTED-WEBHOOK]"
+    },
+    {
+      "name": "Discord webhook alone",
+      "in": "https://discord.com/api/webhooks/1/a_b-c",
+      "want": "[REDACTED-WEBHOOK]"
+    },
+    {
+      "name": "old Discord webhook",
+      "in": "https://discordapp.com/api/webhooks/1/abc",
+      "want": "[REDACTED-WEBHOOK]"
+    },
+    {
+      "name": "plain assignment",
+      "in": "password=hunter2",
+      "want": "password=[REDACTED]"
+    },
+    {
+      "name": "quoted value after a colon",
+      "in": "Password: \"hunter2\"",
+      "want": "Password: \"[REDACTED]\""
+    },
+    {
+      "name": "value before a comma",
+      "in": "api_key = abc, next",
+      "want": "api_key = [REDACTED], next"
+    },
+    {
+      "name": "value before a brace",
+      "in": "api-key:abc}",
+      "want": "api-key:[REDACTED]}"
+    },
+    {
+      "name": "two assignments",
+      "in": "secret=a token=b",
+      "want": "secret=[REDACTED] token=[REDACTED]"
+    },
+    {
+      "name": "private key alone",
+      "in": "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
+      "want": "[REDACTED-PRIVATE-KEY]"
+    },
+    {
+      "name": "no secret",
+      "in": "nothing secret here",
+      "want": "nothing secret here"
+    },
+    {
+      "name": "sentence with a new password",
+      "in": "the new password is hunter2",
+      "want": "the new password is [REDACTED]"
+    },
+    {
+      "name": "ordinary text: Plan of 50-app: 0 to add, 1 to change, 0 to destroy",
+      "in": "Plan of 50-app: 0 to add, 1 to change, 0 to destroy",
+      "want": "Plan of 50-app: 0 to add, 1 to change, 0 to destroy"
+    },
+    {
+      "name": "ordinary text: values.image.tag: 1.0.0 \u2192 1.1.0",
+      "in": "values.image.tag: 1.0.0 \u2192 1.1.0",
+      "want": "values.image.tag: 1.0.0 \u2192 1.1.0"
+    },
+    {
+      "name": "ordinary text: http://localhost:8088/api/healthz answered 200",
+      "in": "http://localhost:8088/api/healthz answered 200",
+      "want": "http://localhost:8088/api/healthz answered 200"
+    },
+    {
+      "name": "ordinary text: PASS: 12/12 policy tests",
+      "in": "PASS: 12/12 policy tests",
+      "want": "PASS: 12/12 policy tests"
+    },
+    {
+      "name": "ordinary text: commit 9f3c1e7 plan_sha256 5b1de02a tier T2",
+      "in": "commit 9f3c1e7 plan_sha256 5b1de02a tier T2",
+      "want": "commit 9f3c1e7 plan_sha256 5b1de02a tier T2"
+    },
+    {
+      "name": "ordinary text: empty",
+      "in": "",
+      "want": ""
+    },
+    {
+      "name": "ordinary text: the password is required",
+      "in": "the password is required",
+      "want": "the password is required"
+    },
+    {
+      "name": "ordinary text: the token is expired and the secret is rotated every 90 days",
+      "in": "the token is expired and the secret is rotated every 90 days",
+      "want": "the token is expired and the secret is rotated every 90 days"
+    },
+    {
+      "name": "ordinary text: the token is 5 minutes old",
+      "in": "the token is 5 minutes old",
+      "want": "the token is 5 minutes old"
+    },
+    {
+      "name": "ordinary text: The credential was rotated on 2026-03-02.",
+      "in": "The credential was rotated on 2026-03-02.",
+      "want": "The credential was rotated on 2026-03-02."
+    },
+    {
+      "name": "ordinary text: grep -a file",
+      "in": "grep -a file",
+      "want": "grep -a file"
+    },
+    {
+      "name": "ordinary text: ps -p 1234",
+      "in": "ps -p 1234",
+      "want": "ps -p 1234"
+    },
+    {
+      "name": "ordinary text: tar -a -cf out.tar.gz dir",
+      "in": "tar -a -cf out.tar.gz dir",
+      "want": "tar -a -cf out.tar.gz dir"
+    },
+    {
+      "name": "ordinary text: cp -a source target",
+      "in": "cp -a source target",
+      "want": "cp -a source target"
+    },
+    {
+      "name": "ordinary text: mkdir -p /var/lib/data1",
+      "in": "mkdir -p /var/lib/data1",
+      "want": "mkdir -p /var/lib/data1"
+    },
+    {
+      "name": "ordinary text: ssh -p 2222 ops@host",
+      "in": "ssh -p 2222 ops@host",
+      "want": "ssh -p 2222 ops@host"
+    },
+    {
+      "name": "ordinary text: redis-cli -p 6379 ping",
+      "in": "redis-cli -p 6379 ping",
+      "want": "redis-cli -p 6379 ping"
+    },
+    {
+      "name": "ordinary text: mysql -h db1 -P 3306 paperboat",
+      "in": "mysql -h db1 -P 3306 paperboat",
+      "want": "mysql -h db1 -P 3306 paperboat"
+    },
+    {
+      "name": "ordinary text: redis-cli ping | grep -a PONG1",
+      "in": "redis-cli ping | grep -a PONG1",
+      "want": "redis-cli ping | grep -a PONG1"
+    },
+    {
+      "name": "ordinary text: tool --password --verbose",
+      "in": "tool --password --verbose",
+      "want": "tool --password --verbose"
+    },
+    {
+      "name": "ordinary text: tool --token-ttl 30m",
+      "in": "tool --token-ttl 30m",
+      "want": "tool --token-ttl 30m"
+    },
+    {
+      "name": "ordinary text: | mail relay | relay.example.com | 587 | cnry-bare-7719-qk |",
+      "in": "| mail relay | relay.example.com | 587 | cnry-bare-7719-qk |",
+      "want": "| mail relay | relay.example.com | 587 | cnry-bare-7719-qk |"
+    },
+    {
+      "name": "sentence with is",
+      "in": "the new database password is cnry-prose-3307-hd",
+      "want": "the new database password is [REDACTED]"
+    },
+    {
+      "name": "sentence with was",
+      "in": "the old admin credential was cnry-old-8841-rz and must be rotated",
+      "want": "the old admin credential was [REDACTED] and must be rotated"
+    },
+    {
+      "name": "sentence with now",
+      "in": "The API key is now Zx81kq.",
+      "want": "The API key is now [REDACTED]"
+    },
+    {
+      "name": "sentence in JSON",
+      "in": "{\"line\":\"the token is ab12cd34\"}",
+      "want": "{\"line\":\"the token is [REDACTED]\"}"
+    },
+    {
+      "name": "redis-cli",
+      "in": "redis-cli -h redis.paperboat.svc -a cnry-arg-2290-vv ping",
+      "want": "redis-cli -h redis.paperboat.svc -a [REDACTED] ping"
+    },
+    {
+      "name": "redis-cli keeps the port",
+      "in": "redis-cli -p 6379 -a hunter2 ping",
+      "want": "redis-cli -p 6379 -a [REDACTED] ping"
+    },
+    {
+      "name": "mysql joined",
+      "in": "mysqldump -uroot -phunter2 paperboat",
+      "want": "mysqldump -uroot -p[REDACTED] paperboat"
+    },
+    {
+      "name": "sshpass",
+      "in": "sshpass -p hunter2 ssh ops@host",
+      "want": "sshpass -p [REDACTED] ssh ops@host"
+    },
+    {
+      "name": "long flag",
+      "in": "tool login --password hunter2 --verbose",
+      "want": "tool login --password [REDACTED] --verbose"
+    },
+    {
+      "name": "long flag with prefix",
+      "in": "tool --access-token abc123",
+      "want": "tool --access-token [REDACTED]"
+    },
+    {
+      "name": "long flag with =",
+      "in": "tool --secret=abc123",
+      "want": "tool --secret=[REDACTED]"
+    },
+    {
+      "name": "long flag with a quoted value",
+      "in": "tool login --password \"cnry-f-1\" --verbose",
+      "want": "tool login --password \"[REDACTED]\" --verbose",
+      "secret": "cnry-f-1"
+    },
+    {
+      "name": "long flag with a quoted value, in a JSON string",
+      "in": "{\"cmd\":\"tool login --password \\\"cnry-f-1\\\" --verbose\"}",
+      "want": "{\"cmd\":\"tool login --password \\\"[REDACTED]\\\" --verbose\"}",
+      "secret": "cnry-f-1"
+    },
+    {
+      "name": "long flag with a quoted value, in JSON inside a JSON string",
+      "in": "{\"log\":\"{\\\"cmd\\\":\\\"tool login --password \\\\\\\"cnry-f-1\\\\\\\" --verbose\\\"}\"}",
+      "want": "{\"log\":\"{\\\"cmd\\\":\\\"tool login --password \\\\\\\"[REDACTED]\\\\\\\" --verbose\\\"}\"}",
+      "secret": "cnry-f-1"
+    },
+    {
+      "name": "long flag with a value in single quotes",
+      "in": "tool login --password 'cnry-f-2' --verbose",
+      "want": "tool login --password [REDACTED] --verbose",
+      "secret": "cnry-f-2"
+    },
+    {
+      "name": "long flag with a value in single quotes, in a JSON string",
+      "in": "{\"cmd\":\"tool login --password 'cnry-f-2' --verbose\"}",
+      "want": "{\"cmd\":\"tool login --password [REDACTED] --verbose\"}",
+      "secret": "cnry-f-2"
+    },
+    {
+      "name": "long flag with = before the next flag",
+      "in": "tool login --password=cnry-f-3 --verbose",
+      "want": "tool login --password=[REDACTED] --verbose",
+      "secret": "cnry-f-3"
+    },
+    {
+      "name": "long flag with = before the next flag, in a JSON string",
+      "in": "{\"cmd\":\"tool login --password=cnry-f-3 --verbose\"}",
+      "want": "{\"cmd\":\"tool login --password=[REDACTED] --verbose\"}",
+      "secret": "cnry-f-3"
+    },
+    {
+      "name": "long flag with a quoted value that ends with an escaped backslash",
+      "in": "tool --api-key \"cnry-f-4\\\\\" --verbose",
+      "want": "tool --api-key \"[REDACTED]\" --verbose",
+      "secret": "cnry-f-4"
+    },
+    {
+      "name": "long flag with a quoted value that ends with an escaped backslash, in a JSON string",
+      "in": "{\"cmd\":\"tool --api-key \\\"cnry-f-4\\\\\\\\\\\" --verbose\"}",
+      "want": "{\"cmd\":\"tool --api-key \\\"[REDACTED]\\\" --verbose\"}",
+      "secret": "cnry-f-4"
+    },
+    {
+      "name": "long flag with a quoted value before a line end, in a JSON string",
+      "in": "{\"cmd\":\"tool --password \\\"cnry-f-5\\\"\\nnext line\"}",
+      "want": "{\"cmd\":\"tool --password \\\"[REDACTED]\\\"\\nnext line\"}",
+      "secret": "cnry-f-5"
+    },
+    {
+      "name": "long flag with backslashes before a space",
+      "in": "tool --token cnry-f-6\\\\ next",
+      "want": "tool --token [REDACTED] next",
+      "secret": "cnry-f-6"
+    },
+    {
+      "name": "long flag with an empty quoted value, in a JSON string",
+      "in": "{\"cmd\":\"tool --password \\\"\\\" --verbose\"}",
+      "want": "{\"cmd\":\"tool --password \\\"\\\" --verbose\"}"
+    },
+    {
+      "name": "sentence with a quoted value",
+      "in": "the password is \"cnry4abc\" now",
+      "want": "the password is \"[REDACTED]\" now",
+      "secret": "cnry4abc"
+    },
+    {
+      "name": "sentence with a quoted value, in a JSON string",
+      "in": "{\"msg\":\"the password is \\\"cnry4abc\\\" now\"}",
+      "want": "{\"msg\":\"the password is \\\"[REDACTED]\\\" now\"}",
+      "secret": "cnry4abc"
+    },
+    {
+      "name": "sentence with a quoted value, in JSON inside a JSON string",
+      "in": "{\"log\":\"{\\\"msg\\\":\\\"the password is \\\\\\\"cnry4abc\\\\\\\" now\\\"}\"}",
+      "want": "{\"log\":\"{\\\"msg\\\":\\\"the password is \\\\\\\"[REDACTED]\\\\\\\" now\\\"}\"}",
+      "secret": "cnry4abc"
+    },
+    {
+      "name": "sentence with a quoted word, in a JSON string",
+      "in": "{\"msg\":\"the password is \\\"required\\\"\"}",
+      "want": "{\"msg\":\"the password is \\\"required\\\"\"}"
+    },
+    {
+      "name": "redis-cli with a quoted value",
+      "in": "redis-cli -h redis.paperboat.svc -a \"cnry-r-1\" ping",
+      "want": "redis-cli -h redis.paperboat.svc -a \"[REDACTED]\" ping",
+      "secret": "cnry-r-1"
+    },
+    {
+      "name": "redis-cli with a quoted value, in a JSON string",
+      "in": "{\"cmd\":\"redis-cli -h redis.paperboat.svc -a \\\"cnry-r-1\\\" ping\"}",
+      "want": "{\"cmd\":\"redis-cli -h redis.paperboat.svc -a \\\"[REDACTED]\\\" ping\"}",
+      "secret": "cnry-r-1"
+    },
+    {
+      "name": "redis-cli with a quoted value, in JSON inside a JSON string",
+      "in": "{\"log\":\"{\\\"cmd\\\":\\\"redis-cli -h redis.paperboat.svc -a \\\\\\\"cnry-r-1\\\\\\\" ping\\\"}\"}",
+      "want": "{\"log\":\"{\\\"cmd\\\":\\\"redis-cli -h redis.paperboat.svc -a \\\\\\\"[REDACTED]\\\\\\\" ping\\\"}\"}",
+      "secret": "cnry-r-1"
+    },
+    {
+      "name": "redis-cli with a quoted host and --pass",
+      "in": "redis-cli -h \"redis.paperboat.svc\" --pass \"cnry-r-2\" ping",
+      "want": "redis-cli -h \"redis.paperboat.svc\" --pass \"[REDACTED]\" ping",
+      "secret": "cnry-r-2"
+    },
+    {
+      "name": "redis-cli with a quoted host and --pass, in a JSON string",
+      "in": "{\"cmd\":\"redis-cli -h \\\"redis.paperboat.svc\\\" --pass \\\"cnry-r-2\\\" ping\"}",
+      "want": "{\"cmd\":\"redis-cli -h \\\"redis.paperboat.svc\\\" --pass \\\"[REDACTED]\\\" ping\"}",
+      "secret": "cnry-r-2"
+    },
+    {
+      "name": "mysql with a quoted value",
+      "in": "mysql -uroot -p\"cnry-m-1\" paperboat",
+      "want": "mysql -uroot -p\"[REDACTED]\" paperboat",
+      "secret": "cnry-m-1"
+    },
+    {
+      "name": "mysql with a quoted value, in a JSON string",
+      "in": "{\"cmd\":\"mysql -uroot -p\\\"cnry-m-1\\\" paperboat\"}",
+      "want": "{\"cmd\":\"mysql -uroot -p\\\"[REDACTED]\\\" paperboat\"}",
+      "secret": "cnry-m-1"
+    },
+    {
+      "name": "mysql with a quoted value, in JSON inside a JSON string",
+      "in": "{\"log\":\"{\\\"cmd\\\":\\\"mysql -uroot -p\\\\\\\"cnry-m-1\\\\\\\" paperboat\\\"}\"}",
+      "want": "{\"log\":\"{\\\"cmd\\\":\\\"mysql -uroot -p\\\\\\\"[REDACTED]\\\\\\\" paperboat\\\"}\"}",
+      "secret": "cnry-m-1"
+    },
+    {
+      "name": "mysqldump with a quoted user and a quoted value",
+      "in": "mysqldump -u \"root\" -p \"cnry-m-2\" paperboat",
+      "want": "mysqldump -u \"root\" -p \"[REDACTED]\" paperboat",
+      "secret": "cnry-m-2"
+    },
+    {
+      "name": "mysqldump with a quoted user and a quoted value, in a JSON string",
+      "in": "{\"cmd\":\"mysqldump -u \\\"root\\\" -p \\\"cnry-m-2\\\" paperboat\"}",
+      "want": "{\"cmd\":\"mysqldump -u \\\"root\\\" -p \\\"[REDACTED]\\\" paperboat\"}",
+      "secret": "cnry-m-2"
+    },
+    {
+      "name": "known value in a table cell",
+      "known": [
+        "cnry-bare-7719-qk",
+        "abcdefgh12",
+        "gh12345678",
+        "short",
+        "outer-inner-value-end",
+        "inner-value",
+        "qu\"ote<and>&back\\slash"
+      ],
+      "in": "| relay | 587 | cnry-bare-7719-qk |",
+      "want": "| relay | 587 | [REDACTED] |"
+    },
+    {
+      "name": "known value inside a word",
+      "known": [
+        "cnry-bare-7719-qk",
+        "abcdefgh12",
+        "gh12345678",
+        "short",
+        "outer-inner-value-end",
+        "inner-value",
+        "qu\"ote<and>&back\\slash"
+      ],
+      "in": "xcnry-bare-7719-qky",
+      "want": "x[REDACTED]y"
+    },
+    {
+      "name": "known value two times",
+      "known": [
+        "cnry-bare-7719-qk",
+        "abcdefgh12",
+        "gh12345678",
+        "short",
+        "outer-inner-value-end",
+        "inner-value",
+        "qu\"ote<and>&back\\slash"
+      ],
+      "in": "cnry-bare-7719-qk cnry-bare-7719-qk",
+      "want": "[REDACTED] [REDACTED]"
+    },
+    {
+      "name": "two known values that overlap",
+      "known": [
+        "cnry-bare-7719-qk",
+        "abcdefgh12",
+        "gh12345678",
+        "short",
+        "outer-inner-value-end",
+        "inner-value",
+        "qu\"ote<and>&back\\slash"
+      ],
+      "in": "see abcdefgh12345678 here",
+      "want": "see [REDACTED] here"
+    },
+    {
+      "name": "a known value inside a known value",
+      "known": [
+        "cnry-bare-7719-qk",
+        "abcdefgh12",
+        "gh12345678",
+        "short",
+        "outer-inner-value-end",
+        "inner-value",
+        "qu\"ote<and>&back\\slash"
+      ],
+      "in": "see outer-inner-value-end here",
+      "want": "see [REDACTED] here"
+    },
+    {
+      "name": "a short known value as a word",
+      "known": [
+        "cnry-bare-7719-qk",
+        "abcdefgh12",
+        "gh12345678",
+        "short",
+        "outer-inner-value-end",
+        "inner-value",
+        "qu\"ote<and>&back\\slash"
+      ],
+      "in": "a short word",
+      "want": "a [REDACTED] word"
+    },
+    {
+      "name": "a short known value inside a word",
+      "known": [
+        "cnry-bare-7719-qk",
+        "abcdefgh12",
+        "gh12345678",
+        "short",
+        "outer-inner-value-end",
+        "inner-value",
+        "qu\"ote<and>&back\\slash"
+      ],
+      "in": "shortest shorts",
+      "want": "shortest shorts"
+    },
+    {
+      "name": "raw form of a known value",
+      "known": [
+        "cnry-bare-7719-qk",
+        "abcdefgh12",
+        "gh12345678",
+        "short",
+        "outer-inner-value-end",
+        "inner-value",
+        "qu\"ote<and>&back\\slash"
+      ],
+      "in": "it is qu\"ote<and>&back\\slash.",
+      "want": "it is [REDACTED]."
+    },
+    {
+      "name": "no known value",
+      "known": [
+        "cnry-bare-7719-qk",
+        "abcdefgh12",
+        "gh12345678",
+        "short",
+        "outer-inner-value-end",
+        "inner-value",
+        "qu\"ote<and>&back\\slash"
+      ],
+      "in": "nothing here",
+      "want": "nothing here"
+    },
+    {
+      "name": "JSON form of a known value",
+      "known": [
+        "cnry-bare-7719-qk",
+        "abcdefgh12",
+        "gh12345678",
+        "short",
+        "outer-inner-value-end",
+        "inner-value",
+        "qu\"ote<and>&back\\slash"
+      ],
+      "in": "{\"line\":\"qu\\\"ote\\u003cand\\u003e\\u0026back\\\\slash\"}",
+      "want": "{\"line\":\"[REDACTED]\"}"
+    },
+    {
+      "name": "short known values only as whole tokens",
+      "known": [
+        "",
+        "1234567",
+        "aaaaaaa"
+      ],
+      "in": "port 1234567 and aaaaaaa, not 12345678 or aaaaaaaa",
+      "want": "port [REDACTED] and [REDACTED], not 12345678 or aaaaaaaa"
+    },
+    {
+      "name": "a known value at the length floor",
+      "known": [
+        "",
+        "1234567",
+        "aaaaaaa",
+        "aaaaaaaa"
+      ],
+      "in": "x aaaaaaaa yaaaaaaaay",
+      "want": "x [REDACTED] y[REDACTED]y"
+    },
+    {
+      "name": "short known values as words",
+      "known": [
+        "short",
+        "1234567",
+        ""
+      ],
+      "in": "a short word and 1234567",
+      "want": "a [REDACTED] word and [REDACTED]"
+    },
+    {
+      "name": "short tag values in the tags of a plan",
+      "known": [
+        "dev",
+        "a<b"
+      ],
+      "in": "{\"resource_changes\":[{\"address\":\"module.dev_tools.aws_vpc.devbox\",\"change\":{\"after\":{\"tags_all\":{\"clanker_env\":\"dev-env\",\"note\":\"a\\u003cb\",\"team\":\"dev\"}},\"after_sensitive\":{\"tags_all\":{}}}}]}",
+      "want": "{\"resource_changes\":[{\"address\":\"module.dev_tools.aws_vpc.devbox\",\"change\":{\"after\":{\"tags_all\":{\"clanker_env\":\"dev-env\",\"note\":\"[REDACTED]\",\"team\":\"[REDACTED]\"}},\"after_sensitive\":{\"tags_all\":{}}}}]}"
+    },
+    {
+      "name": "a vertical tab is not a space to RE2",
+      "in": "password=ab\u000bcd and more",
+      "want": "password=[REDACTED] and more"
+    },
+    {
+      "name": "a long s in a name, under (?i)",
+      "in": "pa\u017f\u017fword=hunter2",
+      "want": "pa\u017f\u017fword=[REDACTED]"
+    },
+    {
+      "name": "a Kelvin sign in a name, under (?i)",
+      "in": "TO\u212aEN=abc123",
+      "want": "TO\u212aEN=[REDACTED]"
+    },
+    {
+      "name": "a long s in a sentence, under (?i)",
+      "in": "the pa\u017f\u017fword is abc123",
+      "want": "the pa\u017f\u017fword is [REDACTED]"
+    },
+    {
+      "name": "the JSON form of a known value with a line separator",
+      "known": [
+        "line\u2028separator"
+      ],
+      "in": "{\"v\":\"line\\u2028separator\"}",
+      "want": "{\"v\":\"[REDACTED]\"}"
+    }
+  ],
+  "values": [
+    {
+      "name": "inside a word with dashes",
+      "values": [
+        "agent",
+        "ent",
+        "id"
+      ],
+      "in": "module.agent-identities.aws_iam_role.this",
+      "want": "module.agent-identities.aws_iam_role.this"
+    },
+    {
+      "name": "inside a word",
+      "values": [
+        "dev"
+      ],
+      "in": "devops abdev devbox dev_tools",
+      "want": "devops abdev devbox dev_tools"
+    },
+    {
+      "name": "a part of a file name",
+      "values": [
+        "dev"
+      ],
+      "in": "envs/dev.tfvars",
+      "want": "envs/dev.tfvars"
+    },
+    {
+      "name": "inside a word of other letters",
+      "values": [
+        "caf"
+      ],
+      "in": "caf\u00e9",
+      "want": "caf\u00e9"
+    },
+    {
+      "name": "inside a version",
+      "values": [
+        "3"
+      ],
+      "in": "v1.2.3 and 3.1",
+      "want": "v1.2.3 and 3.1"
+    },
+    {
+      "name": "quoted JSON value",
+      "values": [
+        "dev"
+      ],
+      "in": "{\"team\":\"dev\"}",
+      "want": "{\"team\":\"X\"}"
+    },
+    {
+      "name": "after =",
+      "values": [
+        "dev"
+      ],
+      "in": "team=dev",
+      "want": "team=X"
+    },
+    {
+      "name": "HCL of a plan",
+      "values": [
+        "dev"
+      ],
+      "in": "  + \"team\" = \"dev\"",
+      "want": "  + \"team\" = \"X\""
+    },
+    {
+      "name": "between spaces",
+      "values": [
+        "dev"
+      ],
+      "in": "the dev team",
+      "want": "the X team"
+    },
+    {
+      "name": "start and end",
+      "values": [
+        "dev"
+      ],
+      "in": "dev\tteam dev",
+      "want": "X\tteam X"
+    },
+    {
+      "name": "end of a sentence",
+      "values": [
+        "dev"
+      ],
+      "in": "the team is dev.",
+      "want": "the team is X."
+    },
+    {
+      "name": "directory of a path",
+      "values": [
+        "dev"
+      ],
+      "in": "envs/dev/main.tf C:\\dev\\x",
+      "want": "envs/X/main.tf C:\\X\\x"
+    },
+    {
+      "name": "list",
+      "values": [
+        "dev"
+      ],
+      "in": "[dev, dev; (dev)] {dev}",
+      "want": "[X, X; (X)] {X}"
+    },
+    {
+      "name": "a flag",
+      "values": [
+        "dev"
+      ],
+      "in": "tool --dev -dev",
+      "want": "tool --X -X"
+    },
+    {
+      "name": "value with a dash",
+      "values": [
+        "a-b"
+      ],
+      "in": "tag=a-b, xa-b a-bc a-b.",
+      "want": "tag=X, xa-b a-bc X."
+    },
+    {
+      "name": "value with a symbol",
+      "values": [
+        "@ops"
+      ],
+      "in": "cc @ops and x@ops",
+      "want": "cc X and xX"
+    },
+    {
+      "name": "two in a row",
+      "values": [
+        "dev"
+      ],
+      "in": "dev dev",
+      "want": "X X"
+    },
+    {
+      "name": "long value inside a word",
+      "values": [
+        "long-value-01"
+      ],
+      "in": "xlong-value-01y long-value-01",
+      "want": "xXy X"
+    },
+    {
+      "name": "empty values",
+      "values": [
+        "",
+        ""
+      ],
+      "in": "a text",
+      "want": "a text"
+    },
+    {
+      "name": "short values with no letter and no digit",
+      "values": [
+        "/",
+        "{}",
+        " ",
+        "--",
+        "_"
+      ],
+      "in": "a/b {} c -- d_e \"tags_all\":{}",
+      "want": "a/b {} c -- d_e \"tags_all\":{}"
+    },
+    {
+      "name": "long value with no letter and no digit",
+      "values": [
+        "--------"
+      ],
+      "in": "x--------y",
+      "want": "xXy"
+    },
+    {
+      "name": "empty and short",
+      "values": [
+        "",
+        "dev"
+      ],
+      "in": "a dev",
+      "want": "a X"
+    },
+    {
+      "name": "no value",
+      "values": [],
+      "in": "a dev",
+      "want": "a dev"
+    },
+    {
+      "name": "short inside short",
+      "values": [
+        "dev",
+        "dev-ops"
+      ],
+      "in": "team=dev-ops and dev, devs",
+      "want": "team=X and X, devs"
+    },
+    {
+      "name": "short inside short, other order",
+      "values": [
+        "dev-ops",
+        "dev"
+      ],
+      "in": "team=dev-ops and dev, devs",
+      "want": "team=X and X, devs"
+    },
+    {
+      "name": "short inside long",
+      "values": [
+        "dev",
+        "team-dev-value"
+      ],
+      "in": "team-dev-value dev x-dev-y",
+      "want": "X X x-dev-y"
+    },
+    {
+      "name": "overlap of two long values",
+      "values": [
+        "abcdefgh12",
+        "gh12345678"
+      ],
+      "in": "abcdefgh12345678",
+      "want": "X"
+    },
+    {
+      "name": "escaped <",
+      "values": [
+        "a<b"
+      ],
+      "in": "{\"note\":\"a\\u003cb\"}",
+      "want": "{\"note\":\"X\"}"
+    },
+    {
+      "name": "escaped < inside a word",
+      "values": [
+        "a<b"
+      ],
+      "in": "{\"note\":\"xa\\u003cby\"}",
+      "want": "{\"note\":\"xa\\u003cby\"}"
+    },
+    {
+      "name": "escaped quote",
+      "values": [
+        "\"q\""
+      ],
+      "in": "{\"note\":\"\\\"q\\\"\"}",
+      "want": "{\"note\":\"X\"}"
+    },
+    {
+      "name": "escaped backslash",
+      "values": [
+        "a\\b"
+      ],
+      "in": "{\"path\":\"a\\\\b\"}",
+      "want": "{\"path\":\"X\"}"
+    },
+    {
+      "name": "after an escaped line end",
+      "values": [
+        "dev"
+      ],
+      "in": "\"first\\ndev\\tthen\"",
+      "want": "\"first\\nX\\tthen\""
+    },
+    {
+      "name": "after an escaped <",
+      "values": [
+        "dev"
+      ],
+      "in": "\"\\u003cdev\\u003e\"",
+      "want": "\"\\u003cX\\u003e\""
+    },
+    {
+      "name": "JSON inside a JSON string",
+      "values": [
+        "dev"
+      ],
+      "in": "{\"log\":\"{\\\"team\\\":\\\"dev\\\"}\"}",
+      "want": "{\"log\":\"{\\\"team\\\":\\\"X\\\"}\"}"
+    },
+    {
+      "name": "a word after an escape",
+      "values": [
+        "dev"
+      ],
+      "in": "\"x\\ndevs\"",
+      "want": "\"x\\ndevs\""
+    },
+    {
+      "name": "a superscript digit is not a digit",
+      "values": [
+        "dev"
+      ],
+      "in": "dev\u00b2 dev",
+      "want": "X\u00b2 X"
+    },
+    {
+      "name": "a short value at the end after a joiner",
+      "values": [
+        "dev"
+      ],
+      "in": "dev- dev.",
+      "want": "X- X."
+    },
+    {
+      "name": "a short value of one letter at the start",
+      "values": [
+        "a"
+      ],
+      "in": "a-b a",
+      "want": "a-b X"
+    }
+  ],
+  "json": [
+    {
+      "name": "a line end after a named secret",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"diff\":\"+ADMIN_KEY=x\\n+replicas = 3\"}",
+      "want": "{\"diff\":\"+ADMIN_KEY=[REDACTED]\\n+replicas = 3\"}"
+    },
+    {
+      "name": "a webhook before a line end",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"log\":\"see https://hooks.example.com/x\\nnext line\"}",
+      "want": "{\"log\":\"see [REDACTED-WEBHOOK]\\nnext line\"}"
+    },
+    {
+      "name": "a tab after a named secret",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"log\":\"a\\tADMIN_KEY=x\\tb\"}",
+      "want": "{\"log\":\"a\\tADMIN_KEY=[REDACTED]\\tb\"}"
+    },
+    {
+      "name": "a quoted key in a log line",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"debug_session\":\"{\\\"msg\\\":\\\"x\\\",\\\"password\\\":\\\"cnry-js-2207-hv\\\"}\"}",
+      "want": "{\"debug_session\":\"{\\\"msg\\\":\\\"x\\\",\\\"password\\\":\\\"[REDACTED]\\\"}\"}"
+    },
+    {
+      "name": "a quoted value of a long flag",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"log\":\"tool login --password \\\"hunter2\\\" --verbose\"}",
+      "want": "{\"log\":\"tool login --password \\\"[REDACTED]\\\" --verbose\"}"
+    },
+    {
+      "name": "a quoted value of redis-cli",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"log\":\"redis-cli -h r -a \\\"hunter2\\\" ping\"}",
+      "want": "{\"log\":\"redis-cli -h r -a \\\"[REDACTED]\\\" ping\"}"
+    },
+    {
+      "name": "a quoted value of mysql",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"log\":\"mysql -u root -p\\\"hunter2\\\" db\"}",
+      "want": "{\"log\":\"mysql -u root -p\\\"[REDACTED]\\\" db\"}"
+    },
+    {
+      "name": "a quoted value in a sentence",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"note\":\"the password is \\\"abc123\\\"\"}",
+      "want": "{\"note\":\"the password is \\\"[REDACTED]\\\"\"}"
+    },
+    {
+      "name": "a value under a key that names a secret",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"password\":\"hunter2\",\"note\":\"ok\"}",
+      "want": "{\"password\":\"[REDACTED]\",\"note\":\"ok\"}"
+    },
+    {
+      "name": "a value under a nested key",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"a\":{\"api_key\":\"k-123 rest\"}}",
+      "want": "{\"a\":{\"api_key\":\"[REDACTED] rest\"}}"
+    },
+    {
+      "name": "an item of an array has no name",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"password\":[\"x y\"]}",
+      "want": "{\"password\":[\"x y\"]}"
+    },
+    {
+      "name": "a key that is a known value",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"key-known-5512\":\"x\"}",
+      "want": "{\"[REDACTED]\":\"x\"}"
+    },
+    {
+      "name": "a known value in an array",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "[\"x\",\"known-array-7781\"]",
+      "want": "[\"x\",\"[REDACTED]\"]"
+    },
+    {
+      "name": "a short known value as a whole string",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"team\":\"dev\",\"env\":\"devbox\"}",
+      "want": "{\"team\":\"[REDACTED]\",\"env\":\"devbox\"}"
+    },
+    {
+      "name": "numbers, true, false and null stay",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"token\":12345,\"secret\":true,\"password\":null,\"n\":-1.5e3,\"b\":false}",
+      "want": "{\"token\":12345,\"secret\":true,\"password\":null,\"n\":-1.5e3,\"b\":false}"
+    },
+    {
+      "name": "the keys keep their order",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"z\":\"1\",\"a\":\"2\"}",
+      "want": "{\"z\":\"1\",\"a\":\"2\"}"
+    },
+    {
+      "name": "the escapes of json.Marshal stay",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"a\":\"\\u003cb\\u003e \\u0026 \\u2028 \\u2029 \\u0001 \\\\ \\\"\"}",
+      "want": "{\"a\":\"\\u003cb\\u003e \\u0026 \\u2028 \\u2029 \\u0001 \\\\ \\\"\"}"
+    },
+    {
+      "name": "a string at the top",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "\"password=x\"",
+      "want": "\"password=[REDACTED]\""
+    },
+    {
+      "name": "empty containers",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"a\":[],\"b\":{},\"c\":\"\"}",
+      "want": "{\"a\":[],\"b\":{},\"c\":\"\"}"
+    },
+    {
+      "name": "an empty key",
+      "known": [
+        "key-known-5512",
+        "known-array-7781",
+        "dev"
+      ],
+      "in": "{\"\":\"x\"}",
+      "want": "{\"\":\"x\"}"
+    }
+  ],
+  "cut": [
+    {
+      "name": "short text",
+      "in": "password=hunter2",
+      "limit": 100,
+      "want": "password=[REDACTED]"
+    },
+    {
+      "name": "the limit is the length of the scrubbed text",
+      "in": "password=hunter2",
+      "limit": 19,
+      "want": "password=[REDACTED]"
+    },
+    {
+      "name": "the raw text is longer than the limit",
+      "in": "password=hunter2secretvalue",
+      "limit": 19,
+      "want": "password=[REDACTED]"
+    },
+    {
+      "name": "cut after a replacement",
+      "in": "password=hunter2 and more",
+      "limit": 20,
+      "want": "password=[REDACTED] ..."
+    },
+    {
+      "name": "cut inside a replacement",
+      "in": "password=hunter2 and more",
+      "limit": 15,
+      "want": "password=..."
+    },
+    {
+      "name": "cut at the start of a replacement",
+      "in": "key AKIAIOSFODNN7EXAMPLE x",
+      "limit": 4,
+      "want": "key ..."
+    },
+    {
+      "name": "cut at the end of a replacement",
+      "in": "key AKIAIOSFODNN7EXAMPLE x",
+      "limit": 22,
+      "want": "key [REDACTED-AWS-KEY]..."
+    },
+    {
+      "name": "cut inside a known value",
+      "known": [
+        "cnry-cut-7719-qk"
+      ],
+      "in": "relay | cnry-cut-7719-qk | done",
+      "limit": 14,
+      "want": "relay | ..."
+    },
+    {
+      "name": "cut inside a private key",
+      "in": "key -----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
+      "limit": 40,
+      "want": "key [REDACTED-PRIVATE-KEY]"
+    },
+    {
+      "name": "cut inside the replacement of a private key",
+      "in": "key -----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
+      "limit": 10,
+      "want": "key ..."
+    },
+    {
+      "name": "cut inside a character",
+      "in": "a\u00e9",
+      "limit": 2,
+      "want": "a..."
+    },
+    {
+      "name": "cut after a character",
+      "in": "a\u00e9b",
+      "limit": 3,
+      "want": "a\u00e9..."
+    },
+    {
+      "name": "cut inside a character of four bytes",
+      "in": "a\ud83d\ude00b",
+      "limit": 4,
+      "want": "a..."
+    },
+    {
+      "name": "limit zero",
+      "in": "text",
+      "limit": 0,
+      "want": "..."
+    },
+    {
+      "name": "empty text",
+      "in": "",
+      "limit": 0,
+      "want": ""
+    },
+    {
+      "name": "brackets that are not a replacement",
+      "in": "[REDACTED-x] text",
+      "limit": 5,
+      "want": "[REDA..."
+    }
+  ]
+}

@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,12 +23,18 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/tofu"
 )
 
-// DefaultNanos is the Nanos release whose kernel the image of the core boots.
-const DefaultNanos = "0.1.56"
+// DefaultNanos is the Nanos release whose kernel the image of the core boots: the kernel of
+// the disk image of a release, and the default of a build from a checkout.
+const DefaultNanos = release.Nanos
 
-// fallbackNanos is the release of Nanos to choose when the kernel of DefaultNanos does not
-// boot on EC2 (#133).
-const fallbackNanos = "0.1.55"
+// releaseNanos returns the kernel of the disk image of a release, or DefaultNanos for a
+// development build. Another kernel makes the image with ops.
+func releaseNanos(manifest *release.Manifest) string {
+	if manifest == nil {
+		return DefaultNanos
+	}
+	return manifest.CoreImage.Nanos
+}
 
 // InstallSteps are the steps of the installation, in order. The wizard lists them.
 var InstallSteps = []string{
@@ -38,8 +46,11 @@ var InstallSteps = []string{
 	"Put the images of the application into the account",
 	"Make the machine image of the core",
 	"Apply layer 00-bootstrap",
+	"Take a snapshot of the database before the upgrade",
+	"Apply the parameters of the database",
 	"Start the control plane (phase 2)",
 	"Check the dashboard through the load balancer",
+	"Remove the old machine images of the core",
 }
 
 // LayerRequest names an environment on AWS for the commands of its layers.
@@ -68,13 +79,14 @@ type LayerRequest struct {
 type Layers interface {
 	Bootstrap(ctx context.Context, request LayerRequest) error
 	Destroy(ctx context.Context, request LayerRequest) error
+	// Source returns the files of the repository whose layers Bootstrap and Destroy apply:
+	// a checkout, or the files that this binary carries.
+	Source() fs.FS
 }
 
 // Installer creates and removes the home of the control plane on AWS. The wizard and
 // `clanker install --cloud aws` run the same steps.
 type Installer struct {
-	// CLI runs the aws program. Nil means the real program.
-	CLI CLI
 	// SDK makes the clients of the AWS SDK. Without it, the installer cannot check the
 	// sign-in.
 	SDK *SDK
@@ -144,10 +156,22 @@ type InstallInput struct {
 	// T3Approvers is the number of people who must approve a change of tier T3: 1 or 2.
 	// Zero keeps the number of home.tfvars, or gives DefaultT3Approvers.
 	T3Approvers int
-	Nanos       string
+	// DatabaseClass is the class of the database: db.t4g.micro for a test environment,
+	// db.t4g.small for production. Empty keeps the class of home.tfvars, or gives
+	// DefaultDatabaseClass.
+	DatabaseClass string
+	// BackupDays is the number of days of the automatic backups of the database, 7 to 35.
+	// Zero keeps the number of home.tfvars, or gives DefaultBackupDays.
+	BackupDays int
+	// MultiAZ chooses a standby database in a second zone. Nil keeps the choice of
+	// home.tfvars, or one zone.
+	MultiAZ *bool
+	Nanos   string
 	// Downgrade confirms that the run may replace the core that runs with the core of an
 	// older release. Without it the installer refuses such a run.
 	Downgrade bool
+	// NoFinalSnapshot says that the removal deletes the database without a final snapshot.
+	NoFinalSnapshot bool
 	// Source is a checkout of this repository, for development: the runner image, the
 	// binary of the core and the images of the application are then built from it. Empty
 	// deploys the release of this binary, which a development build does not have.
@@ -208,9 +232,32 @@ type installRecord struct {
 	Application string `json:"application_release"`
 	// Images are the machine images that the installer built and did not remove.
 	Images []recordedImage `json:"images"`
+	// UnfinishedSnapshots are the snapshots of uploads of the disk image of the core that
+	// did not end with an image. The next run and the removal delete them.
+	UnfinishedSnapshots []string `json:"unfinished_snapshots,omitempty"`
+	// CheckedImages are the machine images of the core that passed the health check, the
+	// latest first: the image that runs and the image before it, which the pruning keeps
+	// for a rollback. PrunedSnapshots are the snapshots of images that the pruning
+	// deregistered and that AWS did not delete. The next run and the removal delete them.
+	CheckedImages   []string `json:"checked_core_images,omitempty"`
+	PrunedSnapshots []string `json:"pruned_snapshots,omitempty"`
 	// Applied are the inputs of phase 2 of the last apply of the home stack.
-	Applied   phaseVars `json:"applied"`
-	Installed bool      `json:"installed"`
+	Applied phaseVars `json:"applied"`
+	// BootstrapCode is the SHA-256 of the code of 00-bootstrap at its last apply
+	// (bootstrapCode). Settings is the SHA-256 of each setting that the last phase 2 wrote
+	// from the inputs of the installer, by its name (settingDigests): never a value. A
+	// record of an earlier version has neither.
+	BootstrapCode string            `json:"bootstrap_code_sha256,omitempty"`
+	Settings      map[string]string `json:"settings_sha256,omitempty"`
+	// DatabaseCode is the SHA-256 of the settings of the database in the home stack at the
+	// last apply of phase 1 (databaseCode). A record of an earlier version has none.
+	DatabaseCode string `json:"database_code_sha256,omitempty"`
+	// UpgradeSnapshot is the snapshot of the database that a run takes before phase 2 of an
+	// upgrade, until the run ends. FinalSnapshot is the snapshot that the removal took; the
+	// record keeps it after the removal, until a new installation starts.
+	UpgradeSnapshot string `json:"upgrade_snapshot,omitempty"`
+	FinalSnapshot   string `json:"final_snapshot,omitempty"`
+	Installed       bool   `json:"installed"`
 }
 
 func readRecord(path string) (installRecord, error) {
@@ -249,20 +296,20 @@ func (i *Installer) opentofu() tofu.Finder {
 	return finder
 }
 
-func (i *Installer) home(env string) (awsHome, error) {
+func (i *Installer) home(env string) (stackHome, error) {
 	root := i.Root
 	if root == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return awsHome{}, fmt.Errorf("find the home directory: %w", err)
+			return stackHome{}, fmt.Errorf("find the home directory: %w", err)
 		}
 		root = filepath.Join(home, ".clanker", "aws")
 	}
 	if !envNamePattern.MatchString(env) {
-		return awsHome{}, fmt.Errorf("the environment name %q is not valid: use 3 to 24 "+
+		return stackHome{}, fmt.Errorf("the environment name %q is not valid: use 3 to 24 "+
 			"lowercase letters, digits or hyphens, and start with a letter", env)
 	}
-	return awsHome{dir: filepath.Join(root, env)}, nil
+	return stackHome{dir: filepath.Join(root, env)}, nil
 }
 
 // Defaults reads home.tfvars of an environment: the values that an empty input takes.
@@ -327,6 +374,11 @@ func merge(in InstallInput, saved HomeVars) HomeVars {
 	}
 	vars.ZoneID = pick(in.ZoneID, saved.ZoneID)
 	vars.T3Approvers = cmp.Or(in.T3Approvers, saved.T3Approvers, DefaultT3Approvers)
+	vars.DatabaseClass = cmp.Or(in.DatabaseClass, saved.DatabaseClass, DefaultDatabaseClass)
+	vars.BackupDays = cmp.Or(in.BackupDays, saved.BackupDays, DefaultBackupDays)
+	if in.MultiAZ != nil {
+		vars.MultiAZ = *in.MultiAZ
+	}
 	mergeModel(in, saved, &vars)
 	if len(in.Subnets) > 0 {
 		vars.Subnets = in.Subnets
@@ -419,15 +471,64 @@ func layerVariables(vars HomeVars, outputs HomeOutputs, operator string) (map[st
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{"existing_network_id": vars.Network,
+	variables := map[string]string{"existing_network_id": vars.Network,
 		"existing_private_subnet_ids": string(subnets), "image_registry": outputs.ImageRegistry,
-		"instance_tags": string(tags), "operator_principal_arn": operator}, nil
+		"required_tags": string(tags), "operator_principal_arn": operator}
+	maps.Copy(variables, recordVariables(vars, outputs))
+	api, err := clusterAPIVariables(vars, outputs)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(variables, api)
+	return variables, nil
 }
 
-// weeklyPrice is the price of one week of what runs all the time.
-func weeklyPrice() float64 {
+// clusterAPIVariables are the inputs of the private API server of 20-cluster (#398), as
+// settings.tf of the home stack makes them: the access ranges, and the security groups of
+// the core, of the runners and of the router that it knows.
+func clusterAPIVariables(vars HomeVars, outputs HomeOutputs) (map[string]string, error) {
+	ranges, err := json.Marshal(append([]string{}, vars.AccessCIDRs...))
+	if err != nil {
+		return nil, err
+	}
+	groups := []string{}
+	for _, group := range []string{outputs.CoreGroup, outputs.RunnerGroup, vars.RouterGroup} {
+		if group != "" {
+			groups = append(groups, group)
+		}
+	}
+	encoded, err := json.Marshal(groups)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"cluster_api_cidrs": string(ranges),
+		"cluster_api_security_group_ids": string(encoded)}, nil
+}
+
+// recordVariables are the inputs of the record of the applications of the packs: the zone of
+// the installation and the domain of the host names of the packs, which is the host name of
+// the dashboard, src-<env>.<zone>. 00-bootstrap lets applier-40-platform change only the
+// record *.<app_domain>, and 40-platform makes it. Without the zone or a URL of the core with
+// a DNS name there are none, as for a record of an installation that has not applied the
+// home stack.
+func recordVariables(vars HomeVars, outputs HomeOutputs) map[string]string {
+	domain := ""
+	if parsed, err := url.Parse(outputs.CoreURL); err == nil {
+		domain = strings.ToLower(parsed.Hostname())
+	}
+	if vars.ZoneID == "" || !dnsDomain.MatchString(domain) {
+		return map[string]string{}
+	}
+	return map[string]string{"dns_zone_id": vars.ZoneID, "app_domain": domain}
+}
+
+// dnsDomain is a DNS domain in lowercase, as the layers check app_domain. An address is not.
+var dnsDomain = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}$`)
+
+// weeklyPrice is the price of one week of what runs all the time with the inputs.
+func weeklyPrice(vars HomeVars) float64 {
 	total := 0.0
-	for _, line := range homeStackPrices() {
+	for _, line := range homeStackPrices(shapeOf(vars)) {
 		total += line.Weekly
 	}
 	return total

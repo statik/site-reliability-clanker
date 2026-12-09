@@ -4,41 +4,145 @@ This directory is the content of the `runbooks` repository in the forge.
 
 | Path | Content |
 |---|---|
-| `jobs/` | One runbook for each pair of files: `<name>.json` is the definition and `<name>.sh` is the script. This directory is empty here: the runbooks come from the application pack (`apps/paperboat/runbooks/` for the example application), and the control plane puts them in `jobs/` when it seeds the repository |
+| `jobs/<pack>/` | The runbooks of one application pack, one for each pair of files: `<name>.json` is the definition and `<name>.sh` is the script. This directory is empty here: the runbooks come from the packs (`apps/paperboat/runbooks/` for the example application). The control plane puts the runbooks of each pack of the first start in `jobs/<pack>/` when it seeds the repository, and those of a pack that it adds later when the addition merges (`docs/PACKS.md` C.8). A new release brings the runbooks of each installed pack at its version in a pull request ("The update of this repository" below) |
 | `policy/` | The rules that give a plan its risk tier (Rego) |
-| `policy/approvals.json` | The number of approvers that a tier T3 change needs |
+| `policy/approvals.json` | The number of approvers that a tier T3 change needs, and the tiers that a person may approve through the MCP server |
 | `policy/maintenance-windows.json` | The weekly windows in which a tier T3 change can apply. The file is optional and this directory does not have it |
 | `notifications/routes.json` | Who is told about which event |
 
 ## The approval settings
 
-`policy/approvals.json` has one key:
+`policy/approvals.json` has the key `t3_approvers` and the optional key
+`mcp_approve_tiers`:
 
 ```json
-{"t3_approvers": 2}
+{"t3_approvers": 2, "mcp_approve_tiers": ["T1", "T2", "T3"]}
 ```
 
-The value is the number of different approvers that a tier T3 change needs. The allowed
-values are 1 and 2. A repository without the file needs two approvers. The control plane
-reads the file at the head of `main` each time that it needs the number.
+`t3_approvers` is the number of different approvers that a tier T3 change needs. The
+allowed values are 1 and 2. A repository without the file needs two approvers. The control
+plane reads the file at the head of `main` each time that it needs the number.
+
+`mcp_approve_tiers` lists the tiers that a person may approve through the MCP server
+(`docs/MCP.md`). The names are `T0` to `T3`, each one time, in any order. A file without
+the key, as each file from before the key, allows `T1`, `T2` and `T3`. An empty list, `[]`,
+means that no approval comes through MCP. An approval through MCP counts as the approval
+of the person of the token, under the same rules as an approval in the dashboard. It is
+refused for a work item that the same person asked for through MCP, at every tier, whatever
+the list says.
 
 A file that is not valid is an error. This includes text that is not JSON, a key that is
-not `t3_approvers`, a value that is not 1 or 2, and data after the object. While the file
-is not valid, no work item is approved and the broker issues no apply grant.
+not `t3_approvers` or `mcp_approve_tiers`, a key that comes twice, a missing
+`t3_approvers`, a value of `t3_approvers` that is not 1 or 2, a value of
+`mcp_approve_tiers` that is not a list of strings, a name in the list that is not a tier,
+a tier twice in the list, and data after the object. While the file is not valid, no work
+item is approved, no approval comes through MCP and the broker issues no apply grant.
 
-Tier T2 always needs one approver. No other tier has a setting.
+Tier T2 always needs one approver. No other tier has a number of approvers.
 
-The control plane copies this directory into the forge only at the first start. The
-setting `CLANKER_T3_APPROVERS` of that start (1 or 2) replaces this file: the forge gets
-`{"t3_approvers": N}` with the number of the setting. The wizard and `clanker install
---cloud aws --t3-approvers N` give the setting, with 1 as their default. On AWS it is a
-parameter in Parameter Store. Without the setting, as with `make demo`, the forge gets the
-file of this directory, which says 2. A setting that is not 1 or 2 stops each start.
+The value of `t3_approvers` also says whether one person approves alone. A run of a runbook
+that no standing approval covers needs the approvers of its tier and at least one. With
+`2`, the person who asked for the run does not count, so another approver decides. With
+`1`, the person who asked may approve the run.
 
-After the first start the file in the forge rules. A new value of the setting changes
-nothing, and the control plane logs a warning when the setting and the file differ. Until a
-pull request on the `runbooks` repository is possible, the number cannot change after the
-first start.
+The tier rules (`policy/tier.rego`) give a change of this file a tier, with the input kind
+`approval-settings` and the content of the file before and after the change. A change that
+lets a person approve tier T2 or T3 through MCP is tier T3, with the rule
+`mcp-approvals-widen`: the approvers of tier T3 decide on it. The removal of the key widens
+the list to its default. A change that lowers `t3_approvers` is tier T3 too, with the rule
+`t3-approvers-lowered` (owner, 2026-12-04); a file without the key, or no file, counts as 2.
+Each other change of the file is tier T2, with the rule `approval-settings`, also a change
+that raises `t3_approvers`.
+
+The control plane copies this directory into the forge at the first start, and a new
+release brings its changes in a pull request ("The update of this repository" below). The
+setting `CLANKER_T3_APPROVERS` of a start (1 or 2) replaces this file: the forge gets
+`{"t3_approvers": N}` with the number of the setting, and the default list of
+`mcp_approve_tiers`. The wizard and `clanker install --cloud aws --t3-approvers N` give the
+setting, with 1 as their default. On AWS it is a parameter in Parameter Store. Without the
+setting, as with `make demo`, the forge gets the file of this directory, which says 2. A
+setting that is not 1 or 2 stops each start.
+
+After the first start the file in the forge rules, and the control plane logs a warning
+when the setting and the file differ. A new value of the setting reaches the forge only
+through the update of this repository: the release tree has the file of the setting, so the
+pull request of the next start proposes it, and a person approves it. To change the file
+otherwise, a person proposes a change with git (`docs/GIT.md`, "Change a policy").
+
+## A change of this repository
+
+A person proposes a change of this repository with a push of a branch `propose/<name>`
+(`docs/GIT.md`). The pull request is a work item of kind `runbooks-change` without layers.
+The control plane checks the files of the branch, merged with `main`, as it reads them:
+
+- The Rego files of `policy/` compile together in strict mode, as `opa check --strict`
+  does, tests too. A rule cannot call `http.send`, `net.lookup_ip_addr` or `opa.runtime`:
+  a rule decides from its input. The rules `data.clanker.tier.decision`,
+  `data.clanker.tier.create_only` and `data.clanker.guard.refusals` must exist.
+- `policy/approvals.json` and `policy/maintenance-windows.json`, when they exist, are valid
+  as the sections above say. The parser of the control plane is their schema.
+- `notifications/routes.json` exists and is valid.
+- `jobs/` has one directory for each pack, and each holds a definition `<name>.json` and a
+  script `<name>.sh` for each runbook, and nothing else. Each definition is valid.
+
+A change that does not pass waits in ChangesRequested with the problems.
+
+The tier rules at `main` give the change its tier, never the rules of the change.
+`policy/repository.rego` has the rules for the input kind `runbooks-change`, with the
+changed paths (`paths`) and the runbooks that have a standing approval (`standing`):
+
+| Change | Tier | Rule |
+|---|---|---|
+| A Rego file of `policy/` that is not a test | T3 | `policy-rules` |
+| A runbook that has a standing approval, its definition or its script | T3 | `standing-runbook` |
+| `policy/approvals.json`, so that a person may approve tier T2 or T3 through MCP | T3 | `mcp-approvals-widen` |
+| `policy/approvals.json`, with fewer approvers of tier T3 | T3 | `t3-approvers-lowered` |
+| Each other change | T2 | `runbooks-change` |
+
+For a change of `policy/approvals.json` the control plane also evaluates the rules of
+`policy/tier.rego` for the input kind `approval-settings`, with the file before and after the
+change (`approvals.before` and `approvals.after`; `{}` for no file). A missing key counts as
+its default: two approvers of tier T3, and `T1`, `T2` and `T3` through MCP. The higher tier
+wins. No rule makes a change of this repository less than T2. When the rules at `main` give
+no decision for the change, as the rules from before these sections do, or cannot be
+evaluated, the change is T3 with the rule `unclassified-runbooks-change`.
+
+An approved change merges at the commit that the approvals cover. A change of tier T3 does
+not wait for a maintenance window. When `main` moved after the check, the control plane
+checks the change again, and the approvals of the earlier commit do not count. A merge that
+removes a runbook drops its standing approval. Then the control plane loads the policy at the
+new head of `main`, which it reads each time that it needs the policy, and records the event
+`policy.reloaded`. A failure of that load ends the work item Failed, and the control plane
+does not revert the merge: fix forward with another change.
+
+## The update of this repository
+
+A release of the control plane brings this directory and the runbooks of each installed pack
+into the forge, as it brings the platform code (`docs/PLAN.md` section 12, row Forge):
+
+- The release tree is this directory, with the approvals file of the setting of the start
+  when it has one, and `jobs/<pack>/` with the runbooks of each installed pack at the
+  version of the release.
+- The branch `upstream` holds the release tree of the release that the control plane
+  imported last. When the tree of a start differs, the control plane commits it on
+  `upstream` and opens the pull request "Update the runbooks and the policies to release X"
+  from `platform-update/<release>-<commit>`, the three-way merge of the release with `main`.
+  The changes of people on `main` stay. A file that both sides changed in ways that do not
+  combine keeps the version of `main`; the title, the description and a finding name it.
+- The work item has the kind `runbooks-update` and takes the path of a change of this
+  repository: the check, the tier of the rules at `main`, the approval of a person, the
+  merge and the load of the policy. It never merges without an approval. The update of a
+  newer release that waits for approval supersedes an older one that did not merge.
+- When an addition or a removal of a pack merges, the control plane also records the
+  release tree with the packs of `main` on `upstream`, so the next release merges the
+  changed runbooks of a pack with no conflict. The addition and the removal still commit
+  the runbooks of the pack, under the approval of their own pull request.
+- A repository from before the updates has no `upstream`. The start gives it one at the
+  head of `main`, after it moved the runbooks of the first pack to `jobs/<pack>/`, because
+  until then only the control plane wrote to `main`. Its first update brings the runbooks
+  of each pack that has none, the runbooks of new pack versions and the policies of the
+  release. Its rules at `main` have no section for a change of this repository, so that
+  update is tier T3.
 
 ## The maintenance windows
 
@@ -90,8 +194,8 @@ no tier T3 change that waits is applied.
 Tiers T0, T1 and T2 do not wait for a maintenance window. The first deployment of an
 environment does not wait for one: nothing runs there yet.
 
-The rule that the control plane copies this directory only at the first start applies to
-this file too.
+A change of this file in the forge is a pull request of this repository, as for the other
+files ("A change of this repository" below).
 
 ## A runbook
 
@@ -118,7 +222,8 @@ head of `main` and checks each request against it before a work item or a grant 
 }
 ```
 
-This is `jobs/restart-component.json`. It has no outputs. `jobs/db-backup.json` has two.
+This is `jobs/paperboat/restart-component.json`. It has no outputs.
+`jobs/paperboat/db-backup.json` has two.
 
 | Field | Meaning |
 |---|---|

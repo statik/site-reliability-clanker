@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -121,9 +122,17 @@ type Request struct {
 	PlanSHA256 string
 	Tier       string
 	Approvers  []string
-	NotBefore  time.Time
-	Duration   time.Duration
+	// Requester is the person who asked for a run of a runbook, or the author of a change
+	// proposed by a push. The approvers of a run that a decision covers count without that
+	// person, unless one person approves alone; so do the approvers of an apply of tier T3.
+	Requester string
+	NotBefore time.Time
+	Duration  time.Duration
 }
+
+// StandingPrefix marks the approver of a run of a runbook that a standing approval covers:
+// standing:<signer>.
+const StandingPrefix = "standing:"
 
 func distinct(names []string) []string {
 	seen := map[string]bool{}
@@ -141,11 +150,9 @@ func distinct(names []string) []string {
 // that the tier requires.
 func (b *Broker) Issue(req Request) (Grant, error) {
 	approvers := distinct(req.Approvers)
-	if req.Kind == KindApply {
-		if err := b.checkApply(req, approvers); err != nil {
-			return Grant{}, fmt.Errorf("issue grant for %s %s/%s: %w", req.WorkItem, req.Env,
-				req.Layer, err)
-		}
+	if err := b.checkApprovers(req, approvers); err != nil {
+		return Grant{}, fmt.Errorf("issue grant for %s %s/%s: %w", req.WorkItem, req.Env,
+			req.Layer, err)
 	}
 	now := b.clock.Now()
 	notBefore := req.NotBefore
@@ -178,18 +185,98 @@ func (b *Broker) Issue(req Request) (Grant, error) {
 	return g, nil
 }
 
-// checkApply refuses an apply grant that has too few approvers for its tier, or that names
-// no commit or no plan. The broker reads the number of approvers itself.
-func (b *Broker) checkApply(req Request, approvers []string) error {
-	var approvals policy.Approvals
-	if b.approvals != nil {
-		var err error
-		if approvals, err = b.approvals(); err != nil {
-			return fmt.Errorf("the number of approvers for tier %s is not known: %w", req.Tier,
-				err)
-		}
+// checkApprovers checks the approvers of an apply grant and of the grant of a run of a
+// runbook. The broker reads the approval settings itself.
+func (b *Broker) checkApprovers(req Request, approvers []string) error {
+	switch req.Kind {
+	case KindApply:
+		return b.checkApply(req, approvers)
+	case KindRunbook:
+		return b.checkRun(req, approvers)
+	default:
+		return nil
 	}
-	if need := approvals.Required(req.Tier); len(approvers) < need {
+}
+
+// settings reads the approval settings. A broker with no source of settings uses those of
+// a repository with no settings file.
+func (b *Broker) settings(tier string) (policy.Approvals, error) {
+	if b.approvals == nil {
+		return policy.Approvals{}, nil
+	}
+	approvals, err := b.approvals()
+	if err != nil {
+		return policy.Approvals{}, fmt.Errorf("the number of approvers for tier %s is not "+
+			"known: %w", tier, err)
+	}
+	return approvals, nil
+}
+
+// checkRun refuses the grant of a run of a runbook that neither a standing approval nor
+// enough approvers cover. A standing approval is the one approver standing:<signer>.
+// Otherwise the grant needs the approvers that a run of its tier needs, at least one, and
+// the person who asked for the run counts only when one person approves alone.
+func (b *Broker) checkRun(req Request, approvers []string) error {
+	standing := slices.ContainsFunc(approvers, func(name string) bool {
+		return strings.HasPrefix(name, StandingPrefix)
+	})
+	if standing {
+		if len(approvers) != 1 {
+			return errors.New("a run grant names a standing approval together with other " +
+				"approvers")
+		}
+		return nil
+	}
+	approvals, err := b.settings(req.Tier)
+	if err != nil {
+		return err
+	}
+	need := approvals.RunApprovers(req.Tier)
+	if approvals.OnePersonAlone() {
+		if len(approvers) < need {
+			return fmt.Errorf("a run of tier %s needs %d approvers, got %d", req.Tier, need,
+				len(approvers))
+		}
+		return nil
+	}
+	others := slices.DeleteFunc(slices.Clone(approvers), func(name string) bool {
+		return name == req.Requester
+	})
+	if len(others) < need {
+		return fmt.Errorf("a run of tier %s needs %d approvers besides %q, who asked for it; "+
+			"got %d", req.Tier, need, req.Requester, len(others))
+	}
+	return nil
+}
+
+// checkAuthor refuses an apply grant of tier T3 that has too few approvers besides the
+// author of the change, unless one person approves alone.
+func checkAuthor(req Request, approvals policy.Approvals, approvers []string) error {
+	if req.Requester == "" || req.Tier != "T3" || approvals.OnePersonAlone() {
+		return nil
+	}
+	others := slices.DeleteFunc(slices.Clone(approvers), func(name string) bool {
+		return name == req.Requester
+	})
+	if need := approvals.Required(req.Tier); len(others) < need {
+		return fmt.Errorf("tier %s needs %d approvers besides %q, who proposed the change; "+
+			"got %d", req.Tier, need, req.Requester, len(others))
+	}
+	return nil
+}
+
+// checkApply refuses an apply grant that has too few approvers for its tier, or that names
+// no commit or no plan.
+func (b *Broker) checkApply(req Request, approvers []string) error {
+	approvals, err := b.settings(req.Tier)
+	if err != nil {
+		return err
+	}
+	need := approvals.Required(req.Tier)
+	if err := checkAuthor(req, approvals, approvers); err != nil {
+		return err
+	}
+	if len(approvers) < need {
 		return fmt.Errorf("tier %s needs %d approvers, got %d", req.Tier, need, len(approvers))
 	}
 	if req.Commit == "" || req.PlanSHA256 == "" {

@@ -1,44 +1,49 @@
 output "network_id" {
-  description = "ID of the VPC network."
-  value       = module.network.network_id
+  description = "ID of the existing VPC network."
+  value       = var.existing_network_id
 }
 
 output "private_subnet_ids" {
-  description = "Subnets for nodes and data services."
-  value       = [module.network.private_subnet_id]
+  description = "The existing subnet, for the nodes, the data services and the internal load balancer."
+  value       = [var.existing_subnet_id]
 }
 
 output "public_subnet_ids" {
-  description = "Subnets for load balancers. Empty, because a passthrough load balancer has no subnet."
+  description = "Empty: the load balancer is internal."
   value       = []
 }
 
 output "image_registry" {
-  description = "Registry host and path prefix for Paperboat images."
-  value       = module.image_registry.image_registry
+  description = "Registry host and path prefix. An image is <image_registry>/paperboat:<version>."
+  value       = var.image_registry
 }
 
 output "zones" {
   description = "Zones that the environment uses."
-  value       = module.network.zones
+  value       = slice(sort(data.google_compute_zones.available.names), 0, var.zone_count)
 }
 
 output "pods_range_name" {
   description = "Name of the secondary subnet range for pods."
-  value       = module.network.pods_range_name
+  value       = var.pods_range_name
 }
 
 output "services_range_name" {
   description = "Name of the secondary subnet range for Kubernetes services."
-  value       = module.network.services_range_name
+  value       = var.services_range_name
 }
 
 output "private_services_range_name" {
   description = "Name of the range that is allocated for private services access."
-  value       = module.network.private_services_range_name
+  value       = data.google_compute_global_address.private_services.name
 }
 
-output "public_address" {
-  description = "Reserved regional IP address for the public load balancer."
-  value       = module.network.public_address
+output "gateway_address" {
+  description = "Internal IP address of the load balancer of the gateway."
+  value       = google_compute_address.gateway.address
+}
+
+output "gateway_address_name" {
+  description = "Name of the address resource of the gateway, for the annotation of the Envoy Service."
+  value       = google_compute_address.gateway.name
 }

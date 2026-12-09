@@ -5,16 +5,18 @@
 # boundary, because the roles that 20-cluster creates for EKS, the nodes and the EFS CSI
 # driver carry the boundary too: AWS and the controllers in the cluster use those roles, and
 # the network interfaces, security group rules, load balancers and access points that they
-# make carry no tag of the environment. Those roles have only the AWS managed policies in
-# cluster_managed_policies (policies.tf).
+# make carry no tag of the environment. Those roles have the AWS managed policies in
+# cluster_managed_policies (policies.tf) and a scope of their own (scope_workload.tf).
 #
 # - scope: S3, IAM, EKS, RDS and CloudWatch Logs by name or path, Secrets Manager by the tag
 #   that RDS puts on its secret, and KMS through AWS services only.
 # - scope-tags: EC2, Elastic Load Balancing, Auto Scaling, EFS, ECR and CloudWatch by the
 #   tag clanker_env, which every layer puts on what it creates (default_tags, the launch
 #   template of the nodes, the annotations of the load balancer).
+# - scope-hosts: the documents, commands, parameters and snapshots of the hosts that a layer
+#   makes (scope_hosts.tf, docs/PACKS.md E.11).
 #
-# Two policies, because a managed policy holds at most 6,144 characters.
+# Three policies, because a managed policy holds at most 6,144 characters.
 #
 # The names follow the layers: 20-cluster names its cluster clanker-<env>, 30-data names its
 # database and its subnet group clanker-<env> and its backup bucket
@@ -30,6 +32,12 @@ locals {
   eks_arn  = "arn:${local.partition}:eks:*:${local.account_id}"
   rds_arn  = "arn:${local.partition}:rds:*:${local.account_id}"
   logs_arn = "arn:${local.partition}:logs:*:${local.account_id}:log-group"
+
+  # The path ARNs of the add-on calls (ClusterOfThisEnvironmentOnly).
+  env_addon_paths = [
+    "${local.eks_arn}:/createaddon",
+    "${local.eks_arn}:/clusters/${local.name_prefix}/addons/*",
+  ]
 
   # A call that an AWS service makes for the role, for example EFS when it makes the network
   # interface of a mount target, or RDS when it makes the secret of its admin. The service
@@ -99,7 +107,7 @@ data "aws_iam_policy_document" "scope" {
       "iam:Reset*", "iam:Resync*", "iam:Set*", "iam:Tag*", "iam:Untag*", "iam:Update*",
       "iam:Upload*",
     ]
-    not_resources = [local.workload_role_arn, local.service_linked_arn]
+    not_resources = [local.workload_role_arn, local.workload_profile_arn, local.service_linked_arn]
   }
 
   statement {
@@ -136,6 +144,12 @@ data "aws_iam_policy_document" "scope" {
     }
   }
 
+  # EKS checks add-on calls against path ARNs (#300, #301): CreateAddon against :/createaddon,
+  # which names no cluster, and DeleteAddon against :/clusters/<cluster>/addons/<name>.
+  # For a call on an existing cluster, such as UpdateClusterConfig, EKS also checks a second
+  # resource, cluster/<cluster>/<something> (probed live, #398). The Deny names the cluster
+  # of this environment and what is below it. A cluster name cannot contain "/", so
+  # clanker-<env>2 and clanker-<env>-core do not match cluster/<cluster>/*.
   statement {
     sid    = "ClusterOfThisEnvironmentOnly"
     effect = "Deny"
@@ -143,7 +157,9 @@ data "aws_iam_policy_document" "scope" {
       "eks:Associate*", "eks:Create*", "eks:Delete*", "eks:Deregister*", "eks:Disassociate*",
       "eks:Put*", "eks:Register*", "eks:Start*", "eks:Tag*", "eks:Untag*", "eks:Update*",
     ]
-    not_resources = concat([local.env_cluster_arn], [
+    not_resources = concat(local.env_addon_paths, [
+      local.env_cluster_arn, "${local.env_cluster_arn}/*",
+      ], [
       for kind in [
         "access-entry", "addon", "fargateprofile", "identityproviderconfig", "nodegroup",
         "podidentityassociation",
@@ -255,8 +271,8 @@ data "aws_iam_policy_document" "scope_tags" {
       "ec2:Accept*", "ec2:Assign*", "ec2:Associate*", "ec2:Attach*", "ec2:Authorize*",
       "ec2:Cancel*", "ec2:CreateClientVpn*", "ec2:CreateCustomerGateway", "ec2:CreateFleet",
       "ec2:CreateFlowLogs", "ec2:CreateImage", "ec2:CreateLaunchTemplateVersion",
-      "ec2:CreateNetworkInterfacePermission", "ec2:CreateRoute", "ec2:CreateSnapshot",
-      "ec2:CreateSnapshots", "ec2:CreateTags", "ec2:CreateTrafficMirror*",
+      "ec2:CreateNetworkInterfacePermission", "ec2:CreateRoute", "ec2:CreateSnapshots",
+      "ec2:CreateTags", "ec2:CreateTrafficMirror*",
       "ec2:CreateTransitGateway*", "ec2:CreateVpcEndpoint*", "ec2:CreateVpcPeeringConnection",
       "ec2:CreateVpn*", "ec2:Delete*",
       "ec2:Deregister*", "ec2:Detach*", "ec2:Disable*", "ec2:Disassociate*", "ec2:Enable*",
@@ -408,9 +424,9 @@ resource "aws_iam_policy" "scope" {
 
   name        = each.value
   description = "Keeps the agent roles of ${var.env_name} to the resources of ${var.env_name}."
-  policy = (
-    each.key == "names"
-    ? data.aws_iam_policy_document.scope.json
-    : data.aws_iam_policy_document.scope_tags.json
-  )
+  policy = {
+    names = data.aws_iam_policy_document.scope.json
+    tags  = data.aws_iam_policy_document.scope_tags.json
+    hosts = data.aws_iam_policy_document.scope_hosts.json
+  }[each.key]
 }

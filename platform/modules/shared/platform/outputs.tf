@@ -1,11 +1,19 @@
-output "app_namespace" {
-  value       = kubernetes_namespace_v1.app.metadata[0].name
-  description = "Namespace of the application. It has the name of the pack."
+output "packs" {
+  value = {
+    for name in var.packs : name => {
+      namespace           = module.pack[name].namespace
+      workloads_namespace = module.pack[name].workloads_namespace
+      secret_name         = module.pack[name].secret_name
+      shared_volume_claim = module.pack[name].shared_volume_claim
+    }
+  }
+  description = "The objects of each pack by its name: its namespace (the name of the pack, with the label clanker.dev/application=true), its namespace <name>-workloads or \"\", the Secret <name>-db with the credential of its database role, and its ReadWriteMany claim."
 }
 
-output "workloads_namespace" {
-  value       = try(kubernetes_namespace_v1.workloads[0].metadata[0].name, "")
-  description = "Namespace <name>-workloads for the pods that the application starts. Empty when workloads_namespace is false."
+output "database_passwords" {
+  value       = { for name in var.packs : name => module.pack[name].database_password }
+  sensitive   = true
+  description = "The password of the database role of each pack, for the hosts of host packs on AWS (docs/PACKS.md E.6). The layer keeps it in its state already."
 }
 
 output "gateway_name" {
@@ -36,19 +44,23 @@ output "app_domain" {
 output "envoy_service" {
   value       = "${local.envoy_namespace}/${local.envoy_service_name}"
   description = "Namespace and name of the Service of Envoy."
-}
 
-output "app_secret_name" {
-  value       = kubernetes_secret_v1.database.metadata[0].name
-  description = "Secret with the credential of the role of the application: PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD, PGSSLMODE and DATABASE_URL."
-}
-
-output "shared_volume_claim" {
-  value       = kubernetes_persistent_volume_claim_v1.shared.metadata[0].name
-  description = "ReadWriteMany claim of the application."
+  # Envoy Gateway makes the Service from the Gateway of this release. A caller that waits for
+  # the Service, such as the wait of 40-platform on AWS, must start after the release.
+  depends_on = [helm_release.gateway]
 }
 
 output "collector_namespace" {
   value       = try(kubernetes_namespace_v1.observe[0].metadata[0].name, "")
   description = "Namespace of the collector. Empty when there is no collector."
+}
+
+# A pack whose Secret <name>-inputs another tool supplies has no revision here: the layer
+# writes no inputs of it, and the core gives none after its next start.
+output "pack_inputs_revision" {
+  value = tomap({
+    for name, revision in var.pack_inputs_revision : name => revision
+    if !contains(var.drift.external_secrets, "${name}/${name}-inputs")
+  })
+  description = "Revision of the inputs of each pack that this apply wrote into <name>-inputs."
 }

@@ -14,8 +14,12 @@ const stepList = document.getElementById("steps");
 const STEPS = [
   { id: "target", title: "Where to run" },
   { id: "checks", title: "Check this machine" },
-  { id: "key", title: "Language model", except: "aws" },
+  { id: "key", title: "Language model", except: ["aws", "gcp"] },
   { id: "signin", title: "Sign in", only: "aws" },
+  { id: "gcp-signin", title: "Sign in", only: "gcp" },
+  { id: "project", title: "Project", only: "gcp" },
+  { id: "survey", title: "Survey", only: "gcp" },
+  { id: "gcp-place", title: "Network", only: "gcp" },
   { id: "where", title: "Network", only: "aws" },
   // On AWS the model comes after the network: Amazon Bedrock answers in the region of it.
   { id: "key", title: "Language model", only: "aws" },
@@ -24,19 +28,23 @@ const STEPS = [
   { id: "create", title: "Create" },
   { id: "handover", title: "Hand over", only: "local" },
   { id: "done", title: "Done", only: "aws" },
+  { id: "gcp-done", title: "Done", only: "gcp" },
 ];
 
 let view = null;
 let step = "target";
 let message = null;
 let timer = null;
-const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, key: "", model: "", local: null,
+const form = { target: "", env: "clanker", operator: "", t3Approvers: 1, packs: [], key: "", model: "",
+  local: null,
   bedrock: null, heavy: "", light: "", profile: "", profiles: null, region: null,
   way: "", portals: [], environment: false, startURL: "", portalRegion: "", accounts: undefined, account: "",
   roles: null, role: "", cache: false,
   checks: null, found: null, surveying: false, place: "", reach: {}, access: null, newAccess: "",
-  details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", confirm: "",
-  downgrade: false };
+  details: null, zone: "", tags: [], newTag: "", fromCheckout: false, checkout: "", nanos: "", databaseClass: "",
+  backupDays: 7, multiAZ: false, multiAZChosen: false, confirm: "", finalSnapshot: true, downgrade: false,
+  gcpProjects: null, gcpProject: "", gcpProjectsError: "", gcpRegion: "", gcpCheckModel: false, gcpReport: null,
+  gcpSurveying: false, gcpPlace: null, gcpConfirm: "", gcpFinalBackup: true };
 
 async function call(method, path, body) {
   const response = await fetch(path, {
@@ -69,13 +77,14 @@ function el(tag, attributes = {}, ...children) {
 }
 
 const visibleSteps = () => STEPS.filter((item) => (!item.only || item.only === targetOf()) &&
-  item.except !== targetOf());
+  ![item.except].flat().includes(targetOf()));
 const targetOf = () => form.target || view?.state.target || "";
 const jobRunning = () => view?.job?.status === "running";
 
 function go(next) {
   step = next;
   message = null;
+  rechecked = false;
   if (next === "done") forgetPasswords();
   draw();
 }
@@ -85,8 +94,10 @@ function fail(error) {
   draw();
 }
 
-async function refresh() {
-  view = await call("GET", "/api/state");
+// refresh reads the state. fresh checks the control plane on AWS again: without it, the server answers with its
+// check of the last seconds.
+async function refresh(fresh = false) {
+  view = await call("GET", fresh ? "/api/state?fresh=1" : "/api/state");
   document.getElementById("version").textContent = view.version;
 }
 
@@ -179,12 +190,44 @@ function approversBlock() {
   return [
     el("h2", {}, APPROVERS_LABEL),
     el("div", { class: "choices", role: "radiogroup", "aria-label": APPROVERS_LABEL },
-      approversChoice(1, "1 person", "You approve a high-risk change alone.", fixed),
-      approversChoice(2, "2 people", "A second person must approve each high-risk change too.", fixed)),
+      approversChoice(1, "1 person", "You approve a high-risk change alone, and a runbook run that you ask for.",
+        fixed),
+      approversChoice(2, "2 people", "A second person must approve each high-risk change too, and another person " +
+        "approves each runbook run that you ask for.", fixed)),
     el("p", { class: "help" }, "One approver lets you apply a high-risk change alone; two approvers catch more " +
       "mistakes, but a second person must be there to approve. ", fixed
       ? "This environment keeps the number it started with: the runbooks repository of the control plane holds it."
       : "The control plane keeps this number in its runbooks repository from its first start."),
+  ];
+}
+
+// The application packs that the local target starts with: one or more. The first one that
+// asks for no host name of its own answers at localhost:8088, each other one at its own host
+// name. An environment that runs keeps its packs; the dashboard adds and removes them.
+function packChoice(pack, fixed) {
+  const selected = form.packs.includes(pack.name);
+  return el("label", { class: `choice${selected ? " is-selected" : ""}${fixed ? " is-disabled" : ""}` },
+    el("input", { type: "checkbox", name: "packs", value: pack.name, checked: selected, disabled: fixed,
+      onchange: () => {
+        form.packs = selected ? form.packs.filter((name) => name !== pack.name) : [...form.packs, pack.name];
+        draw();
+      } }),
+    el("span", { class: "choice-title" }, pack.title),
+    el("span", { class: "choice-text" }, pack.description));
+}
+
+function packsBlock() {
+  const fixed = Boolean(view?.state.deployed);
+  const packs = view?.packs || [];
+  return [
+    el("h2", {}, "Applications"),
+    el("div", { class: "choices", role: "group", "aria-label": "Applications" },
+      ...packs.map((pack) => packChoice(pack, fixed))),
+    el("p", { class: "help" }, fixed
+      ? "This environment keeps its applications. Add or remove one in the dashboard."
+      : "Choose one or more. The first one answers at localhost:8088; each other one answers at " +
+        "its own name, such as nginx.127-0-0-1.sslip.io:8088. You can add or remove one later in " +
+        "the dashboard."),
   ];
 }
 
@@ -198,14 +241,15 @@ function drawTarget() {
       choice("local", "This machine", "A Kubernetes cluster in Docker, with the example application. " +
         "Free. Good for a first look."),
       choice("aws", "Your AWS account", "A unikernel on one small virtual machine, in a private " +
-        "network of your account, with a small PostgreSQL database. The wizard signs in with your " +
-        "AWS command line, reads your account, shows what S.R.C. creates there and its price, and " +
+        "network of your account, with a small PostgreSQL database. The wizard signs in to AWS " +
+        "as you, reads your account, shows what S.R.C. creates there and its price, and " +
         "creates it when you press Create."),
-      choice("gcp", "Google Cloud", "The stacks exist and are validated. The wizard does not set " +
-        "up this cloud yet.", "not yet"),
+      choice("gcp", "Your Google Cloud project", "The wizard signs in to Google Cloud as you, with no gcloud " +
+        "command line, and lists the projects that you can see. You choose the project of the control plane. " +
+        "The wizard does not create the control plane there yet."),
       choice("azure", "Azure", "The stacks exist and are validated. The wizard does not set up " +
         "this cloud yet.", "not yet")),
-    form.target === "aws" ? el("label", { class: "field" }, "Name of the environment",
+    form.target === "aws" || form.target === "gcp" ? el("label", { class: "field" }, "Name of the environment",
       el("input", { type: "text", value: form.env, autocomplete: "off", spellcheck: "false",
         oninput: (event) => { form.env = event.target.value; } }),
       el("span", { class: "help" }, "3 to 24 lowercase letters, digits or hyphens. It becomes part " +
@@ -216,16 +260,18 @@ function drawTarget() {
       el("span", { class: "help" }, "The dashboard shows this name when you approve a change. " +
         "It stays on this machine.")) : null,
     form.target === "local" || form.target === "aws" ? approversBlock() : null,
+    form.target === "local" ? packsBlock() : null,
     notice(),
     buttons(button("Continue", "primary", async () => {
       try {
-        await call("POST", "/api/target",
-          { target: form.target, env: form.env, operator: form.operator, t3_approvers: form.t3Approvers });
+        await call("POST", "/api/target", { target: form.target, env: form.env, operator: form.operator,
+          t3_approvers: form.t3Approvers, packs: form.target === "local" ? form.packs : [] });
         form.checks = null;
         await refresh();
         go("checks");
       } catch (error) { fail(error); }
-    }, form.target !== "local" && form.target !== "aws")),
+    }, !["local", "aws", "gcp"].includes(form.target) ||
+      (form.target === "local" && form.packs.length === 0))),
   ];
 }
 
@@ -246,9 +292,7 @@ function drawChecks() {
   const { checks, ready } = form.checks;
   return [
     el("h1", {}, ready ? "This machine is ready." : "This machine needs a few things first."),
-    el("p", { class: "lead" }, targetOf() === "aws"
-      ? "For AWS, the wizard uses the AWS command line with your own sign-in. It stores no credential."
-      : "The local target runs everything in Docker on this machine."),
+    el("p", { class: "lead" }, CHECKS_LEAD[targetOf()] ?? CHECKS_LEAD.local),
     el("table", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Needed"), el("th", {}, "For"), el("th", {}, "Status"))),
       el("tbody", {}, checks.map((check) => el("tr", {},
@@ -260,9 +304,18 @@ function drawChecks() {
     buttons(
       button("Back", "secondary", () => go("target")),
       ready ? null : button("Check again", "secondary", () => { form.checks = null; draw(); }),
-      button("Continue", "primary", () => go(targetOf() === "aws" ? "signin" : "key"), !ready)),
+      button("Continue", "primary", () => go(AFTER_CHECKS[targetOf()] ?? "key"), !ready)),
   ];
 }
+
+const CHECKS_LEAD = {
+  aws: "For AWS, the wizard calls AWS itself with your own sign-in. It needs no AWS command line and stores no credential.",
+  gcp: "For Google Cloud, the wizard calls Google itself with your own sign-in. It needs no gcloud command line. It " +
+    "needs the OAuth client of S.R.C. on this machine.",
+  local: "The local target runs everything in Docker on this machine.",
+};
+
+const AFTER_CHECKS = { aws: "signin", gcp: "gcp-signin" };
 
 // ---------------------------------------------------------------- 3. language model
 
@@ -502,7 +555,8 @@ async function signIn() {
     form.found = null;
     form.reach = {};
     signedInMessage(again);
-    draw();
+    if (afterSignIn) openChosen(afterSignIn);
+    else draw();
   } catch (error) {
     if (error.status !== 409 || way !== WAYS.profile) { fail(error); return; }
     try {
@@ -584,6 +638,7 @@ async function chooseRole(account, role, cache) {
       form.reach = {};
       form.accounts = null;
       signedInMessage(false);
+      if (afterSignIn) { openChosen(afterSignIn); return; }
     }
     draw();
   } catch (error) { fail(error); }
@@ -725,12 +780,45 @@ function drawSignIn() {
       el("div", {}, el("dt", {}, "Signed in as"), el("dd", {}, roleOf(state.principal))),
       el("div", {}, el("dt", {}, "Region"), el("dd", {}, state.region || "the region that is used most"))) : null,
     view.job?.name === "login" ? jobBlock() : null,
+    afterSignIn ? el("p", { class: "help" }, AFTER_SIGN_IN[afterSignIn]) : null,
     notice(),
     buttons(
-      button("Back", "secondary", () => go("checks")),
+      button("Back", "secondary", signInBack),
       signInButton(),
-      button("Continue", "primary", () => go("where"), !signedIn || jobRunning())),
+      button("Continue", "primary", () => (afterSignIn ? openChosen(afterSignIn) : go("where")),
+        !signedIn || jobRunning())),
   ];
+}
+
+// afterSignIn is the page that the person chose on the page of the control plane, Change or upgrade… or Remove…,
+// while the sign-in step asks for the sign-in that the page needs. "" is the steps of a first installation.
+let afterSignIn = "";
+const AFTER_SIGN_IN = { review: "After the sign-in, the wizard goes on to the review of the change.",
+  remove: "After the sign-in, the wizard goes on to the removal." };
+
+// openWithSignIn opens the review of a new run, or the removal, from the page of the control plane. Both call
+// AWS: without a sign-in, the person signs in first, and the wizard then goes on to the chosen page.
+function openWithSignIn(next) {
+  if (view.signed_in) {
+    openChosen(next);
+    return;
+  }
+  afterSignIn = next;
+  go("signin");
+}
+
+// openChosen opens the page that the person chose on the page of the control plane. The review is a new one: the
+// last review can be of another run, such as the first installation.
+function openChosen(next) {
+  afterSignIn = "";
+  if (next === "review") reviewAgain();
+  else go(next);
+}
+
+function signInBack() {
+  const back = afterSignIn ? "done" : "checks";
+  afterSignIn = "";
+  go(back);
 }
 
 // signInAgainBlock asks for a new sign-in while a step of Create or Remove waits for it. The
@@ -741,9 +829,9 @@ function signInAgainBlock() {
   if (job.sign_in === WAYS.profile) {
     return el("div", { class: "notice notice-warning", role: "alert" },
       el("strong", {}, "The AWS sign-in ended. The step waits. "),
-      `Sign in again with aws sso login --profile ${view.state.profile}, or with the tool that gives the profile its ` +
-        "credentials, such as Granted. Then press Continue.",
-      buttons(button("Continue", "primary", resumeProfile)));
+      `Sign in again to the profile ${view.state.profile}: with Sign in for a profile of IAM Identity Center, or ` +
+        "with the tool that gives the profile its credentials, such as Granted. Then press Continue.",
+      buttons(button("Sign in", "secondary", loginProfileAgain), button("Continue", "primary", resumeProfile)));
   }
   const portal = view.portal;
   const waiting = portal?.status === "waiting";
@@ -758,6 +846,16 @@ function signInAgainBlock() {
     })));
 }
 
+// loginProfileAgain signs the profile in on its access portal while the step waits. The code to approve shows in
+// the log of the step.
+async function loginProfileAgain() {
+  try {
+    await call("POST", "/api/aws/login", { profile: view.state.profile, region: view.state.region ?? "" });
+    await refresh();
+    draw();
+  } catch (error) { fail(error); }
+}
+
 async function resumeProfile() {
   try {
     await call("POST", "/api/aws/resume", {});
@@ -766,9 +864,486 @@ async function resumeProfile() {
   } catch (error) { fail(error); }
 }
 
+// ---------------------------------------------------------------- 4. sign in to Google Cloud
+
+// startGcpSignIn starts a sign-in with Google: the wizard opens the page of Google in the browser, and this page polls
+// until the browser comes back to the wizard.
+async function startGcpSignIn() {
+  message = null;
+  try {
+    await call("POST", "/api/gcp/signin");
+    await refresh();
+    draw();
+    watchGcp();
+  } catch (error) { fail(error); }
+}
+
+let gcpTimer = null;
+
+// watchGcp polls the state until the sign-in with Google ends, and goes on to the projects when it worked.
+function watchGcp() {
+  window.clearInterval(gcpTimer);
+  gcpTimer = window.setInterval(async () => {
+    try {
+      await refresh();
+    } catch (error) {
+      window.clearInterval(gcpTimer);
+      fail(error);
+      return;
+    }
+    if (view.gcp?.status === "waiting") return;
+    window.clearInterval(gcpTimer);
+    if (view.gcp?.status === "approved" && step === "gcp-signin") {
+      openProjects();
+      return;
+    }
+    draw();
+  }, 1500);
+}
+
+function openProjects() {
+  form.gcpProjects = null;
+  go("project");
+}
+
+function drawGcpSignIn() {
+  const gcp = view.gcp ?? {};
+  const waiting = gcp.status === "waiting";
+  const signedIn = Boolean(gcp.email) && !waiting;
+  return [
+    el("h1", {}, "Sign in to Google Cloud"),
+    el("p", { class: "lead" }, "The wizard opens the sign-in page of Google in your browser. S.R.C. asks for your " +
+      "email address and for access to Google Cloud as you. It keeps the sign-in in " + gcp.where +
+      ", never in the files of the setup. To end it, run ", el("code", {}, "clanker gcp logout"), "."),
+    signedIn ? el("div", { class: "notice notice-success" }, `Signed in to Google Cloud as ${gcp.email}.`) : null,
+    waiting ? el("p", {}, el("span", { class: "spinner" }), "Waiting for you to sign in in your browser. ",
+      el("a", { href: gcp.url, target: "_blank", rel: "noopener" }, "Open the sign-in page of Google"),
+      " if no page opened.") : null,
+    gcp.status === "failed" ? el("div", { class: "notice notice-error", role: "alert" }, gcp.error) : null,
+    notice(),
+    buttons(
+      button("Back", "secondary", () => go("checks")),
+      button(signedIn ? "Sign in with another account" : "Sign in with Google", signedIn ? "secondary" : "primary",
+        startGcpSignIn, waiting || jobRunning()),
+      signedIn ? button("Continue", "primary", openProjects) : null),
+  ];
+}
+
+// ---------------------------------------------------------------- 4b. Google Cloud project
+
+async function loadGcpProjects() {
+  form.gcpProjectsError = "";
+  try {
+    form.gcpProjects = (await call("GET", "/api/gcp/projects")).projects;
+  } catch (error) {
+    form.gcpProjects = [];
+    if (error.status === 409) {
+      go("gcp-signin");
+      message = { kind: "error", text: error.message };
+      draw();
+      return;
+    }
+    form.gcpProjectsError = error.message;
+    draw();
+    return;
+  }
+  const saved = view.state.gcp_project;
+  form.gcpProject = form.gcpProjects.some((project) => project.id === saved) ? saved : "";
+  draw();
+}
+
+function projectField() {
+  return el("label", { class: "field" }, "Project",
+    el("select", { onchange: (event) => { form.gcpProject = event.target.value; draw(); } },
+      el("option", { value: "", selected: form.gcpProject === "" }, "Choose a project"),
+      form.gcpProjects.map((project) => el("option", { value: project.id, selected: project.id === form.gcpProject },
+        project.name ? `${project.name} (${project.id})` : project.id))));
+}
+
+async function saveGcpProject() {
+  try {
+    await call("POST", "/api/gcp/project", { project: form.gcpProject });
+    await refresh();
+    message = { kind: "success", text: `The project ${form.gcpProject} is chosen.` };
+    draw();
+  } catch (error) { fail(error); }
+}
+
+function drawProject() {
+  if (form.gcpProjects === null) {
+    loadGcpProjects();
+    return [el("h1", {}, "Choose the project"), el("p", {}, el("span", { class: "spinner" }),
+      "Listing the projects that you can see…")];
+  }
+  if (form.gcpProjectsError) {
+    return [
+      el("h1", {}, "Choose the project"),
+      el("div", { class: "notice notice-error", role: "alert" }, "Google Cloud did not list your projects: " +
+        form.gcpProjectsError),
+      buttons(button("Back", "secondary", () => go("gcp-signin")), button("Try again", "primary", openProjects)),
+    ];
+  }
+  const chosen = view.state.gcp_project;
+  return [
+    el("h1", {}, "Choose the project"),
+    el("p", { class: "lead" }, "Signed in to Google Cloud as ", el("strong", {}, view.gcp?.email ?? ""),
+      ". These are the active projects that you can see. The control plane goes into the project that you choose."),
+    form.gcpProjects.length === 0
+      ? el("div", { class: "notice notice-warning" }, "You can see no active project with this sign-in. Ask for " +
+        "access to a project, or sign in with another account.")
+      : projectField(),
+    notice(),
+    buttons(
+      button("Back", "secondary", () => go("gcp-signin")),
+      button("Choose this project", chosen ? "secondary" : "primary", saveGcpProject,
+        !form.gcpProject || form.gcpProject === chosen),
+      chosen ? button("Continue", "primary", () => { form.gcpReport = null; go("survey"); }) : null),
+  ];
+}
+
+// ---------------------------------------------------------------- 4c. survey of the Google Cloud project
+
+async function runGcpSurvey() {
+  form.gcpSurveying = true;
+  message = null;
+  draw();
+  try {
+    form.gcpReport = await call("POST", "/api/gcp/survey", { region: form.gcpRegion.trim(),
+      check_model: form.gcpCheckModel });
+    await refresh();
+  } catch (error) {
+    form.gcpSurveying = false;
+    if (error.status === 409) {
+      go("gcp-signin");
+      message = { kind: "error", text: error.message };
+      draw();
+      return;
+    }
+    fail(error);
+    return;
+  }
+  form.gcpSurveying = false;
+  draw();
+}
+
+const notChecked = (error) => (error ? el("p", { class: "bad" }, error) : null);
+
+function apisSection(apis) {
+  return [
+    el("h2", {}, "APIs"),
+    notChecked(apis.error),
+    apis.error ? null : apis.missing.length === 0
+      ? el("p", { class: "ok" }, `All ${apis.needed.length} APIs that the home stack needs are enabled.`)
+      : el("p", {}, `Not enabled (${apis.missing.length} of ${apis.needed.length}): `,
+        ...apis.missing.map((api, index) => [index > 0 ? ", " : "", el("code", {}, api)])),
+  ];
+}
+
+function permissionsSection(permissions) {
+  const missing = permissions.list.filter((permission) => permission.has !== "yes");
+  return [
+    el("h2", {}, "Your permissions"),
+    notChecked(permissions.error),
+    permissions.error ? null : missing.length === 0
+      ? el("p", { class: "ok" }, `You have all ${permissions.list.length} permissions that the home stack needs.`)
+      : el("table", {},
+        el("thead", {}, el("tr", {}, el("th", {}, "Area"), el("th", {}, "Permission"), el("th", {}, "You have it"))),
+        el("tbody", {}, missing.map((permission) => el("tr", {}, el("td", {}, permission.area),
+          el("td", {}, el("code", {}, permission.name)),
+          permission.has === "no" ? el("td", { class: "bad" }, "no") : el("td", {}, `unknown: ${permission.why}`))))),
+  ];
+}
+
+function denySection(guard) {
+  return [
+    el("h2", {}, "Deny guard"),
+    el("p", {}, "Can you create IAM deny policies (", el("code", {}, "iam.denypolicies.create"), ")? The guard " +
+      "keeps the agent identities from changing IAM."),
+    el("ul", {},
+      el("li", {}, `On the project: ${guard.on_project}`),
+      guard.organization ? el("li", {}, `On the organization ${guard.organization}: ${guard.on_organization}`)
+        : guard.on_organization ? el("li", {}, `On the organization: ${guard.on_organization}`)
+          : el("li", {}, "The project has no organization.")),
+    notChecked(guard.error),
+  ];
+}
+
+function policiesSection(policies) {
+  return [
+    el("h2", {}, "Organization policies"),
+    notChecked(policies.error),
+    policies.error ? null : el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Constraint"), el("th", {}, "Effective policy"),
+        el("th", {}, "Blocks the plan"))),
+      el("tbody", {}, policies.list.map((policy) => el("tr", {},
+        el("td", {}, el("code", {}, policy.constraint)), el("td", {}, policy.effect),
+        el("td", { class: policy.blocks === "no" ? "ok" : "bad" }, `${policy.blocks}: ${policy.why}`))))),
+  ];
+}
+
+function capacitySection(region, capacity) {
+  return [
+    el("h2", {}, `Arm machines in ${region}`),
+    capacity.zones.length === 0 ? null : el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Zone"), el("th", {}, "C4A"), el("th", {}, "T2A"))),
+      el("tbody", {}, capacity.zones.map((zone) => el("tr", {}, el("td", {}, zone.name),
+        el("td", { class: zone.c4a ? "ok" : "bad" }, zone.c4a ? "yes" : "no"),
+        el("td", { class: zone.t2a ? "ok" : "bad" }, zone.t2a ? "yes" : "no"))))),
+    capacity.quotas.length === 0 ? null : el("p", {}, "Quotas of the region: ", capacity.quotas
+      .map((quota) => `${quota.metric} ${quota.usage} used of ${quota.limit}`).join(", "), "."),
+    notChecked(capacity.error),
+  ];
+}
+
+function modelSection(model) {
+  return [
+    el("h2", {}, "Gemini on Vertex AI"),
+    el("p", { class: "help" }, "The control plane on Google Cloud calls Gemini on Vertex AI with the service " +
+      "account of its instance. It uses gemini-3.1-pro-preview as the Author, the Investigator, the Reviewer and the Explainer, " +
+      "and gemini-3.5-flash-lite for the triage. Google bills each token to the project."),
+    el("p", { class: model.answers === "yes" ? "ok" : model.answers === "no" ? "bad" : "" },
+      model.answers ? `${model.model} answers: ${model.answers}. ${model.detail}` : `${model.model}: ${model.detail}`),
+  ];
+}
+
+function reportBlock(report) {
+  return [
+    el("p", { class: "lead" }, `The survey of ${report.project} in ${report.region} only read the project. ` +
+      "It changed nothing and enabled nothing."),
+    ...apisSection(report.apis), ...permissionsSection(report.permissions), ...denySection(report.deny_guard),
+    ...policiesSection(report.policies), ...capacitySection(report.region, report.capacity),
+    ...modelSection(report.model),
+  ];
+}
+
+function drawSurvey() {
+  form.gcpRegion = form.gcpRegion || view.state.gcp_region || "us-central1";
+  return [
+    el("h1", {}, "Survey the project"),
+    el("p", { class: "lead" }, "The wizard reads ", el("code", {}, view.state.gcp_project ?? ""), " with your " +
+      "sign-in: your permissions, the organization policies, the enabled APIs and the Arm machines of the region. " +
+      "It changes nothing in the project."),
+    el("label", { class: "field" }, "Region",
+      el("input", { type: "text", value: form.gcpRegion, autocomplete: "off", spellcheck: "false",
+        oninput: (event) => { form.gcpRegion = event.target.value; } })),
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.gcpCheckModel,
+        onchange: (event) => { form.gcpCheckModel = event.target.checked; } }),
+      " Also call Gemini on Vertex AI once, with a short answer. It costs a fraction of a cent."),
+    form.gcpSurveying ? el("p", {}, el("span", { class: "spinner" }), "Reading the project…") : null,
+    notice(),
+    form.gcpReport ? reportBlock(form.gcpReport) : null,
+    buttons(
+      button("Back", "secondary", () => go("project")),
+      button(form.gcpReport ? "Survey again" : "Survey the project", form.gcpReport ? "secondary" : "primary",
+        runGcpSurvey, form.gcpSurveying),
+      form.gcpReport ? button("Continue", "primary", () => go("gcp-place"), form.gcpSurveying) : null),
+  ];
+}
+
+// ---------------------------------------------------------------- 4d. Google Cloud network
+
+// gcpPlaceForm fills the form of the step Network of Google Cloud from the saved choice.
+function gcpPlaceForm() {
+  const saved = view.state.gcp_place ?? {};
+  form.gcpPlace = { network: saved.network ?? "", subnet: saved.subnet ?? "", dns_domain: saved.dns_domain ?? "",
+    proxy_subnet_range: saved.proxy_subnet_range ?? "", access: saved.access ?? "network",
+    without_deny_guard: saved.without_deny_guard ?? false, database_tier: saved.database_tier ?? "db-g1-small" };
+}
+
+function gcpField(label, key, help) {
+  return el("label", { class: "field" }, label,
+    el("input", { type: "text", value: form.gcpPlace[key], autocomplete: "off", spellcheck: "false",
+      oninput: (event) => { form.gcpPlace[key] = event.target.value; } }),
+    help ? el("span", { class: "help" }, help) : null);
+}
+
+function gcpAccessChoice(value, title, text) {
+  return el("label", { class: "choice" },
+    el("input", { type: "radio", name: "gcp-access", value, checked: form.gcpPlace.access === value,
+      onchange: () => { form.gcpPlace.access = value; } }),
+    el("span", {}, el("strong", {}, title), el("span", { class: "help" }, text)));
+}
+
+// denyGuardAllowed says whether the survey found that the person can create the IAM deny policy of the guard.
+function denyGuardAllowed() {
+  const guard = form.gcpReport?.deny_guard;
+  return guard?.on_project === "yes" || guard?.on_organization === "yes";
+}
+
+function drawGcpPlace() {
+  if (form.gcpPlace === null) gcpPlaceForm();
+  const region = view.state.gcp_region ?? "";
+  return [
+    el("h1", {}, "Choose the network"),
+    el("p", { class: "lead" }, `The control plane uses a network and a subnet of yours in ${region}, with Private ` +
+      "Google Access. The installer adds a proxy-only subnet when the network has none in the region, Cloud NAT " +
+      "when no NAT covers the subnet, firewall rules that admit IAP and the load balancer to the core and the load " +
+      "balancer to Keycloak, and egress rules that let the runners reach only the load balancer and the Google " +
+      "APIs. Nothing gets an external address."),
+    gcpField("Network", "network", "projects/PROJECT/global/networks/NAME"),
+    gcpField("Subnet", "subnet", `projects/PROJECT/regions/${region}/subnetworks/NAME`),
+    gcpField("Range of the proxy-only subnet", "proxy_subnet_range", "Only when the network has no proxy-only " +
+      "subnet in the region: a free range of 64 addresses or more, such as 10.129.0.0/23."),
+    gcpField("Delegated domain of the names", "dns_domain", "Such as gcp.example.com. The installer makes a " +
+      "Cloud DNS zone for it and shows the 4 NS records to add in its parent zone."),
+    el("fieldset", { class: "choices" }, el("legend", {}, "How people reach the dashboard"),
+      gcpAccessChoice("network", "Through the network", "This machine and the browsers of the people have a " +
+        "path into the network, such as a VPN."),
+      gcpAccessChoice("tunnel", "Through the tunnel of the desktop app", "No path into the network: the app opens " +
+        "an IAP tunnel to the core and shows the dashboard in its own window.")),
+    denyGuardAllowed() ? null : el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.gcpPlace.without_deny_guard,
+        onchange: (event) => { form.gcpPlace.without_deny_guard = event.target.checked; } }),
+      " Run without the IAM deny policy of the guard. The survey found that you cannot create it: it needs " +
+        "roles/iam.denyAdmin on the organization. Without it only their allow bindings limit the agent " +
+        "identities. The installer records this choice."),
+    notice(),
+    buttons(
+      button("Back", "secondary", () => go("survey")),
+      button("Continue", "primary", saveGcpPlace)),
+  ];
+}
+
+async function saveGcpPlace() {
+  try {
+    await call("POST", "/api/gcp/place", form.gcpPlace);
+    await refresh();
+    go("review");
+  } catch (error) { fail(error); }
+}
+
+function drawGcpReview() {
+  const reviewed = (view.review ?? []).length > 0;
+  if (!reviewed && !message) startReview();
+  return [
+    el("h1", {}, reviewed ? "This is what the wizard will create in Google Cloud." : "Working out what will be created"),
+    el("p", { class: "lead" }, `Phase 1 of the control plane ${view.state.env} in the project ` +
+      `${view.state.gcp_project}. The installer checks the network against the project before it plans, and ` +
+      "applies only a plan that changes nothing of other owners. It costs about 30 USD each week."),
+    reviewed ? reviewTable(view.review) : null,
+    notice(),
+    buttons(
+      button("Back", "secondary", () => go("gcp-place")),
+      button("Create", "primary", startDeploy, !reviewed || jobRunning())),
+  ];
+}
+
+function drawGcpCreate() {
+  const failed = view.job?.status === "failed";
+  return [
+    el("h1", {}, failed ? "The installation stopped." : "Creating S.R.C. in your Google Cloud project"),
+    el("p", { class: "lead" }, failed
+      ? "Fix the cause that the log names, then press Create again. It goes on from the step that failed."
+      : "This takes a while: the database and the certificate take the longest. When the log shows the 4 NS " +
+        "records, add them in the parent zone of the domain; the installer waits for them. Then it copies the " +
+        "runner image, makes the image of the core, applies layer 00-bootstrap, starts the core with a Cloud " +
+        "Run job for each runner and shows its serial port."),
+    jobSteps(view.job),
+    plansBlock(view.job),
+    jobBlock(),
+    notice(),
+    failed ? buttons(button("Back to the review", "secondary", reviewAgain),
+      button("Create again", "primary", startDeploy, jobRunning())) : null,
+  ];
+}
+
+function drawGcpDone() {
+  const result = view.state.gcp_result;
+  if (!result) {
+    return [el("h1", {}, "S.R.C. is not installed in your Google Cloud project."),
+      buttons(button("Back to the review", "secondary", () => go("review")))];
+  }
+  return [
+    el("h1", {}, "Your control plane runs in Google Cloud."),
+    el("p", { class: "lead" }, "The dashboard and Keycloak answer behind the internal load balancer with its " +
+      "certificate. The installer applied layer 00-bootstrap and wrote its outputs as the setting " +
+      "CLANKER_GCP_BOOTSTRAP. The core plans the layers above it and starts its runners on Cloud Run."),
+    el("dl", { class: "facts" },
+      el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, result.dashboard_url)),
+      el("div", {}, el("dt", {}, "Keycloak"), el("dd", {}, result.keycloak_url)),
+      el("div", {}, el("dt", {}, `NS records of ${result.dns_domain}`),
+        el("dd", {}, (result.name_servers ?? []).join(", "))),
+      el("div", {}, el("dt", {}, "Price of one week, about"), el("dd", {}, `${money(result.weekly_usd)} USD`))),
+    ...gcpOpening(result),
+    notice(),
+    el("h2", {}, "Remove"),
+    el("p", { class: "help" }, "Remove stops the core and its runners, destroys the layers of the environment " +
+      "and everything that Create made, and checks that nothing is left. It refuses while layer 20-cluster or a " +
+      "layer above it has resources. Cloud " +
+      `SQL keeps a final backup of the database for 30 days unless you choose none. Type ${view.state.env} to ` +
+      "confirm. Then delete the NS records in the parent zone."),
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.gcpFinalBackup,
+        onchange: (event) => { form.gcpFinalBackup = event.target.checked; } }),
+      " Keep a final backup of the database"),
+    el("label", { class: "field" }, "Name of the environment",
+      el("input", { type: "text", value: form.gcpConfirm, autocomplete: "off", spellcheck: "false",
+        oninput: (event) => { form.gcpConfirm = event.target.value; } })),
+    buttons(button(`Remove ${view.state.env}`, "danger", startGcpRemove, jobRunning())),
+  ];
+}
+
+// gcpOpening says how to open the dashboard: through the network, or through the tunnel window of the app, with
+// the values that the window asks for.
+function gcpOpening(result) {
+  if (result.access !== "tunnel") {
+    return [el("p", { class: "help" }, `Open ${result.dashboard_url} from a machine with a path into the network.`)];
+  }
+  const host = (url) => { try { return new URL(url).hostname; } catch { return url; } };
+  return [
+    el("h2", {}, "Open the dashboard through the tunnel"),
+    el("p", { class: "help" }, "In the menu of the app, choose Open Dashboard Through Tunnel… and give these " +
+      "values. The window opens the dashboard through an IAP tunnel to the core. You need the role IAP-secured " +
+      "Tunnel User (roles/iap.tunnelResourceAccessor) on the project, for port 8443."),
+    el("dl", { class: "facts" },
+      el("div", {}, el("dt", {}, "Project"), el("dd", {}, result.project)),
+      el("div", {}, el("dt", {}, "Zone"), el("dd", {}, result.zone)),
+      el("div", {}, el("dt", {}, "Instance group of the core"), el("dd", {}, result.group)),
+      el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, host(result.dashboard_url))),
+      el("div", {}, el("dt", {}, "Keycloak"), el("dd", {}, host(result.keycloak_url)))),
+  ];
+}
+
+async function startGcpRemove() {
+  try {
+    await call("POST", "/api/gcp/remove", { env: form.gcpConfirm, final_backup: form.gcpFinalBackup });
+    form.gcpConfirm = "";
+    await refresh();
+    go("remove");
+    watchJob();
+  } catch (error) { fail(error); }
+}
+
 // ---------------------------------------------------------------- 5. network
 
 const NEW_NETWORK = "new";
+
+// usedNetwork returns the network of a survey where the home stack of the environment exists, or null. A wizard that
+// starts again chooses it, not the network that the survey proposes.
+function usedNetwork(found) {
+  const used = view.used_place;
+  if (!used || used.region !== found.region) return null;
+  return found.networks.some((network) => network.id === used.network) ? used.network : null;
+}
+
+// movesEnvironment says that the choice is not the network where the home stack of the environment exists.
+const movesEnvironment = (found) => Boolean(view.used_place) &&
+  (form.place !== view.used_place.network || found.region !== view.used_place.region);
+
+// usedBlock says where the home stack of the environment exists. The wizard keeps that network: another one would
+// replace the core, the database and the load balancer. Remove… leads to the removal, which then leads back here.
+function usedBlock(found) {
+  const used = view.used_place;
+  if (!used) return null;
+  const moves = movesEnvironment(found);
+  return el("div", { class: `notice notice-${moves ? "warning" : "success"}`, role: "status" },
+    el("strong", {}, `The home stack of ${view.state.env} is in the network ${used.network} of ${used.region}. `),
+    moves ? "Another network would replace the core, the database and the load balancer, so the wizard keeps this " +
+      "one. To move the environment, remove it first, then create it again."
+      : `${runLabel()} keeps it, with its subnets ${used.subnets.join(", ")}.`,
+    moves ? buttons(button("Remove…", "secondary", () => { removeBack = "where"; go("remove"); })) : null);
+}
 
 async function survey(region) {
   form.surveying = true;
@@ -778,7 +1353,7 @@ async function survey(region) {
     form.found = await call("POST", "/api/aws/discover", { region });
     form.reach = {};
     const proposal = form.found.placement;
-    form.place = proposal.mode === "existing" ? proposal.network_id : NEW_NETWORK;
+    form.place = usedNetwork(form.found) ?? (proposal.mode === "existing" ? proposal.network_id : NEW_NETWORK);
   } catch (error) {
     form.found = form.found ?? { failed: true };
     message = { kind: "error", text: error.message };
@@ -852,7 +1427,8 @@ function networkChoice(network, found) {
   const rejected = (found.placement.rejected ?? []).find((item) => item.network_id === network.id);
   const proposed = found.placement.network_id === network.id;
   const selected = form.place === network.id;
-  const tag = rejected ? "does not fit" : proposed ? "proposed" : null;
+  const used = view.used_place?.network === network.id && view.used_place.region === found.region;
+  const tag = used ? "used by this environment" : rejected ? "does not fit" : proposed ? "proposed" : null;
   const tags = Object.entries(network.tags ?? {}).filter(([key]) => key !== "Name" && !key.startsWith("aws:"))
     .map(([key, value]) => `${key}: ${value}`).join(", ");
   const facts = `${(network.cidrs ?? [network.cidr]).join(", ")}.` +
@@ -889,7 +1465,7 @@ function reachBlock() {
 // accessBlock lists the address ranges outside the network that the load balancer admits.
 function accessBlock() {
   if (form.place === NEW_NETWORK || form.place === "") return null;
-  if (form.access === null) form.access = [...(view.state.access_cidrs ?? [])];
+  if (form.access === null) form.access = [...(view.state.access_cidrs ?? view.used_place?.access_cidrs ?? [])];
   const add = () => {
     const range = form.newAccess.trim();
     if (range !== "" && !form.access.includes(range)) form.access.push(range);
@@ -954,7 +1530,7 @@ function regionField(found) {
 
 function drawWhere() {
   if (form.found === null) {
-    if (!form.surveying) survey((form.region ?? view.default_region ?? "").trim());
+    if (!form.surveying) survey((view.used_place?.region ?? form.region ?? view.default_region ?? "").trim());
     return [el("h1", {}, "Looking at your AWS account"),
       el("p", {}, el("span", { class: "spinner" }), "Reading the regions, the networks and your permissions. " +
         "This takes about half a minute. It changes nothing.")];
@@ -978,6 +1554,7 @@ function drawWhere() {
     form.surveying ? el("p", {}, el("span", { class: "spinner" }), "Reading the region…") : null,
     el("div", { class: "choices", role: "radiogroup", "aria-label": "Network" },
       found.networks.map((network) => networkChoice(network, found)), newNetworkChoice(found)),
+    usedBlock(found),
     el("h2", {}, "Why the wizard proposes this"),
     el("ul", {}, found.placement.reasons.map((reason) => el("li", {}, reason))),
     reachBlock(),
@@ -988,13 +1565,19 @@ function drawWhere() {
       button("Back", "secondary", () => go("signin")),
       button("Read the account again", "secondary", () => survey(found.region), form.surveying),
       button(form.place === NEW_NETWORK ? "Use a new network" : anyway ? "Use this network anyway" : "Use this network",
-        "primary", savePlace, form.surveying || form.place === "")),
+        "primary", savePlace, form.surveying || form.place === "" || movesEnvironment(found))),
   ];
 }
 
 // ---------------------------------------------------------------- 6. names and tags
 
+// loadingDetails says that the page reads the details: a draw meanwhile does not read them again, so that a late
+// answer does not replace the choices that the person made after the first one.
+let loadingDetails = false;
+
 async function loadDetails() {
+  if (loadingDetails) return;
+  loadingDetails = true;
   try {
     const details = await call("GET", "/api/aws/details");
     const state = view.state;
@@ -1006,8 +1589,20 @@ async function loadDetails() {
     form.fromCheckout = details.from_checkout;
     form.checkout = details.checkout;
     form.nanos = details.nanos;
+    form.databaseClass = state.database_class || details.saved_database_class || details.database_classes[0].class;
+    form.backupDays = state.backup_days || details.saved_backup_days || 7;
+    // An environment that exists keeps its choice of a standby; a new one follows its purpose until the person chooses.
+    const multiAZ = state.multi_az ?? details.saved_multi_az;
+    form.multiAZChosen = multiAZ !== undefined && multiAZ !== null;
+    form.multiAZ = form.multiAZChosen ? multiAZ : purposeOf(details, form.databaseClass) === "production";
     form.details = details;
-  } catch (error) { form.details = { failed: true }; fail(error); return; }
+  } catch (error) {
+    form.details = { failed: true };
+    fail(error);
+    return;
+  } finally {
+    loadingDetails = false;
+  }
   draw();
 }
 
@@ -1022,6 +1617,63 @@ function zoneChoice(zone) {
       : `It cannot hold the names: ${zone.reason}.`));
 }
 
+const PURPOSES = { test: "Test", production: "Production" };
+const PURPOSE_TEXT = { test: "The smaller class, for a test environment.", production: "Twice the memory, for production." };
+
+const purposeOf = (details, databaseClass) =>
+  details.database_classes.find((option) => option.class === databaseClass)?.purpose ?? "test";
+
+function databaseChoice(option) {
+  const selected = form.databaseClass === option.class;
+  return el("label", { class: `choice${selected ? " is-selected" : ""}` },
+    el("input", { type: "radio", name: "database-class", value: option.class, checked: selected,
+      onchange: () => {
+        form.databaseClass = option.class;
+        if (!form.multiAZChosen) form.multiAZ = option.purpose === "production";
+        draw();
+      } }),
+    el("span", { class: "choice-title" }, PURPOSES[option.purpose] ?? option.purpose),
+    el("span", { class: "choice-text" }, el("code", {}, option.class), `. ${PURPOSE_TEXT[option.purpose] ?? ""} ` +
+      `${option.hourly_usd} USD each hour, about ${money(option.weekly_usd)} USD each week.`));
+}
+
+// multiAZBlock offers a standby database in a second zone, with what it adds to the price of the chosen class. It is
+// on by default for production and off for a test environment.
+function multiAZBlock(details) {
+  const option = details.database_classes.find((item) => item.class === form.databaseClass) ?? details.database_classes[0];
+  return [
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.multiAZ,
+        onchange: (event) => { form.multiAZ = event.target.checked; form.multiAZChosen = true; draw(); } }),
+      " A standby database in a second zone (Multi-AZ)"),
+    el("p", { class: "help" }, "The standby takes over when the database or its zone fails, after a minute or two. " +
+      `It adds about ${money(option.multi_az_extra_weekly_usd)} USD each week to ${option.class}: about twice the ` +
+      "price of the database. RDS adds or removes it later without a restart."),
+  ];
+}
+
+// databaseBlock chooses the class of the database by the purpose of the environment, with the price of each, and
+// says how its storage grows.
+function databaseBlock(details) {
+  const storage = details.database_storage;
+  return [
+    el("h2", {}, "Environment for"),
+    el("div", { class: "choices", role: "radiogroup", "aria-label": "Environment for" },
+      details.database_classes.map(databaseChoice)),
+    ...multiAZBlock(details),
+    el("p", { class: "help" }, `The database starts with ${storage.gib} GiB of storage, and RDS grows it by itself up ` +
+      `to ${storage.limit_gib} GiB: ${money(storage.monthly_usd)} USD a month now, at most ` +
+      `${money(storage.limit_monthly_usd)} USD a month. A later run can change the class in place; the database is ` +
+      "then away for a few minutes."),
+    el("label", { class: "field" }, "Days of automatic backups",
+      el("input", { type: "number", min: "7", max: "35", step: "1", value: String(form.backupDays),
+        oninput: (event) => { form.backupDays = Number(event.target.value); } }),
+      el("span", { class: "help" }, "7 to 35. RDS keeps a backup of each day and can bring the database back to any " +
+        "second of these days. Backups up to the size of the database are free; more cost 0.095 USD per GiB each " +
+        "month.")),
+  ];
+}
+
 function launchText(details) {
   if (details.launch_error) return `The dry run of a launch did not answer: ${details.launch_error}. Add the tags that your organization requires.`;
   const launch = details.launch;
@@ -1032,12 +1684,31 @@ function launchText(details) {
   return `A dry run of a launch was refused: ${launch.reason}. Add the tags that your organization requires.`;
 }
 
-function tagRow(tag, index, saved) {
+// policyRule is the rule of the tag policy of the organization for a key. The policy names a key in any case.
+const policyRule = (policy, key) => (policy?.rules ?? []).find((rule) => rule.key.toLowerCase() === key.toLowerCase());
+
+// policyText says what the tag policy of the organization allows for a key, and where AWS refuses the rest.
+function policyText(rule, key) {
+  const values = rule.any_value ? "any value" : rule.values.length === 0 ? "no value"
+    : rule.values.join(", ") + (rule.values.some((value) => value.includes("*")) ? " (* stands for any text)" : "");
+  const enforced = rule.enforced_for.length > 0
+    ? ` AWS refuses another value on ${rule.enforced_for.join(", ")}.` : " AWS accepts another value and reports it.";
+  const keyCase = rule.key === key ? "" : ` The policy writes the key ${rule.key}.`;
+  return `The tag policy of your organization allows ${values}.${enforced}${keyCase}`;
+}
+
+function tagRow(tag, index, saved, policy) {
+  const rule = policyRule(policy, tag.key);
+  const choices = (rule?.values ?? []).filter((value) => !value.includes("*"));
   return el("div", { class: "tag-row" },
     el("label", { class: "field" }, tag.key,
       el("input", { type: "text", value: tag.value, autocomplete: "off", spellcheck: "false",
+        list: choices.length > 0 ? `tag-values-${index}` : null,
         placeholder: saved.includes(tag.key) ? "keep the value of home.tfvars" : "value",
-        oninput: (event) => { form.tags[index].value = event.target.value; } })),
+        oninput: (event) => { form.tags[index].value = event.target.value; } }),
+      choices.length > 0
+        ? el("datalist", { id: `tag-values-${index}` }, choices.map((value) => el("option", { value }))) : null,
+      rule ? el("span", { class: "help" }, policyText(rule, tag.key)) : null),
     button("Remove the tag", "secondary", () => { form.tags.splice(index, 1); draw(); }));
 }
 
@@ -1066,7 +1737,8 @@ function drawDetails() {
     el("div", { class: "choices choices-list", role: "radiogroup", "aria-label": "Zone" }, details.zones.map(zoneChoice)),
     el("h2", {}, "Tags that your organization requires"),
     el("p", { class: "help" }, launchText(details), " The values stay on this machine and in your account: no log shows them."),
-    form.tags.map((tag, index) => tagRow(tag, index, details.saved_tag_keys)),
+    details.tag_policy.known ? null : el("div", { class: "notice notice-warning" }, details.tag_policy.note, "."),
+    form.tags.map((tag, index) => tagRow(tag, index, details.saved_tag_keys, details.tag_policy)),
     el("div", { class: "tag-row" },
       el("label", { class: "field" }, "Another tag",
         el("input", { type: "text", value: form.newTag, autocomplete: "off", spellcheck: "false", placeholder: "key",
@@ -1077,13 +1749,14 @@ function drawDetails() {
         form.newTag = "";
         draw();
       })),
+    databaseBlock(details),
     el("h2", {}, "What the installer deploys"),
     deployChoice(details),
     el("label", { class: "field" }, "Release of the Nanos kernel",
       el("input", { type: "text", value: form.nanos, autocomplete: "off", spellcheck: "false",
         oninput: (event) => { form.nanos = event.target.value; } }),
-      el("span", { class: "help" }, "The machine image of the control plane boots this kernel. 0.1.55 is the fallback " +
-        "when an image does not boot.")),
+      el("span", { class: "help" }, "The machine image of the control plane boots this kernel. A release brings " +
+        "its image with its own kernel; another release of Nanos is for development and needs ops on this machine.")),
     el("p", { class: "help" }, `The inputs go to ${details.directory}/home.tfvars, readable only by you.`),
     notice(),
     buttons(
@@ -1123,7 +1796,8 @@ async function saveDetails() {
   const tags = Object.fromEntries(form.tags.map((tag) => [tag.key, tag.value]));
   try {
     await call("POST", "/api/aws/details", { zone_id: form.zone, tags, from_checkout: form.fromCheckout,
-      checkout: form.checkout, nanos: form.nanos });
+      checkout: form.checkout, nanos: form.nanos, database_class: form.databaseClass, backup_days: form.backupDays,
+      multi_az: form.multiAZ });
     form.tags = form.tags.map((tag) => ({ key: tag.key, value: "" }));
     await refresh();
     go("review");
@@ -1132,8 +1806,10 @@ async function saveDetails() {
 
 // ---------------------------------------------------------------- 7. review
 
-// reviewing says that a review runs: a draw while it runs does not start another one.
+// reviewing says that a review runs: a draw while it runs does not start another one. rechecked says that the page ran
+// the review once more on this visit because its check of the account was not there.
 let reviewing = false;
+let rechecked = false;
 
 async function startReview() {
   if (reviewing) return;
@@ -1154,6 +1830,7 @@ const money = (value) => value.toFixed(2);
 
 function drawReview() {
   if (targetOf() === "aws") return drawAwsReview();
+  if (targetOf() === "gcp") return drawGcpReview();
   const reviewed = (view.review ?? []).length > 0;
   if (!reviewed && !message) startReview();
   return [
@@ -1191,11 +1868,16 @@ function priceTable(plan) {
 // preflightBlock shows what the review found in the account: the free addresses of the
 // chosen subnets, the quotas of the region and the names of the run.
 function preflightBlock(preflight, reviewed) {
-  if (!reviewed) {
+  if (!reviewed || (!preflight && reviewing)) {
     return el("p", { class: "block" }, el("span", { class: "spinner" }),
       "Checking the account: the free addresses of the subnets, the quotas and the names.");
   }
-  if (!preflight) return null;
+  if (!preflight) {
+    return el("div", { class: "notice notice-warning", role: "status" },
+      el("strong", {}, `${runLabel()} waits for the check of the account. `),
+      "The review has not checked the free addresses of the subnets, the quotas and the names yet.",
+      buttons(button("Check the account", "secondary", startReview, jobRunning())));
+  }
   const mark = (ok, text) => el("td", { class: ok ? "num ok" : "num bad" }, text);
   const rooms = preflight.skipped ? [el("p", { class: "block" }, preflight.skipped)] : [
     el("h2", {}, "Free addresses"),
@@ -1251,6 +1933,11 @@ function drawAwsReview() {
   }
   const reviewed = (view.review ?? []).length > 0;
   if (!reviewed && !message) startReview();
+  // A review whose check of the account is not there runs once more, so the page draws the result when it arrives.
+  if (reviewed && !view.preflight && plan.blocked.length === 0 && !rechecked && !message) {
+    rechecked = true;
+    startReview();
+  }
   const state = view.state;
   const tags = (state.tag_keys ?? []).length > 0 ? `${state.tag_keys.join(", ")} (values not shown)` : "None";
   const label = runLabel();
@@ -1265,7 +1952,7 @@ function drawAwsReview() {
       el("div", {}, el("dt", {}, "Required tags"), el("dd", {}, tags)),
       el("div", {}, el("dt", {}, "Language model"), el("dd", {}, MODELS[state.key_choice] ?? "Not chosen")),
       approversFact(),
-      el("div", {}, el("dt", {}, "Nanos kernel"), el("dd", {}, state.nanos || "Not chosen"))),
+      el("div", {}, el("dt", {}, "Nanos kernel"), el("dd", {}, state.nanos || "The kernel of the release"))),
     el("p", { class: "block" }, el("strong", {}, "Language model. "), plan.model),
     view.upgrade ? reviewTable(view.review) : [continueNotice(view.review),
       el("table", {},
@@ -1285,6 +1972,7 @@ function drawAwsReview() {
       el("strong", {}, `${label} cannot start yet.`), plan.blocked.join("; "), ".") : null,
     plan.blocked.length > 0 ? null : preflightBlock(view.preflight, reviewed),
     downgradeBlock(view.review),
+    jobRunning() ? el("p", { class: "help" }, `${label} can start when the task of the wizard that runs ends.`) : null,
     notice(),
     buttons(
       button("Back", "secondary", () => go("details")),
@@ -1339,7 +2027,10 @@ async function startDeploy() {
     await call("POST", "/api/deploy", targetOf() === "aws" ? { downgrade: form.downgrade } : undefined);
     await refresh();
     go("create");
-    watchJob(async () => go(targetOf() === "aws" ? "done" : "handover"));
+    watchJob(async () => {
+      if (targetOf() === "aws") return showControlPlane();
+      return go(targetOf() === "gcp" ? "gcp-done" : "handover");
+    });
   } catch (error) { fail(error); }
 }
 
@@ -1395,6 +2086,7 @@ function jobSteps(job) {
 
 function drawCreate() {
   const failed = view.job?.status === "failed";
+  if (targetOf() === "gcp") return drawGcpCreate();
   if (targetOf() === "aws") {
     const label = runLabel();
     const running = view.upgrade ? "Applying the changes in your AWS account" : "Creating S.R.C. in your AWS account";
@@ -1429,6 +2121,10 @@ function drawCreate() {
 
 // ---------------------------------------------------------------- 9. done and remove
 
+// drawDone is the page of the control plane on AWS: the first page of the wizard for an environment that is
+// installed, and the page after Create. It needs no AWS sign-in: the wizard checks the dashboard from this machine
+// and reads the passwords from the state of the home stack on this machine. Change or upgrade… and Remove… ask for
+// the sign-in when the person chooses them.
 function drawDone() {
   const result = view.state.result;
   if (!view.state.installed || !result) {
@@ -1436,29 +2132,88 @@ function drawDone() {
       buttons(button("Back to the review", "secondary", () => go("review")))];
   }
   if (keycloak.passwords === null) loadPasswords();
+  const up = view.dashboard_up;
+  const release = view.dashboard_version || view.core_version;
   return [
-    el("h1", {}, "S.R.C. runs in your AWS account."),
-    el("p", { class: "lead" }, "The control plane plans the first deployment and waits for your approval. You reach it " +
-      "through the private path from this machine into the network, which the installer tested."),
+    el("h1", {}, up ? "Your control plane runs." : "Your control plane does not answer."),
+    up ? el("p", { class: "lead" }, "S.R.C. runs in your AWS account. On its first start, the control plane plans " +
+      "the first deployment and waits for your approval. You reach it through the private path from this machine " +
+      "into the network, which the installer tested.") : notAnswering(),
     el("dl", { class: "facts" },
-      el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, el("a", { href: result.dashboard_url, target: "_blank",
-        rel: "noopener" }, result.dashboard_url))),
+      el("div", {}, el("dt", {}, "Dashboard"), el("dd", {}, view.dashboard_url)),
+      release ? el("div", {}, el("dt", {}, "Release of the control plane"), el("dd", {}, release)) : null,
       approversFact(),
-      view.core_version ? el("div", {}, el("dt", {}, "Release of the control plane"), el("dd", {}, view.core_version))
-        : null,
       el("div", {}, el("dt", {}, "Price of one week, about"), el("dd", {}, `${money(result.weekly_usd)} USD`))),
+    buttons(
+      up ? null : button(checking ? "Checking…" : "Check again", "primary", checkAgain, checking),
+      openDashboard(up ? "primary" : "secondary")),
     el("h2", {}, "Sign in to the dashboard"),
-    el("p", { class: "help" }, "Open the dashboard and sign in as one of these users of Keycloak. The wizard reads " +
-      "the passwords from the state of the home stack on this machine."),
+    el("p", { class: "help" }, `Open the dashboard: it opens in ${view.in_app ? "your browser" : "a new tab"} and ` +
+      "sends you to the sign-in page of Keycloak. Sign in there with one of these usernames and its password. The " +
+      "wizard reads the passwords from the state of the home stack on this machine."),
     passwordRows(result),
     notice(),
-    el("h2", {}, "Change or upgrade"),
-    el("p", { class: "help" }, "To deploy the release of a newer app, another Nanos kernel or a build from a " +
-      "checkout, or to change an input, go through the steps again. The review then says what the run copies, " +
-      "builds, replaces, changes and keeps. Nothing starts before you press Apply changes."),
-    buttons(button("Change or upgrade", "secondary", () => go("details"), jobRunning())),
-    removeBlock("Remove"),
+    el("h2", {}, "Change or remove"),
+    el("p", { class: "help" }, "Change or upgrade… opens the review of a new run with the release of this app and " +
+      "the inputs of the last run. It says what the run copies, builds, replaces, changes and keeps. To change an " +
+      "input, such as the Nanos kernel or a build from a checkout, go back from the review. Nothing starts before " +
+      "you press Apply changes. Remove… deletes everything that Create made. Both need your AWS sign-in: the " +
+      "wizard asks for it when it has none."),
+    buttons(button("Change or upgrade…", "secondary", () => openWithSignIn("review"), jobRunning()),
+      button("Remove…", "secondary", () => openWithSignIn("remove"), jobRunning())),
   ];
+}
+
+// openDashboard links to the dashboard in a new window. In a terminal it is a tab of the browser. In the app it is
+// the default browser: the app shows only the pages of this machine, and the dashboard signs in with Keycloak, on
+// another host. The wizard stays where it is.
+function openDashboard(kind) {
+  return el("a", { class: `btn-${kind}`, href: view.dashboard_url, target: "_blank", rel: "noopener" },
+    "Open the dashboard");
+}
+
+// notAnswering says that the dashboard does not answer from this machine, why, and what to check.
+function notAnswering() {
+  const url = view.dashboard_url;
+  return el("div", { class: "notice notice-warning", role: "alert" },
+    el("strong", {}, `This machine got no answer from ${url}/healthz: ${view.dashboard_error || "no reason"}.`),
+    "Check these, then press Check again:",
+    el("ul", {},
+      el("li", {}, "The private path from this machine into the network, which the installer tested: for example, " +
+        "that the VPN is on."),
+      el("li", {}, `The address of the dashboard, ${url}: its name must lead to the load balancer in the network.`),
+      el("li", {}, "When the load balancer answers but the control plane does not, the console of EC2 shows the log " +
+        "of the instance of the core (Get system log).")),
+    checkedAt ? `Checked at ${checkedAt}.` : null);
+}
+
+// checking says that Check again waits for the answer, and checkedAt is the time of its last answer.
+let checking = false;
+let checkedAt = "";
+
+async function checkAgain() {
+  checking = true;
+  draw();
+  try {
+    await refresh(true);
+    checkedAt = clock();
+  } catch (error) {
+    message = { kind: "error", text: error.message };
+  }
+  checking = false;
+  draw();
+}
+
+// showControlPlane opens the page of the control plane after a run on AWS, with a new check of the dashboard: the
+// last check can be from the time when the run replaced the core.
+async function showControlPlane() {
+  try {
+    await refresh(true);
+  } catch (error) {
+    fail(error);
+    return;
+  }
+  go("done");
 }
 
 // keycloak holds the passwords of the two users of Keycloak while Done shows them. The page
@@ -1489,8 +2244,8 @@ function passwordRows(result) {
     return el("div", { class: "notice notice-error", role: "alert" }, `The passwords did not load: ${failed}`,
       buttons(button("Try again", "secondary", () => { forgetPasswords(); draw(); })));
   }
-  return [passwordRow("admin", "Admin", result.admin_email),
-    passwordRow("approver", "Approver", result.approver_email)];
+  return [passwordRow("admin", "Admin username", result.admin_email),
+    passwordRow("approver", "Approver username", result.approver_email)];
 }
 
 // passwordRow shows a user of Keycloak with the password in a protected field, Show and Copy.
@@ -1533,27 +2288,35 @@ function copyPassword(user) {
 }
 
 // removeBlock asks for the name of the environment before Remove. Typing changes only the
-// button, so that the field keeps the focus.
-function removeBlock(title) {
+// button, so that the field keeps the focus. back is a button before Remove, or null.
+function removeBlock(title, back = null) {
   const env = view.state.env;
   const remove = button(`Remove ${env}`, "danger", startRemove, form.confirm !== env || jobRunning());
+  const price = view.final_snapshot;
   return [
-    el("h2", {}, title),
+    title ? el("h2", {}, title) : null,
     el("p", { class: "help" }, "Remove deletes everything that Create made, in the order of the teardown, and checks at " +
       `the end that nothing is left. Type ${env} to confirm.`),
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: form.finalSnapshot,
+        onchange: (event) => { form.finalSnapshot = event.target.checked; } }),
+      " Keep a final snapshot of the database"),
+    el("p", { class: "help" }, "The snapshot keeps the history of the control plane until you delete it in RDS. It " +
+      `costs ${price.gib_monthly_usd.toFixed(3)} USD per GiB each month: at most ${money(price.monthly_usd)} USD a ` +
+      `month for the ${price.gib} GiB that the database starts with, more when its storage grew.`),
     el("label", { class: "field" }, "Name of the environment",
       el("input", { type: "text", value: form.confirm, autocomplete: "off", spellcheck: "false",
         oninput: (event) => {
           form.confirm = event.target.value;
           remove.disabled = form.confirm !== env || jobRunning();
         } })),
-    buttons(remove),
+    buttons(back, remove),
   ];
 }
 
 async function startRemove() {
   try {
-    await call("POST", "/api/aws/remove", { env: form.confirm });
+    await call("POST", "/api/aws/remove", { env: form.confirm, final_snapshot: form.finalSnapshot });
     form.confirm = "";
     await refresh();
     go("remove");
@@ -1561,10 +2324,13 @@ async function startRemove() {
   } catch (error) { fail(error); }
 }
 
+// drawRemove asks for the name of the environment before a removal, then shows the removal.
 function drawRemove() {
-  const status = view.job?.status;
-  const title = { running: "Removing S.R.C. from your AWS account", failed: "The removal stopped.",
-    done: "S.R.C. is removed from your AWS account." }[status] ?? "Removal";
+  if (view.job?.name !== "remove") return drawRemoveConfirm();
+  const status = view.job.status;
+  const where = targetOf() === "gcp" ? "your Google Cloud project" : "your AWS account";
+  const title = { running: `Removing S.R.C. from ${where}`, failed: "The removal stopped.",
+    done: `S.R.C. is removed from ${where}.` }[status] ?? "Removal";
   return [
     el("h1", {}, title),
     el("p", { class: "lead" }, status === "failed"
@@ -1577,9 +2343,28 @@ function drawRemove() {
     notice(),
     status === "failed" ? buttons(button("Remove again", "danger", async () => {
       form.confirm = view.state.env;
-      await startRemove();
+      form.gcpConfirm = view.state.env;
+      await (targetOf() === "gcp" ? startGcpRemove() : startRemove());
     }, jobRunning())) : null,
     status === "done" ? buttons(button("Back to the start", "secondary", () => go("target"))) : null,
+  ];
+}
+
+// removeBack is the step that Back on the confirmation of a removal leads to.
+let removeBack = "done";
+
+function drawRemoveConfirm() {
+  const state = view.state;
+  return [
+    el("h1", {}, "Remove S.R.C. from your AWS account."),
+    el("p", { class: "lead" }, `The control plane ${state.env} in the account ${state.account} goes away, with its ` +
+      "dashboard. Its history goes too, unless you keep a final snapshot of the database. You cannot undo it."),
+    notice(),
+    removeBlock(null, button("Back", "secondary", () => {
+      const back = removeBack;
+      removeBack = "done";
+      go(back);
+    })),
   ];
 }
 
@@ -1627,14 +2412,18 @@ async function resume() {
   }
 }
 
-const DRAW = { target: drawTarget, checks: drawChecks, key: drawKey, signin: drawSignIn, where: drawWhere,
+const DRAW = { target: drawTarget, checks: drawChecks, key: drawKey, signin: drawSignIn, "gcp-signin": drawGcpSignIn,
+  project: drawProject, survey: drawSurvey, "gcp-place": drawGcpPlace, "gcp-done": drawGcpDone,
+  where: drawWhere,
   details: drawDetails, review: drawReview, create: drawCreate, handover: drawHandover, done: drawDone,
   remove: drawRemove };
 
 // signInLostBlock asks for a new sign-in after a new start of the wizard: it keeps a
-// sign-in with IAM Identity Center or with keys in memory only.
+// sign-in with IAM Identity Center or with keys in memory only. The page of the control plane
+// needs no sign-in, so it does not ask there: Change or upgrade… and Remove… ask.
 function signInLostBlock() {
-  if (targetOf() !== "aws" || !view?.state.account || view.signed_in || ["target", "checks", "signin"].includes(step)) {
+  if (targetOf() !== "aws" || !view?.state.account || view.signed_in ||
+    ["target", "checks", "signin", "done"].includes(step)) {
     return null;
   }
   return el("div", { class: "notice notice-warning", role: "alert" },
@@ -1690,6 +2479,7 @@ async function start() {
   form.operator = view.state.operator || form.operator;
   const exists = view.state.deployed || view.state.installed;
   form.t3Approvers = view.state.t3_approvers || (exists ? 0 : form.t3Approvers);
+  form.packs = view.state.packs || (view.packs?.length ? [view.packs[0].name] : []);
   if (view.state.deployed && view.state.target === "local" && !view.state.key_choice) {
     // The saved choice is one that this version does not have.
     step = "key";
@@ -1703,15 +2493,17 @@ async function start() {
     }
   }
   if (view.state.target === "aws" && view.state.installed) step = "done";
+  if (view.state.target === "gcp" && view.state.gcp_result) step = "gcp-done";
   // A Create that failed shows its log; one that ended goes to Done.
   if (view.job?.name === "install" && view.job.status === "failed") step = "create";
   if (view.job?.name === "remove") step = "remove";
   if (jobRunning()) {
     step = { deploy: "create", model: "key", install: "create", remove: "remove" }[view.job.name] ?? step;
-    watchJob(view.job.name === "install" ? async () => go("done") : undefined);
+    watchJob(view.job.name === "install" ? showControlPlane : undefined);
   }
   // A sign-in on the portal that waits for its approval goes on after a reload.
   if (view.portal?.status === "waiting") watchPortal();
+  if (view.gcp?.status === "waiting") watchGcp();
   draw();
 }
 

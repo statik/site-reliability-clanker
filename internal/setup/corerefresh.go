@@ -7,6 +7,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
 )
 
 // refreshTimeout is how long the installer waits for an instance refresh of the group of
@@ -26,12 +29,12 @@ var refreshFailures = []string{"Failed", "Cancelled", "RollbackSuccessful", "Rol
 
 // instanceRefresh is an instance refresh of the group of the core, as AWS reports it.
 type instanceRefresh struct {
-	ID      string `json:"id"`
-	Status  string `json:"status"`
-	Reason  string `json:"reason"`
-	Percent int    `json:"percent"`
-	Start   string `json:"start"`
-	End     string `json:"end"`
+	ID      string
+	Status  string
+	Reason  string
+	Percent int
+	Start   string
+	End     string
 }
 
 func (f instanceRefresh) ended() bool {
@@ -63,19 +66,32 @@ func (f instanceRefresh) took(waited time.Duration) time.Duration {
 // when the group has none. AWS lists the newest first.
 func (r *installRun) latestRefresh(ctx context.Context, group string) (instanceRefresh,
 	error) {
-	var refreshes []instanceRefresh
-	err := r.aws.query(ctx, r.aws.Region, &refreshes, "autoscaling",
-		"describe-instance-refreshes", "--auto-scaling-group-name", group, "--query",
-		"InstanceRefreshes[].{id:InstanceRefreshId,status:Status,reason:StatusReason,"+
-			"percent:PercentageComplete,start:StartTime,end:EndTime}")
+	client, err := sdkClient(ctx, r.aws, "", newAutoScaling)
+	if err != nil {
+		return instanceRefresh{}, err
+	}
+	answer, err := client.DescribeInstanceRefreshes(ctx,
+		&autoscaling.DescribeInstanceRefreshesInput{AutoScalingGroupName: aws.String(group)})
 	if err != nil {
 		return instanceRefresh{}, fmt.Errorf("read the instance refreshes of the group %s: %w",
-			group, err)
+			group, r.aws.sdkFailure(err))
 	}
-	if len(refreshes) == 0 {
+	if len(answer.InstanceRefreshes) == 0 {
 		return instanceRefresh{}, nil
 	}
-	return refreshes[0], nil
+	newest := answer.InstanceRefreshes[0]
+	return instanceRefresh{ID: aws.ToString(newest.InstanceRefreshId),
+		Status: string(newest.Status), Reason: aws.ToString(newest.StatusReason),
+		Percent: int(aws.ToInt32(newest.PercentageComplete)), Start: timeText(newest.StartTime),
+		End: timeText(newest.EndTime)}, nil
+}
+
+// timeText returns a time of AWS in RFC 3339, or "" without a time.
+func timeText(at *time.Time) string {
+	if at == nil {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339)
 }
 
 // refreshBefore returns the ID of the newest instance refresh of the group of the core

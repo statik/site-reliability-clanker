@@ -102,6 +102,12 @@ func (s *Server) getWorkItem(r *http.Request) (any, error) {
 	if err := s.addNextStep(detail, wi); err != nil {
 		return nil, err
 	}
+	if err := s.addIncident(detail, wi); err != nil {
+		return nil, err
+	}
+	if err := s.addDrift(detail, wi); err != nil {
+		return nil, err
+	}
 	grants, err := s.Broker.List(false)
 	if err != nil {
 		return nil, err
@@ -163,11 +169,15 @@ func (s *Server) addPull(detail map[string]any, wi orchestrator.WorkItem) error 
 	return nil
 }
 
-// runAgain says whether a work item can run again now, and which roles may run it again.
-type runAgain struct {
-	orchestrator.RunAgainCheck
+// offer says whether a person can take an action on a work item now, and which roles may
+// take it.
+type offer struct {
+	orchestrator.ActionCheck
 	Roles []string `json:"roles"`
 }
+
+// verifyAgainRoles are the roles that may verify a work item again.
+var verifyAgainRoles = []string{"approver", "admin"}
 
 // runAgainRoles are the roles that may run a work item of the kind again: those that may
 // start that work. A blank-slate deployment needs an admin, as postBlankSlate does.
@@ -180,7 +190,7 @@ func runAgainRoles(kind string) []string {
 
 // addNextStep adds what the page needs to say what happened to a work item and what a
 // person can do next: its last change of state with the one that made it, the work items
-// that follow it, and whether it can run again and who may do that.
+// that follow it, and whether it can run again or be verified again and who may do that.
 func (s *Server) addNextStep(detail map[string]any, wi orchestrator.WorkItem) error {
 	outcome, err := s.Orch.Outcome(wi)
 	if err != nil {
@@ -190,12 +200,38 @@ func (s *Server) addNextStep(detail map[string]any, wi orchestrator.WorkItem) er
 	if err != nil {
 		return err
 	}
-	check, err := s.Orch.CheckRunAgain(wi)
+	again, err := s.Orch.CheckRunAgain(wi)
+	if err != nil {
+		return err
+	}
+	verify, err := s.Orch.CheckVerifyAgain(wi)
 	if err != nil {
 		return err
 	}
 	detail["outcome"], detail["links"] = outcome, links
-	detail["run_again"] = runAgain{RunAgainCheck: check, Roles: runAgainRoles(wi.Kind)}
+	detail["run_again"] = offer{ActionCheck: again, Roles: runAgainRoles(wi.Kind)}
+	detail["verify_again"] = offer{ActionCheck: verify, Roles: verifyAgainRoles}
+	if err := s.addAuthor(detail, wi); err != nil {
+		return err
+	}
+	return s.addRequester(detail, wi)
+}
+
+// requester is the person who asked for a run of a runbook, and whether that person may
+// approve it: only when the approval settings let one person approve alone.
+type requester struct {
+	Name       string `json:"name"`
+	MayApprove bool   `json:"may_approve"`
+}
+
+// addRequester adds the requester of a run of a runbook to the detail. Another work item,
+// and a run from before the request was recorded, add nothing.
+func (s *Server) addRequester(detail map[string]any, wi orchestrator.WorkItem) error {
+	name, mayApprove, err := s.Orch.RunRequester(wi)
+	if err != nil || name == "" {
+		return err
+	}
+	detail["requester"] = requester{Name: name, MayApprove: mayApprove}
 	return nil
 }
 
@@ -215,14 +251,38 @@ func (s *Server) postRunAgain(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, _, isRunbook := orchestrator.RunbookOf(wi); isRunbook {
+		// A run of a runbook has no plan: it runs now, or it waits for a decision.
+		s.startApproved(wi)
+		return wi, nil
+	}
 	if wi.State == orchestrator.StateFailed {
 		// The pull request could not be attached. The new work item says why.
 		return wi, nil
 	}
-	go s.background("plan "+wi.ID, func(ctx context.Context) error {
+	s.background("plan "+wi.ID, func(ctx context.Context) error {
 		_, err := s.Orch.PlanWorkItem(ctx, wi.ID)
 		return err
 	})
+	return wi, nil
+}
+
+// postVerifyAgain verifies a work item that failed in its verification again, without a
+// plan or an apply. It answers at once with the work item in Verifying; the verification
+// runs in the background.
+func (s *Server) postVerifyAgain(r *http.Request) (any, error) {
+	failed, err := s.Orch.Get(r.PathValue("id"))
+	if err != nil {
+		return nil, notFound(err)
+	}
+	user, err := s.requireRole(r, verifyAgainRoles...)
+	if err != nil {
+		return nil, err
+	}
+	wi, err := s.Orch.VerifyAgain(failed.ID, user)
+	if err != nil {
+		return nil, err
+	}
 	return wi, nil
 }
 
@@ -275,9 +335,10 @@ func (s *Server) postDecision(r *http.Request) (any, error) {
 	if err := decodeBody(r, &body); err != nil {
 		return nil, err
 	}
+	// A decision through the MCP server names the client in its audit event.
 	wi, err := s.Orch.Decide(context.WithoutCancel(r.Context()), r.PathValue("id"),
 		orchestrator.Decision{User: user.Name, Decision: body.Decision, Comment: body.Comment,
-			ScheduledFor: body.ScheduledFor})
+			ScheduledFor: body.ScheduledFor, Origin: callOrigin(r.Context())})
 	if err != nil {
 		return nil, err
 	}
@@ -500,9 +561,10 @@ func (s *Server) getPull(r *http.Request) (any, error) {
 }
 
 // postPull opens a pull request for a branch that a human pushed, and puts it through the
-// same pipeline as a change from the agent.
+// same pipeline as a change from the agent. Only the demo takes it: with a sign-in, the push
+// of a branch propose/<name> opens the pull request.
 func (s *Server) postPull(r *http.Request) (any, error) {
-	if err := s.roleWhenSignedIn(r, "approver", "admin"); err != nil {
+	if err := s.postPullAllowed(); err != nil {
 		return nil, err
 	}
 	user, err := s.currentUser(r)
@@ -532,24 +594,29 @@ func (s *Server) postPull(r *http.Request) (any, error) {
 	if _, err := s.Orch.AttachPull(wi.ID, pr.ID, user.Name); err != nil {
 		return nil, badRequest("%v", err)
 	}
-	go s.background("plan "+wi.ID, func(ctx context.Context) error {
+	s.background("plan "+wi.ID, func(ctx context.Context) error {
 		_, err := s.Orch.PlanWorkItem(ctx, wi.ID)
 		return err
 	})
 	return map[string]any{"work_item": wi.ID, "pull": pr}, nil
 }
 
-// background runs a long task that outlives the request and records a failure.
+// background runs a long task that outlives the request in a goroutine of its own, and
+// records a failure. WaitForBackground waits for it.
 func (s *Server) background(name string, task func(ctx context.Context) error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
-	defer cancel()
-	if err := task(ctx); err != nil {
-		if _, auditErr := s.Audit.Append(audit.Event{Type: "task.failed", Actor: "orchestrator",
-			Summary: fmt.Sprintf("Background task %q failed: %v", name, err)}); auditErr != nil {
-			panic(fmt.Sprintf("audit log is not writable, stopping: %v", auditErr))
+	s.tasks.Go(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
+		defer cancel()
+		if err := task(ctx); err != nil {
+			s.Audit.MustAppend(audit.Event{Type: "task.failed", Actor: "orchestrator",
+				Summary: fmt.Sprintf("Background task %q failed: %v", name, err)})
 		}
-	}
+	})
 }
+
+// WaitForBackground waits until every task that a request started in the background has
+// ended, with its record. A test calls it before its database closes.
+func (s *Server) WaitForBackground() { s.tasks.Wait() }
 
 func (s *Server) getChat(r *http.Request) (any, error) {
 	return s.Agent.History(r.URL.Query().Get("work_item"))
@@ -602,7 +669,7 @@ func (s *Server) postSimScene(r *http.Request) (any, error) {
 		return nil, err
 	}
 	name := r.PathValue("name")
-	go s.background("scene "+name, func(ctx context.Context) error {
+	s.background("scene "+name, func(ctx context.Context) error {
 		return s.Sim.RunScene(ctx, name)
 	})
 	return map[string]string{"started": name}, nil
@@ -644,7 +711,7 @@ func (s *Server) getRunbooks(*http.Request) (any, error) {
 	}
 	rows := make([]row, 0, len(definitions))
 	for _, definition := range definitions {
-		standing, err := s.Orch.StandingApproval(definition.Name)
+		standing, err := s.Orch.StandingApproval(definition.Pack, definition.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -661,11 +728,11 @@ func (s *Server) postStandingApproval(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := r.PathValue("name")
-	if err := s.Orch.SignStandingApproval(name, user.Name); err != nil {
+	packName, name := r.PathValue("pack"), r.PathValue("name")
+	if err := s.Orch.SignStandingApproval(packName, name, user.Name); err != nil {
 		return nil, err
 	}
-	return s.Orch.StandingApproval(name)
+	return s.Orch.StandingApproval(packName, name)
 }
 
 // deleteStandingApproval revokes the standing approval of a runbook, and answers with the
@@ -675,15 +742,17 @@ func (s *Server) deleteStandingApproval(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := r.PathValue("name")
-	if err := s.Orch.RevokeStandingApproval(name, user.Name); err != nil {
+	packName, name := r.PathValue("pack"), r.PathValue("name")
+	if err := s.Orch.RevokeStandingApproval(packName, name, user.Name); err != nil {
 		return nil, err
 	}
-	return s.Orch.StandingApproval(name)
+	return s.Orch.StandingApproval(packName, name)
 }
 
-// postRunbook starts a runbook. It answers with the reason when the request does not fit
-// the definition of the runbook, or when nobody signed its standing approval.
+// postRunbook starts a run of a runbook and answers with its work item at once. Under a
+// standing approval the run starts in the background; without one the work item waits for
+// a decision. It answers with the reason when the request does not fit the definition of
+// the runbook, the environment or its targets.
 func (s *Server) postRunbook(r *http.Request) (any, error) {
 	user, err := s.requireRole(r, "approver", "admin")
 	if err != nil {
@@ -696,24 +765,27 @@ func (s *Server) postRunbook(r *http.Request) (any, error) {
 	if err := decodeBody(r, &body); err != nil {
 		return nil, err
 	}
-	name := r.PathValue("name")
-	if _, err := s.Orch.CheckRunbook(name, body.Params); err != nil {
-		return nil, err
-	}
-	approver, err := s.Orch.StandingApprover(name)
+	wi, err := s.Orch.RequestRunbook(orchestrator.RunbookRequest{Env: body.Env,
+		Pack: r.PathValue("pack"), Name: r.PathValue("name"), Params: body.Params,
+		Actor: user.Name, Via: orchestrator.RequestedViaOf(r.Context()),
+		Trigger: "Started by " + user.Display})
 	if err != nil {
 		return nil, err
 	}
-	if approver == "" {
-		return nil, fmt.Errorf("%w: runbook %s has no standing approval: an approver must "+
-			"sign one first", orchestrator.ErrConflict, name)
+	s.startApproved(wi)
+	return wi, nil
+}
+
+// startApproved runs a work item that is Approved at once, such as a run of a runbook under
+// its standing approval, in the background. A work item in another state waits.
+func (s *Server) startApproved(wi orchestrator.WorkItem) {
+	if wi.State != orchestrator.StateApproved {
+		return
 	}
-	go s.background("runbook "+name, func(ctx context.Context) error {
-		_, err := s.Orch.RunRunbook(ctx, orchestrator.RunbookRequest{Env: body.Env, Name: name,
-			Params: body.Params, Actor: user.Name, Trigger: "Started by " + user.Display})
+	s.background("apply "+wi.ID, func(ctx context.Context) error {
+		_, err := s.Orch.Apply(ctx, wi.ID)
 		return err
 	})
-	return map[string]string{"started": name}, nil
 }
 
 // postDebugSession opens a debug session and answers with its work item at once. The
@@ -733,24 +805,31 @@ func (s *Server) postDebugSession(r *http.Request) (any, error) {
 		return nil, err
 	}
 	wi, err := s.Orch.Create(orchestrator.NewWorkItem{Title: "Debug session: " + body.Reason,
-		Kind: "debug-session", Env: body.Env, Trigger: "Requested by " + user.Display,
-		Actor: user.Name})
+		Kind: orchestrator.KindDebugSession, Env: body.Env,
+		Trigger: "Requested by " + user.Display, Actor: user.Name})
 	if err != nil {
 		return nil, badRequest("%v", err)
 	}
-	go s.background("debug session "+wi.ID, func(ctx context.Context) error {
-		_, err := s.Orch.DebugSession(ctx, wi, user.Name, body.Reason)
+	s.runDebugSession(wi, user, body.Reason)
+	return wi, nil
+}
+
+// runDebugSession runs the debug session of the work item in the background for the person
+// who asked for it, and ends the work item Done, or Failed with the reason.
+func (s *Server) runDebugSession(wi orchestrator.WorkItem, user orchestrator.User,
+	reason string) {
+	s.background("debug session "+wi.ID, func(ctx context.Context) error {
+		_, err := s.Orch.DebugSession(ctx, wi, user.Name, reason)
 		// The person asked for the session. A failure comes from the session itself.
-		state, actor, reason := orchestrator.StateDone, user.Name, "session ended"
+		state, actor, why := orchestrator.StateDone, user.Name, "session ended"
 		if err != nil {
-			state, actor, reason = orchestrator.StateFailed, "orchestrator", err.Error()
+			state, actor, why = orchestrator.StateFailed, "orchestrator", err.Error()
 		}
-		if _, stateErr := s.Orch.Transition(wi.ID, state, actor, reason); stateErr != nil {
+		if _, stateErr := s.Orch.Transition(wi.ID, state, actor, why); stateErr != nil {
 			return errors.Join(err, stateErr)
 		}
 		return err
 	})
-	return wi, nil
 }
 
 // approvalProgress returns the approvers whose approval covers the current plans of the
@@ -760,7 +839,7 @@ func (s *Server) approvalProgress(wi orchestrator.WorkItem) ([]string, int, erro
 	if err != nil {
 		return nil, 0, err
 	}
-	required, err := s.Orch.ApproversRequired(wi.Tier)
+	required, err := s.Orch.ApproversNeeded(wi)
 	return valid, required, err
 }
 
@@ -778,7 +857,7 @@ func (s *Server) startEnvironmentWork(r *http.Request, kind, title, trigger stri
 	if err != nil {
 		return nil, badRequest("%v", err)
 	}
-	go s.background("plan "+wi.ID, func(ctx context.Context) error {
+	s.background("plan "+wi.ID, func(ctx context.Context) error {
 		_, err := s.Orch.PlanWorkItem(ctx, wi.ID)
 		return err
 	})

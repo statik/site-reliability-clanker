@@ -3,39 +3,49 @@ variable "project_id" {
   type        = string
 }
 
+variable "env_name" {
+  description = <<-EOT
+    Environment name. The service accounts are clanker-<env_name>-<role>, with 30 characters
+    at most, so it has 13 characters at most.
+  EOT
+  type        = string
+
+  validation {
+    condition = (
+      can(regex("^[a-z][a-z0-9-]{1,11}[a-z0-9]$", var.env_name)) &&
+      !can(regex("(^|-)(core|[0-9]{2})(-|$)", var.env_name))
+    )
+    error_message = "env_name must be 3 to 13 lowercase letters, digits or hyphens, start with a letter, not end with a hyphen, and have no part between hyphens that is core or two digits."
+  }
+}
+
 variable "state_bucket" {
   description = "Name of the OpenTofu state bucket."
   type        = string
 }
 
 variable "broker_principal" {
-  description = "IAM member that can mint tokens for the agent identities. Empty means none."
+  description = <<-EOT
+    The service account of the control plane, as serviceAccount:<email>. It is the only member
+    that can mint tokens for the agent identities.
+  EOT
+  type        = string
+
+  validation {
+    condition = can(regex(
+      "^serviceAccount:[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\\.iam\\.gserviceaccount\\.com$",
+      var.broker_principal,
+    ))
+    error_message = "broker_principal must be serviceAccount:<name>@<project>.iam.gserviceaccount.com, the service account of the control plane."
+  }
+}
+
+variable "postgres_admin_secret" {
+  description = "ID of the Secret Manager secret for the admin password of the database of 30-data."
   type        = string
 }
 
-variable "grant_windows" {
-  description = <<-EOT
-    Open grant windows. The key is an elevated identity (`debugger` or `applier-<layer>`).
-    The roles of an identity that has no entry can never be used.
-  EOT
-  type = map(object({
-    not_before = string
-    expires    = string
-  }))
-
-  validation {
-    condition = alltrue([
-      for identity in keys(var.grant_windows) :
-      contains(concat(["debugger"], [for layer in local.layers : "applier-${layer}"]), identity)
-    ])
-    error_message = "Each grant_windows key must be `debugger` or `applier-<layer>` for a layer from 10-network to 50-app."
-  }
-
-  validation {
-    condition = alltrue([
-      for window in values(var.grant_windows) :
-      can(timecmp(window.not_before, window.expires)) && can(regex("Z$", window.not_before)) && can(regex("Z$", window.expires))
-    ])
-    error_message = "Each grant window needs RFC 3339 UTC timestamps that end in Z, for example 2026-11-21T02:00:00Z."
-  }
+variable "deny_guard" {
+  description = "Make the IAM deny policy that covers the agent identities. It needs roles/iam.denyAdmin on the organization."
+  type        = bool
 }

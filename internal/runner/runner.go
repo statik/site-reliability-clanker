@@ -19,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +45,10 @@ type Runner struct {
 	// image and on the local target; the commands of the operator on AWS give the program
 	// that the installer chose.
 	Tofu string
+	// Clanker is the path of the clanker program that the layers on AWS run for the token
+	// of the EKS cluster: `clanker eks token`. Empty means this program, which is clanker in
+	// the runner image and in the installer.
+	Clanker string
 	// WorkRoot holds the unpacked checkouts and the temporary files of the jobs.
 	WorkRoot string
 	// ExtraEnv is added to the environment of every job, for example TF_VAR_admin_token.
@@ -50,7 +56,7 @@ type Runner struct {
 	// StopGrace is how long the program of a job has to end after the context of the job
 	// ended and the runner interrupted the program. Then the runner kills it. Zero means 30
 	// minutes, for the commands of the operator. A runner that a launcher started has
-	// TaskStopGrace.
+	// TaskStopGrace, or CloudRunStopGrace on Cloud Run.
 	StopGrace time.Duration
 
 	digestOnce sync.Once
@@ -127,6 +133,9 @@ type Job struct {
 	KubeConfig string
 	// AWS is the AWS credential from the access broker. It is nil when the job has none.
 	AWS *jobspec.AWSSession
+	// GCP is the Google Cloud access token from the access broker. It is nil when the job
+	// has none. It is only in the environment of OpenTofu.
+	GCP *jobspec.GCPToken
 	// Backend holds the settings of a remote state backend, as `tofu init -backend-config`
 	// takes them. When it is empty the state is a file in the state directory.
 	Backend map[string]string
@@ -182,47 +191,117 @@ func (r *Runner) checkoutDir(c Checkout) (string, error) {
 	return dir, nil
 }
 
+// outside reports whether a clean relative path leads out of its directory with "..".
+func outside(name string) bool {
+	return name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator))
+}
+
+// entryName returns the clean name of an archive entry, relative to the directory of the
+// archive. It refuses a name outside that directory: an absolute name, or a name that leads
+// out of it with "..".
+func entryName(header string) (string, error) {
+	name := filepath.Clean(header)
+	if filepath.IsAbs(name) || outside(name) {
+		return "", fmt.Errorf("the archive has an entry outside its directory: %q", header)
+	}
+	return name, nil
+}
+
+// extractEntry writes one entry of the archive to name below root. It writes a file or a
+// link, and skips each other type of entry. The root refuses a name that a link leads out
+// of the directory.
+func extractEntry(root *os.Root, reader *tar.Reader, header *tar.Header, name string) error {
+	switch header.Typeflag {
+	case tar.TypeReg:
+		content, err := io.ReadAll(reader)
+		if err != nil {
+			return fmt.Errorf("read %s from the archive: %w", header.Name, err)
+		}
+		mode := os.FileMode(0o644)
+		if header.Mode&0o111 != 0 {
+			mode = 0o755
+		}
+		if err := root.WriteFile(name, content, mode); err != nil {
+			return fmt.Errorf("write %s: %w", name, err)
+		}
+	case tar.TypeSymlink:
+		if err := root.Symlink(header.Linkname, name); err != nil {
+			return fmt.Errorf("link %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// unpack writes each entry of the archive below root. It checks the name of each entry
+// before it creates anything for that entry.
+func unpack(reader *tar.Reader, root *os.Root) error {
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read the archive: %w", err)
+		}
+		name, err := entryName(header.Name)
+		if err != nil {
+			return err
+		}
+		if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			return fmt.Errorf("create %s: %w", filepath.Dir(name), err)
+		}
+		if err := extractEntry(root, reader, header, name); err != nil {
+			return err
+		}
+	}
+}
+
+// checkLinks refuses a link below dir that leads to nothing, or to a file or a directory
+// outside dir. The unpack writes only inside dir, but the programs of a job follow the links
+// of the checkout, and a chain of links can lead out where each link alone stays inside.
+func checkLinks(dir string) error {
+	top, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", dir, err)
+	}
+	return filepath.WalkDir(top, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type()&fs.ModeSymlink == 0 {
+			return nil
+		}
+		name, _ := filepath.Rel(top, path)
+		target, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return fmt.Errorf("the archive has a link %s that leads to nothing: %w", name, err)
+		}
+		if rel, err := filepath.Rel(top, target); err != nil || outside(rel) {
+			return fmt.Errorf("the archive has a link %s that leads outside its directory", name)
+		}
+		return nil
+	})
+}
+
+// untar unpacks a gzip-compressed tar archive into dir. It writes only inside dir, and it
+// refuses an archive with a link that leads out of dir.
 func untar(archive []byte, dir string) error {
 	unzipped, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
 		return fmt.Errorf("open the archive: %w", err)
 	}
-	reader := tar.NewReader(unzipped)
-	for {
-		header, err := reader.Next()
-		if errors.Is(err, io.EOF) {
-			return os.MkdirAll(dir, 0o755)
-		}
-		if err != nil {
-			return fmt.Errorf("read the archive: %w", err)
-		}
-		name := filepath.Clean(header.Name)
-		if filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
-			return fmt.Errorf("the archive has an entry outside its directory: %q", header.Name)
-		}
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
-		}
-		switch header.Typeflag {
-		case tar.TypeReg:
-			content, err := io.ReadAll(reader)
-			if err != nil {
-				return fmt.Errorf("read %s from the archive: %w", header.Name, err)
-			}
-			mode := os.FileMode(0o644)
-			if header.Mode&0o111 != 0 {
-				mode = 0o755
-			}
-			if err := os.WriteFile(path, content, mode); err != nil {
-				return fmt.Errorf("write %s: %w", path, err)
-			}
-		case tar.TypeSymlink:
-			if err := os.Symlink(header.Linkname, path); err != nil {
-				return fmt.Errorf("link %s: %w", path, err)
-			}
-		}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create %s: %w", dir, err)
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", dir, err)
+	}
+	defer root.Close()
+	if err := unpack(tar.NewReader(unzipped), root); err != nil {
+		return err
+	}
+	return checkLinks(dir)
 }
 
 // credentialFile writes the text of a credential to a file that only this user can read.
@@ -268,7 +347,8 @@ func (r *Runner) prepare(j Job) (run, func(), error) {
 	}
 	stack := filepath.Join(checkout, "platform", "stacks", j.Cloud, j.Layer)
 	if _, err := os.Stat(stack); err != nil {
-		return run{}, nil, fmt.Errorf("find stack for %s/%s in the checkout: %w", j.Env, j.Layer, err)
+		return run{}, nil, fmt.Errorf("find stack for %s/%s in the checkout: %w",
+			j.Env, j.Layer, err)
 	}
 	backend, err := r.backendConfig(j)
 	if err != nil {
@@ -282,6 +362,26 @@ func (r *Runner) prepare(j Job) (run, func(), error) {
 	if err != nil {
 		return run{}, nil, err
 	}
+	env, err := r.environ(j, stateLocation, kubeconfig)
+	if err != nil {
+		remove()
+		return run{}, nil, err
+	}
+	return run{job: j, stack: stack, environ: env, backend: backend}, remove, nil
+}
+
+// LogValue is what a structured log prints: the job without its credentials. A log handler
+// would otherwise print the fields of the credentials, which hold the keys.
+func (j Job) LogValue() slog.Value {
+	// The type without methods stops the log from asking for the value again.
+	type withoutCredentials Job
+	printed := withoutCredentials(j)
+	printed.KubeConfig, printed.AWS, printed.GCP = "", nil, nil
+	return slog.AnyValue(printed)
+}
+
+// environ returns the environment of the OpenTofu of a job.
+func (r *Runner) environ(j Job, stateLocation, kubeconfig string) ([]string, error) {
 	env := append(os.Environ(),
 		"TF_IN_AUTOMATION=1",
 		"TF_INPUT=0",
@@ -304,19 +404,58 @@ func (r *Runner) prepare(j Job) (run, func(), error) {
 	if j.DataDir != "" {
 		env = append(env, "TF_DATA_DIR="+j.DataDir)
 	}
+	// After the variables of the job: the program that runs the layer gives its own path.
+	// The destroy-time step of the claim of a pack runs it as CLANKER_PROGRAM.
+	clanker, err := r.clankerProgram()
+	if err != nil {
+		return nil, err
+	}
+	env = append(env, "CLANKER_PROGRAM="+clanker)
+	if j.Cloud == "aws" {
+		env = append(env, "TF_VAR_eks_token_command="+clanker)
+	}
 	if kubeconfig != "" {
 		env = append(env, "KUBE_CONFIG_PATH="+kubeconfig, "KUBECONFIG="+kubeconfig)
 	} else {
 		env = append(env, "KUBE_CONFIG_PATH=", "KUBECONFIG=/dev/null")
 	}
 	env = append(env, awsEnv(j.AWS)...)
-	return run{job: j, stack: stack, environ: env, backend: backend}, remove, nil
+	return gcpEnv(env, j.GCP), nil
+}
+
+// googleSignIn reports whether a variable gives OpenTofu or the Google SDKs a sign-in,
+// which would win over the token of the job or change who acts. It is the list of
+// gcpauth.Environment.
+func googleSignIn(name string) bool {
+	switch name {
+	case "GOOGLE_OAUTH_ACCESS_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CREDENTIALS",
+		"GOOGLE_CLOUD_KEYFILE_JSON", "GCLOUD_KEYFILE_JSON",
+		"GOOGLE_IMPERSONATE_SERVICE_ACCOUNT", "GOOGLE_BACKEND_CREDENTIALS":
+		return true
+	}
+	return strings.HasPrefix(name, "CLOUDSDK_")
+}
+
+// gcpEnv returns env for a job with a Google token: without any Google sign-in, and with
+// the token as GOOGLE_OAUTH_ACCESS_TOKEN. A job without a token keeps env as it is.
+func gcpEnv(env []string, token *jobspec.GCPToken) []string {
+	if token == nil {
+		return env
+	}
+	signedOut := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if !googleSignIn(name) {
+			signedOut = append(signedOut, entry)
+		}
+	}
+	return append(signedOut, "GOOGLE_OAUTH_ACCESS_TOKEN="+token.AccessToken)
 }
 
 // awsEnv returns the keys of the AWS session of a job as environment variables, or none
 // for a job without one. The keys exist only in the environment of the programs of the
-// job, which `aws eks get-token` in a kubeconfig also reads. They come last, so they replace
-// keys that the runner itself has. No file holds them.
+// job, which `clanker eks token` in a kubeconfig or in a layer also reads. They come last,
+// so they replace keys that the runner itself has. No file holds them.
 func awsEnv(session *jobspec.AWSSession) []string {
 	if session == nil {
 		return nil
@@ -343,6 +482,22 @@ func (r *Runner) stateLocation(j Job) (string, error) {
 		return "", nil
 	}
 	return dir, nil
+}
+
+// clankerProgram returns this program for the layers: the EKS token of the layers on AWS,
+// which they take from TF_VAR_eks_token_command and not with -var, because the layers that
+// configure no Kubernetes provider do not declare the variable, and the destroy-time step
+// of the claim of a pack, which takes it from CLANKER_PROGRAM.
+func (r *Runner) clankerProgram() (string, error) {
+	if r.Clanker != "" {
+		return r.Clanker, nil
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("find the path of this program, which the layers on AWS run "+
+			"for the token of the EKS cluster: %w", err)
+	}
+	return self, nil
 }
 
 // tofuProgram returns the OpenTofu program of the jobs.
@@ -389,7 +544,8 @@ func (r *Runner) tofu(ctx context.Context, p run, log, capture io.Writer, args .
 // backendConfig returns the arguments of `tofu init` that say where the state of the job is.
 // The stacks of the local target, and a stack with LocalState, have the local backend,
 // which takes a path. A job on another target must bring the settings of its backend. On
-// AWS they are checked, so that an s3 backend gets complete settings and no local one.
+// AWS and Google Cloud they are checked, so that a backend gets complete settings and no
+// local one.
 func (r *Runner) backendConfig(j Job) ([]string, error) {
 	if j.LocalState && len(j.Backend) > 0 {
 		return nil, fmt.Errorf("the job for %s/%s has backend settings and keeps its state in "+
@@ -403,8 +559,10 @@ func (r *Runner) backendConfig(j Job) ([]string, error) {
 		}
 		return []string{"-backend-config=path=" + r.StatePath(j.Env, j.Layer)}, nil
 	}
-	if j.Cloud == "aws" {
-		if err := checkS3Backend(j.Backend); err != nil {
+	check := map[string]func(map[string]string) error{"aws": checkS3Backend,
+		"gcp": checkGCSBackend}[j.Cloud]
+	if check != nil {
+		if err := check(j.Backend); err != nil {
 			return nil, fmt.Errorf("the job for %s/%s: %w", j.Env, j.Layer, err)
 		}
 	}
@@ -476,7 +634,8 @@ func (r *Runner) Plan(ctx context.Context, j Job) (PlanResult, error) {
 
 // Apply applies a saved plan and returns the outputs of the layer. It checks first that
 // the plan has the approved hash. It never makes a new plan.
-func (r *Runner) Apply(ctx context.Context, j Job, plan []byte, wantSHA256 string) (map[string]any, error) {
+func (r *Runner) Apply(ctx context.Context, j Job, plan []byte,
+	wantSHA256 string) (map[string]any, error) {
 	if sum := jobspec.SHA256(plan); sum != wantSHA256 {
 		return nil, fmt.Errorf("apply %s/%s: plan hash %s is not the approved hash %s",
 			j.Env, j.Layer, sum, wantSHA256)
@@ -528,9 +687,10 @@ func (r *Runner) outputs(ctx context.Context, p run) (map[string]any, error) {
 	return outputs, nil
 }
 
-// Destroy removes every resource of a layer. Only the CLI teardown calls it. The teardown
-// gives the stack directories of the sources, which all data directories share. Thus the
-// working data of OpenTofu, which records the backend, stays out of the stack directory.
+// Destroy removes every resource of a layer. Only the CLI teardown of the local target calls
+// it; on AWS the teardown destroys through GuardedApply. The teardown gives the stack
+// directories of the sources, which all data directories share. Thus the working data of
+// OpenTofu, which records the backend, stays out of the stack directory.
 func (r *Runner) Destroy(ctx context.Context, j Job) error {
 	p, done, err := r.prepare(r.withOperatorDataDir(j))
 	if err != nil {
@@ -546,8 +706,8 @@ func (r *Runner) Destroy(ctx context.Context, j Job) error {
 }
 
 // ApplyDirect plans and applies a layer in one step with the credentials of the operator,
-// and returns the outputs of the layer. Only `clanker bootstrap` calls it, for layer
-// 00-bootstrap.
+// and returns the outputs of the layer. Only `clanker bootstrap` of the local target calls
+// it, for layer 00-bootstrap. On AWS the operator applies through GuardedApply.
 func (r *Runner) ApplyDirect(ctx context.Context, j Job) (map[string]any, error) {
 	p, done, err := r.prepare(j)
 	if err != nil {

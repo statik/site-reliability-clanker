@@ -17,6 +17,9 @@ import (
 const (
 	TargetLocal = "local"
 	TargetAWS   = "aws"
+	// TargetGCP signs in to Google Cloud and chooses a project. The wizard does not create
+	// the control plane there yet.
+	TargetGCP = "gcp"
 )
 
 // Check is the result of one requirement on this machine.
@@ -42,11 +45,6 @@ var localTools = []tool{
 	{"kind", "creates the local cluster", "brew install kind"},
 }
 
-var awsTools = []tool{
-	{"aws", "makes the calls of the survey and of the installer in your AWS account",
-		"brew install awscli"},
-}
-
 // LookPath finds a program. Tests replace it.
 var LookPath = exec.LookPath
 
@@ -59,11 +57,11 @@ func Checks(target string) ([]Check, error) {
 	switch target {
 	case TargetLocal:
 		tools = localTools
-	case TargetAWS:
-		tools = awsTools
+	case TargetAWS, TargetGCP:
+		// The wizard and the installer call the cloud with the Go code of this program.
 	default:
-		return nil, fmt.Errorf("target %q does not exist: use %s or %s", target, TargetLocal,
-			TargetAWS)
+		return nil, fmt.Errorf("target %q does not exist: use %s, %s or %s", target,
+			TargetLocal, TargetAWS, TargetGCP)
 	}
 	checks := make([]Check, 0, len(tools)+1)
 	for _, t := range tools {
@@ -138,28 +136,34 @@ func TofuCheck(opentofu tofu.Finder) Check {
 }
 
 // InstallChecks returns the requirements of the installer on AWS and whether this machine
-// meets each one: the programs of awsTools, OpenTofu and ops, which makes the machine image
-// of the core. With checkout, also the programs of a build from a checkout.
+// meets each one: OpenTofu, and with checkout the programs of a build from a checkout. The
+// installer calls AWS with the AWS SDK, and a release makes the machine image of the core
+// from its disk image, so it needs neither the AWS command line nor ops.
 func InstallChecks(checkout bool, opentofu tofu.Finder) []Check {
-	checks, _ := Checks(TargetAWS)
-	checks = append(checks, TofuCheck(opentofu))
-	ops := Check{Name: "ops", Why: "makes the machine image of the core"}
-	if path, err := findOps(); err == nil {
-		ops.OK, ops.Detail = true, path
-	} else {
-		ops.Detail, ops.Fix = "not installed", "Install it from https://ops.city."
-	}
-	checks = append(checks, ops)
+	checks := []Check{TofuCheck(opentofu)}
 	if checkout {
 		checks = append(checks, CheckoutChecks()...)
 	}
 	return checks
 }
 
+// opsCheck checks ops, which makes the machine image of the core for a build from a
+// checkout, or for another kernel than the one of the release.
+func opsCheck() Check {
+	ops := Check{Name: "ops", Why: "makes the machine image of the core"}
+	if path, err := findOps(); err == nil {
+		ops.OK, ops.Detail = true, path
+	} else {
+		ops.Detail, ops.Fix = "not installed", "Install it from https://ops.city."
+	}
+	return ops
+}
+
 // CheckoutChecks returns the requirements of a build of the images from a checkout, for
-// development, and whether this machine meets each one.
+// development, and whether this machine meets each one: ops and the programs of
+// checkoutTools.
 func CheckoutChecks() []Check {
-	checks := []Check{}
+	checks := []Check{opsCheck()}
 	for _, t := range checkoutTools {
 		check := Check{Name: t.name, Why: t.why}
 		if path, err := LookPath(t.name); err == nil {

@@ -1,6 +1,14 @@
 variable "env_name" {
-  description = "Environment name, for example gcp-sandbox."
+  description = "Environment name, for example gcp-sandbox. 00-bootstrap gives the rule."
   type        = string
+
+  validation {
+    condition = (
+      can(regex("^[a-z][a-z0-9-]{1,11}[a-z0-9]$", var.env_name)) &&
+      !can(regex("(^|-)(core|[0-9]{2})(-|$)", var.env_name))
+    )
+    error_message = "env_name must be 3 to 13 lowercase letters, digits or hyphens, start with a letter, not end with a hyphen, and have no part between hyphens that is core or two digits."
+  }
 }
 
 variable "state_location" {
@@ -18,15 +26,15 @@ variable "region" {
   type        = string
 }
 
-variable "app_name" {
-  description = "Name of the application pack. The namespace, the database role, the database, the Secret <name>-db and the claim <name>-shared have this name."
-  type        = string
+variable "packs" {
+  type        = list(string)
+  description = "Names of the application packs of the environment, in the order of their installation. Each gets its namespace, its database role, its database, the Secret <name>-db and the claim <name>-shared. The control plane writes this line."
 }
 
-variable "workloads_namespace" {
-  type        = bool
-  description = "Make the namespace <name>-workloads for the pods that the application starts. The control plane writes this line from deploy.workloads_namespace of the pack."
-  default     = false
+variable "workloads_namespaces" {
+  type        = list(string)
+  description = "Packs that get the namespace <name>-workloads for the pods that the application starts. The control plane writes this line from deploy.workloads_namespace of each pack."
+  default     = []
 }
 
 variable "public_port" {

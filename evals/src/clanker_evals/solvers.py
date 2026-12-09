@@ -5,8 +5,12 @@ The model of a role comes from the Inspect model role of the same name, for exam
 the model of `--model`. The Ask feature uses the model of the explainer role, as in Go.
 """
 
+from dataclasses import replace
+from typing import Any
+
 from inspect_ai.model import (
     ChatMessage,
+    ChatMessageAssistant,
     ChatMessageSystem,
     ChatMessageTool,
     ChatMessageUser,
@@ -15,8 +19,9 @@ from inspect_ai.model import (
 )
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 
-from clanker_evals.author_tools import MAX_STEPS, AuthorSession, author_tools
-from clanker_evals.gotext import scrub
+from clanker_evals.author_tools import MAX_STEPS, AuthorSession, author_tools, scrub_arguments
+from clanker_evals.gotext import scrub, scrub_answer
+from clanker_evals.inputs import scrub_input
 from clanker_evals.repo import load_repos, prompt
 
 # Role -> (prompt file, Inspect model role). DefaultModels in agent.go names the models.
@@ -37,18 +42,33 @@ def model_for(role: str) -> Model:
     return get_model(role=ROLES[role][1])
 
 
-def _scrub_messages(messages: list[ChatMessage], known: list[str]) -> None:
-    """Scrub the text of every message in place, as Agent.complete does before each call."""
-    for message in messages:
-        if isinstance(message.content, str):
-            message.content = scrub(message.content, known)
+def _opening(role: str, user_text: str, known: list[str]) -> list[ChatMessage]:
+    """Return the system prompt and the user message as the model reads them.
 
-
-def _opening(role: str, user_text: str) -> list[ChatMessage]:
+    Agent.complete scrubs the system prompt. dataMessage scrubs the user message: the text
+    before the frame, and each string of the frame.
+    """
     return [
-        ChatMessageSystem(content=prompt(ROLES[role][0])),
-        ChatMessageUser(content=user_text),
+        ChatMessageSystem(content=scrub(prompt(ROLES[role][0]), known)),
+        ChatMessageUser(content=scrub_input(user_text, known)),
     ]
+
+
+def _scrubbed_answer(message: ChatMessageAssistant, known: list[str]) -> ChatMessageAssistant:
+    """Return the answer as the loop sends it back, as scrubOutput gives it in Go.
+
+    Agent.complete scrubs the text of the answer and the arguments of each tool call with
+    scrubAnswer. The copy leaves the answer of the model unchanged for the scorers.
+    """
+    update: dict[str, Any] = {}
+    if isinstance(message.content, str):
+        update["content"] = scrub_answer(message.content, known)
+    if message.tool_calls:
+        update["tool_calls"] = [
+            replace(call, arguments=scrub_arguments(call.arguments, known))
+            for call in message.tool_calls
+        ]
+    return message.model_copy(update=update)
 
 
 @solver
@@ -64,8 +84,8 @@ def role_turn(role: str | None = None) -> Solver:
         sample_role = role or state.metadata["role"]
         if sample_role == "author":
             return await _author_loop(state)
-        messages = _opening(sample_role, state.input_text)
-        _scrub_messages(messages, state.metadata.get(KNOWN_SECRETS_KEY, []))
+        known = state.metadata.get(KNOWN_SECRETS_KEY, [])
+        messages = _opening(sample_role, state.input_text, known)
         output = await model_for(sample_role).generate(messages)
         state.messages = [*messages, output.message]
         state.output = output
@@ -75,22 +95,24 @@ def role_turn(role: str | None = None) -> Solver:
 
 
 async def _author_loop(state: TaskState) -> TaskState:
+    """Run the loop of Agent.Draft. Each message passes the scrubber once, as in Go."""
+    known = state.metadata.get(KNOWN_SECRETS_KEY, [])
     session = AuthorSession(
         repos=load_repos(state.metadata.get("overlay")),
         finding_key=state.metadata["finding_key"],
+        known=known,
     )
     model = model_for("author")
-    messages = _opening("author", state.input_text)
+    messages = _opening("author", state.input_text, known)
     for _ in range(MAX_STEPS):
-        _scrub_messages(messages, state.metadata.get(KNOWN_SECRETS_KEY, []))
         output = await model.generate(messages, tools=author_tools())
         state.output = output
-        messages.append(output.message)
+        messages.append(_scrubbed_answer(output.message, known))
         if not output.message.tool_calls:
             break
         for call in output.message.tool_calls:
             arguments = None if call.parse_error else call.arguments
-            result = session.run(call.function, arguments)
+            result = scrub(session.run(call.function, arguments), known)
             messages.append(
                 ChatMessageTool(content=result, tool_call_id=call.id, function=call.function)
             )

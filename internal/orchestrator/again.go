@@ -52,9 +52,13 @@ func OpenWorkIn(items []WorkItem, env string, layers []string) (other WorkItem, 
 }
 
 // StartBlocker says why a first deployment of the environment cannot start now, or is
-// empty when it can: an active work item changes one of its layers, as StartWork refuses,
-// or the layer of the application is applied already, so a new plan would change nothing.
+// empty when it can: the environment has no runner, so its plans would fail; an active work
+// item changes one of its layers, as StartWork refuses; or the layer of the application is
+// applied already, so a new plan would change nothing.
 func (o *Orchestrator) StartBlocker(env string, items []WorkItem) (string, error) {
+	if reason := o.Envs[env].NoRunner; reason != "" {
+		return reason, nil
+	}
 	deployed, err := o.deployed(env)
 	if err != nil || deployed != "" {
 		return deployed, err
@@ -96,25 +100,27 @@ func (o *Orchestrator) StartWork(n NewWorkItem) (WorkItem, error) {
 	return o.Create(n)
 }
 
-// RunAgainCheck says whether a person can run a work item again now.
-type RunAgainCheck struct {
-	// Possible is true when RunAgain creates a new work item now.
+// ActionCheck says whether a person can take an action on a work item now: run it again
+// (CheckRunAgain) or verify it again (CheckVerifyAgain).
+type ActionCheck struct {
+	// Possible is true when the action can start now.
 	Possible bool `json:"possible"`
 	// Reason says why it is not possible. It is empty when it is possible.
 	Reason string `json:"reason,omitempty"`
 	// Blocker is the work item that stands in the way: an open work item that changes the
-	// same layers, or the work item that already runs this one again.
+	// same layers, the work item that already runs this one again, or later work that
+	// applied one of its layers.
 	Blocker string `json:"blocker,omitempty"`
-	// cause is the error that RunAgain wraps: ErrInvalid or ErrConflict.
+	// cause is the error that the action wraps: ErrInvalid or ErrConflict.
 	cause error
 }
 
-func cannot(cause error, blocker, format string, args ...any) RunAgainCheck {
-	return RunAgainCheck{Reason: fmt.Sprintf(format, args...), Blocker: blocker, cause: cause}
+func cannot(cause error, blocker, format string, args ...any) ActionCheck {
+	return ActionCheck{Reason: fmt.Sprintf(format, args...), Blocker: blocker, cause: cause}
 }
 
-// possible is the result of a check that finds no reason against a run again.
-var possible = RunAgainCheck{Possible: true}
+// possible is the result of a check that finds no reason against the action.
+var possible = ActionCheck{Possible: true}
 
 // CheckRunAgain says whether a person can run the work item again now. A work item can run
 // again when it changes layers, failed or has changes requested, and was not run again
@@ -122,9 +128,17 @@ var possible = RunAgainCheck{Possible: true}
 // of its layers is open, when its pull request is no longer open, or when it failed after
 // every layer was applied: a new plan would change nothing, so the verification would not
 // run again. The error is for a failure to read the records.
-func (o *Orchestrator) CheckRunAgain(wi WorkItem) (RunAgainCheck, error) {
-	checks := []func(WorkItem) (RunAgainCheck, error){checkStopped, o.checkFollowed,
-		o.checkVerified, o.checkDeployed, o.checkPull, o.checkOpenWork}
+func (o *Orchestrator) CheckRunAgain(wi WorkItem) (ActionCheck, error) {
+	if _, _, isRunbook := RunbookOf(wi); isRunbook {
+		return firstRefusal(wi, o.checkRunbookRun, o.checkFollowed)
+	}
+	return firstRefusal(wi, checkStopped, o.checkFollowed, o.checkVerified, o.checkDeployed,
+		o.checkPull, o.checkOpenWork)
+}
+
+// firstRefusal runs the checks in order and returns the first one that refuses, or possible.
+func firstRefusal(wi WorkItem, checks ...func(WorkItem) (ActionCheck, error)) (ActionCheck,
+	error) {
 	for _, check := range checks {
 		result, err := check(wi)
 		if err != nil || !result.Possible {
@@ -136,7 +150,7 @@ func (o *Orchestrator) CheckRunAgain(wi WorkItem) (RunAgainCheck, error) {
 
 // checkDeployed refuses a blank slate of an environment that another work item deployed
 // since: a new plan would change nothing.
-func (o *Orchestrator) checkDeployed(wi WorkItem) (RunAgainCheck, error) {
+func (o *Orchestrator) checkDeployed(wi WorkItem) (ActionCheck, error) {
 	if wi.Kind != KindBlankSlate {
 		return possible, nil
 	}
@@ -149,7 +163,7 @@ func (o *Orchestrator) checkDeployed(wi WorkItem) (RunAgainCheck, error) {
 }
 
 // checkStopped refuses a work item that changes no layer, or that did not stop.
-func checkStopped(wi WorkItem) (RunAgainCheck, error) {
+func checkStopped(wi WorkItem) (ActionCheck, error) {
 	if len(wi.Layers) == 0 {
 		return cannot(ErrInvalid, "", "%s is a work item of kind %s and changes no layer. "+
 			"Only a deployment of layers runs again", wi.ID, wi.Kind), nil
@@ -162,7 +176,7 @@ func checkStopped(wi WorkItem) (RunAgainCheck, error) {
 }
 
 // checkFollowed refuses a work item that already runs again as another one.
-func (o *Orchestrator) checkFollowed(wi WorkItem) (RunAgainCheck, error) {
+func (o *Orchestrator) checkFollowed(wi WorkItem) (ActionCheck, error) {
 	links, err := o.Links(wi.ID)
 	if err != nil || links.RetriedBy == "" {
 		return possible, err
@@ -171,19 +185,29 @@ func (o *Orchestrator) checkFollowed(wi WorkItem) (RunAgainCheck, error) {
 		links.RetriedBy), nil
 }
 
-// checkVerified refuses a work item that failed during its verification.
-func (o *Orchestrator) checkVerified(wi WorkItem) (RunAgainCheck, error) {
+// checkVerified refuses a work item that failed during its verification, and points to
+// Verify again when it is possible.
+func (o *Orchestrator) checkVerified(wi WorkItem) (ActionCheck, error) {
 	outcome, err := o.Outcome(wi)
 	if err != nil || outcome.From != StateVerifying {
 		return possible, err
 	}
+	verify, err := o.CheckVerifyAgain(wi)
+	if err != nil {
+		return ActionCheck{}, err
+	}
+	next := "Find the cause with a debug session"
+	if verify.Possible {
+		next = "Use Verify again to check it without a plan or an apply, or find the cause " +
+			"with a debug session"
+	}
 	return cannot(ErrConflict, "", "every layer of %s was applied, and it failed during the "+
 		"verification. A new plan would change nothing, so the verification would not run "+
-		"again. Find the cause with a debug session", wi.ID), nil
+		"again. %s", wi.ID, next), nil
 }
 
 // checkPull refuses a work item whose pull request is no longer open.
-func (o *Orchestrator) checkPull(wi WorkItem) (RunAgainCheck, error) {
+func (o *Orchestrator) checkPull(wi WorkItem) (ActionCheck, error) {
 	if wi.PRID == 0 {
 		return possible, nil
 	}
@@ -196,7 +220,7 @@ func (o *Orchestrator) checkPull(wi WorkItem) (RunAgainCheck, error) {
 }
 
 // checkOpenWork refuses a work item while an open work item changes one of its layers.
-func (o *Orchestrator) checkOpenWork(wi WorkItem) (RunAgainCheck, error) {
+func (o *Orchestrator) checkOpenWork(wi WorkItem) (ActionCheck, error) {
 	other, layer, found, err := o.openWork(wi.Env, wi.Layers)
 	if err != nil || !found {
 		return possible, err
@@ -228,9 +252,12 @@ func (o *Orchestrator) RunAgain(id string, actor User) (WorkItem, error) {
 	if !check.Possible {
 		return WorkItem{}, fmt.Errorf("%w: %s", check.cause, check.Reason)
 	}
+	if _, _, isRunbook := RunbookOf(old); isRunbook {
+		return o.runbookAgain(old, actor)
+	}
 	wi, err := o.Create(NewWorkItem{Title: old.Title, Kind: old.Kind, Env: old.Env,
-		Layers: old.Layers, Trigger: fmt.Sprintf("Run again of %s by %s", old.ID, actor.Display),
-		Actor: actor.Name, RetryOf: old.ID})
+		Layers: old.Layers, Packs: old.Packs, Actor: actor.Name, RetryOf: old.ID,
+		Trigger: fmt.Sprintf("Run again of %s by %s", old.ID, actor.Display)})
 	if err != nil {
 		return WorkItem{}, err
 	}
@@ -288,10 +315,30 @@ type Links struct {
 	RetriedBy string `json:"retried_by"`
 	// RolledBackBy is the first work item that rolls this one back.
 	RolledBackBy string `json:"rolled_back_by"`
+	// SupersededBy is the later work item that superseded this one (see StateSuperseded), so
+	// that it needs no attention.
+	SupersededBy string `json:"superseded_by"`
 }
 
 // Links returns the work items that follow a work item.
 func (o *Orchestrator) Links(id string) (Links, error) {
+	links, err := o.followers(id)
+	if err != nil {
+		return Links{}, err
+	}
+	superseded, err := o.Audit.Query(audit.Filter{WorkItem: id,
+		Types: []string{"workitem.superseded"}, Descending: true, Limit: 1})
+	if err != nil {
+		return Links{}, err
+	}
+	if len(superseded) > 0 {
+		links.SupersededBy, _ = superseded[0].Data["superseded_by"].(string)
+	}
+	return links, nil
+}
+
+// followers returns the work items that run a work item again or roll it back.
+func (o *Orchestrator) followers(id string) (Links, error) {
 	rows, err := o.DB.Query(`SELECT id, retry_of FROM work_items
 		WHERE retry_of = $1 OR rollback_of = $1 ORDER BY created_at, id`, id)
 	if err != nil {
@@ -322,6 +369,8 @@ type Outcome struct {
 	By     string `json:"by"`
 	Reason string `json:"reason"`
 	At     string `json:"at"`
+	// seq is the place of the change in the audit log, or 0 when there was none.
+	seq int64
 }
 
 // Outcome returns the last change of state of a work item, from the audit log. A work item
@@ -339,5 +388,6 @@ func (o *Orchestrator) Outcome(wi WorkItem) (Outcome, error) {
 	from, _ := last.Data["from"].(string)
 	to, _ := last.Data["to"].(string)
 	reason, _ := last.Data["reason"].(string)
-	return Outcome{State: to, From: from, By: last.Actor, Reason: reason, At: last.TS}, nil
+	return Outcome{State: to, From: from, By: last.Actor, Reason: reason, At: last.TS,
+		seq: last.Seq}, nil
 }

@@ -24,9 +24,11 @@ import { permissionRequests } from "@/lib/permissions";
 import { formatTime } from "@/lib/time";
 import { Changes } from "@/pages/workitem/Changes";
 import { Decide } from "@/pages/workitem/Decide";
+import { DriftReport } from "@/pages/workitem/DriftReport";
 import { Evidence } from "@/pages/workitem/Evidence";
 import { Failure } from "@/pages/workitem/Failure";
 import { MOVING_STATES } from "@/pages/workitem/guide";
+import { IncidentSteps } from "@/pages/workitem/IncidentActions";
 import { NextStep } from "@/pages/workitem/NextStep";
 import { Records } from "@/pages/workitem/Records";
 import { StateProgress } from "@/pages/workitem/StateProgress";
@@ -224,7 +226,7 @@ function Detail({ detail, reload }: { detail: WorkItemDetail; reload: () => void
     <div className="app-narrow">
       <Heading item={item} />
       <StateProgress workItem={item} events={detail.events ?? []} />
-      <NextStep detail={detail} />
+      <NextStep detail={detail} onChanged={reload} />
       <Section title={incident ? "1. Diagnosis" : "1. In one sentence"}>
         <Tile className="app-stack-tight" decorator={mark}>
           <p className="app-big">
@@ -233,6 +235,7 @@ function Detail({ detail, reload }: { detail: WorkItemDetail; reload: () => void
           {text.why !== "" && <p className="app-prose">{text.why}</p>}
         </Tile>
         <Diagnosis events={detail.events ?? []} />
+        {incident && <IncidentSteps events={detail.events ?? []} />}
         <Failure item={item} events={detail.events ?? []} />
       </Section>
       <Section title="2. Impact" aside={mark}><Impact item={item} /></Section>
@@ -244,6 +247,11 @@ function Detail({ detail, reload }: { detail: WorkItemDetail; reload: () => void
         <Changes plans={detail.plans ?? []} deferred={detail.deferred_layers ?? []}
           previews={detail.layer_previews ?? []} />
       </Section>
+      {item.kind === "drift" && (
+        <Section title="Drift report">
+          <DriftReport detail={detail} onChanged={reload} />
+        </Section>
+      )}
       <Section title="5. Safety" aside={mark}><Safety item={item} /></Section>
       <Section title="6. Permissions requested"><Permissions item={item} /></Section>
       <Section title="7. Evidence"><Evidence detail={detail} /></Section>

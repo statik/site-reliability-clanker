@@ -4,17 +4,11 @@
 package scrub
 
 import (
-	"encoding/json"
+	"maps"
 	"regexp"
-	"sort"
-	"strings"
+	"slices"
 	"sync"
 )
-
-// MinKnownLength is the length in bytes below which Add ignores a value. A short value
-// such as "admin" or "5432" is also an ordinary word or number, so its replacement would
-// damage text that holds no secret. A secret of fewer than 8 characters is also weak.
-const MinKnownLength = 8
 
 // knownReplacement stands for a known value. It has no quote and no backslash, so it
 // leaves a JSON string valid.
@@ -22,60 +16,31 @@ const knownReplacement = "[REDACTED]"
 
 var (
 	knownLock sync.RWMutex
-	// known holds the registered values and their JSON forms.
+	// known holds the registered values.
 	known = map[string]struct{}{}
 )
 
-// Add registers secret values that the control plane knows. Text replaces every
-// occurrence of a registered value, whatever surrounds it. Add ignores a value that is
-// shorter than MinKnownLength. It is safe for concurrent use.
+// Add registers secret values that the control plane knows. Text replaces them by the rule
+// of ReplaceValues: a value of MinKnownLength bytes or more wherever it is, a shorter value
+// only where it stands as a whole token. Add ignores an empty value. It is safe for
+// concurrent use.
 func Add(values ...string) {
 	knownLock.Lock()
 	defer knownLock.Unlock()
 	for _, value := range values {
-		if len(value) < MinKnownLength {
-			continue
-		}
-		known[value] = struct{}{}
-		// The input of a model is JSON, where a quote, a backslash, <, > and & have an
-		// escape. The value is in that text only in its JSON form.
-		if encoded, err := json.Marshal(value); err == nil {
-			known[string(encoded[1:len(encoded)-1])] = struct{}{}
+		if value != "" {
+			known[value] = struct{}{}
 		}
 	}
 }
 
-// replaceKnown replaces every occurrence of a registered value. Two occurrences that
-// overlap become one replacement, so no part of either value stays in the text.
+// replaceKnown replaces the registered values. The input of a model is JSON, so
+// ReplaceValues also finds the JSON form of each value.
 func replaceKnown(s string) string {
 	knownLock.RLock()
-	spans := [][2]int{}
-	for value := range known {
-		for from := 0; ; {
-			at := strings.Index(s[from:], value)
-			if at < 0 {
-				break
-			}
-			spans = append(spans, [2]int{from + at, from + at + len(value)})
-			from += at + 1
-		}
-	}
+	values := slices.Collect(maps.Keys(known))
 	knownLock.RUnlock()
-	if len(spans) == 0 {
-		return s
-	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
-	var out strings.Builder
-	end := 0
-	for _, span := range spans {
-		if span[0] >= end {
-			out.WriteString(s[end:span[0]])
-			out.WriteString(knownReplacement)
-		}
-		end = max(end, span[1])
-	}
-	out.WriteString(s[end:])
-	return out.String()
+	return ReplaceValues(s, values, knownReplacement)
 }
 
 type rule struct {
@@ -97,30 +62,45 @@ var rules = []rule{
 	{regexp.MustCompile(`(?i)https?://[^\s"']*(webhook|hooks)[^\s"']*`), "[REDACTED-WEBHOOK]"},
 	// A name that says it holds a secret, then = or :, then the value. The name can have a
 	// prefix or suffix (ADMIN_TOKEN, SMTP_PASS, PGPASSWORD, ADMIN_KEY, Pwd) and JSON quotes.
-	// The quotes can have a backslash before them: a JSON log line inside a JSON string.
-	// The value stops before an escaped quote, so the outer JSON stays correct.
-	{regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:password|passwd|_pass|pwd|secret|token|api[_-]?key|_key)` +
-		`[a-z0-9_.-]*(?:\\*")?\s*[=:]\s*(?:\\*")?)(?:\\[^"\s]|[^\s",}\\])+`),
-		"$1[REDACTED]"},
+	// The quotes can have backslashes before them: JSON inside a JSON string, once or more.
+	// The value takes a backslash before another character, and it stops before the
+	// backslashes of an escaped quote (\" or \\\"), so the JSON around it stays correct.
+	// An escaped backslash at the end of the value goes with the value: \\ before a quote,
+	// a space or the end, and \\\\ before \" in a JSON string. $2 and $3 keep what follows.
+	{regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:password|passwd|_pass|pwd|secret|token|api[_-]?key` +
+		`|_key)[a-z0-9_.-]*(?:\\*")?\s*[=:]\s*(?:\\*")?)(?:\\+[^"\s\\]|[^\s",}\\])+` +
+		`(?:(?:\\\\)+(["\s]|$)|(?:\\\\\\\\)+(\\"))?`),
+		"$1[REDACTED]$2$3"},
+	// The four rules below read a value as the rule above does. A quote before the value can
+	// have backslashes before it, and the value stops before an escaped quote, so a quoted
+	// value in a JSON log line goes and the escaped quote after it stays.
+	//
 	// A long flag of a command line that names a secret, then a space, then the value. The
 	// rule above reads the form with =. A value that starts with - is the next flag.
-	{regexp.MustCompile(`(?i)(--[a-z0-9-]*(?:password|passwd|token|secret|api-?key) +"?)` +
-		`[^\s",}-][^\s",}]*`), "$1[REDACTED]"},
+	{regexp.MustCompile(`(?i)(--[a-z0-9-]*(?:password|passwd|token|secret|api-?key) +(?:\\*")?)` +
+		`(?:\\+[^"\s\\]|[^\s",}\\-])(?:\\+[^"\s\\]|[^\s",}\\])*` +
+		`(?:(?:\\\\)+(["\s]|$)|(?:\\\\\\\\)+(\\"))?`), "$1[REDACTED]$2$3"},
 	// The password flag -a of redis-cli. The rule names the program, because -a is an
-	// ordinary flag of grep, tar and cp. The command ends at a pipe or a separator.
-	{regexp.MustCompile(`(\bredis-cli\b[^\n|;&\\]*?\s(?:-a|--pass)[ =]"?)[^\s",}]+`),
-		"$1[REDACTED]"},
+	// ordinary flag of grep, tar and cp. The command ends at a pipe, a separator or a
+	// backslash that is not before a quote: \n is a line end in a JSON string.
+	{regexp.MustCompile(`(\bredis-cli\b(?:[^\n|;&\\]|\\+")*?\s(?:-a|--pass)[ =](?:\\*")?)` +
+		`(?:\\+[^"\s\\]|[^\s",}\\])+(?:(?:\\\\)+(["\s]|$)|(?:\\\\\\\\)+(\\"))?`),
+		"$1[REDACTED]$2$3"},
 	// The password flag -p of the programs that take a password there. The rule names the
 	// programs, because -p is a port or a process for ssh, ps and mkdir. It reads the case
-	// of the flag: -P is the port of mysql.
+	// of the flag: -P is the port of mysql. The command ends as for redis-cli.
 	{regexp.MustCompile(`(\b(?:sshpass|mysql|mysqldump|mysqladmin|mariadb|mongosh|mongodump)\b` +
-		`[^\n|;&\\]*?\s-p ?"?)[^\s",}]+`), "$1[REDACTED]"},
+		`(?:[^\n|;&\\]|\\+")*?\s-p ?(?:\\*")?)` +
+		`(?:\\+[^"\s\\]|[^\s",}\\])+(?:(?:\\\\)+(["\s]|$)|(?:\\\\\\\\)+(\\"))?`),
+		"$1[REDACTED]$2$3"},
 	// A sentence that tells a secret: "the password is X", "the credential was X". The
 	// value must have a letter and a digit, so "the password is required" and "the token
 	// is 5 minutes old" stay. A value of only letters or only digits passes this rule.
 	{regexp.MustCompile(`(?i)((?:password|passwd|passphrase|credential|secret|token|api[ _-]?key)` +
-		`s?\s+(?:is|was)\s+(?:now\s+)?"?)[^\s",}]*(?:[a-z][^\s",}]*[0-9]|[0-9][^\s",}]*[a-z])` +
-		`[^\s",}]*`), "$1[REDACTED]"},
+		`s?\s+(?:is|was)\s+(?:now\s+)?(?:\\*")?)(?:\\+[^"\s\\]|[^\s",}\\])*` +
+		`(?:[a-z](?:\\+[^"\s\\]|[^\s",}\\])*[0-9]|[0-9](?:\\+[^"\s\\]|[^\s",}\\])*[a-z])` +
+		`(?:\\+[^"\s\\]|[^\s",}\\])*(?:(?:\\\\)+(["\s]|$)|(?:\\\\\\\\)+(\\"))?`),
+		"$1[REDACTED]$2$3"},
 	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`),
 		"[REDACTED-PRIVATE-KEY]"},
 }

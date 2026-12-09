@@ -82,7 +82,8 @@ func collect(t *testing.T) *collected {
 func (c *collected) setTargets(t *testing.T, env string) {
 	t.Helper()
 	err := store.SetLayerOutputs(c.db, env, pack.TargetsLayer, map[string]any{
-		pack.TargetsOutput: map[string]any{"application": "paperboat"}}, "2026-11-20")
+		pack.TargetsOutput: map[string]any{"harbor": map[string]any{
+			"application": "paperboat"}}}, "2026-11-20")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +487,7 @@ func TestTheTopologyTakesTheStatusOfAComponentFromTheObservation(t *testing.T) {
 		})
 	}
 	t.Run("no observation", func(t *testing.T) {
-		if _, err := c.db.Exec(`DELETE FROM observations`); err != nil {
+		if _, err := c.db.Exec(`DELETE FROM pack_observations`); err != nil {
 			t.Fatal(err)
 		}
 		c.wall = received

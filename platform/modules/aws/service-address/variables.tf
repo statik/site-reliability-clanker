@@ -18,6 +18,11 @@ variable "region" {
   type        = string
 }
 
+variable "token_command" {
+  description = "The clanker program that kubectl runs for the token: `clanker eks token`."
+  type        = string
+}
+
 variable "service" {
   description = "The Service of type LoadBalancer, as <namespace>/<name>."
   type        = string

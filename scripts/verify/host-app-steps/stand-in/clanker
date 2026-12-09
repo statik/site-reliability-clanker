@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# The stand-in of `clanker host run` for scripts/verify/host-app-steps-check.sh: it sends
+# nothing to AWS and appends the step, the last argument, to the file CLANKER_STEP_LOG.
+set -euo pipefail
+
+if [[ ${1:-} != host || ${2:-} != run ]]; then
+  echo "stand-in: only host run" >&2
+  exit 2
+fi
+step=${*: -1}
+printf '%s\n' "$step" >>"${CLANKER_STEP_LOG:?the check sets CLANKER_STEP_LOG}"
+echo "stand-in: the step $step ran"

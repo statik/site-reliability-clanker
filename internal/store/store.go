@@ -35,12 +35,17 @@ CREATE TABLE IF NOT EXISTS work_items (
 ALTER TABLE work_items ADD COLUMN IF NOT EXISTS maintenance_window TEXT NOT NULL DEFAULT '';
 -- A database from before 2026-11-30 has the table without this column.
 ALTER TABLE work_items ADD COLUMN IF NOT EXISTS retry_of TEXT NOT NULL DEFAULT '';
+-- A database from before several packs has the table without this column.
+ALTER TABLE work_items ADD COLUMN IF NOT EXISTS packs TEXT NOT NULL DEFAULT '[]';
 
 CREATE TABLE IF NOT EXISTS plans (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, work_item TEXT NOT NULL, layer TEXT NOT NULL,
   commit_sha TEXT NOT NULL, plan_sha256 TEXT NOT NULL, plan BYTEA NOT NULL,
   plan_json BYTEA NOT NULL, facts TEXT NOT NULL DEFAULT '{}', policy TEXT NOT NULL DEFAULT '{}',
   superseded BIGINT NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+-- The answer of the IAM simulator to the calls of the apply of a plan, as JSON. It is empty
+-- for a plan that the core did not rehearse, and for each plan from before 2026-12-02.
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS rehearsal TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS layer_previews (
   work_item TEXT NOT NULL, layer TEXT NOT NULL, preview TEXT NOT NULL,
@@ -76,6 +81,17 @@ CREATE TABLE IF NOT EXISTS findings (
   key TEXT NOT NULL UNIQUE, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '{}',
   state TEXT NOT NULL, work_item TEXT NOT NULL DEFAULT '', at TEXT NOT NULL);
 
+-- The applies on AWS whose calls the core reads from CloudTrail: the detector reads the
+-- session of the grant once due_at passed, and records each action that the permission table
+-- does not list as a finding. state is waiting, done or failed.
+CREATE TABLE IF NOT EXISTS trail_checks (
+  job BIGINT PRIMARY KEY, work_item TEXT NOT NULL, env TEXT NOT NULL, layer TEXT NOT NULL,
+  grant_id TEXT NOT NULL, commit_sha TEXT NOT NULL, started_at TEXT NOT NULL,
+  ended_at TEXT NOT NULL, due_at TEXT NOT NULL, state TEXT NOT NULL,
+  attempts BIGINT NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+  calls BIGINT NOT NULL DEFAULT 0, unlisted TEXT NOT NULL DEFAULT '[]');
+CREATE INDEX IF NOT EXISTS trail_checks_due ON trail_checks(state, due_at);
+
 CREATE TABLE IF NOT EXISTS snapshots (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, ts TEXT NOT NULL, env TEXT NOT NULL,
   reason TEXT NOT NULL, data TEXT NOT NULL);
@@ -85,14 +101,22 @@ CREATE TABLE IF NOT EXISTS health (
   ts TEXT NOT NULL, env TEXT NOT NULL, ok BIGINT NOT NULL, total BIGINT NOT NULL,
   p95_ms DOUBLE PRECISION NOT NULL, version TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS health_ts ON health(env, ts);
+-- A database from before several packs has no pack in a sample. The core gives the rows
+-- with none the name of the first pack of their environment at its start.
+ALTER TABLE health ADD COLUMN IF NOT EXISTS app TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS health_app_ts ON health(env, app, ts);
 
 CREATE TABLE IF NOT EXISTS volume_samples (
   ts TEXT NOT NULL, env TEXT NOT NULL, volume TEXT NOT NULL, used_bytes BIGINT NOT NULL,
   total_bytes BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS volume_samples_ts ON volume_samples(env, volume, ts);
 
-CREATE TABLE IF NOT EXISTS observations (
-  env TEXT PRIMARY KEY, at TEXT NOT NULL, data TEXT NOT NULL);
+-- The newest observation of each pack. The table observations of one pack for each
+-- environment is gone: an observation is only the newest data of the collector.
+DROP TABLE IF EXISTS observations;
+CREATE TABLE IF NOT EXISTS pack_observations (
+  env TEXT NOT NULL, app TEXT NOT NULL, at TEXT NOT NULL, data TEXT NOT NULL,
+  PRIMARY KEY (env, app));
 
 CREATE TABLE IF NOT EXISTS deliveries (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, event_seq BIGINT NOT NULL, channel TEXT NOT NULL,
@@ -115,6 +139,17 @@ CREATE TABLE IF NOT EXISTS device_codes (
 
 CREATE TABLE IF NOT EXISTS tokens (
   id TEXT PRIMARY KEY, email TEXT NOT NULL, expires TEXT NOT NULL, created_at TEXT NOT NULL);
+ALTER TABLE tokens ADD COLUMN IF NOT EXISTS number BIGINT GENERATED ALWAYS AS IDENTITY;
+ALTER TABLE tokens ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT '';
+ALTER TABLE tokens ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'device';
+-- Where a token works: api, the API and git, or mcp, only the MCP server. A token from
+-- before 2026-12-04 gets api, as it worked before. The check comes with the column only.
+ALTER TABLE tokens ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'api'
+  CHECK (scope IN ('api', 'mcp'));
+
+CREATE TABLE IF NOT EXISTS git_branch_owners (
+  repo TEXT NOT NULL, branch TEXT NOT NULL, owner TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY (repo, branch));
 
 CREATE TABLE IF NOT EXISTS chat_links (
   platform TEXT NOT NULL, workspace TEXT NOT NULL, account TEXT NOT NULL,
@@ -146,6 +181,11 @@ CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS layer_outputs (
   env TEXT NOT NULL, layer TEXT NOT NULL, outputs TEXT NOT NULL, updated_at TEXT NOT NULL,
   PRIMARY KEY (env, layer));
+
+CREATE TABLE IF NOT EXISTS env_packs (
+  env TEXT NOT NULL, name TEXT NOT NULL, position BIGINT NOT NULL, version TEXT NOT NULL,
+  sha256 TEXT NOT NULL, origin TEXT NOT NULL, hostname BOOLEAN NOT NULL,
+  work_item TEXT NOT NULL DEFAULT '', added_at TEXT NOT NULL, PRIMARY KEY (env, name));
 
 CREATE TABLE IF NOT EXISTS git_repos (name TEXT PRIMARY KEY);
 
@@ -186,7 +226,8 @@ const URLEnv = "CLANKER_DATABASE_URL"
 // processes that start at the same moment do not create the same table twice.
 const schemaLock = 7070001
 
-// Open connects to the PostgreSQL database at url and applies the schema.
+// Open connects to the PostgreSQL database at url and applies the schema. It takes no
+// writer lock: the tests use it. The control plane uses the database of its Writer.
 //
 // The pool has one connection. The control plane relied on one writer when its database
 // was an embedded file, and the hash chain of the audit log needs each append to see the
@@ -207,25 +248,30 @@ func Open(url string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("connect to the database: %w", err)
 	}
+	if err := applySchema(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// applySchema creates the tables of the control plane that do not exist yet.
+func applySchema(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		db.Close()
-		return nil, fmt.Errorf("start the schema transaction: %w", err)
+		return fmt.Errorf("start the schema transaction: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // a rollback after a commit does nothing
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, schemaLock); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("lock the schema: %w", err)
+		return fmt.Errorf("lock the schema: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, schema); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("apply the schema: %w", err)
+		return fmt.Errorf("apply the schema: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("commit the schema: %w", err)
+		return fmt.Errorf("commit the schema: %w", err)
 	}
-	return db, nil
+	return nil
 }
 
 // LayerOutputs returns the outputs of a layer as the runner reported them after the last

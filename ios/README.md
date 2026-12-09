@@ -168,9 +168,18 @@ app does not send the token to Paperboat.
 A token is valid for twelve hours. When the control plane answers with status 401, the app
 removes the token and shows the sign-in screen with a message.
 
-**Sign out** in Settings removes the token from the phone. The control plane has no
-endpoint that ends one token. Thus a token stays valid on the server until its twelve
-hours are over.
+**Sign out** in Settings removes the token from the phone only. The app does not call the
+control plane when you sign out, so the token stays valid on the server until its twelve
+hours are over, unless a person ends it.
+
+The control plane can end one token: `DELETE /api/v1/tokens/{id}` removes the row and
+records the event `token.revoked`. The token of the sign-in of the app is such a row (kind
+`device`, name `clanker login`, scope `api`). A person sees it in the list of tokens in
+Settings of the dashboard, with its time of creation and its end, and ends it there with
+the button of its row. An admin sees and ends the tokens of every person. The dashboard does
+not show the number of the token. The token that the app gets has no number, and
+`GET /api/v1/me` does not give it. The app could list its tokens and end one, but it cannot
+tell which row is its own, so it does not call the endpoint.
 
 The Keychain accepts only a signed app. `project.yml` signs the app "to run locally", which
 needs no development team. Without this signature the Keychain gives status -34018.
@@ -212,7 +221,8 @@ of the grant and the verification. These rows come from the event stream.
 - **No sign-in in the demo.** With a control plane that has no sign-in, the app sends the
   name that you select in the `X-Clanker-User` header. Anyone who can reach the server can
   do the same.
-- **Sign out is local.** The control plane cannot end one token. See "Sign-in".
+- **Sign out is local.** The app does not end its token on the control plane. A person can
+  end it in Settings of the dashboard. See "Sign-in".
 - **The sign-in was not tested on a real phone.** It ran in the simulator against a control
   plane with a fake identity provider. The button that opens the browser was not tapped.
 - **Simulated clock.** The control plane of the prototype runs on a virtual clock. The app

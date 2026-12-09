@@ -1,8 +1,9 @@
 # Layer 50-app of the stand-in stacks of scripts/verify/aws-core-check.sh. It has the static
-# shape of the real layer: the seed of the core writes app.tf beside it from the manifest of
-# the pack, and app.tf gives local.app to the module and names its outputs. The stand-in
-# module returns null for the URL and the version, and OpenTofu keeps no null output: with
-# no app_url the verification after the apply has no application to check.
+# shape of the real layer: the seed of the core writes app-<name>.tf of each pack beside it
+# from the manifest of the pack, and that file calls modules/shared/app, in whose place the
+# check puts the stand-in module of standin/. The stand-in module returns null for the URL
+# and the version, and OpenTofu keeps no null output: with no app_url the verification after
+# the apply has no application to check.
 terraform {
   backend "s3" {
     endpoints                   = { s3 = "http://minio:9000" }
@@ -18,9 +19,8 @@ variable "env_name" {
   type = string
 }
 
-module "app" {
-  source = "./standin"
-
-  app      = local.app
-  env_name = var.env_name
+locals {
+  app_platform = { cloud = "aws", env_name = var.env_name }
+  admin_token  = ""
+  packs        = { paperboat = { namespace = "paperboat" } }
 }

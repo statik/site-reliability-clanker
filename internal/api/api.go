@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/agent"
@@ -25,6 +26,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/release"
 	"github.com/statik/site-reliability-clanker/internal/sim"
+	"github.com/statik/site-reliability-clanker/internal/store"
 )
 
 // Server holds the components that the handlers call.
@@ -57,6 +59,9 @@ type Server struct {
 	Identify func(r *http.Request) (orchestrator.User, error)
 	// SignIn serves the sign-in below /auth/. It is set together with Identify.
 	SignIn http.Handler
+	// Tokens makes, lists and revokes the tokens of programs. It is set together with
+	// Identify; nil answers that there are no tokens.
+	Tokens TokenStore
 	// Slack and Teams are the endpoints where a chat platform sends the clicks of people.
 	// No user is signed in there: each handler accepts only a request that its platform
 	// signed. Nil leaves the endpoint out.
@@ -70,6 +75,15 @@ type Server struct {
 	Version string
 	// Releases knows whether a newer release of S.R.C. is out. Nil never says so.
 	Releases *release.Checker
+	// PublicURL is the address of the dashboard as a person opens it, with no slash at the
+	// end. The answer to a push links the work item with it. Empty links nothing.
+	PublicURL string
+	// Generated returns the value of a generated input of a pack, which the core makes from
+	// the signing key of its broker (internal/packinputs). Nil gives no value.
+	Generated func(name, input string) (string, error)
+
+	// tasks are the tasks that requests started in the background.
+	tasks sync.WaitGroup
 }
 
 // ErrNotSignedIn means that a request carries no valid sign-in.
@@ -109,27 +123,34 @@ func wrap(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		value, err := h(r)
 		if err != nil {
-			status := http.StatusInternalServerError
-			var se statusError
-			switch {
-			case errors.As(err, &se):
-				status = se.status
-			case errors.Is(err, ErrNotSignedIn):
-				status = http.StatusUnauthorized
-			case errors.Is(err, orchestrator.ErrForbidden):
-				status = http.StatusForbidden
-			case errors.Is(err, orchestrator.ErrConflict):
-				status = http.StatusConflict
-			case errors.Is(err, orchestrator.ErrInvalid):
-				status = http.StatusBadRequest
-			case strings.Contains(err.Error(), "does not exist"):
-				status = http.StatusNotFound
-			}
-			writeJSON(w, status, map[string]string{"error": err.Error()})
+			writeJSON(w, errorStatus(err), map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, value)
 	}
+}
+
+// errorStatus returns the HTTP status of the error of a handler. A statement after the end
+// of the session of the writer lock gets 503: the control plane takes the lock again.
+func errorStatus(err error) int {
+	var se statusError
+	switch {
+	case errors.As(err, &se):
+		return se.status
+	case errors.Is(err, ErrNotSignedIn):
+		return http.StatusUnauthorized
+	case errors.Is(err, orchestrator.ErrForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, orchestrator.ErrConflict):
+		return http.StatusConflict
+	case errors.Is(err, orchestrator.ErrInvalid):
+		return http.StatusBadRequest
+	case errors.Is(err, store.ErrWriterLost):
+		return http.StatusServiceUnavailable
+	case strings.Contains(err.Error(), "does not exist"):
+		return http.StatusNotFound
+	}
+	return http.StatusInternalServerError
 }
 
 func decodeBody(r *http.Request, into any) error {
@@ -170,10 +191,10 @@ func (s *Server) currentUser(r *http.Request) (orchestrator.User, error) {
 	return user, nil
 }
 
-// Handler returns the routes of the control plane.
-func (s *Server) Handler() (http.Handler, error) {
-	mux := http.NewServeMux()
-	routes := map[string]handler{
+// routeTable returns the routes of the API that answer JSON, by their patterns. The tools
+// of the MCP server call these handlers too.
+func (s *Server) routeTable() map[string]handler {
+	return map[string]handler{
 		"GET /api/v1/auth":                            s.getAuth,
 		"GET /api/v1/me":                              s.getMe,
 		"POST /api/v1/me/seen":                        s.postSeen,
@@ -183,6 +204,11 @@ func (s *Server) Handler() (http.Handler, error) {
 		"GET /api/v1/work-items/{id}":                 s.getWorkItem,
 		"POST /api/v1/work-items/{id}/decision":       s.postDecision,
 		"POST /api/v1/work-items/{id}/run-again":      s.postRunAgain,
+		"POST /api/v1/work-items/{id}/verify-again":   s.postVerifyAgain,
+		"POST /api/v1/work-items/{id}/resolve":        s.postResolveIncident,
+		"POST /api/v1/work-items/{id}/runbook":        s.postIncidentRunbook,
+		"POST /api/v1/work-items/{id}/debug-session":  s.postIncidentDebugSession,
+		"POST /api/v1/work-items/{id}/propose-change": s.postIncidentChange,
 		"GET /api/v1/work-items/{id}/plans/{layer}":   s.getPlanJSON,
 		"GET /api/v1/jobs/{id}/log":                   s.getJobLog,
 		"GET /api/v1/events":                          s.getEvents,
@@ -212,23 +238,48 @@ func (s *Server) Handler() (http.Handler, error) {
 		"POST /api/v1/sim/scenes/{name}":              s.postSimScene,
 		"POST /api/v1/debug-sessions":                 s.postDebugSession,
 		"GET /api/v1/runbooks":                        s.getRunbooks,
-		"POST /api/v1/runbooks/{name}":                s.postRunbook,
+		"POST /api/v1/runbooks/{pack}/{name}":         s.postRunbook,
 		"POST /api/v1/notifications/digest":           s.postDigest,
 		"POST /api/v1/environments/{env}/blank-slate": s.postBlankSlate,
 		"POST /api/v1/environments/{env}/teardown":    s.postTeardown,
-		"GET /api/v1/settings/model":                  s.getModelSettings,
-		"GET /api/v1/version":                         s.getVersion,
-		"POST /api/v1/settings/model/local/start":     s.postLocalModelStart,
-		"POST /api/v1/settings/model/local/stop":      s.postLocalModelStop,
+		"GET /api/v1/packs":                           s.getPacks,
+		"GET /api/v1/environments/{env}/packs":        s.getEnvironmentPacks,
+		"POST /api/v1/environments/{env}/packs":       s.postEnvironmentPack,
 
-		"POST /api/v1/runbooks/{name}/standing-approval":   s.postStandingApproval,
-		"DELETE /api/v1/runbooks/{name}/standing-approval": s.deleteStandingApproval,
+		"DELETE /api/v1/environments/{env}/packs/{name}":           s.deleteEnvironmentPack,
+		"POST /api/v1/environments/{env}/packs/{name}/credentials": s.postPackCredentials,
+		"POST /api/v1/environments/{env}/packs/{name}/inputs":      s.postPackInputs,
+		"GET /api/v1/settings/model":                               s.getModelSettings,
+		"GET /api/v1/settings/approvals":                           s.getApprovalSettings,
+		"GET /api/v1/version":                                      s.getVersion,
+		"POST /api/v1/settings/model/local/start":                  s.postLocalModelStart,
+		"POST /api/v1/settings/model/local/stop":                   s.postLocalModelStop,
+
+		"POST /api/v1/environments/{env}/drift-check":                     s.postDriftCheck,
+		"GET /api/v1/environments/{env}/drift":                            s.getDrift,
+		"POST /api/v1/environments/{env}/drift/keep":                      s.postDriftKeep,
+		"POST /api/v1/environments/{env}/drift/delegations":               s.postDelegation,
+		"DELETE /api/v1/environments/{env}/drift/delegations/{work_item}": s.deleteDelegation,
+
+		"POST /api/v1/runbooks/{pack}/{name}/standing-approval":   s.postStandingApproval,
+		"DELETE /api/v1/runbooks/{pack}/{name}/standing-approval": s.deleteStandingApproval,
+
+		"GET /api/v1/tokens":         s.getTokens,
+		"POST /api/v1/tokens":        s.postToken,
+		"DELETE /api/v1/tokens/{id}": s.deleteToken,
 	}
+}
+
+// Handler returns the routes of the control plane.
+func (s *Server) Handler() (http.Handler, error) {
+	mux := http.NewServeMux()
+	routes := s.routeTable()
 	for pattern, h := range routes {
 		mux.HandleFunc(pattern, wrap(h))
 	}
+	mux.Handle(MCPPath, s.mcpHandler(routes))
 	mux.HandleFunc("GET /api/v1/events/stream", s.streamEvents)
-	gitHandler, err := s.Forge.HTTPHandler("/git/")
+	gitHandler, err := s.Forge.HTTPHandler("/git/", s.receiver())
 	if err != nil {
 		return nil, err
 	}
@@ -275,12 +326,13 @@ func (s *Server) getAuth(*http.Request) (any, error) {
 
 // open reports whether a path needs no signed-in user: the health path, the sign-in, the
 // runner path, where each request carries the token of one job, the two endpoints of the
-// chat platforms, where each request carries the signature of the platform, and the path
-// of the collectors, where each request carries the token of one environment.
+// chat platforms, where each request carries the signature of the platform, the path of
+// the collectors, where each request carries the token of one environment, and the MCP
+// path, whose handler checks the bearer token of each request itself.
 func open(path string) bool {
 	return path == "/healthz" || strings.HasPrefix(path, "/auth/") ||
 		strings.HasPrefix(path, "/runner/v1/") || path == chatops.SlackPath ||
-		path == chatops.TeamsPath || path == CollectorPath
+		path == chatops.TeamsPath || path == CollectorPath || path == MCPPath
 }
 
 // gitPush reports whether a request is a part of a push with the git client: the list of
@@ -291,6 +343,18 @@ func gitPush(r *http.Request) bool {
 	}
 	return strings.HasSuffix(r.URL.Path, "/git-receive-pack") ||
 		r.URL.Query().Get("service") == "git-receive-pack"
+}
+
+// refusal writes the error of a refused request. git shows the text of an answer in plain
+// text to the person, as lines "remote: …"; the dashboard reads JSON.
+func refusal(w http.ResponseWriter, r *http.Request, status int, text string) {
+	if !strings.HasPrefix(r.URL.Path, "/git/") {
+		writeJSON(w, status, map[string]string{"error": text})
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	fmt.Fprintln(w, text)
 }
 
 // refuse answers a request that the gate does not let through.
@@ -305,22 +369,29 @@ func refuse(w http.ResponseWriter, r *http.Request, err error) {
 				http.StatusFound)
 			return
 		}
+		text := "not signed in"
 		if git {
 			// With this header git asks its credential helper for the token.
 			w.Header().Set("WWW-Authenticate", `Basic realm="clanker"`)
+			text = "not signed in: give a token from Settings in the dashboard, or from " +
+				"clanker login, as the password"
 		}
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not signed in"})
+		refusal(w, r, http.StatusUnauthorized, text)
 	case errors.As(err, &se):
-		writeJSON(w, se.status, map[string]string{"error": err.Error()})
+		refusal(w, r, se.status, err.Error())
 	default:
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		refusal(w, r, http.StatusInternalServerError, err.Error())
 	}
 }
 
-// gate lets a request through only when a known user is signed in. A browser that opens a
-// page goes to the sign-in. Every other request gets an error and no content.
+// gate lets a request through only when a known user is signed in, with a token whose
+// scope covers the path when it carries a token. A browser that opens a page goes to the
+// sign-in. Every other request gets an error and no content.
 func (s *Server) gate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.outOfScope(w, r) {
+			return
+		}
 		if open(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
@@ -331,8 +402,8 @@ func (s *Server) gate(next http.Handler) http.Handler {
 			return
 		}
 		if gitPush(r) && user.Role != "approver" && user.Role != "admin" {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": user.Name +
-				" has role " + user.Role + "; a push needs one of: approver, admin"})
+			refusal(w, r, http.StatusForbidden, user.Name+" has role "+user.Role+
+				"; a push needs one of: approver, admin")
 			return
 		}
 		next.ServeHTTP(w, r)

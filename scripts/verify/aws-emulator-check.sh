@@ -49,13 +49,20 @@ emulator_rpm="aws-emulator-${emulator_version}-1-aarch64.rpm"
 emulator_sha256="d4c0dc26d4043d858d94b7b12bea8e47b5a5903556ce43bc3af98915500baa9c"
 emulator_url="https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/${emulator_rpm}"
 emulator="clanker-emulator-check-$$"
-emulator_port="${EMULATOR_PORT:-9297}"
 database="clanker-emulator-check-db-$$"
-port=7280
+# Free ports, so that two runs on one machine do not meet. The script fails when it finds none.
+# The emulator takes its own port and the 20 after it, so each of the four spans has 21 ports.
+# EMULATOR_PORT sets the first port of the emulator.
+ports="$(python3 -I "${repo}/scripts/verify/free_ports.py" 4 --span 21)"
+{
+  read -r port
+  read -r idp_port
+  read -r aws_port
+  read -r free_emulator_port
+} <<<"${ports}"
+emulator_port="${EMULATOR_PORT:-${free_emulator_port}}"
 base="http://localhost:${port}"
-idp_port=7281
 idp="http://127.0.0.1:${idp_port}"
-aws_port=7282
 env_name="emu"
 region="us-east-1"
 account="000000000000"
@@ -419,7 +426,7 @@ aws iam create-policy-version --policy-arn "${boundary}" --set-as-default \
 workaround "the boundary keeps its condition only for CreateRole and PutRolePermissionsBoundary"
 
 echo "== the size of each policy of 00-bootstrap, without white space (IAM allows 6144)"
-for name in boundary scope scope-tags; do
+for name in boundary scope scope-tags scope-hosts scope-workload; do
   arn="arn:aws:iam::${account}:policy/clanker-${env_name}-${name}"
   size="$(aws iam get-policy-version --policy-arn "${arn}" --version-id "$(q iam get-policy \
     --policy-arn "${arn}" --query Policy.DefaultVersionId)" --query PolicyVersion.Document \

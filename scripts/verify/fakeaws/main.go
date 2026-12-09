@@ -165,6 +165,8 @@ type server struct {
 	ecs        *ecsTasks
 }
 
+// ServeHTTP answers a webhook, a call that its path names, or a call that its target names.
+// A call that nothing names is recorded as unknown and answered with an error.
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if hook, found := strings.CutPrefix(r.URL.Path, "/hooks/"); found {
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -172,8 +174,20 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+	if s.servePath(w, r) {
+		return
+	}
 	target := r.Header.Get("X-Amz-Target")
-	service, action, _ := strings.Cut(target, ".")
+	if s.serveTarget(w, r, target) {
+		return
+	}
+	s.record.add("unknown", target, r, map[string]any{"path": r.URL.Path})
+	awsError(w, "UnknownOperationException", fmt.Errorf("the stand-in does not serve %q",
+		target))
+}
+
+// servePath answers a call by its path. It returns false for a call that no path names.
+func (s *server) servePath(w http.ResponseWriter, r *http.Request) bool {
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/v20180820/"):
 		s.s3Control(w, r)
@@ -182,6 +196,17 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/model/") &&
 		strings.HasSuffix(r.URL.Path, "/converse"):
 		s.converse(w, r)
+	default:
+		return false
+	}
+	return true
+}
+
+// serveTarget answers a call by the service and action of its X-Amz-Target header. It
+// returns false for a call that no service of the stand-in serves.
+func (s *server) serveTarget(w http.ResponseWriter, r *http.Request, target string) bool {
+	service, action, _ := strings.Cut(target, ".")
+	switch {
 	case service == "AmazonSSM" && action == "GetParametersByPath" && s.parameters != nil:
 		s.getParametersByPath(w, r)
 	case service == "AmazonEC2ContainerServiceV20141113":
@@ -189,10 +214,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case target == "" && r.Method == http.MethodPost && s.sts != nil:
 		s.sts.serve(w, r)
 	default:
-		s.record.add("unknown", target, r, map[string]any{"path": r.URL.Path})
-		awsError(w, "UnknownOperationException", fmt.Errorf("the stand-in does not serve %q",
-			target))
+		return false
 	}
+	return true
 }
 
 // s3Control answers each call of S3 Control with MethodNotAllowed, as S3 Control answers in

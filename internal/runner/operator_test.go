@@ -3,22 +3,31 @@ package runner
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
 
 // operatorTofu stands in for tofu in the commands of the operator. For each call it appends
 // one line to $FAKE_TOFU_CALLS: TF_DATA_DIR, TF_VAR_state_location and the arguments,
-// separated by "|". `output` prints $FAKE_TOFU_OUTPUTS and `state pull` prints
-// $FAKE_TOFU_STATE.
+// separated by "|". `output` prints $FAKE_TOFU_OUTPUTS, `state pull` prints
+// $FAKE_TOFU_STATE, `plan -out=FILE` writes FILE and `show` prints the plan in
+// $FAKE_TOFU_PLAN.
 const operatorTofu = `#!/bin/sh
 echo "${TF_DATA_DIR-unset}|${TF_VAR_state_location-unset}|$*" >> "$FAKE_TOFU_CALLS"
 case "$1" in
 output) cat "$FAKE_TOFU_OUTPUTS" ;;
 state) cat "$FAKE_TOFU_STATE" ;;
+plan)
+  for arg in "$@"; do
+    case "$arg" in -out=*) echo "a saved plan" >"${arg#-out=}" ;; esac
+  done
+  ;;
+show) cat "$FAKE_TOFU_PLAN" ;;
 esac
 `
 
@@ -41,6 +50,11 @@ func operatorSetup(t *testing.T, state, outputs string) (string, string) {
 	t.Setenv("FAKE_TOFU_CALLS", calls)
 	t.Setenv("FAKE_TOFU_STATE", filepath.Join(files, "state.json"))
 	t.Setenv("FAKE_TOFU_OUTPUTS", filepath.Join(files, "outputs.json"))
+	t.Setenv("FAKE_TOFU_PLAN", filepath.Join(files, "plan.json"))
+	if err := os.WriteFile(filepath.Join(files, "plan.json"), []byte(guardedPlan),
+		0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"TF_DATA_DIR", "TF_VAR_state_location"} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
@@ -238,5 +252,100 @@ func TestPrintedOutputsKeepTheFormOfTofuWithoutTheSensitiveOnes(t *testing.T) {
 	}
 	if strings.Contains(log.String(), "secret-from-tofu") {
 		t.Error("the log has the value of a sensitive output")
+	}
+}
+
+// guardedPlan is what the fake prints for `tofu show -json` of a plan. It holds a value
+// that must go to no log.
+const guardedPlan = `{"resource_changes":[],"planned_values":{"secret":"plan-secret-value"}}`
+
+// planPath matches the path of a plan file in the calls of the fake.
+var planPath = regexp.MustCompile(`/[^ |]*\.tfplan`)
+
+// planCalls returns the calls with PLAN for the path of the plan file, and the paths.
+func planCalls(t *testing.T, calls string) ([]string, map[string]bool) {
+	t.Helper()
+	got, paths := readCalls(t, calls), map[string]bool{}
+	for index, call := range got {
+		for _, path := range planPath.FindAllString(call, -1) {
+			paths[path] = true
+		}
+		got[index] = planPath.ReplaceAllString(call, "PLAN")
+	}
+	return got, paths
+}
+
+// guardedRun runs GuardedApply of 00-bootstrap with a check that accepts the plan. It
+// returns the outputs, the calls after init with PLAN for the plan file, and the directory
+// and backend that each call starts with.
+func guardedRun(t *testing.T, destroy bool) (map[string]any, []string, string) {
+	t.Helper()
+	checkout, calls := operatorSetup(t, "", `{"bucket":{"sensitive":false,"value":"b"}}`)
+	r := newRunner(t)
+	job := bootstrapJob(checkout)
+	job.Backend = S3Backend("state-of-prod", "eu-west-1", "prod", "00-bootstrap")
+	job.Vars = map[string]string{"region": "eu-west-1"}
+	var read []byte
+	outputs, err := r.GuardedApply(context.Background(), job, destroy, func(plan []byte) error {
+		read = plan
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(read) != guardedPlan {
+		t.Errorf("the check read %q", read)
+	}
+	if strings.Contains(job.Log.(*bytes.Buffer).String(), "plan-secret-value") {
+		t.Error("the JSON of the plan went to the log")
+	}
+	got, paths := planCalls(t, calls)
+	if len(paths) != 1 {
+		t.Errorf("the calls name %d plan files, want one", len(paths))
+	}
+	for path := range paths {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("the plan file %s is left: %v", path, err)
+		}
+	}
+	return outputs, got[1:], r.destroyDataDir("prod", "00-bootstrap") + "|state-of-prod|"
+}
+
+func TestGuardedApplyAppliesThePlanThatTheCheckRead(t *testing.T) {
+	outputs, got, at := guardedRun(t, false)
+	want := []string{at + "plan -no-color -input=false -out=PLAN -var=region=eu-west-1",
+		at + "show -json PLAN", at + "apply -no-color -input=false PLAN", at + "output -json"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("tofu was called with\n%q\nwant init and\n%q", got, want)
+	}
+	if outputs["bucket"] != "b" {
+		t.Errorf("outputs = %v", outputs)
+	}
+}
+
+func TestGuardedApplyDestroysThroughTheCheckedPlan(t *testing.T) {
+	outputs, got, at := guardedRun(t, true)
+	want := []string{at + "plan -no-color -input=false -out=PLAN -destroy -var=region=eu-west-1",
+		at + "show -json PLAN", at + "apply -no-color -input=false PLAN"}
+	if !reflect.DeepEqual(got, want) || outputs != nil {
+		t.Errorf("tofu was called with\n%q\nwant init and\n%q, outputs %v", got, want, outputs)
+	}
+}
+
+func TestGuardedApplyAppliesNothingThatTheCheckRefuses(t *testing.T) {
+	checkout, calls := operatorSetup(t, "", "")
+	job := bootstrapJob(checkout)
+	job.Backend = S3Backend("state-of-prod", "eu-west-1", "prod", "00-bootstrap")
+	refusal := errors.New("the guard refused the plan")
+	_, err := newRunner(t).GuardedApply(context.Background(), job, true, func([]byte) error {
+		return refusal
+	})
+	if !errors.Is(err, refusal) {
+		t.Fatalf("error = %v, want the refusal of the check", err)
+	}
+	for _, call := range readCalls(t, calls) {
+		if strings.Contains(call, "|apply") {
+			t.Errorf("a refused plan was applied: %q", call)
+		}
 	}
 }

@@ -30,7 +30,7 @@ locals {
   rds_secret_owner_tag = "aws:ResourceTag/aws:rds:primaryDBInstanceArn"
 
   # The AWS managed policies that the cluster module attaches to the roles of the cluster, the
-  # nodes and the EFS CSI driver. applier-20-cluster can attach no other policy.
+  # nodes and the EFS CSI driver.
   cluster_managed_policies = [
     for name in [
       "AmazonEKSClusterPolicy",
@@ -40,6 +40,29 @@ locals {
       "service-role/AmazonEFSCSIDriverPolicy",
     ] : "arn:${local.partition}:iam::aws:policy/${name}"
   ]
+  # applier-20-cluster can attach no other policy to those roles than these and their scope.
+  cluster_role_policies = concat(local.cluster_managed_policies, [local.workload_scope_arn])
+  # The documents of the hosts, from the provider (ssm/document.go).
+  document_edit = [
+    "ssm:AddTagsToResource", "ssm:CreateDocument", "ssm:DeleteDocument",
+    "ssm:DescribeDocument", "ssm:DescribeDocumentPermission", "ssm:GetDocument",
+    "ssm:ListTagsForResource", "ssm:RemoveTagsFromResource", "ssm:UpdateDocument",
+    "ssm:UpdateDocumentDefaultVersion",
+  ]
+
+  # The result of a command of Run Command, and whether the agent of a host is online. The
+  # Service Authorization Reference gives no resource type for them.
+  command_results = [
+    "ssm:DescribeInstanceInformation", "ssm:GetCommandInvocation",
+    "ssm:ListCommandInvocations",
+  ]
+
+  host_database_passwords = (
+    "${local.ssm_arn}:parameter/clanker-host/${var.env_name}/*/database-password"
+  )
+  ec2_volumes   = "${local.ec2_arn}:volume/*"
+  ec2_snapshots = "arn:${local.partition}:ec2:*::snapshot/*"
+
   security_group_edit = [
     "ec2:AuthorizeSecurityGroupEgress",
     "ec2:AuthorizeSecurityGroupIngress",
@@ -117,6 +140,45 @@ data "aws_iam_policy_document" "planner" {
     resources = ["*"]
   }
 
+  # The refresh of the hosts of 40-platform and 50-app. Of the parameters of a host it reads
+  # only the database password, which is in the state of 40-platform already; the values of
+  # a person are below inputs/ and stay closed.
+  statement {
+    sid    = "ReadTheDocumentsOfTheHosts"
+    effect = "Allow"
+    actions = [
+      "ssm:DescribeDocument", "ssm:DescribeDocumentPermission", "ssm:GetDocument",
+      "ssm:ListTagsForResource",
+    ]
+    resources = [local.host_documents]
+  }
+
+  statement {
+    sid       = "ReadTheParametersOfTheHosts"
+    effect    = "Allow"
+    actions   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:ListTagsForResource"]
+    resources = [local.host_database_passwords, local.ubuntu_image_parameters]
+  }
+
+  statement {
+    sid       = "ListTheParameters"
+    effect    = "Allow"
+    actions   = ["ssm:DescribeParameters"]
+    resources = ["*"]
+  }
+
+  # The refresh of the record of the applications of 40-platform (dns.tf).
+  dynamic "statement" {
+    for_each = local.apps_record_rights
+
+    content {
+      sid       = "ReadTheRecordOfTheApplications"
+      effect    = "Allow"
+      actions   = ["route53:GetHostedZone", "route53:ListResourceRecordSets"]
+      resources = [local.dns_zone_arn]
+    }
+  }
+
   statement {
     sid       = "DatabaseAdminSecretForThePlatformLayerPlan"
     effect    = "Allow"
@@ -144,6 +206,100 @@ data "aws_iam_policy_document" "debugger" {
     effect    = "Allow"
     actions   = ["eks:DescribeCluster"]
     resources = [local.env_cluster_arn]
+  }
+
+  statement {
+    sid       = "ReadAHost"
+    effect    = "Allow"
+    actions   = ["ssm:SendCommand"]
+    resources = [local.kit_documents["read"], local.host_instances]
+  }
+
+  statement {
+    sid       = "ResultsOfTheCommands"
+    effect    = "Allow"
+    actions   = local.command_results
+    resources = ["*"]
+  }
+}
+
+# A runbook of a host pack: the fixed documents of the host, a snapshot of its data volume,
+# and the volume of a restore drill, which carries the tag clanker_purpose = drill. On
+# Kubernetes the runbook role needs no IAM policy: its sessions only sign the tokens of the
+# cluster, and 40-platform gives it its rights there.
+data "aws_iam_policy_document" "runbook" {
+  statement {
+    sid       = "RunTheFixedDocumentsOfAHost"
+    effect    = "Allow"
+    actions   = ["ssm:SendCommand"]
+    resources = concat(values(local.kit_documents), [local.host_instances])
+  }
+
+  statement {
+    sid       = "ResultsOfTheCommands"
+    effect    = "Allow"
+    actions   = local.command_results
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "FindTheVolumesAndSnapshots"
+    effect    = "Allow"
+    actions   = ["ec2:DescribeInstances", "ec2:DescribeSnapshots", "ec2:DescribeVolumes"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "SnapshotTheDataVolume"
+    effect    = "Allow"
+    actions   = ["ec2:CreateSnapshot"]
+    resources = [local.ec2_volumes, local.ec2_snapshots]
+  }
+
+  statement {
+    sid       = "AVolumeForADrill"
+    effect    = "Allow"
+    actions   = ["ec2:CreateVolume"]
+    resources = [local.ec2_volumes, local.ec2_snapshots]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/clanker_purpose"
+      values   = ["drill"]
+    }
+  }
+
+  statement {
+    sid       = "TagsOfTheNewSnapshotsAndVolumes"
+    effect    = "Allow"
+    actions   = ["ec2:CreateTags"]
+    resources = [local.ec2_volumes, local.ec2_snapshots]
+
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:CreateAction"
+      values   = ["CreateSnapshot", "CreateVolume"]
+    }
+  }
+
+  statement {
+    sid       = "AttachToTheHost"
+    effect    = "Allow"
+    actions   = ["ec2:AttachVolume", "ec2:DetachVolume"]
+    resources = [local.host_instances]
+  }
+
+  statement {
+    sid       = "OnlyTheVolumesOfADrill"
+    effect    = "Allow"
+    actions   = ["ec2:AttachVolume", "ec2:DeleteVolume", "ec2:DetachVolume"]
+    resources = [local.ec2_volumes]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/clanker_purpose"
+      values   = ["drill"]
+    }
   }
 }
 
@@ -201,7 +357,7 @@ data "aws_iam_policy_document" "layer_20_cluster" {
   }
 
   statement {
-    sid       = "OnlyTheManagedPoliciesOfTheCluster"
+    sid       = "OnlyThePoliciesOfTheCluster"
     effect    = "Allow"
     actions   = ["iam:AttachRolePolicy"]
     resources = [local.workload_role_arn]
@@ -209,7 +365,7 @@ data "aws_iam_policy_document" "layer_20_cluster" {
     condition {
       test     = "ArnEquals"
       variable = "iam:PolicyARN"
-      values   = local.cluster_managed_policies
+      values   = local.cluster_role_policies
     }
   }
 
@@ -314,6 +470,131 @@ data "aws_iam_policy_document" "layer_40_platform" {
     actions   = ["elasticloadbalancing:Describe*"]
     resources = ["*"]
   }
+
+  # The alias record *.<app_domain> for the load balancer of Envoy (dns.tf). A create, an
+  # update and a delete each change this one A record.
+  dynamic "statement" {
+    for_each = local.apps_record_rights
+
+    content {
+      sid       = "TheRecordOfTheApplications"
+      effect    = "Allow"
+      actions   = ["route53:ChangeResourceRecordSets"]
+      resources = [local.dns_zone_arn]
+
+      dynamic "condition" {
+        for_each = local.apps_record_conditions
+
+        content {
+          test     = condition.value.test
+          variable = condition.value.variable
+          values   = condition.value.values
+        }
+      }
+
+      condition {
+        test     = "ForAllValues:StringEquals"
+        variable = "route53:ChangeResourceRecordSetsRecordTypes"
+        values   = ["A"]
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.apps_record_rights
+
+    content {
+      sid       = "ReadTheZoneAndTheChangesOfTheRecord"
+      effect    = "Allow"
+      actions   = ["route53:GetChange", "route53:GetHostedZone", "route53:ListResourceRecordSets"]
+      resources = [local.dns_zone_arn, local.dns_changes]
+    }
+  }
+
+  # The machine of each host pack (docs/PACKS.md E.4): the instance, the data volume with its
+  # final snapshot, the security group and the rule on the group of PostgreSQL. The provider
+  # puts the default tags on the instance and its root volume in the RunInstances request.
+  # The scope keeps each call to the resources with the tag of the environment.
+  statement {
+    sid    = "HostMachines"
+    effect = "Allow"
+    actions = concat(local.security_group_edit, [
+      "ec2:AssociateIamInstanceProfile", "ec2:AttachVolume", "ec2:CreateSnapshot",
+      "ec2:CreateVolume", "ec2:DeleteVolume", "ec2:DetachVolume",
+      "ec2:DisassociateIamInstanceProfile", "ec2:ModifyInstanceAttribute",
+      "ec2:ModifyInstanceMaintenanceOptions", "ec2:ModifyInstanceMetadataOptions",
+      "ec2:ModifyVolume", "ec2:ReplaceIamInstanceProfileAssociation", "ec2:RunInstances",
+      "ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances",
+    ])
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "HostRoles"
+    effect = "Allow"
+    actions = [
+      "iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:GetRole",
+      "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole",
+      "iam:ListRolePolicies", "iam:PutRolePolicy", "iam:TagRole", "iam:UntagRole",
+      "iam:UpdateAssumeRolePolicy",
+    ]
+    resources = [local.workload_role_arn]
+  }
+
+  statement {
+    sid       = "HostRolesOnlyForInstances"
+    effect    = "Allow"
+    actions   = ["iam:PassRole"]
+    resources = [local.workload_role_arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["ec2.amazonaws.com"]
+    }
+  }
+
+  statement {
+    sid    = "HostInstanceProfiles"
+    effect = "Allow"
+    actions = [
+      "iam:AddRoleToInstanceProfile", "iam:CreateInstanceProfile", "iam:DeleteInstanceProfile",
+      "iam:GetInstanceProfile", "iam:ListInstanceProfileTags",
+      "iam:RemoveRoleFromInstanceProfile", "iam:TagInstanceProfile", "iam:UntagInstanceProfile",
+    ]
+    resources = [local.workload_profile_arn]
+  }
+
+  statement {
+    sid       = "TheFixedDocumentsOfTheHosts"
+    effect    = "Allow"
+    actions   = local.document_edit
+    resources = [local.host_kit_documents]
+  }
+
+  statement {
+    sid    = "TheParametersOfTheHosts"
+    effect = "Allow"
+    actions = [
+      "ssm:AddTagsToResource", "ssm:DeleteParameter", "ssm:GetParameter", "ssm:GetParameters",
+      "ssm:ListTagsForResource", "ssm:PutParameter", "ssm:RemoveTagsFromResource",
+    ]
+    resources = [local.host_parameters]
+  }
+
+  statement {
+    sid       = "TheImageOfUbuntu"
+    effect    = "Allow"
+    actions   = ["ssm:GetParameter", "ssm:GetParameters"]
+    resources = [local.ubuntu_image_parameters]
+  }
+
+  statement {
+    sid       = "ListTheParameters"
+    effect    = "Allow"
+    actions   = ["ssm:DescribeParameters"]
+    resources = ["*"]
+  }
 }
 
 data "aws_iam_policy_document" "layer_50_app" {
@@ -322,6 +603,73 @@ data "aws_iam_policy_document" "layer_50_app" {
     effect    = "Allow"
     actions   = ["eks:DescribeCluster"]
     resources = [local.env_cluster_arn]
+  }
+
+  # The steps on the hosts (docs/PACKS.md E.5 to E.7): the deploy document of each host pack,
+  # the commands of the steps, the snapshot before an upgrade, and the rule that opens the
+  # port of a host to the cluster nodes.
+  statement {
+    sid       = "TheDeployDocumentsOfTheHosts"
+    effect    = "Allow"
+    actions   = local.document_edit
+    resources = [local.host_deploy_documents]
+  }
+
+  statement {
+    sid     = "RunTheSteps"
+    effect  = "Allow"
+    actions = ["ssm:SendCommand"]
+    resources = [
+      local.host_deploy_documents, local.kit_documents["unit"], local.host_instances,
+    ]
+  }
+
+  statement {
+    sid       = "ResultsOfTheCommands"
+    effect    = "Allow"
+    actions   = local.command_results
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "SnapshotsOfTheDataVolumes"
+    effect = "Allow"
+    actions = [
+      "ec2:CreateSnapshot", "ec2:DeleteSnapshot", "ec2:DescribeInstances",
+      "ec2:DescribeSnapshots", "ec2:DescribeVolumes",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "TheRuleOfTheHostPort"
+    effect = "Allow"
+    actions = [
+      "ec2:AuthorizeSecurityGroupIngress", "ec2:DescribeSecurityGroupRules",
+      "ec2:DescribeSecurityGroups", "ec2:ModifySecurityGroupRules",
+      "ec2:RevokeSecurityGroupIngress",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "TagsOfTheNewSnapshotsAndRules"
+    effect    = "Allow"
+    actions   = ["ec2:CreateTags"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:CreateAction"
+      values   = ["AuthorizeSecurityGroupIngress", "CreateSnapshot"]
+    }
+  }
+
+  statement {
+    sid       = "ListTheParameters"
+    effect    = "Allow"
+    actions   = ["ssm:DescribeParameters"]
+    resources = ["*"]
   }
 }
 

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# A stand-in for kubectl, for the wait script of platform/modules/aws/service-address in
+# aws-pack-plan-check.sh. `kubectl config ...` writes nothing. `kubectl ... get service ...`
+# prints the address of the load balancer that the test reads from the Service.
+set -euo pipefail
+
+case "${1:-}" in
+config)
+  exit 0
+  ;;
+esac
+
+for arg in "$@"; do
+  if [ "${arg}" = "get" ]; then
+    printf '%s' "internal-test.elb.example.com"
+    exit 0
+  fi
+done
+
+echo "the kubectl stand-in of aws-pack-plan-check.sh cannot run: kubectl $*" >&2
+exit 1

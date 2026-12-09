@@ -1,0 +1,73 @@
+{
+  "destroy-only": {
+    "add": 0,
+    "change": 0,
+    "destroy": 1,
+    "replace": 0,
+    "resources": [
+      {
+        "address": "terraform_data.destroyed",
+        "type": "terraform_data",
+        "name": "destroyed",
+        "action": "destroy",
+        "details": []
+      }
+    ],
+    "outputs": []
+  },
+  "every-action": {
+    "add": 1,
+    "change": 1,
+    "destroy": 1,
+    "replace": 2,
+    "resources": [
+      {
+        "address": "terraform_data.changed",
+        "type": "terraform_data",
+        "name": "changed",
+        "action": "update",
+        "details": [
+          "input: before → after",
+          "output: before → (known after apply)"
+        ]
+      },
+      {
+        "address": "terraform_data.created",
+        "type": "terraform_data",
+        "name": "created",
+        "action": "create",
+        "details": []
+      },
+      {
+        "address": "terraform_data.destroyed",
+        "type": "terraform_data",
+        "name": "destroyed",
+        "action": "destroy",
+        "details": []
+      },
+      {
+        "address": "terraform_data.replaced",
+        "type": "terraform_data",
+        "name": "replaced",
+        "action": "replace",
+        "details": [
+          "triggers_replace: before → after"
+        ]
+      },
+      {
+        "address": "terraform_data.replaced_first",
+        "type": "terraform_data",
+        "name": "replaced_first",
+        "action": "replace",
+        "details": [
+          "triggers_replace: before → after"
+        ]
+      }
+    ],
+    "outputs": [
+      "added",
+      "changed",
+      "removed"
+    ]
+  }
+}

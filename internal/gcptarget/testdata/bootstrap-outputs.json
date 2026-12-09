@@ -1,0 +1,85 @@
+{
+  "backup_bucket": {
+    "sensitive": false,
+    "type": "string",
+    "value": "fixture-project-sandbox-backup"
+  },
+  "clanker_ttl": {
+    "sensitive": false,
+    "type": "string",
+    "value": "72h"
+  },
+  "deny_guard": {
+    "sensitive": false,
+    "type": "bool",
+    "value": true
+  },
+  "evidence_bucket": {
+    "sensitive": false,
+    "type": "string",
+    "value": "fixture-project-sandbox-evidence"
+  },
+  "identities": {
+    "sensitive": false,
+    "type": [
+      "object",
+      {
+        "applier-10-network": "string",
+        "applier-20-cluster": "string",
+        "applier-30-data": "string",
+        "applier-40-platform": "string",
+        "applier-50-app": "string",
+        "debugger": "string",
+        "observer": "string",
+        "planner": "string"
+      }
+    ],
+    "value": {
+      "applier-10-network": "clanker-sandbox-apply-10@fixture-project.iam.gserviceaccount.com",
+      "applier-20-cluster": "clanker-sandbox-apply-20@fixture-project.iam.gserviceaccount.com",
+      "applier-30-data": "clanker-sandbox-apply-30@fixture-project.iam.gserviceaccount.com",
+      "applier-40-platform": "clanker-sandbox-apply-40@fixture-project.iam.gserviceaccount.com",
+      "applier-50-app": "clanker-sandbox-apply-50@fixture-project.iam.gserviceaccount.com",
+      "debugger": "clanker-sandbox-debugger@fixture-project.iam.gserviceaccount.com",
+      "observer": "clanker-sandbox-observer@fixture-project.iam.gserviceaccount.com",
+      "planner": "clanker-sandbox-planner@fixture-project.iam.gserviceaccount.com"
+    }
+  },
+  "node_service_account": {
+    "sensitive": false,
+    "type": "string",
+    "value": "clanker-sandbox-node@fixture-project.iam.gserviceaccount.com"
+  },
+  "permission_guard": {
+    "sensitive": false,
+    "type": "string",
+    "value": "cloudresourcemanager.googleapis.com%2Fprojects%2Ffixture-project/clanker-sandbox-agent-guard"
+  },
+  "postgres_admin_secret": {
+    "sensitive": false,
+    "type": "string",
+    "value": "projects/fixture-project/secrets/clanker-sandbox-postgres-admin"
+  },
+  "project_id": {
+    "sensitive": false,
+    "type": "string",
+    "value": "fixture-project"
+  },
+  "region": {
+    "sensitive": false,
+    "type": "string",
+    "value": "us-central1"
+  },
+  "state_backend": {
+    "sensitive": false,
+    "type": [
+      "object",
+      {
+        "bucket": "string"
+      }
+    ],
+    "value": {
+      "bucket": "fixture-project-sandbox-state"
+    }
+  }
+}

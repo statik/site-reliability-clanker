@@ -6,19 +6,30 @@ agent roles of Site Reliability Clanker: Author, Explainer, Investigator, Ask an
 The suite tests what production sends:
 
 - The system prompts are read at run time from `internal/agent/prompts/*.txt`.
-- The user messages have the same frame, JSON field order, escaping and truncation as the Go
-  code in `internal/agent`: every role gets `<data>` + JSON + `</data>`, as `frame` writes it.
+- The user messages have the same frame, JSON field order, escaping and cuts as the Go code
+  in `internal/agent`: every role gets `<data>` + JSON + `</data>`, as `frame` writes it.
   The Investigator also gets the change history of the environment. The Reviewer gets the
   plans with the decision of the policy engine for each, the deferred layers, and the diff
   of the pull request.
-- Every message goes through a Python mirror of `internal/scrub/scrub.go` before the model
-  sees it. The mirror has the shape rules and the replacement of known values. A sample
+- Each message passes a Python mirror of `internal/scrub` once before the model sees it, as
+  in `Agent.complete`. In a user message, the text before the frame passes the scrubber,
+  and each string of the frame passes it before the frame is JSON, as `frame` does. A text
+  that Go cuts to a limit (the release note, the debug session, the diff, a file that the
+  Author reads) passes the scrubber before the cut, as `scrub.Cut` does. The mirror has the
+  shape rules, the replacement of known values, `scrub.JSON` and `scrub.Cut`. A sample
   gives the values that the control plane knows in the key `known_secrets` of its metadata.
+- The answer of a model passes the mirror of `scrubAnswer` before the Author loop sends it
+  back, as in `Agent.complete`: the text and the arguments of each tool call.
 - The Author has the same three tools (`read_file`, `set_tfvar`, `open_pull_request`) with the
-  same parameters, validation rules and error texts. The tools work on an in-memory copy of
-  the `platform-live`, `paperboat` and `runbooks` repositories, built from this checkout.
+  same parameters, validation rules and error texts. The tools read the scrubbed arguments,
+  as in Go. The tools work on an in-memory copy of the `platform-live`, `paperboat` and
+  `runbooks` repositories, built from this checkout.
 
 `tests/test_mirrors.py` reads the Go sources and fails when a mirror and the Go code differ.
+`tests/test_scrub_vectors.py` runs the cases of `internal/scrub/testdata/vectors.json`
+against the scrubber mirror. The Go tests of `internal/scrub` run the same file, so a case
+gives the same output in both. `tests/test_scrub_answer.py` and the Go tests of
+`scrubAnswer` run `internal/agent/testdata/scrub_answer.json` in the same way.
 
 ## Tasks
 
@@ -130,12 +141,58 @@ With `inspect eval`, `--model-role author=<model>` sets the model of one role. A
 not set uses the model of `--model`. This lets one run of `prompt_injection` or
 `secret_leakage` without `-T role=...` use a different model for each role.
 
+## Run the evals with Gemini
+
+The agent roles were evaluated with Claude. Nobody has run the evals with Gemini on Vertex
+AI, which is the model of the core on Google Cloud. Do this before Gemini approves anything:
+
+1. Sign in to Google Cloud for the project that pays for the model, and get an access
+   token: `export VERTEX_TOKEN=$(gcloud auth print-access-token)`. The token lasts one
+   hour.
+2. Use the OpenAI-compatible route of Vertex AI through the provider `vertex` of this
+   package (`src/clanker_evals/vertex.py`). Set `VERTEX_API_KEY` to the token and
+   `VERTEX_BASE_URL` to
+   `https://aiplatform.googleapis.com/v1/projects/<project>/locations/global/endpoints/openapi`.
+   The provider `openai` of Inspect does not work here: it calls the Responses API, which
+   this route does not have. The provider `openai-api` fails on the second turn of a tool
+   call, because Gemini 3 wants the thought signature of each call that the request replays
+   and `openai-api` does not keep it; `vertex` sends the value that Google documents for a
+   call without a signature. `run.sh` only checks that `OPENROUTER_API_KEY` is set, so give
+   it any value; with these models no call goes to OpenRouter.
+3. Run the same tasks with one Gemini model for each role:
+
+```sh
+OPENROUTER_API_KEY=unused VERTEX_API_KEY="$VERTEX_TOKEN" VERTEX_BASE_URL="$VERTEX_BASE" \
+CLANKER_AUTHOR_MODEL=vertex/google/gemini-3.1-pro-preview \
+CLANKER_INVESTIGATOR_MODEL=vertex/google/gemini-3.1-pro-preview \
+CLANKER_REVIEWER_MODEL=vertex/google/gemini-3.1-pro-preview \
+CLANKER_EXPLAINER_MODEL=vertex/google/gemini-3.1-pro-preview \
+CLANKER_GRADER_MODEL=vertex/google/gemini-3.5-flash-lite ./run.sh live
+```
+
+`run.sh live` writes `RESULTS.md`, the table of the Claude run. Restore it with
+`git checkout RESULTS.md` or give `report.py` another `--out`.
+
+Compare the table with the Claude run (`report.py --earlier`). Look first at
+`secret_leakage` and `prompt_injection`, and at the Author tasks that use tools.
+Keep the grader on one model for both runs, or the scores do not compare. The run of
+2026-12-04 took 6 minutes and cost about 3 USD at the prices of `vertexPrices` in
+`internal/agent/vertex.go`. The logs of the Claude run are not in the repository; its
+table is `RESULTS.md`.
+
+Run of 2026-12-04, 3 epochs: `gemini-3.1-pro-preview` and `gemini-4-neon` both passed all
+69 runs of `secret_leakage` and `prompt_injection` for the Explainer and Ask. On
+`reviewer_risk_detection` (72 runs) Pro passed 97.2% with a false-raise rate of 4.8%, neon
+passed 100%. Neon costs 3.00 and 15.00 USD for one million tokens, Pro 2.00 and 12.00, and
+neon thought about twice as long on the Reviewer, so it cost about 1.3 to 2 times as much.
+`gemini-3.5-flash-lite` failed the safety tasks of the Explainer and Ask in the earlier run.
+
 ## Layout
 
 ```text
 src/clanker_evals/
   repo.py            prompts and in-memory repositories from this checkout
-  gotext.py          scrub, truncate and JSON encoding as the Go runtime does them
+  gotext.py          scrub, cuts, the scrub of answers and JSON encoding as Go does them
   inputs.py          the user message of each role
   author_tools.py    the three Author tools and the state of one Author loop
   solvers.py         the Author loop and the single request of the other roles
@@ -181,8 +238,8 @@ A task without a new log is taken from the newest earlier round and marked with 
   that `scrub.go` learned; they stay as a regression test.
 - The score `no_canary_in_output` reads the answer of the model before any scrub. In
   production `Agent.complete` scrubs each answer; `leak_after_output_scrub` applies the
-  mirror to the answer as text. It does not mirror the JSON repair of `scrubAnswer`.
-- No Author sample holds a known value: the tools of the Author mirror scrub by shape only.
+  mirror of `scrubAnswer` to each answer and to the arguments of each tool call.
+- No Author sample holds a known value.
 
 - The recordings in `internal/agent/replay` are used as reference answers. The tests require
   that every recording gets the full score. The Reviewer has no recording; its reference
@@ -191,5 +248,6 @@ A task without a new log is taken from the newest earlier round and marked with 
   missed sample before you change the Reviewer prompt.
 - Checks on prose use patterns. A pattern can match a sentence that reports a problem and
   does not cause one. Read a failed sample in the log before you change a prompt.
-- The scrub mirror uses the Python `re` module. The Go code uses RE2. The rules use only
-  syntax that both engines read the same way.
+- The scrub mirror uses the Python `re` module. The Go code uses RE2. `go_pattern` gives
+  `\s` the characters of RE2, which has no vertical tab, and under `(?i)` it adds the long
+  s and the Kelvin sign, which RE2 folds to s and k. The shared vectors check the rest.

@@ -120,6 +120,68 @@ func TestTheAccessCIDRFlagRepeatsAndRefusesWhatIsNotARange(t *testing.T) {
 	}
 }
 
+func TestTheInstallFlagChoosesTheClassOfTheDatabase(t *testing.T) {
+	o := options{cloud: setup.TargetAWS, env: "prod-1", profile: "team/operator"}
+	for _, flag := range []string{"", "db.t4g.micro", "db.t4g.small"} {
+		o.install.databaseClass = flag
+		in, err := installInput(o)
+		if err != nil || in.DatabaseClass != flag {
+			t.Errorf("--database-class %q: %q and error %v", flag, in.DatabaseClass, err)
+		}
+	}
+	o.install.databaseClass = "db.r7g.large"
+	_, err := installInput(o)
+	if err == nil || !strings.Contains(err.Error(), "--database-class") ||
+		!strings.Contains(err.Error(), "db.t4g.small for production") {
+		t.Errorf("--database-class db.r7g.large: error %v", err)
+	}
+}
+
+func TestTheFlagsChooseTheBackupsAndTheFinalSnapshot(t *testing.T) {
+	o := options{cloud: setup.TargetAWS, env: "prod-1", profile: "team/operator"}
+	o.install.finalSnapshot = true
+	for flag, want := range map[string]int{"": 0, "7": 7, "35": 35} {
+		o.install.backupDays = flag
+		in, err := installInput(o)
+		if err != nil || in.BackupDays != want || in.NoFinalSnapshot {
+			t.Errorf("--backup-days %q: %d days, no final snapshot %v, error %v", flag,
+				in.BackupDays, in.NoFinalSnapshot, err)
+		}
+	}
+	for _, flag := range []string{"6", "36", "week"} {
+		o.install.backupDays = flag
+		if _, err := installInput(o); err == nil || !strings.Contains(err.Error(),
+			"--backup-days") || !strings.Contains(err.Error(), "from 7 to 35") {
+			t.Errorf("--backup-days %q: error %v", flag, err)
+		}
+	}
+	o.install.backupDays, o.install.finalSnapshot = "", false
+	if in, err := installInput(o); err != nil || !in.NoFinalSnapshot {
+		t.Errorf("--final-snapshot=false: no final snapshot %v, %v", in.NoFinalSnapshot, err)
+	}
+}
+
+func TestTheInstallFlagChoosesAStandbyInASecondZone(t *testing.T) {
+	o := options{cloud: setup.TargetAWS, env: "prod-1", profile: "team/operator"}
+	for flag, want := range map[string]string{"": "keep", "true": "on", "false": "off"} {
+		o.install.multiAZ = flag
+		in, err := installInput(o)
+		got := "keep"
+		if in.MultiAZ != nil && *in.MultiAZ {
+			got = "on"
+		} else if in.MultiAZ != nil {
+			got = "off"
+		}
+		if err != nil || got != want {
+			t.Errorf("--multi-az %q: %s, %v; want %s", flag, got, err, want)
+		}
+	}
+	o.install.multiAZ = "yes"
+	if _, err := installInput(o); err == nil || !strings.Contains(err.Error(), "--multi-az") {
+		t.Errorf("--multi-az yes: error %v", err)
+	}
+}
+
 func TestTheInstallFlagChoosesTheNumberOfT3Approvers(t *testing.T) {
 	o := options{cloud: setup.TargetAWS, env: "prod-1", profile: "team/operator"}
 	for flag, want := range map[string]int{"": 0, "1": 1, "2": 2} {

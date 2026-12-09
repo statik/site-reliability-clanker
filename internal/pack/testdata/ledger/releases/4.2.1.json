@@ -1,0 +1,9 @@
+{
+  "packages": [
+    {"name": "ledger", "arch": "arm64", "url": "https://packages.example.com/pool/ledger_4.2.1_arm64.deb", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"}
+  ],
+  "runtimes": [
+    {"name": "r", "kind": "deb", "version": "4.6.2", "arch": "arm64", "url": "https://packages.example.com/pool/r-4.6.2_1_arm64.deb", "sha256": "3333333333333333333333333333333333333333333333333333333333333333", "executable": "/opt/R/4.6.2/bin/R"}
+  ],
+  "schema_change": true
+}

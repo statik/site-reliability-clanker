@@ -3,6 +3,9 @@ locals {
   location = local.zonal ? var.zones[0] : var.region
 
   nodes_per_zone = ceil(var.node_count / length(var.zones))
+
+  # C4A has no Persistent Disk: its boot disk is Hyperdisk Balanced. T2A has Persistent Disk.
+  node_disk_type = startswith(var.node_size, "c4a-") ? "hyperdisk-balanced" : "pd-balanced"
 }
 
 resource "google_container_cluster" "this" {
@@ -28,6 +31,17 @@ resource "google_container_cluster" "this" {
   ip_allocation_policy {
     cluster_secondary_range_name  = var.pods_range_name
     services_secondary_range_name = var.services_range_name
+  }
+
+  # The internal load balancer of the gateway takes its reserved address through the annotation
+  # networking.gke.io/load-balancer-ip-addresses, which needs GKE subsetting.
+  enable_l4_ilb_subsetting = true
+
+  # Clients sign in with Google Cloud credentials, never with a client certificate.
+  master_auth {
+    client_certificate_config {
+      issue_client_certificate = false
+    }
   }
 
   private_cluster_config {
@@ -67,10 +81,11 @@ resource "google_container_node_pool" "default" {
     max_unavailable = 0
   }
 
+  # Every release image is arm64, so the nodes are Arm (C4A or T2A).
   node_config {
     machine_type    = var.node_size
     image_type      = "COS_CONTAINERD"
-    disk_type       = "pd-balanced"
+    disk_type       = local.node_disk_type
     disk_size_gb    = 30
     service_account = var.node_service_account
     oauth_scopes    = ["https://www.googleapis.com/auth/cloud-platform"]
@@ -78,6 +93,12 @@ resource "google_container_node_pool" "default" {
 
     workload_metadata_config {
       mode = "GKE_METADATA"
+    }
+
+    # GKE taints Arm nodes with kubernetes.io/arch=arm64:NoSchedule by default. All nodes are
+    # Arm and the charts set no toleration, so the nodes get no such taint.
+    taint_config {
+      architecture_taint_behavior = "NONE"
     }
 
     shielded_instance_config {

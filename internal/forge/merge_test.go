@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/go-git/go-git/v5/plumbing/filemode"
 )
 
 func TestMergeLines(t *testing.T) {
@@ -158,5 +160,57 @@ func TestMergeFilesByPath(t *testing.T) {
 	if _, kept := merged["b"]; len(merged) != 2 || merged["a"] != regular(2) ||
 		merged["new"] != regular(5) || kept {
 		t.Fatalf("merged = %v, want the version of ours of each path", merged)
+	}
+}
+
+func TestMergeModeMergesTheExecutableBitApartFromTheContent(t *testing.T) {
+	const (
+		plain = filemode.Regular
+		run   = filemode.Executable
+		link  = filemode.Symlink
+	)
+	cases := []struct {
+		name             string
+		base, o, t, want filemode.FileMode
+		clean            bool
+	}{
+		{"nobody changed it", plain, plain, plain, plain, true},
+		{"only ours", run, plain, run, plain, true},
+		{"only theirs", plain, plain, run, run, true},
+		{"both the same way", plain, run, run, run, true},
+		{"both made a link", plain, link, link, link, true},
+		{"ours made a link", plain, link, run, 0, false},
+		{"the base was a link", link, plain, run, 0, false},
+	}
+	for _, c := range cases {
+		got, clean := mergeMode(c.base, c.o, c.t)
+		if clean != c.clean || (clean && got != c.want) {
+			t.Errorf("%s: mergeMode = %v, %t; want %v, %t", c.name, got, clean, c.want, c.clean)
+		}
+	}
+}
+
+func TestMergeFilesUsesTheContentMergeOnlyForAFileBothSidesChanged(t *testing.T) {
+	regular := func(id byte) file { return file{Mode: 0o100644, Hash: [20]byte{id}} }
+	base := map[string]file{"a": regular(1), "b": regular(1)}
+	ours := map[string]file{"a": regular(2), "b": regular(2)}
+	theirs := map[string]file{"a": regular(3), "b": regular(3)}
+	clean := func(b, o, t file) (file, bool, error) {
+		if b != regular(1) || o != regular(2) || t != regular(3) {
+			return file{}, false, errors.New("wrong inputs")
+		}
+		return regular(9), true, nil
+	}
+	merged, conflicts, err := mergeFiles(base, ours, theirs, clean)
+	if err != nil || len(conflicts) != 0 || merged["a"] != regular(9) || merged["b"] != regular(9) {
+		t.Fatalf("merged = %v, conflicts = %v, err = %v", merged, conflicts, err)
+	}
+	failing := func(file, file, file) (file, bool, error) {
+		return file{}, false, errors.New("disk full")
+	}
+	_, _, err = mergeFiles(base, ours, theirs, failing)
+	if err == nil || !strings.Contains(err.Error(), "disk full") ||
+		!strings.HasPrefix(err.Error(), "merge ") {
+		t.Fatalf("err = %v, want a wrapped merge error", err)
 	}
 }

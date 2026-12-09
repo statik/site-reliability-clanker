@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
@@ -18,9 +19,34 @@ type Credential struct {
 	// AWS holds the keys of an STS session. It is nil on a target that is not AWS. The
 	// broker keeps no copy.
 	AWS *jobspec.AWSSession
+	// GCP holds the access token of an agent account on Google Cloud. It is nil on a target
+	// that is not Google Cloud. The broker keeps no copy.
+	GCP *jobspec.GCPToken
 	// Mechanism says in plain words what the credential is. It goes into the job log and
 	// the audit log, so it must hold no secret.
 	Mechanism string
+}
+
+// String returns the grant and the mechanism, which hold no secret.
+func (c Credential) String() string {
+	return "credential of grant " + c.GrantID + ": " + c.Mechanism
+}
+
+// GoString is what the verb %#v prints.
+func (c Credential) GoString() string { return c.String() }
+
+// LogValue is what a structured log prints: the credential without its secrets.
+func (c Credential) LogValue() slog.Value {
+	// The type without methods stops the log from asking for the value again.
+	type withoutSecrets Credential
+	printed := withoutSecrets(c)
+	printed.KubeConfig, printed.AWS, printed.GCP = "", nil, nil
+	return slog.AnyValue(printed)
+}
+
+// Into puts the credentials of c into the specification of a job.
+func (c Credential) Into(spec *jobspec.Spec) {
+	spec.KubeConfig, spec.AWS, spec.GCP = c.KubeConfig, c.AWS, c.GCP
 }
 
 // Issuer makes and withdraws the credentials of grants on one kind of target. The broker
