@@ -186,6 +186,35 @@ data "aws_iam_policy_document" "core" {
     }
   }
 
+  # The core writes the three settings of the Slack app that an admin connects on the
+  # dashboard, and no other setting (internal/ownsettings). It clears a setting by writing
+  # the placeholder back, so it needs no right to delete them.
+  statement {
+    sid       = "WriteItsOwnSettings"
+    effect    = "Allow"
+    actions   = ["ssm:PutParameter"]
+    resources = local.written_setting_arns
+  }
+
+  statement {
+    sid       = "EncryptItsOwnSettings"
+    effect    = "Allow"
+    actions   = ["kms:Encrypt", "kms:GenerateDataKey"]
+    resources = [aws_kms_key.settings.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = [local.ssm_service]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values   = local.written_setting_arns
+    }
+  }
+
   # Converse needs bedrock:InvokeModel; the stream of an answer needs the second action.
   dynamic "statement" {
     for_each = var.bedrock_models == null ? [] : ["bedrock"]

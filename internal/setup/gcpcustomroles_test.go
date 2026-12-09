@@ -36,16 +36,18 @@ func TestTheGCPRemovalProofTreatsADeletedCustomRoleAsRemoved(t *testing.T) {
 
 func TestTheGCPRemovalProofNamesALiveCustomRoleAsLeft(t *testing.T) {
 	s := installed(t)
-	s.project.Audit.CustomRoles = map[string]*iam.Role{
-		rolesOfTheProject + "clanker_test_core_model":     roleOf("clanker_test_core_model", false),
-		rolesOfTheProject + "clanker_test_address_labels": roleOf("clanker_test_address_labels", false),
-		rolesOfTheProject + "clanker_test2_core_model":    roleOf("clanker_test2_core_model", false)}
+	s.project.Audit.CustomRoles = map[string]*iam.Role{}
+	for _, id := range []string{"clanker_test_core_model", "clanker_test_core_settings",
+		"clanker_test_address_labels", "clanker_test2_core_model"} {
+		s.project.Audit.CustomRoles[rolesOfTheProject+id] = roleOf(id, false)
+	}
 	err := s.uninstall(GCPInstallInput{Env: "test"})
 	if err == nil {
 		t.Fatal("the proof passes with live custom roles")
 	}
 	for _, want := range []string{"custom roles " + rolesOfTheProject + "clanker_test_core_model",
-		"custom roles " + rolesOfTheProject + "clanker_test_address_labels"} {
+		rolesOfTheProject + "clanker_test_core_settings",
+		rolesOfTheProject + "clanker_test_address_labels"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the proof does not name %q: %v", want, err)
 		}

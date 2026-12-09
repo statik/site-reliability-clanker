@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/awsparams"
+	"github.com/statik/site-reliability-clanker/internal/ownsettings"
 )
 
 // parameterPathEnv names the path in Parameter Store that holds the settings of the core
@@ -22,7 +23,9 @@ const (
 
 // loadParameters puts the settings from Parameter Store into the environment of the core
 // on AWS, before any part of the core reads a setting. A setting of the store replaces one
-// of the environment. Without the path nothing changes, which is for a test on a laptop.
+// of the environment. A setting that the core writes itself and that holds the placeholder
+// of the home stack is not set. Without the path nothing changes, which is for a test on a
+// laptop.
 func loadParameters(ctx context.Context, o options,
 	store func(region string) awsparams.Store) error {
 	path := os.Getenv(parameterPathEnv)
@@ -48,6 +51,9 @@ func loadParameters(ctx context.Context, o options,
 		}
 	}
 	for name, value := range settings {
+		if ownsettings.NotSet(name, value) {
+			continue
+		}
 		if err := os.Setenv(name, value); err != nil {
 			return fmt.Errorf("set %s from Parameter Store: %w", name, err)
 		}

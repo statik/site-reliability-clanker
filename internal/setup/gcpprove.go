@@ -193,7 +193,7 @@ func (r *gcpRun) accountsLeft(service *iam.Service) func(context.Context) ([]str
 // 00-bootstrap make, clanker_<env>_<suffix> with the hyphens of the environment as
 // underscores. The names of two environments can give the same prefix, so the proof names
 // each role by its whole ID. A test reads the .tf files and fails for a role not named here.
-var gcpCustomRoleSuffixes = []string{"core_model", "address_labels"}
+var gcpCustomRoleSuffixes = []string{"core_model", "core_settings", "address_labels"}
 
 // customRoleIDs are the IDs of the custom roles of the environment.
 func (r *gcpRun) customRoleIDs() []string {

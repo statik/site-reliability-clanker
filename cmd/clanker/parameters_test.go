@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ssm/types"
 
 	"github.com/statik/site-reliability-clanker/internal/awsparams"
+	"github.com/statik/site-reliability-clanker/internal/ownsettings"
 )
 
 // oneStore is a Parameter Store with one page of parameters. It records its region.
@@ -86,5 +87,31 @@ func TestAFailureOfTheStoreStopsTheStart(t *testing.T) {
 	err := loadParameters(context.Background(), options{cloud: "aws"}, (&oneStore{err: denied}).open)
 	if !errors.Is(err, denied) {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// The home stack makes the settings that the core writes itself with a placeholder. The core
+// starts without such a setting until it holds a value.
+func TestThePlaceholderOfAParameterIsNoSetting(t *testing.T) {
+	t.Setenv(parameterPathEnv, "/src/prod")
+	t.Setenv(regionEnv, "eu-west-1")
+	unsetOwnSettings(t)
+	log := captureLog(t)
+	store := &oneStore{parameters: []types.Parameter{
+		{Name: aws.String("/src/prod/" + adminEmailEnv), Value: aws.String("admin@example.com")},
+		{Name: aws.String("/src/prod/" + slackBotTokenEnv), Value: aws.String("xoxb-1-2-abc")},
+		{Name: aws.String("/src/prod/" + slackAppTokenEnv),
+			Value: aws.String(ownsettings.Placeholder)},
+		{Name: aws.String("/src/prod/" + slackChannelEnv),
+			Value: aws.String(ownsettings.Placeholder)},
+	}}
+	if err := loadParameters(context.Background(), options{cloud: "aws"}, store.open); err != nil {
+		t.Fatal(err)
+	}
+	wantSettings(t, map[string]string{slackBotTokenEnv: "xoxb-1-2-abc", slackAppTokenEnv: "",
+		slackChannelEnv: ""})
+	want := `names="[CLANKER_ADMIN_EMAIL CLANKER_SLACK_BOT_TOKEN]"`
+	if !strings.Contains(log.String(), want) {
+		t.Errorf("the log lacks %s:\n%s", want, log)
 	}
 }

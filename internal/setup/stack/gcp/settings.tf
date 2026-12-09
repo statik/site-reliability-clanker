@@ -85,6 +85,12 @@ locals {
     var.runner_image_digest == null ? [] : ["CLANKER_GCP_RUNNER"],
   ))
 
+  # The settings that the core writes itself (internal/ownsettings): the Slack app that an
+  # admin connects on the dashboard. Their secrets have no version in this stack.
+  written_setting_names = [
+    "CLANKER_SLACK_APP_TOKEN", "CLANKER_SLACK_BOT_TOKEN", "CLANKER_SLACK_CHANNEL",
+  ]
+
   idp_settings = {
     CLANKER_OIDC_CLIENT_SECRET = random_password.client_secret.result
     REALM_ADMIN_PASSWORD       = random_password.user["admin"].result
@@ -159,6 +165,41 @@ resource "google_secret_manager_secret" "bootstrap" {
 resource "google_secret_manager_secret_iam_member" "bootstrap" {
   secret_id = google_secret_manager_secret.bootstrap.id
   role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.core.member
+}
+
+# The secrets of the settings that the core writes itself. The core adds a version for a new
+# value, and clears a setting by destroying its versions. It starts without a setting whose
+# secret has no enabled version, as for CLANKER_GCP_BOOTSTRAP.
+resource "google_secret_manager_secret" "written" {
+  for_each = toset(local.written_setting_names)
+
+  secret_id = "clanker-${var.env_name}-${each.key}"
+
+  replication {
+    user_managed {
+      replicas {
+        location = var.region
+      }
+    }
+  }
+
+  depends_on = [google_project_service.home]
+}
+
+resource "google_secret_manager_secret_iam_member" "written_read" {
+  for_each = toset(local.written_setting_names)
+
+  secret_id = google_secret_manager_secret.written[each.key].id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.core.member
+}
+
+resource "google_secret_manager_secret_iam_member" "written_write" {
+  for_each = toset(local.written_setting_names)
+
+  secret_id = google_secret_manager_secret.written[each.key].id
+  role      = google_project_iam_custom_role.core_settings.name
   member    = google_service_account.core.member
 }
 

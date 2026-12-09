@@ -11,6 +11,7 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/gcemetadata"
 	"github.com/statik/site-reliability-clanker/internal/gcpsecrets"
+	"github.com/statik/site-reliability-clanker/internal/ownsettings"
 )
 
 // startWithSettings reads the settings of the environment from Secret Manager into the
@@ -85,7 +86,7 @@ func (s gcpStandby) environment(ctx context.Context, o options) (string, error) 
 }
 
 // applySettings sets each setting as a variable of the core and logs the names, never the
-// values.
+// values. A setting that the core writes itself and that is empty is not set.
 func applySettings(settings map[string]string, project, env string) error {
 	names := make([]string, 0, len(settings))
 	for name := range settings {
@@ -95,6 +96,9 @@ func applySettings(settings map[string]string, project, env string) error {
 		}
 	}
 	for name, value := range settings {
+		if ownsettings.NotSet(name, value) {
+			continue
+		}
 		if err := os.Setenv(name, value); err != nil {
 			return fmt.Errorf("set %s from Secret Manager: %w", name, err)
 		}
