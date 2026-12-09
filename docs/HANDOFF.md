@@ -59,7 +59,7 @@ ran on the local target.
 | Packs | Paperboat, nginx, Keycloak, JupyterHub and Coder on kind with `scripts/verify/pack_check.py`. See "Application packs" |
 | Wizard, local target | `web/scripts/setup-wizard-check.mjs` passed on 2026-11-30 (#201): the first deployment waited as T3 with one approver |
 | Google Cloud sign-in and survey | `web/scripts/setup-gcp-signin-check.mjs` passed on 2026-12-03 against the stand-in `scripts/verify/fakegoogle`, never against Google (#388): the sign-in, the project and the read-only survey. See "Google Cloud sign-in" |
-| Notifications | Email to Mailpit and Slack, Teams and Discord payloads to the local webhook sink. Approval in chat ran against a stand-in for Slack only (`scripts/verify/chat_check.py`) |
+| Notifications | Email to Mailpit and Slack, Teams and Discord payloads to the local webhook sink. Approval in chat ran against a stand-in for Slack only (`scripts/verify/chat_check.py`). See "Approval in Slack" |
 | Audit | A hash chain. `fresh-run.sh`, `pack_check.py` and the other checks of a run verify it |
 | Dashboard | Served by the control plane at http://127.0.0.1:7070. `pnpm lint`, `tsc --noEmit` and 249 tests pass (#201) |
 | Evals | Inspect AI suite in `evals/`. Results in `evals/RESULTS.md`. CI does not run them |
@@ -2793,6 +2793,38 @@ Limits: the nightly kernel changes each day; an image for EC2 uses a release. Al
 boot with `-kernel`, not through UEFI. The result says nothing about x86 or EC2. With the user networking of QEMU, the host is `10.0.2.2` from inside the
 unikernel.
 
+## Approval in Slack
+
+Issue #499 has the design. Step 1 of its build order is built: the Slack app gets each click
+over Socket Mode, and the core has no endpoint for Slack.
+
+- The settings are `CLANKER_SLACK_BOT_TOKEN` (`xoxb-`), `CLANKER_SLACK_APP_TOKEN` (`xapp-`,
+  scope `connections:write`) and `CLANKER_SLACK_CHANNEL`. The signing secret, the endpoint
+  `/chat/slack/interactions` and its exemption in the gate are gone. `CLANKER_SLACK_WEBHOOK`
+  stays until the live test (#499, step 6). The home stacks do not make the two token
+  settings yet (step 2).
+- The core calls `apps.connections.open` with the app-level token, dials the WebSocket and
+  waits for `hello`. It sends the ack of each envelope before the work, and drops an
+  `envelope_id` that it saw before (it remembers the last 1000). It pings every 30 s. On
+  `disconnect` with `warning` or `refresh_requested` it opens the new connection while the
+  old one still works, and reads the old one for one minute at most. After a lost
+  connection it tries again with a random wait that doubles up to 60 s. It stops on
+  `invalid_auth`, `not_authed`, `token_revoked`, `token_expired`, `account_inactive`,
+  `not_allowed_token_type` and `link_disabled`, and logs the error. `Slack.Status` returns
+  the state, the start of the connection, the reconnects and the last error. No route
+  shows it yet.
+- A call of the Web API that gets 429 waits as `Retry-After` asks (30 s at most), and is
+  sent 3 times at most.
+- The scrubber removes `xox[abpre]-` and `xapp-` tokens.
+- What ran on 2026-12-09: the tests of `internal/chatops` against the fake Slack
+  `internal/chatops/slacktest` (ack before the work, a copy dropped, refresh, warning, a
+  drop, no pong, no hello, a refused token, `link_disabled`, 429), and
+  `scripts/verify/chat_check.py` after `fresh-run.sh`, with `scripts/verify/fakeslack`.
+- Not confirmed against the real Slack: that Slack answers a WebSocket ping, how long it
+  waits for an ack, that it sends an envelope again with the same `envelope_id`, that it
+  closes the old connection soon after `refresh_requested`, and that a manifest with Socket
+  Mode needs no request URL for interactivity.
+
 ## What is not built
 
 - A pull request for a change to a runbook or to the policy: the `runbooks` repository
@@ -2804,7 +2836,8 @@ unikernel.
   gets has no number, and the app cannot tell which row of its list is its own.
 - A "defer" decision, and a way to change the maintenance windows after the first start.
 - Quiet hours, escalation and threading for notifications.
-- A test of the approval in chat against the real Slack and the real Teams (issue #49).
+- A test of the approval in chat against the real Slack and the real Teams (issue #49; for
+  Slack, the live test of #499).
 - OAuth for MCP clients (the core as the OAuth server of `/mcp`), which Claude Desktop needs,
   and a token that only `/mcp` takes: a client that can read its token can also call the API
   (#427, `docs/MCP.md`).
