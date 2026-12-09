@@ -24,21 +24,26 @@ chmod +x clanker
 ./clanker
 ```
 
-The wizard has two targets:
+The wizard has three targets:
 
 | Target | What the wizard does | Status |
 |---|---|---|
 | This machine | Checks the tools, takes the model key, starts the control plane. The control plane then plans the first deployment and waits for approval | Runs end to end |
-| Your AWS account | Signs in with IAM Identity Center on the access portal of your organization, with an AWS profile, or with the AWS keys of its environment, surveys the account and asks for the network, the names and the tags, the language model and the number of approvers. It shows what it creates and the price of one week. Create puts the images of the release into the account and applies the home of the control plane and `00-bootstrap`. Remove takes everything away and lists what is left | Built. It ran only against stand-ins of AWS on one machine. It has not run in an AWS account yet |
+| Your AWS account | Signs in with IAM Identity Center on the access portal of your organization, with an AWS profile, or with the AWS keys of its environment, surveys the account and asks for the network, the names and the tags, the language model and the number of approvers. It shows what it creates and the price of one week. Create puts the images of the release into the account and applies the home of the control plane and `00-bootstrap`. Change or upgrade applies a new release or new settings to an installed environment. Remove takes everything away and lists what is left | Create and Change or upgrade run in a real AWS account. Remove ran only against stand-ins of AWS |
+| Your Google Cloud project | Signs in with Google, surveys the project and asks for the network, the subnet, the delegated domain and the access mode (a private network path, or the tunnel below). Create applies the home of the control plane and `00-bootstrap`, starts the core on Compute Engine and makes the runners Cloud Run jobs. Done shows Keycloak and the NS records to add to the parent zone. Remove takes everything away | `clanker install --cloud gcp` runs the same steps, and ran in a real project. The steps of the wizard ran only against stand-ins of Google Cloud. Remove ran only against stand-ins |
 
 The wizard never approves a change. To build the binaries yourself, run `make release`. A
 binary that you build has no release: on AWS it builds the images from a checkout.
 
-The command line has the same AWS flow:
+The command line has the same flows:
 
 ```
 ./bin/clanker install --cloud aws --env NAME --profile PROFILE
 ./bin/clanker uninstall --cloud aws --env NAME --profile PROFILE
+
+./bin/clanker install --cloud gcp --env NAME --project ID --region REGION \
+  --network NETWORK --subnet SUBNET --dns-domain DOMAIN --access network|tunnel
+./bin/clanker uninstall --cloud gcp --env NAME
 ```
 
 After the installation, Done in the wizard shows the address of the dashboard and the two
@@ -73,22 +78,21 @@ Linux arm64 machine the installer builds from a checkout.
 For development, the AWS flow builds the images from a checkout instead: `--source DIR`, or
 the option "Build from a checkout of S.R.C. (development)" of the wizard. A program that
 `make build` made has no release and always builds from a checkout, with Docker, `make`, `git`
-and `pnpm`, and runs the `tofu` on your `PATH`. The release v0.4.0 is older than the AWS flow and has no images. The network must
-exist. What the flow creates, and how it is removed, is in
-`internal/setup/stack/aws/README.md`.
+and `pnpm`, and runs the `tofu` on your `PATH`. The latest release, v0.4.0, is older than
+the AWS and Google Cloud flows and has no images. The network must exist. What the flow
+creates, and how it is removed, is in `internal/setup/stack/aws/README.md`.
 
 ### Google Cloud: the tunnel of the app
 
 On Google Cloud, a person with no private path into the network can reach the dashboard
 through an IAP TCP tunnel to the relay port of the core. The core forwards the port to the
-internal load balancer on 443. TLS stays end to end, and public DNS does not change. The
-wizard cannot create a control plane on Google Cloud yet. When it can, the home stack must
-have:
+internal load balancer on 443. TLS stays end to end, and public DNS does not change. For
+this, the home stack has:
 
 - a firewall rule for ingress from `35.235.240.0/20` to TCP 8443, whose only target is the
   core's service account;
 - `CLANKER_RELAY_ADDR=0.0.0.0:8443` and `CLANKER_RELAY_TARGET=<load balancer address>:443` in
-  the environment of the core.
+  the settings of the core.
 
 Each person who uses the tunnel needs `roles/iap.tunnelResourceAccessor` on the project with
 the IAM condition `destination.port == 8443`, and `compute.instances.list` (for example
@@ -102,8 +106,8 @@ the IAM condition `destination.port == 8443`, and `compute.instances.list` (for 
 The command prints the address of a proxy on 127.0.0.1. The proxy tunnels only to those two
 names on port 443. In the macOS app (macOS 14 or later), Open Dashboard Through Tunnel… asks
 for the same values, runs the command and shows the dashboard in a window that uses the proxy.
-A close of the window stops the tunnel. `docs/HANDOFF.md`, "The tunnel of the desktop app on Google Cloud", has
-the details and what is not verified yet.
+A close of the window stops the tunnel. `docs/HANDOFF.md`, "The tunnel of the desktop app on
+Google Cloud", has the details and what is not verified yet.
 
 ## Run the local demo
 
@@ -113,7 +117,8 @@ The tests also need `opa` and `git`.
 The control plane keeps its data in PostgreSQL. On the local target `clanker up` starts a
 PostgreSQL container for the data directory. To use another database, set
 `CLANKER_DATABASE_URL`. The Go tests start their own PostgreSQL container, or use
-`CLANKER_TEST_DATABASE_URL`. `nix develop` provides all of them except Docker.
+`CLANKER_TEST_DATABASE_URL`. `flake.nix` has a dev shell with these tools, but nobody has
+run it yet (#497).
 
 ```
 make demo
@@ -262,11 +267,12 @@ Stop a running control plane before you start `make demo` again: `pkill -f "clan
 
 | Path | Content |
 |---|---|
-| `cmd/clanker` | The CLI: `preflight`, `bootstrap`, `up`, `destroy`, `reset`, `sink` |
+| `cmd/clanker` | The CLI: `setup` (the wizard), `install`, `uninstall`, `password`, `tunnel`, `login`, `token`, `up`, `preflight`, `bootstrap`, `destroy`, `reset`, `sink`, and the commands that the core and the runners use |
 | `internal/` | The control plane: orchestrator, runner, policy, access broker, audit log, forge, notifier, agent, detectors, simulator, HTTP API |
 | `web/` | The dashboard (React, Carbon Design System) |
 | `platform/` | OpenTofu modules and stacks for `local`, `aws`, `gcp`, `azure` |
 | `apps/paperboat` | The managed application, its Helm chart and its releases |
+| `packs/` | The application packs: Keycloak, JupyterHub, Coder, Posit Connect (on Kubernetes or a VM) and nginx |
 | `runbooks/` | Runbook jobs, the risk tier policy (Rego) and the notification routes |
 | `evals/` | Inspect AI evaluations for the agent roles. Results: `evals/RESULTS.md` |
 | `site/` | The concept website and the build of the explainer video |
