@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/statik/site-reliability-clanker/internal/iampolicy"
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 )
 
 // The policies come from `tofu test -json -verbose` of
@@ -50,17 +51,53 @@ type configResource struct {
 	Expressions map[string]json.RawMessage `json:"expressions"`
 }
 
-// RenderedRoles are the policies of each agent role, by the key of the role in the module
-// (planner, applier-20-cluster, ...).
+// RenderedRoles are the policies of each role, by the key of the role: the key in the module
+// for an agent role (planner, applier-20-cluster, ...), the end of the name for a role of
+// 20-cluster (node, ...).
 type RenderedRoles map[string]iampolicy.RolePolicies
 
+// Rendered are the policies of the plan for the agent roles and for the roles of 20-cluster.
+type Rendered struct {
+	Agents RenderedRoles
+	// Workload holds the policies of 00-bootstrap that each role of 20-cluster has: the
+	// boundary and clanker-<env>-scope-workload, which 20-cluster attaches. Their AWS managed
+	// policies are not in the plan.
+	Workload RenderedRoles
+}
+
 // ReadRendered reads the plan of the named run from the output of `tofu test -json -verbose`.
-func ReadRendered(r io.Reader, run string) (RenderedRoles, error) {
+func ReadRendered(r io.Reader, run string) (Rendered, error) {
 	plan, err := findPlan(r, run)
+	if err != nil {
+		return Rendered{}, err
+	}
+	agents, err := rolesOf(plan)
+	if err != nil {
+		return Rendered{}, err
+	}
+	workload, err := workloadRolesOf(indexPlan(plan))
+	if err != nil {
+		return Rendered{}, err
+	}
+	return Rendered{Agents: agents, Workload: workload}, nil
+}
+
+// workloadRolesOf gives each role of 20-cluster the boundary and the scope of those roles.
+func workloadRolesOf(index planIndex) (RenderedRoles, error) {
+	boundary, err := singlePolicy(index, "aws_iam_policy.boundary")
 	if err != nil {
 		return nil, err
 	}
-	return rolesOf(plan)
+	scope, err := singlePolicy(index, "aws_iam_policy.scope_workload")
+	if err != nil {
+		return nil, err
+	}
+	roles := RenderedRoles{}
+	for _, role := range permtable.WorkloadRoles {
+		roles[role] = iampolicy.RolePolicies{Identity: []iampolicy.Policy{scope},
+			Boundary: &boundary}
+	}
+	return roles, nil
 }
 
 func findPlan(r io.Reader, run string) (*testPlan, error) {

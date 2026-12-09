@@ -22,9 +22,9 @@ the contract. The next table lists them.
 
 | Layer | Resources |
 |---|---|
-| `00-bootstrap` | S3 state bucket and S3 evidence bucket (versioned, encrypted, no public access, TLS only; with `ttl_hours` above 0 a destroy removes them with their objects). One permission boundary policy and three scope policies (`clanker-<env>-scope`, `clanker-<env>-scope-tags`, `clanker-<env>-scope-hosts`) that each agent role has. IAM roles `observer`, `planner`, `debugger`, `runbook` and `applier-<layer>` for layers 10 to 50 |
+| `00-bootstrap` | S3 state bucket and S3 evidence bucket (versioned, encrypted, no public access, TLS only; with `ttl_hours` above 0 a destroy removes them with their objects). One permission boundary policy and three scope policies (`clanker-<env>-scope`, `clanker-<env>-scope-tags`, `clanker-<env>-scope-hosts`) that each agent role has, and the scope policy `clanker-<env>-scope-workload` that `20-cluster` attaches to the roles of the cluster. IAM roles `observer`, `planner`, `debugger`, `runbook` and `applier-<layer>` for layers 10 to 50 |
 | `10-network` | VPC, one public and one private subnet in each of `zone_count` zones, internet gateway, one NAT gateway, route tables. With `existing_network_id`: nothing. The layer reads each subnet and stops the plan if a subnet is not in the VPC |
-| `20-cluster` | EKS control plane, one managed node group (Amazon Linux 2023, arm64 on `t4g.medium` by default) with a launch template that gives each node a root disk of 20 GiB gp3, requires IMDSv2 with a hop limit of 1, names the cluster security group and tags each instance and volume, the EKS Pod Identity agent add-on, the EFS CSI driver add-on with its pod identity role, IAM roles for the cluster and the nodes, EKS access entries for the agent roles and the operator, an API server with a private endpoint only, and rules on the cluster security group for port 443 from the address ranges of the VPC, the access ranges and the security groups of the core, the runners and the router (see "The API server") |
+| `20-cluster` | EKS control plane, one managed node group (Amazon Linux 2023, arm64 on `t4g.medium` by default) with a launch template that gives each node a root disk of 20 GiB gp3, requires IMDSv2 with a hop limit of 1, names the cluster security group and tags each instance and volume, the EKS Pod Identity agent add-on, the EFS CSI driver add-on with its pod identity role, IAM roles for the cluster and the nodes, each with `clanker-<env>-scope-workload` of `00-bootstrap` (so `00-bootstrap` must apply first), EKS access entries for the agent roles and the operator, an API server with a private endpoint only, and rules on the cluster security group for port 443 from the address ranges of the VPC, the access ranges and the security groups of the core, the runners and the router (see "The API server") |
 | `30-data` | RDS for PostgreSQL (`db.t4g.micro`, one zone, gp3, encrypted, private, admin password in Secrets Manager), a security group for the hosts of host packs whose members PostgreSQL admits, EFS file system with one mount target in each private subnet, `StorageClass` `efs-rwx`, a step that deletes the `StorageClass` `gp2` that EKS makes (see "The volumes"), S3 backup bucket (removed with its objects when `00-bootstrap` has a TTL) |
 | `40-platform` | Calls `modules/shared/platform`. That module installs Envoy Gateway and the Gateway of the platform. The annotations from this root make the service controller of EKS create an internal Network Load Balancer for the Envoy `Service` (`clanker-envoy`), in the private subnets of `10-network`. `modules/aws/service-address` waits in the first apply until that `Service` has the DNS name of the load balancer, and reads it. A Job in the cluster makes the database and the role of the application in RDS. A `Role` gives the group `clanker-runbook` its rights in the application namespace, and a `RoleBinding` gives the group `clanker-debugger` the `ClusterRole` `view` there. With `dns_zone_id`: the alias record `*.<app_domain>` in that zone for the load balancer |
 | `50-app` | Calls `modules/shared/app`, which installs the chart of an application pack. For a host pack it calls `modules/aws/host-app`: the Run Command document `clanker-<env>-deploy-<pack>`, `terraform_data.host_step["install"]`, which runs that document on the host with `clanker host run`, and `terraform_data.licence`, which runs its step `licence` after the install when the core gives a new revision of the inputs of the pack (`docs/PACKS.md` E.5, E.12) |
@@ -326,7 +326,7 @@ characters.
 | Service | An agent role can change, delete or read the data of |
 |---|---|
 | S3 | The state bucket, the evidence bucket and `clanker-<env>-backup-<account>`. No other bucket, not even to list it |
-| IAM | Roles below `/clanker-workload/<env>/`, where `20-cluster` makes the roles of the cluster, and service-linked roles. A role must carry the tag `clanker_env` = `<env>` when it is made, and no agent role can change or remove that tag. `applier-20-cluster` can attach only the five AWS managed policies of the cluster module. An applier can make and read only the service-linked roles of its layer: EKS, EKS node groups and Auto Scaling for `20-cluster`, RDS and EFS for `30-data`. EKS checks with the rights of the caller that the role of node groups exists |
+| IAM | Roles below `/clanker-workload/<env>/`, where `20-cluster` makes the roles of the cluster, and service-linked roles. A role must carry the tag `clanker_env` = `<env>` when it is made, and no agent role can change or remove that tag. `applier-20-cluster` can attach only the five AWS managed policies of the cluster module and `clanker-<env>-scope-workload`. An applier can make and read only the service-linked roles of its layer: EKS, EKS node groups and Auto Scaling for `20-cluster`, RDS and EFS for `30-data`. EKS checks with the rights of the caller that the role of node groups exists |
 | EKS | The cluster `clanker-<env>` and its node groups, add-ons, access entries and pod identity associations, by their ARNs and by `cluster/clanker-<env>/*`, which EKS also checks for a call on the existing cluster (#398) |
 | RDS | The database and the subnet group `clanker-<env>`, with the default parameter group and option group of the engine |
 | CloudWatch Logs | Events and changes only in `/aws/eks/clanker-<env>/` and `/aws/rds/instance/clanker-<env>/` |
@@ -354,10 +354,18 @@ nodes, and the annotation `aws-load-balancer-additional-resource-tags` of the En
 These calls are not scoped, and why that is acceptable:
 
 - The roles that `20-cluster` makes for EKS, the nodes and the EFS CSI driver have the boundary,
-  not the scope. AWS and the controllers in the cluster use them, and the network interfaces,
-  security group rules, load balancers and access points that they make carry no tag of the
-  environment. Their rights are the five AWS managed policies of the cluster module. What
-  keeps them to the environment (#212):
+  not the scope of the agent roles. AWS and the controllers in the cluster use them, and the
+  network interfaces, security group rules, load balancers and access points that they make
+  carry no tag of the environment. Their rights are the five AWS managed policies of the
+  cluster module. What keeps them to the environment (#212, #356):
+  - `clanker-<env>-scope-workload`, which `20-cluster` attaches to each of the three roles,
+    refuses each EKS and EKS Auth call outside `cluster/clanker-<env>` and
+    `cluster/clanker-<env>/*`. `AmazonEKSWorkerNodePolicy` allows `eks:DescribeCluster` and
+    `eks-auth:AssumeRoleForPodIdentity` on every cluster of the account; the agent of EKS Pod
+    Identity makes the second call with the node role. `workload-permissions.yaml` lists the
+    calls of these roles, and `scripts/verify/aws-permissions-check.sh` checks that no `Deny`
+    refuses one of them. No live run has shown these calls yet, so each entry has
+    `form: guessed`.
   - The launch template of the nodes has a hop limit of 1 for the instance metadata, so a pod
     without the host network cannot take the credentials of the node role. The VPC CNI,
     kube-proxy and the agent of EKS Pod Identity run on the host network. The controller of
@@ -372,6 +380,9 @@ These calls are not scoped, and why that is acceptable:
     `AmazonEFSCSIDriverPolicy` can delete an access point of the driver of another cluster.
     AWS allows a scope by tags, but the calls of the VPC CNI and of the service controller
     must be seen in a live run first: a `Deny` that misses one stops pod networking (#356).
+    `permaudit workload-calls` reads those calls from CloudTrail (`docs/HANDOFF.md`, "The calls
+    of the roles of the cluster"), and a Go test refuses a `Deny` of
+    `clanker-<env>-scope-workload` whose actions `workload-permissions.yaml` does not list.
 - The security group of the cluster: EKS makes it with the tag `aws:eks:cluster-name` and not
   with `clanker_env`. `20-cluster` adds the rules of the API server to it. A change to a
   group with `aws:eks:cluster-name` = `clanker-<env>` is allowed. No caller can set a tag

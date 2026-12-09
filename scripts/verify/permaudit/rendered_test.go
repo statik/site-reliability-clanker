@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/statik/site-reliability-clanker/internal/iampolicy"
+	"github.com/statik/site-reliability-clanker/internal/permtable"
 )
 
 type fakePlan struct {
@@ -50,6 +52,9 @@ func (p *fakePlan) output(t *testing.T, run string) string {
 
 const denyAll = `{"Statement":[{"Sid":"No","Effect":"Deny","Action":"*","Resource":"*"}]}`
 
+const denyOtherClusters = `{"Statement":[{"Sid":"Own","Effect":"Deny","Action":"eks:*",
+	"NotResource":"arn:aws:eks:*:000000000000:cluster/clanker-e"}]}`
+
 // agentPlan is a small plan of the module agent-identities: a planner, an applier, an
 // observer with an AWS managed policy, the boundary and two scope policies.
 func agentPlan() *fakePlan {
@@ -60,6 +65,8 @@ func agentPlan() *fakePlan {
 		"policy": denyAll})
 	p.resource("aws_iam_policy", "scope", "tags", map[string]any{"name": "env-scope-tags",
 		"policy": allowEverything})
+	p.resource("aws_iam_policy", "scope_workload", nil, map[string]any{
+		"name": "env-scope-workload", "policy": denyOtherClusters})
 	p.resource("aws_iam_role", "standing", "planner", map[string]any{"name": "clanker-e-planner"})
 	p.resource("aws_iam_role", "standing", "observer", map[string]any{"name": "clanker-e-observer"})
 	p.resource("aws_iam_role", "gated", "applier-20-cluster",
@@ -88,10 +95,12 @@ func agentPlan() *fakePlan {
 }
 
 func TestRenderedPoliciesGoToTheirRoles(t *testing.T) {
-	roles, err := ReadRendered(strings.NewReader(agentPlan().output(t, "policies")), "policies")
+	rendered, err := ReadRendered(strings.NewReader(agentPlan().output(t, "policies")),
+		"policies")
 	if err != nil {
 		t.Fatal(err)
 	}
+	roles := rendered.Agents
 	if _, found := roles["observer"]; found {
 		t.Fatal("a role with an AWS managed policy cannot be evaluated and must be left out")
 	}
@@ -105,6 +114,33 @@ func TestRenderedPoliciesGoToTheirRoles(t *testing.T) {
 	result := evaluate(t, roles["planner"], iampolicy.NewCall("s3:GetObject", "*", nil, nil))
 	if result.Decision != iampolicy.ExplicitDeny {
 		t.Fatalf("the scope policy must take part: %+v", result)
+	}
+	if _, found := roles["node"]; found {
+		t.Fatal("a role of 20-cluster must not be among the agent roles")
+	}
+}
+
+// Each role of 20-cluster gets the boundary and the scope of those roles, and no policy of
+// the agent roles.
+func TestTheRolesOf20ClusterGetTheirScope(t *testing.T) {
+	rendered, err := ReadRendered(strings.NewReader(agentPlan().output(t, "policies")),
+		"policies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rendered.Workload) != len(permtable.WorkloadRoles) {
+		t.Fatalf("roles of 20-cluster %v, want %v", rendered.Workload, permtable.WorkloadRoles)
+	}
+	for _, role := range permtable.WorkloadRoles {
+		if got := policyNames(rendered.Workload[role]); got != "env-scope-workload + env-boundary" {
+			t.Errorf("%s has %s, want env-scope-workload + env-boundary", role, got)
+		}
+	}
+	other := iampolicy.NewCall("eks:DescribeCluster",
+		"arn:aws:eks:us-east-1:000000000000:cluster/other", nil, nil)
+	if result := evaluate(t, rendered.Workload["node"], other); result.Decision !=
+		iampolicy.ExplicitDeny {
+		t.Fatalf("the scope of the roles of 20-cluster must take part: %+v", result)
 	}
 }
 
@@ -126,6 +162,9 @@ func TestRenderedPoliciesFailClosed(t *testing.T) {
 	mock.planned[0]["values"] = map[string]any{"name": "env-boundary"}
 	noBoundary := agentPlan()
 	noBoundary.config = noBoundary.config[1:]
+	noWorkloadScope := agentPlan()
+	noWorkloadScope.planned = slices.DeleteFunc(noWorkloadScope.planned,
+		func(resource map[string]any) bool { return resource["name"] == "scope_workload" })
 	unknownRole := agentPlan()
 	unknownRole.resource("aws_iam_role_policy", "extra", nil, map[string]any{"name": "x",
 		"policy": allowEverything})
@@ -133,6 +172,7 @@ func TestRenderedPoliciesFailClosed(t *testing.T) {
 	cases := map[string]string{
 		"a mock provider":         mock.output(t, "policies"),
 		"no boundary":             noBoundary.output(t, "policies"),
+		"no scope of 20-cluster":  noWorkloadScope.output(t, "policies"),
 		"a role not in plan":      unknownRole.output(t, "policies"),
 		"another run":             agentPlan().output(t, "other"),
 		"output that is not JSON": "plain text\n",

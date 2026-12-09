@@ -48,6 +48,7 @@ override_resource {
 }
 
 override_resource { target = aws_iam_role_policy_attachment.this }
+override_resource { target = aws_iam_role_policy_attachment.scope }
 override_resource { target = aws_eks_addon.pod_identity_agent }
 override_resource { target = aws_eks_addon.efs_csi_driver }
 override_resource { target = aws_eks_access_entry.this }
@@ -63,6 +64,7 @@ variables {
   subnet_ids               = ["subnet-0000000a", "subnet-0000000b"]
   role_path                = "/clanker-workload/test-env/"
   permissions_boundary_arn = "arn:aws:iam::000000000000:policy/test-boundary"
+  scope_policy_arn         = "arn:aws:iam::000000000000:policy/clanker-test-env-scope-workload"
   access_entries           = {}
 }
 

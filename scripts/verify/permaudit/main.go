@@ -23,6 +23,16 @@
 // any git checkout. It reads the credentials from the standard chain of the AWS SDK and
 // changes nothing. It is a development tool: CI never runs it.
 //
+//	permaudit workload-calls -env NAME -region REGION -out DIR [-days N]
+//
+// reads from the event history of CloudTrail the calls that AWS and the controllers in the
+// cluster made with the roles of 20-cluster in the last N days (at most 90), for
+// platform/stacks/aws/workload-permissions.yaml (#356). It writes the events and summary.json
+// to DIR, outside any git checkout and with mode 0700, and prints the summary with the
+// account ID masked. It makes only reads (cloudtrail:LookupEvents, at most two calls a second
+// in each region, ec2:DescribeNetworkInterfaces, ec2:DescribeSecurityGroups and
+// sts:GetCallerIdentity) with the credentials of the standard chain. CI never runs it.
+//
 // Each -required-tag is a tag that the organization requires, which every layer adds to the
 // default tags of its provider (the variable required_tags). It joins the request tags and
 // aws:TagKeys of each entry that carries the default tags.
@@ -53,17 +63,21 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: permaudit check|simulate|gcp-check [flags]; see -h of each")
+		return errors.New("usage: permaudit check|simulate|workload-calls|gcp-check [flags]; " +
+			"see -h of each")
 	}
 	switch args[0] {
 	case "check":
 		return runCheck(args[1:], stdout)
 	case "simulate":
 		return runSimulate(ctx, args[1:], stdout)
+	case "workload-calls":
+		return runWorkloadCalls(ctx, args[1:], stdout)
 	case "gcp-check":
 		return runGCPCheck(args[1:], stdout)
 	}
-	return fmt.Errorf("unknown command %q: use check, simulate or gcp-check", args[0])
+	return fmt.Errorf("unknown command %q: use check, simulate, workload-calls or gcp-check",
+		args[0])
 }
 
 func runCheck(args []string, stdout io.Writer) error {
@@ -72,6 +86,8 @@ func runCheck(args []string, stdout io.Writer) error {
 		"00-bootstrap/tests/permissions.tftest.hcl")
 	runName := flags.String("run", "policies", "run block of the test whose plan to read")
 	tablePath := flags.String("table", permtable.Path, "the table of needed actions")
+	workloadPath := flags.String("workload-table", permtable.WorkloadPath,
+		"the table of the calls of the roles of 20-cluster")
 	vars := permtable.Vars{}
 	flags.StringVar(&vars.Env, "env", "test-env", "env_name of the test")
 	flags.StringVar(&vars.Account, "account", "000000000000", "account of the test")
@@ -97,22 +113,50 @@ func runCheck(args []string, stdout io.Writer) error {
 		return fmt.Errorf("open the tofu test output: %w", err)
 	}
 	defer file.Close()
-	roles, err := ReadRendered(file, *runName)
+	rendered, err := ReadRendered(file, *runName)
 	if err != nil {
 		return err
 	}
-	verdicts, err := CheckOffline(table, requests, roles)
+	verdicts, err := CheckOffline(table, requests, rendered.Agents)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "Offline check of %s: %d entries, %d calls, against the policies "+
 		"that 00-bootstrap renders for %s.\n", *tablePath, len(table.Entries), len(requests),
 		vars.Env)
-	if failures := WriteOfflineReport(stdout, table, verdicts); failures > 0 {
-		return fmt.Errorf("%d calls fail the check", failures)
+	failures := WriteOfflineReport(stdout, table, verdicts)
+	workloadFailures, err := checkWorkloadTable(*workloadPath, vars, rendered.Workload, stdout)
+	if err != nil {
+		return err
 	}
-	fmt.Fprintln(stdout, "\nEvery call of the table is allowed or a known gap.")
+	if failures+workloadFailures > 0 {
+		return fmt.Errorf("%d calls fail the check", failures+workloadFailures)
+	}
+	fmt.Fprintln(stdout, "\nEvery call of the table is allowed or a known gap, and no Deny "+
+		"refuses a call of the roles of 20-cluster.")
 	return nil
+}
+
+// checkWorkloadTable checks the table of the roles of 20-cluster and returns the number of
+// calls that fail.
+func checkWorkloadTable(path string, vars permtable.Vars, roles RenderedRoles,
+	stdout io.Writer) (int, error) {
+	table, err := permtable.LoadWorkloadTable(path)
+	if err != nil {
+		return 0, err
+	}
+	requests, err := table.Requests(vars)
+	if err != nil {
+		return 0, err
+	}
+	verdicts, err := CheckWorkload(requests, roles)
+	if err != nil {
+		return 0, err
+	}
+	fmt.Fprintf(stdout, "\nOffline check of %s: %d entries, %d calls, against the boundary "+
+		"and clanker-%s-scope-workload. The AWS managed policies of the roles are not part of "+
+		"it.\n", path, len(table.Entries), len(requests), vars.Env)
+	return WriteWorkloadReport(stdout, table, verdicts), nil
 }
 
 func loadRequests(path string, vars permtable.Vars, tags map[string]string) (permtable.Table,

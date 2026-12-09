@@ -51,29 +51,42 @@ const lookupPage = 50
 
 // Calls returns the calls of the session between from and to, page by page.
 func (t Trail) Calls(ctx context.Context, session string, from, to time.Time) ([]Call, error) {
+	events, err := t.Events(ctx, types.LookupAttributeKeyUsername, session, from, to)
+	if err != nil {
+		return nil, err
+	}
+	calls := make([]Call, 0, len(events))
+	for _, event := range events {
+		call, err := callOf(event)
+		if err != nil {
+			return nil, err
+		}
+		calls = append(calls, call)
+	}
+	return calls, nil
+}
+
+// Events returns the events whose attribute has the value between from and to, page by page:
+// for the user name, the calls of an STS session.
+func (t Trail) Events(ctx context.Context, key types.LookupAttributeKey, value string, from,
+	to time.Time) ([]types.Event, error) {
 	input := &cloudtrail.LookupEventsInput{
-		LookupAttributes: []types.LookupAttribute{{AttributeKey: types.LookupAttributeKeyUsername,
-			AttributeValue: aws.String(session)}},
+		LookupAttributes: []types.LookupAttribute{{AttributeKey: key,
+			AttributeValue: aws.String(value)}},
 		StartTime: aws.Time(from), EndTime: aws.Time(to), MaxResults: aws.Int32(lookupPage)}
-	var calls []Call
+	var events []types.Event
 	for {
 		output, err := retryThrottled(ctx, t.Pause,
 			func() (*cloudtrail.LookupEventsOutput, error) {
 				return t.CloudTrail.LookupEvents(ctx, input)
 			})
 		if err != nil {
-			return nil, fmt.Errorf("look up the events of the session %s in CloudTrail: %w",
-				session, err)
+			return nil, fmt.Errorf("look up the events of %s %s in CloudTrail: %w", key, value,
+				err)
 		}
-		for _, event := range output.Events {
-			call, err := callOf(event)
-			if err != nil {
-				return nil, err
-			}
-			calls = append(calls, call)
-		}
+		events = append(events, output.Events...)
 		if aws.ToString(output.NextToken) == "" {
-			return calls, nil
+			return events, nil
 		}
 		input.NextToken = output.NextToken
 	}

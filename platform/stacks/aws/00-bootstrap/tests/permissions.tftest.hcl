@@ -53,9 +53,21 @@ run "policies" {
 
   assert {
     condition = alltrue([
-      for policy in concat([aws_iam_policy.boundary], values(aws_iam_policy.scope)) :
-      length(jsondecode(policy.policy).Statement) > 0
+      for policy in concat(
+        [aws_iam_policy.boundary, aws_iam_policy.scope_workload], values(aws_iam_policy.scope)
+      ) : length(jsondecode(policy.policy).Statement) > 0
     ])
     error_message = "The real provider must render the boundary and the scope policies."
+  }
+
+  # IAM counts the characters of a managed policy without white space, at most 6,144.
+  # scripts/verify/aws-emulator-check.sh checks the same on the policies that IAM keeps.
+  assert {
+    condition = alltrue([
+      for policy in concat(
+        [aws_iam_policy.boundary, aws_iam_policy.scope_workload], values(aws_iam_policy.scope)
+      ) : length(jsonencode(jsondecode(policy.policy))) <= 6144
+    ])
+    error_message = "Each managed policy of 00-bootstrap must hold at most 6,144 characters."
   }
 }

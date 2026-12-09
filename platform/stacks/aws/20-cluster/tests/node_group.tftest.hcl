@@ -42,6 +42,7 @@ variables {
   endpoint_public_access   = false
   role_path                = "/clanker-workload/"
   permissions_boundary_arn = "arn:aws:iam::000000000000:policy/test-boundary"
+  scope_policy_arn         = "arn:aws:iam::000000000000:policy/clanker-test-env-scope-workload"
   access_entries           = {}
 }
 
@@ -174,6 +175,29 @@ run "only_the_efs_csi_controller_of_this_cluster_gets_its_role" {
       length(data.aws_iam_policy_document.service_trust[role].statement[0].condition) == 0
     ])
     error_message = "The roles of EKS and of the nodes must keep the trust of their service."
+  }
+}
+
+# The scope of 00-bootstrap keeps the EKS calls of each role to this cluster (#356). A role
+# without it keeps the rights of AmazonEKSWorkerNodePolicy on every cluster of the account.
+run "each_role_gets_the_scope_of_the_cluster" {
+  command = plan
+
+  module {
+    source = "../../../modules/aws/cluster"
+  }
+
+  assert {
+    condition     = toset(keys(aws_iam_role_policy_attachment.scope)) == toset(keys(aws_iam_role.this))
+    error_message = "Each role of the module must get the scope policy."
+  }
+
+  assert {
+    condition = alltrue([
+      for key, attachment in aws_iam_role_policy_attachment.scope :
+      attachment.policy_arn == var.scope_policy_arn && attachment.role == aws_iam_role.this[key].name
+    ])
+    error_message = "Each role must get the scope policy that 20-cluster gives."
   }
 }
 

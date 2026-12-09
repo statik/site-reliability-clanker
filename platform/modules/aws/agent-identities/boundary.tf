@@ -129,7 +129,8 @@ data "aws_iam_policy_document" "boundary" {
     resources = ["*"]
   }
 
-  # The scope policies of the agent roles (scope.tf) are as much a guard as the boundary.
+  # The scope policies of the agent roles (scope.tf) and of the roles of the cluster
+  # (scope_workload.tf) are as much a guard as the boundary.
   statement {
     sid    = "NoBoundaryEdit"
     effect = "Deny"
@@ -139,7 +140,7 @@ data "aws_iam_policy_document" "boundary" {
       "iam:DeletePolicyVersion",
       "iam:SetDefaultPolicyVersion",
     ]
-    resources = concat([local.boundary_arn], local.scope_policy_arns)
+    resources = concat([local.boundary_arn], local.scope_policy_arns, [local.workload_scope_arn])
   }
 
   statement {

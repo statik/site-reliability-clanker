@@ -1085,6 +1085,61 @@ of the installer applies it; until then each check fails with AccessDenied.
 
 This ran only against a fake CloudTrail in the tests, never against AWS.
 
+### The calls of the roles of the cluster
+
+The roles that `20-cluster` makes below `/clanker-workload/<env>/` (`clanker-<env>-cluster`,
+`-node` and `-efs-csi`) carry AWS managed policies that act on every resource of the account
+(#212, #356). AWS and the controllers in the cluster use them: EKS and its service controller
+the cluster role, the node, the VPC CNI and the agent of EKS Pod Identity the node role, and
+the controller of the EFS CSI driver its own role through Pod Identity. A `Deny` that misses
+one of their calls stops the cluster, so their scope grows only with calls that were seen.
+
+- `platform/stacks/aws/workload-permissions.yaml` lists the calls of these roles: role,
+  caller, actions, resource ARN, context and source, as in `permissions.yaml`. The core does
+  not read it, so an older core never meets its fields.
+- `00-bootstrap` makes `clanker-<env>-scope-workload` (`scope_workload.tf` of
+  `modules/aws/agent-identities`), and `20-cluster` attaches it to the three roles. It has one
+  statement: no EKS and no EKS Auth call outside `cluster/clanker-<env>` and
+  `cluster/clanker-<env>/*`. `applier-20-cluster` may attach it (`iam:PolicyARN`), and the
+  boundary keeps every agent role from changing it (`NoBoundaryEdit`).
+- `scripts/verify/aws-permissions-check.sh` checks offline that no `Deny` of the boundary or
+  of the scope refuses an entry of the table, and that the boundary allows it. The AWS
+  managed policies are not in the repository, so the check does not see their Allow.
+- Two Go tests in `internal/permtable` guard the scope. One fails for a `Deny` of
+  `clanker-<env>-scope-workload` whose actions no entry of the table lists. The other fails
+  for an entry of an action that a `Deny` with `not_resources` refuses, when the entry has
+  neither the source `seen live #N` nor `form: guessed`.
+- `permaudit workload-calls` reads the calls of the three roles from the event history of
+  CloudTrail. It looks up the events that name each role (`ResourceName`) and keeps the
+  `AssumeRole` calls of EC2, EKS and EKS Pod Identity. Then it reads the calls of each of their
+  sessions by its name, in the region of the environment and in the region of the global
+  services. It keeps only the calls whose session issuer is the role. It paces
+  `LookupEvents` to fewer than two calls a second in each region, and reads the tags of the
+  network interfaces and security groups that the calls name and that still exist. It writes
+  `<role>-assume.jsonl`, `<role>-calls.jsonl` and `summary.json` to a directory outside any
+  git checkout with mode 0700, and prints the summary with the account ID masked:
+
+  ```
+  go run ./scripts/verify/permaudit workload-calls -env <env> -region <region> \
+    -out <directory outside the checkout>
+  ```
+
+  The caller needs `cloudtrail:LookupEvents`, `ec2:DescribeNetworkInterfaces` and
+  `ec2:DescribeSecurityGroups`; the tool changes nothing. The calls of the 90 days of the event
+  history come into the table with the source `seen live #356` and the tags that their
+  requests and resources carry. Only then can the scope get its tag statements: network
+  interfaces by `cluster.k8s.amazonaws.com/name` and the tag of the primary interface of each
+  node, security groups by `kubernetes.io/cluster/clanker-<env>` or `aws:eks:cluster-name`,
+  access points by a tag that the add-on gives, and pulls by repository.
+
+The tool ran once against the AWS test environment, on 7 days of event history from the
+rebuild of its cluster. The lookup by `ResourceName` found the `AssumeRole` calls of the three
+services: 17 sessions of the cluster role, 4 of the node role and 13 of the EFS CSI role. The
+only EKS or EKS Auth calls of the three roles were 14 `eks-auth:AssumeRoleForPodIdentity`
+calls of the node role, each on `cluster/clanker-<env>`, so the scope refuses none of them.
+No call of the three roles failed with `AccessDenied`. The scope is not applied to a live
+environment yet.
+
 ### Before the first live apply
 
 - #284 renamed the input `instance_tags` to `required_tags`. The home stack writes the new
