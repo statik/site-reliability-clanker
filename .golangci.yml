@@ -1,0 +1,28 @@
+version: "2"
+
+# The size limits of the code: a cyclomatic complexity of 8 at most, 100 lines a function,
+# 5 parameters and 100 characters a line. `make lint-go` and CI fail only on a violation
+# that a change adds: the code on main when this check came has older violations.
+linters:
+  default: none
+  enable:
+    - funlen
+    - gocyclo
+    - revive
+  settings:
+    funlen:
+      lines: 100
+      statements: -1
+    gocyclo:
+      min-complexity: 8
+    revive:
+      rules:
+        - name: argument-limit
+          arguments: [5]
+        - name: line-length-limit
+          arguments: [100]
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false

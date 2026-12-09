@@ -1,5 +1,5 @@
-.PHONY: build web demo test lint lint-core destroy clean-data bundle release dmg runner-image \
-	macos-test release-check release-images publish
+.PHONY: build web demo test lint lint-core lint-go destroy clean-data bundle release dmg \
+	runner-image macos-test release-check release-images publish
 
 build:
 	go build -o bin/clanker ./cmd/clanker
@@ -140,7 +140,12 @@ lint-core:
 PACK_DIRS := $(wildcard apps/*/ packs/*/)
 PACK_SCRIPTS := $(wildcard packs/*/runbooks/*.sh packs/*/host/*.sh)
 
-lint: lint-core
+# The size limits in .golangci.yml, for the lines that the branch changes since it left main.
+lint-go:
+	golangci-lint run --new-from-merge-base=origin/main ./...
+	cd apps/paperboat && golangci-lint run --new-from-merge-base=origin/main ./...
+
+lint: lint-core lint-go
 	test -z "$$(gofmt -l cmd internal scripts apps/paperboat)"
 	for dir in $(PACK_DIRS); do go run ./cmd/clanker pack validate $$dir || exit 1; done
 	go vet ./...
