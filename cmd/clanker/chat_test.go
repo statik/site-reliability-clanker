@@ -10,10 +10,12 @@ import (
 
 	"github.com/statik/site-reliability-clanker/internal/api"
 	"github.com/statik/site-reliability-clanker/internal/audit"
+	"github.com/statik/site-reliability-clanker/internal/awsparams"
 	"github.com/statik/site-reliability-clanker/internal/chatops"
 	"github.com/statik/site-reliability-clanker/internal/chatops/slacktest"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/ownsettings"
 	"github.com/statik/site-reliability-clanker/internal/signin"
 	"github.com/statik/site-reliability-clanker/internal/signin/fakeidp"
 	"github.com/statik/site-reliability-clanker/internal/store/storetest"
@@ -55,6 +57,45 @@ func TestAChatAppWithSomeSettingsStopsTheStart(t *testing.T) {
 	}
 }
 
+func TestWithTheSignInAnAdminCanSetUpSlackWithNoSlackSettings(t *testing.T) {
+	clearChat(t)
+	setSignIn(t, "")
+	apps, err := buildChat(&components{}, options{cloud: "local", dataDir: t.TempDir()})
+	if err != nil || apps == nil || apps.slack == nil {
+		t.Fatalf("buildChat = %v, %v; want the control of the Slack app", apps, err)
+	}
+	status := apps.slack.Status()
+	if status.State != chatops.SlackNotConfigured || !status.Writable {
+		t.Errorf("the status = %+v, want not configured and writable", status)
+	}
+}
+
+func TestEachTargetWritesTheSlackSettingsIntoItsOwnStore(t *testing.T) {
+	t.Setenv(parameterPathEnv, "/src/prod")
+	t.Setenv(regionEnv, "us-test-1")
+	written := ownsettings.Secrets{Project: "p", Env: "prod"}
+	aws := awsAPIs{writer: func(string) awsparams.Writer { return nil }}
+	local := ownSettingsWriter(options{cloud: "local", dataDir: t.TempDir()})
+	if _, ok := local.(*ownsettings.File); !ok {
+		t.Errorf("local: %T, want secrets.env of the data directory", local)
+	}
+	onAWS := ownSettingsWriter(options{cloud: "aws", env: "prod", aws: aws})
+	want := ownsettings.Parameters{Path: "/src/prod", KeyID: "alias/clanker-prod-settings"}
+	if got, ok := onAWS.(ownsettings.Parameters); !ok || got != want {
+		t.Errorf("aws: %+v, want the path and the key of the settings", onAWS)
+	}
+	onGoogle := ownSettingsWriter(options{cloud: "gcp", gcp: gcpAPIs{settings: written}})
+	if onGoogle != written {
+		t.Errorf("gcp: %+v, want the writer of Secret Manager", onGoogle)
+	}
+	t.Setenv(parameterPathEnv, "")
+	for _, o := range []options{{cloud: "local"}, {cloud: "aws", aws: aws}, {cloud: "gcp"}} {
+		if got := ownSettingsWriter(o); got != nil {
+			t.Errorf("%s with no store: %T, want none", o.cloud, got)
+		}
+	}
+}
+
 func TestAChatAppWithNoSignInStopsTheStart(t *testing.T) {
 	clearChat(t)
 	t.Setenv(slackBotTokenEnv, "xoxb-test")
@@ -87,8 +128,8 @@ func served(t *testing.T) http.Handler {
 		t.Fatal(err)
 	}
 	service := chatops.New(db, orch, audit.New(db, nil), "https://clanker.example")
-	apps, err := newChatApps(service, map[string]string{slackBotTokenEnv: "xoxb-test",
-		slackAppTokenEnv: "xapp-test", slackChannelEnv: "#changes"}, nil)
+	apps, err := newChatApps(service, chatops.SlackSettings{Saved: &chatops.SlackConfig{
+		BotToken: "xoxb-test", AppToken: "xapp-test", Channel: "#changes"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +173,15 @@ func TestTheWiringServesTheLinkPageTheSignInAndTheConfiguredApp(t *testing.T) {
 	}
 }
 
+// connected reports whether the Slack app is connected within 10 seconds.
+func connected(slack *chatops.SlackControl) bool {
+	deadline := time.Now().Add(10 * time.Second)
+	for slack.Status().State != chatops.SlackConnected && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	return slack.Status().State == chatops.SlackConnected
+}
+
 // opens reports whether the app opens a socket to the fake Slack within 10 seconds.
 func opens(fake *slacktest.Server) bool {
 	deadline := time.Now().Add(10 * time.Second)
@@ -146,9 +196,9 @@ func TestTheChatAppsKeepTheSocketModeConnectionOfSlack(t *testing.T) {
 	db := storetest.Open(t)
 	service := chatops.New(db, &orchestrator.Orchestrator{DB: db}, audit.New(db, nil),
 		"https://clanker.example")
-	apps, err := newChatApps(service, map[string]string{slackBotTokenEnv: "xoxb-test",
-		slackAppTokenEnv: "xapp-test", slackChannelEnv: "#changes",
-		slackAPIURLEnv: base + "/api"}, nil)
+	apps, err := newChatApps(service, chatops.SlackSettings{Saved: &chatops.SlackConfig{
+		BotToken: "xoxb-test", AppToken: "xapp-test", Channel: "#changes"},
+		APIURL: base + "/api"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,8 +214,8 @@ func TestTheChatAppsKeepTheSocketModeConnectionOfSlack(t *testing.T) {
 	if open := fake.Calls("apps.connections.open"); open[0].Token != "xapp-test" {
 		t.Errorf("apps.connections.open got the token %q, want the app-level token", open[0].Token)
 	}
-	if status := apps.slack.Status(); status.State != chatops.SocketConnected {
-		t.Errorf("the status of the connection: %+v", status)
+	if !connected(apps.slack) {
+		t.Errorf("the status of the connection: %+v", apps.slack.Status())
 	}
 	cancel()
 	select {

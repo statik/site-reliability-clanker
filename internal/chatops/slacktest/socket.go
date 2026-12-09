@@ -65,7 +65,7 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if !silent {
 		hello := map[string]any{"type": "hello", "num_connections": k.peers,
-			"connection_info": map[string]any{"app_id": "A0FAKE"},
+			"connection_info": map[string]any{"app_id": App},
 			"debug_info": map[string]any{"host": "fake-slack", "build_number": 1,
 				"approximate_connection_time": 3600}}
 		if err := k.write(hello); err != nil {

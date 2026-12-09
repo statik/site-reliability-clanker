@@ -48,6 +48,10 @@ const (
 	// new one. Slack closes it about 10 seconds after a warning.
 	socketGrace     = time.Minute
 	socketWriteWait = 5 * time.Second
+	// socketDownLimit is how long the connection may be lost before the app reports it.
+	socketDownLimit = 5 * time.Minute
+	// socketReconnectWindow is the time of the reconnects that the status counts.
+	socketReconnectWindow = 24 * time.Hour
 	// socketSeen is how many envelope IDs the app remembers, to drop an envelope that comes
 	// again.
 	socketSeen = 1000
@@ -71,8 +75,8 @@ const (
 	SocketConnecting SocketState = "connecting"
 	SocketConnected  SocketState = "connected"
 	// SocketDisconnected means that the app stopped and does not try again, because Slack
-	// refused its token or Socket Mode is off. A click in Slack does nothing until a person
-	// fixes the app and restarts the control plane.
+	// refused its token or Socket Mode is off. A click in Slack does nothing until an admin
+	// fixes the app and saves the Slack settings again.
 	SocketDisconnected SocketState = "disconnected"
 )
 
@@ -82,8 +86,13 @@ type SocketStatus struct {
 	// Since is when the connection started with no break. A new connection that Slack asks
 	// for is no break. Zero when the app is not connected.
 	Since time.Time
-	// Reconnects counts the connections that the app opened after it lost one.
+	// Reconnects counts the connections that the app opened after it lost one, in the last
+	// 24 hours.
 	Reconnects int
+	// Connections is the number of connections of the app that Slack counted in the hello of
+	// the newest connection, and Own the number that this app had open then. More
+	// connections than Own means that another program holds the app-level token.
+	Connections, Own int
 	// LastError is the last failure, with no token in it, and LastErrorAt is its time.
 	LastError   string
 	LastErrorAt time.Time
@@ -94,18 +103,57 @@ type SocketStatus struct {
 type socket struct {
 	slack                                       *Slack
 	ping, pingWait, helloWait, retryBase, grace time.Duration
+	downLimit                                   time.Duration
 	seen                                        *seenIDs
+	// count counts the open connections of the apps of one owner.
+	count *connCount
 
 	mu     sync.Mutex
 	status SocketStatus
 	// opened is set after the first connection.
 	opened bool
+	// reconnects are the times of the reconnects that Status still counts.
+	reconnects []time.Time
+	// down is when the connection was lost, and told is set when the owner heard of it.
+	down time.Time
+	told bool
 }
 
-func newSocket(s *Slack) *socket {
+func newSocket(s *Slack, conns *connCount) *socket {
+	if conns == nil {
+		conns = &connCount{}
+	}
 	return &socket{slack: s, ping: socketPing, pingWait: socketPingWait,
 		helloWait: socketHelloWait, retryBase: socketRetryBase, grace: socketGrace,
-		seen: newSeenIDs(socketSeen), status: SocketStatus{State: SocketConnecting}}
+		downLimit: socketDownLimit, seen: newSeenIDs(socketSeen), count: conns,
+		status: SocketStatus{State: SocketConnecting}}
+}
+
+// connCount counts open connections to Slack.
+type connCount struct {
+	mu   sync.Mutex
+	open int
+}
+
+// add counts one more open connection and returns the number.
+func (c *connCount) add() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.open++
+	return c.open
+}
+
+func (c *connCount) done() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.open--
+}
+
+// count returns the number of open connections.
+func (c *connCount) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.open
 }
 
 // connection is one WebSocket to Slack.
@@ -226,30 +274,52 @@ func (r *session) tell(ctx context.Context, e connEvent) {
 	})
 }
 
-// connect asks Slack for the address of a new connection with the app-level token, dials
-// it and waits for hello.
+// connect opens a new connection and records it.
 func (r *session) connect(ctx context.Context) (*connection, error) {
-	answer, err := r.slack.call(ctx, r.slack.config.AppToken, "apps.connections.open",
-		map[string]any{})
+	ws, greeting, err := r.slack.dial(ctx, r.helloWait)
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasPrefix(answer.URL, "wss://") && !strings.HasPrefix(answer.URL, "ws://") {
-		return nil, errors.New("Slack answered apps.connections.open with no WebSocket address")
+	r.connected(greeting.Connections, r.count.add())
+	return &connection{ws: ws}, nil
+}
+
+// dial asks Slack for the address of a new connection with the app-level token, dials it
+// and waits for hello, for the time of wait at most.
+func (s *Slack) dial(ctx context.Context, wait time.Duration) (*websocket.Conn, greeting,
+	error) {
+	answer, err := s.call(ctx, s.config.AppToken, "apps.connections.open", map[string]any{})
+	if err != nil {
+		return nil, greeting{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, r.helloWait)
+	if !strings.HasPrefix(answer.URL, "wss://") && !strings.HasPrefix(answer.URL, "ws://") {
+		return nil, greeting{}, errors.New("Slack answered apps.connections.open with no " +
+			"WebSocket address")
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	ws, _, err := websocket.Dial(ctx, answer.URL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("dial the Socket Mode address of Slack: %w", withoutURL(err))
+		return nil, greeting{}, fmt.Errorf("dial the Socket Mode address of Slack: %w",
+			withoutURL(err))
 	}
 	ws.SetReadLimit(socketReadLimit)
-	if err := hello(ctx, ws); err != nil {
+	g, err := hello(ctx, ws)
+	if err != nil {
 		ws.CloseNow()
-		return nil, err
+		return nil, greeting{}, err
 	}
-	r.connected()
-	return &connection{ws: ws}, nil
+	return ws, g, nil
+}
+
+// probe opens one connection, reads its hello and closes the connection.
+func (s *Slack) probe(ctx context.Context) (greeting, error) {
+	ws, g, err := s.dial(ctx, socketHelloWait)
+	if err != nil {
+		return greeting{}, err
+	}
+	ws.CloseNow()
+	return g, nil
 }
 
 // withoutURL removes the address from an error of the HTTP client. The address of a
@@ -268,31 +338,44 @@ type socketMessage struct {
 	EnvelopeID string          `json:"envelope_id"`
 	Payload    json.RawMessage `json:"payload"`
 	Reason     string          `json:"reason"`
+	greeting
+}
+
+// greeting is what hello says: the number of connections of the app, this one too, and the
+// ID of the app.
+type greeting struct {
+	Connections int `json:"num_connections"`
+	Info        struct {
+		App string `json:"app_id"`
+	} `json:"connection_info"`
 }
 
 // hello reads the first message of a new connection, which must be hello.
-func hello(ctx context.Context, ws *websocket.Conn) error {
+func hello(ctx context.Context, ws *websocket.Conn) (greeting, error) {
 	_, raw, err := ws.Read(ctx)
 	if err != nil {
-		return fmt.Errorf("Slack sent no hello on the new Socket Mode connection: %w", err)
+		return greeting{}, fmt.Errorf("Slack sent no hello on the new Socket Mode "+
+			"connection: %w", err)
 	}
 	var m socketMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return errors.New("the first message of Slack on the Socket Mode connection is not JSON")
+		return greeting{}, errors.New("the first message of Slack on the Socket Mode " +
+			"connection is not JSON")
 	}
 	if m.Type == "disconnect" && socketStop[m.Reason] {
-		return &slackError{method: socketMethod, code: m.Reason}
+		return greeting{}, &slackError{method: socketMethod, code: m.Reason}
 	}
 	if m.Type != "hello" {
-		return fmt.Errorf("the first message of Slack on the Socket Mode connection is %q, "+
-			"not hello", m.Type)
+		return greeting{}, fmt.Errorf("the first message of Slack on the Socket Mode "+
+			"connection is %q, not hello", m.Type)
 	}
-	return nil
+	return m.greeting, nil
 }
 
 // serve reads a connection until it ends, and pings Slack while it reads. After Slack asks
 // for a new connection, it reads the old one for the time of socketGrace at most.
 func (r *session) serve(ctx context.Context, c *connection) {
+	defer r.count.done()
 	pingCtx, stopPings := context.WithCancel(ctx)
 	defer stopPings()
 	r.conns.Go(func() { r.pings(pingCtx, c) })
@@ -416,16 +499,20 @@ func pause(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func (k *socket) connected() {
+// connected records a new connection, with the connections that Slack counts and the
+// number that the app has open.
+func (k *socket) connected(connections, own int) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.status.Connections, k.status.Own = connections, own
 	if k.status.State == SocketConnected {
 		return
 	}
 	if k.opened {
-		k.status.Reconnects++
+		k.reconnects = append(k.reconnects, time.Now())
 	}
 	k.opened = true
+	k.down, k.told = time.Time{}, false
 	k.status.State = SocketConnected
 	k.status.Since = time.Now()
 }
@@ -439,23 +526,44 @@ func (k *socket) failed(state SocketState, err error) {
 	k.status.LastErrorAt = time.Now()
 }
 
+// lost records a lost connection, or a new one that failed. When the connection is lost
+// for downLimit, the owner hears of it once.
 func (k *socket) lost(err error) {
 	slog.Warn("slack: the Socket Mode connection is lost; the app tries again", "error", err)
 	k.failed(SocketConnecting, err)
+	k.mu.Lock()
+	if k.down.IsZero() {
+		k.down = time.Now()
+	}
+	tell := !k.told && time.Since(k.down) >= k.downLimit
+	k.told = k.told || tell
+	down := k.down
+	k.mu.Unlock()
+	if tell {
+		k.slack.tell(slackNotice{kind: noticeDown, err: err, since: down})
+	}
 }
 
 func (k *socket) stop(err error) {
 	slog.Error("slack: the Socket Mode connection stopped and the app does not try again. "+
-		"A click in Slack does nothing until the app is fixed and the control plane restarts",
-		"error", err)
+		"A click in Slack does nothing until an admin fixes the app and saves the Slack "+
+		"settings again", "error", err)
 	k.failed(SocketDisconnected, err)
+	k.slack.tell(slackNotice{kind: noticeStopped, err: err})
 }
 
 // Status returns the state of the connection.
 func (k *socket) Status() SocketStatus {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.status
+	start := 0
+	for start < len(k.reconnects) && time.Since(k.reconnects[start]) > socketReconnectWindow {
+		start++
+	}
+	k.reconnects = k.reconnects[start:]
+	status := k.status
+	status.Reconnects = len(k.reconnects)
+	return status
 }
 
 // seenIDs remembers the last envelope IDs, at most limit of them.

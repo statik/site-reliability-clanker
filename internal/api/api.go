@@ -67,6 +67,9 @@ type Server struct {
 	// leaves the endpoint out. Slack has no endpoint: its clicks come over the Socket Mode
 	// connection that the core opens.
 	Teams http.Handler
+	// Slack runs the Slack app and changes it while the control plane runs. It is set
+	// together with Identify; nil answers that there is no Slack app.
+	Slack *chatops.SlackControl
 	// LocalModel starts and stops the model server on the machine of the control plane.
 	// Nil on a target that cannot start a program: the settings then say that the local
 	// inference is not available.
@@ -267,6 +270,15 @@ func (s *Server) routeTable() map[string]handler {
 		"GET /api/v1/tokens":         s.getTokens,
 		"POST /api/v1/tokens":        s.postToken,
 		"DELETE /api/v1/tokens/{id}": s.deleteToken,
+
+		"GET /api/v1/settings/slack":             s.getSlack,
+		"POST /api/v1/settings/slack/check":      s.postSlackCheck,
+		"POST /api/v1/settings/slack/channels":   s.postSlackChannels,
+		"POST /api/v1/settings/slack/join":       s.postSlackJoin,
+		"POST /api/v1/settings/slack/test":       s.postSlackTest,
+		"POST /api/v1/settings/slack/save":       s.postSlackSave,
+		"POST /api/v1/settings/slack/channel":    s.postSlackChannel,
+		"POST /api/v1/settings/slack/disconnect": s.postSlackDisconnect,
 	}
 }
 

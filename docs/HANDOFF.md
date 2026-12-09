@@ -2795,10 +2795,10 @@ unikernel.
 
 ## Approval in Slack
 
-Issue #499 has the design. Step 1 of its build order is built: the Slack app gets each click
-over Socket Mode, and the core has no endpoint for Slack. Of step 2, the writers of the
-three settings and the changes of the home stacks are built (see "The settings that the
-core writes"); the admin API, the audit events and the revocation are not.
+Issue #499 has the design. Steps 1 and 2 of its build order are built: the Slack app gets
+each click over Socket Mode, the core has no endpoint for Slack, and an admin sets up,
+changes and removes the app through the API while the core runs (see "The Slack settings
+of the API" and "The settings that the core writes"). The dashboard screens are step 3.
 
 - The settings are `CLANKER_SLACK_BOT_TOKEN` (`xoxb-`), `CLANKER_SLACK_APP_TOKEN` (`xapp-`,
   scope `connections:write`) and `CLANKER_SLACK_CHANNEL`. The signing secret, the endpoint
@@ -2811,9 +2811,9 @@ core writes"); the admin API, the audit events and the revocation are not.
   old one still works, and reads the old one for one minute at most. After a lost
   connection it tries again with a random wait that doubles up to 60 s. It stops on
   `invalid_auth`, `not_authed`, `token_revoked`, `token_expired`, `account_inactive`,
-  `not_allowed_token_type` and `link_disabled`, and logs the error. `Slack.Status` returns
-  the state, the start of the connection, the reconnects and the last error. No route
-  shows it yet.
+  `not_allowed_token_type` and `link_disabled`, and logs the error. It stops also on the
+  events `tokens_revoked` (with the bot token) and `app_uninstalled`, and when a call of
+  the Web API gets one of these errors for the bot token.
 - A call of the Web API that gets 429 waits as `Retry-After` asks (30 s at most), and is
   sent 3 times at most.
 - The scrubber removes `xox[abpre]-` and `xapp-` tokens.
@@ -2834,7 +2834,10 @@ core writes"); the admin API, the audit events and the revocation are not.
   name other than `CLANKER_SLACK_BOT_TOKEN`, `CLANKER_SLACK_APP_TOKEN` and
   `CLANKER_SLACK_CHANNEL`, an empty value, a value over 4096 bytes and a value with a
   character other than a letter, a digit, `.`, `_` and `-`, before any call. An error of a
-  store has the value replaced. Nothing calls the writers yet: the admin API comes next.
+  store has the value replaced. The Slack settings of the API call the writer of the
+  target: `File` on the local target with `--data`, `Parameters` on AWS with
+  `CLANKER_PARAMETER_PATH`, and `Secrets` on Google Cloud. With no writer the status says
+  `writable: false` and each change is refused with the names of the three settings.
 - The home stack on AWS makes the three parameters with the placeholder
   `not set: the core writes this setting` and `ignore_changes = [value]`. The role of the
   core has `ssm:PutParameter` on the three ARNs (`WriteItsOwnSettings`) and `kms:Encrypt`
@@ -2843,7 +2846,8 @@ core writes"); the admin API, the audit events and the revocation are not.
   (`CoreWritesItsOwnSettings`). `Clear` writes the placeholder back and deletes nothing:
   the parameter stays as the stack made it, and the role has no `ssm:DeleteParameter`. The
   history of a parameter keeps the values before, so the tokens must be revoked in Slack
-  when they are replaced or removed (step 2b).
+  when they are replaced or removed. Disconnect revokes the bot token; Replace tokens
+  (Save with a new check) does not revoke the bot token before.
 - The home stack on Google Cloud makes the three secrets with no version, the accessor
   binding of the core on each, and the custom role `clanker_<env>_core_settings`
   (`secretmanager.versions.add`, `.list`, `.destroy`) on each of the three secrets only.
@@ -2865,6 +2869,55 @@ core writes"); the admin API, the audit events and the revocation are not.
   Not known yet: whether a standard SecureString write needs `kms:GenerateDataKey` besides
   `kms:Encrypt` (the grant follows that of the inputs of the host packs), and that the
   custom role on a secret lets the core list and destroy its versions.
+
+### The Slack settings of the API
+
+- `chatops.SlackControl` holds the Slack app of the core. It starts, replaces and stops
+  the app with no restart, and it is the notify adapter `slack`: the app while it runs,
+  else `CLANKER_SLACK_WEBHOOK`, else `notify.ErrNotConfigured`, which the notifier records
+  as `notify.skipped` after one try. With the sign-in the control always exists, so an
+  admin can set up Slack on a core that started with no Slack settings.
+- The routes are below `/api/v1/settings/slack` (`internal/api/slack.go`). `GET` (the
+  status) is for any signed-in person. `check`, `channels`, `join`, `test`, `save`,
+  `channel` and `disconnect` are `POST` routes for the role admin. `ops/chat/README.md`
+  has the table. A route answers 404 on a core with no sign-in.
+- Check keeps the two tokens for 15 minutes in memory under the ID of a draft, and writes
+  nothing. It refuses swapped tokens, an install across an organization
+  (`is_enterprise_install` of `auth.test`) and two tokens of two apps (`app_id` of
+  `auth.test` and `connection_info.app_id` of the hello). The channel list reads 10 pages
+  of 200 channels at most and then says `more`. A test runs the app of the draft in the
+  channel until Save or the end of the draft, so that the click comes; Save keeps that
+  connection. A failed write puts the settings before back.
+- The status has the state (`not_configured`, `connecting`, `connected`, `disconnected`),
+  the workspace, the app, the channel, the start of the connection, the reconnects in the
+  last 24 hours, the last error, the newest test ("Click received from <account>") and a
+  warning when `num_connections` of the hello is more than the connections of this core.
+- The audit events: `chat.slack_configured`, `chat.slack_channel_changed`,
+  `chat.slack_tested`, `chat.slack_revoked`, `chat.slack_disconnected` (by the admin, or by
+  `chatops` with the reason when Slack ends the app) and `chat.slack_connection_failed`
+  (once, after 5 minutes with no connection). Each has the actor, the workspace, the app
+  and the channel, and no token. Issue #499 named them `chat.slack.<name>`; an event type
+  of the core has the form `group.name` (`internal/audit/doc_test.go`), so the name is
+  `chat.slack_<name>`.
+- Disconnect stops the app, revokes the bot token with `auth.revoke` and clears the three
+  settings. The page of `auth.revoke` (docs.slack.dev, read on 2026-12-09) names bot and
+  user tokens and no app-level token, and the pages of the tokens and of
+  `apps.connections.open` name no method that revokes one, so the answer tells the admin
+  to delete the app-level token in Basic Information of the app.
+- The manifest asks for the bot scopes `channels:read`, `groups:read`, `channels:join` and
+  `app_mentions:read` besides `chat:write`, and for the events `app_uninstalled` and
+  `tokens_revoked`.
+- What ran on 2026-12-09: the tests of `internal/chatops` (`slackcontrol_test.go`), of
+  `internal/api` (`slack_test.go`) and of `cmd/clanker` against the fake Slack, with
+  `secrets.env` in a temporary directory; and `scripts/verify/slack_admin_check.py` after
+  `fresh-run.sh`, with `scripts/verify/fakeslack`.
+- Not confirmed against the real Slack: that the events `tokens_revoked` and
+  `app_uninstalled` come over Socket Mode with the `bot_events` of the manifest, that
+  `auth.test` answers `app_id` and `is_enterprise_install` (the field names come from the
+  types of the Node SDK of Slack), and the fields of a Slack Connect channel. The writers of
+  AWS and Google Cloud were not called by the API outside the unit tests. On the local
+  target a Slack variable of the environment still wins over `secrets.env` at the next
+  start.
 
 ## What is not built
 

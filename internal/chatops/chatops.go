@@ -110,6 +110,8 @@ type Service struct {
 	Sessions Sessions
 	now      func() time.Time
 
+	// mu guards platforms: the Slack app can change while the control plane runs.
+	mu        sync.Mutex
 	platforms map[string]Platform
 	// sweeping lets one sweep of the posted requests run at a time.
 	sweeping sync.Mutex

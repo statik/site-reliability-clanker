@@ -3,7 +3,8 @@
 # connection, so the manifest has no request URL.
 # The keys follow https://docs.slack.dev/reference/app-manifest.
 # This manifest was not installed in a real workspace yet. Not confirmed: that Slack takes
-# interactivity with no request_url when Socket Mode is on.
+# interactivity with no request_url when Socket Mode is on, and that the events
+# tokens_revoked and app_uninstalled come over the Socket Mode connection.
 _metadata:
   major_version: 2
   minor_version: 1
@@ -17,10 +18,22 @@ features:
 oauth_config:
   scopes:
     bot:
-      # The only scope: post and change the messages of the app. Invite the app to the
-      # channel, because the app has no scope to post where it is not a member.
+      # Post and change the messages of the app. The app posts only where it is a member.
       - chat:write
+      # List the public and the private channels for the channel picker of the settings.
+      - channels:read
+      - groups:read
+      # Join a public channel from the settings. A private channel needs /invite.
+      - channels:join
+      # Read a mention of the app, for the questions in a thread.
+      - app_mentions:read
 settings:
+  # Slack tells the app when its tokens are revoked or it is uninstalled. These events
+  # need no scope.
+  event_subscriptions:
+    bot_events:
+      - app_uninstalled
+      - tokens_revoked
   interactivity:
     is_enabled: true
   org_deploy_enabled: false

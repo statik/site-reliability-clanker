@@ -35,7 +35,12 @@ func (s gcpStandby) startWithSettings(ctx context.Context, o options,
 	}
 	defer stopRelay()
 	o.env = env
-	o.gcp = gcpAPIs{metadata: s.metadata, endpoints: s.endpoints}
+	service, err := gcpsecrets.NewService(ctx, s.metadata.TokenSource(ctx), s.secretsURL)
+	if err != nil {
+		return err
+	}
+	o.gcp = gcpAPIs{metadata: s.metadata, endpoints: s.endpoints,
+		settings: ownsettings.Secrets{Service: service, Project: instance.Project, Env: env}}
 	slog.Info(gcpStartsLine, "env", env)
 	return runControlPlane(ctx, o, front, gate)
 }

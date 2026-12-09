@@ -108,21 +108,18 @@ func TestAClickThatSlackSendsAgainDecidesOnce(t *testing.T) {
 func TestSlackSaysWhatFailedWhenSlackRefusesTheToken(t *testing.T) {
 	w := newWorld(t)
 	w.workItem("WI-0001", "T2")
-	adapter, err := NewSlack(w.service, SlackConfig{BotToken: "xoxb-wrong",
-		AppToken: slackAppToken, Channel: "#changes", APIURL: w.slack.url + "/api"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = adapter.Send(t.Context(), "approvers", announcement("WI-0001"))
+	adapter := newSlack(w.service, SlackConfig{BotToken: "xoxb-wrong",
+		AppToken: slackAppToken, Channel: "#changes", APIURL: w.slack.url + "/api"}, nil)
+	err := adapter.Send(t.Context(), "approvers", announcement("WI-0001"))
 	if err == nil || !strings.Contains(err.Error(), "invalid_auth") ||
 		strings.Contains(err.Error(), "xoxb-wrong") {
 		t.Errorf("error = %v, want the reason of Slack and no token", err)
 	}
 }
 
-func TestASlackAppWithAMissingOrWrongTokenIsRefused(t *testing.T) {
+func TestASavedSlackAppWithAMissingOrWrongTokenIsRefused(t *testing.T) {
 	service := New(nil, nil, nil, "https://clanker.example")
-	missing := "needs the bot token, the app-level token and the channel"
+	missing := "the Slack app needs the"
 	cases := []struct {
 		name   string
 		config SlackConfig
@@ -137,7 +134,7 @@ func TestASlackAppWithAMissingOrWrongTokenIsRefused(t *testing.T) {
 			AppToken: "xoxp-user-token", Channel: "#c"}, "must start with xapp-"},
 	}
 	for _, tc := range cases {
-		_, err := NewSlack(service, tc.config)
+		_, err := NewSlackControl(service, SlackSettings{Saved: &tc.config})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: error = %v, want one with %q", tc.name, err, tc.want)
 			continue

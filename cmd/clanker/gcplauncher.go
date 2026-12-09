@@ -22,6 +22,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/gcprunner"
 	"github.com/statik/site-reliability-clanker/internal/gcptarget"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
+	"github.com/statik/site-reliability-clanker/internal/ownsettings"
 	"github.com/statik/site-reliability-clanker/internal/runner"
 	"github.com/statik/site-reliability-clanker/internal/store"
 )
@@ -55,6 +56,8 @@ type googleEndpoints struct{ iam, run, keys string }
 type gcpAPIs struct {
 	metadata  gcemetadata.Reader
 	endpoints googleEndpoints
+	// settings writes the Slack settings of the core into Secret Manager.
+	settings ownsettings.Writer
 }
 
 // gcpNoRunner says why the core on Google Cloud cannot start a runner: the settings of the

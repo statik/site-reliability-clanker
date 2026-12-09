@@ -319,7 +319,7 @@ channel adapters. Adding a channel means adding an adapter, nothing else.
 | Channel | Transport | Message format | Local demo |
 |---|---|---|---|
 | Email | SMTP | HTML built from the same facts as the approval page, plain-text alternative | Mailpit captures mail in a local inbox |
-| Slack | Incoming webhook. With the settings of a Slack app, the app posts in its place and takes approvals | Block Kit | Webhook sink. The app has tests with a fake Slack only |
+| Slack | Incoming webhook. While a Slack app runs, the app posts in its place and takes approvals. An admin sets up the app while the core runs | Block Kit | Webhook sink. The app has tests with a fake Slack only |
 | Microsoft Teams | Workflows webhook. With the settings of a Teams bot, the bot posts in its place and takes approvals | Adaptive Card | Webhook sink. The bot has tests with a fake Bot Connector only |
 | Discord | Channel webhook | Embed | Real server or recorded payloads |
 

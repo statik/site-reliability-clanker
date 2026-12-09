@@ -54,11 +54,9 @@ func quick(k *socket) {
 func newSlackApp(t *testing.T, service *Service) (*Slack, *slacktest.Server, string) {
 	t.Helper()
 	server, base := slacktest.Start(t, slackToken, slackAppToken)
-	adapter, err := NewSlack(service, SlackConfig{BotToken: slackToken, AppToken: slackAppToken,
-		Channel: "#changes", APIURL: base + "/api"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	adapter := newSlack(service, SlackConfig{BotToken: slackToken, AppToken: slackAppToken,
+		Channel: "#changes", APIURL: base + "/api"}, nil)
+	service.register(adapter)
 	quick(adapter.socket)
 	return adapter, server, base
 }
