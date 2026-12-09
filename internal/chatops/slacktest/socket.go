@@ -41,7 +41,7 @@ type Socket struct {
 func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	ticket := r.URL.Query().Get("ticket")
 	s.mu.Lock()
-	valid := s.tickets[ticket]
+	appID, valid := s.tickets[ticket]
 	delete(s.tickets, ticket)
 	silent := s.silent
 	s.mu.Unlock()
@@ -65,7 +65,7 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if !silent {
 		hello := map[string]any{"type": "hello", "num_connections": k.peers,
-			"connection_info": map[string]any{"app_id": App},
+			"connection_info": map[string]any{"app_id": appID},
 			"debug_info": map[string]any{"host": "fake-slack", "build_number": 1,
 				"approximate_connection_time": 3600}}
 		if err := k.write(hello); err != nil {

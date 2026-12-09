@@ -2836,8 +2836,11 @@ of the API" and "The settings that the core writes"). The dashboard screens are 
   character other than a letter, a digit, `.`, `_` and `-`, before any call. An error of a
   store has the value replaced. The Slack settings of the API call the writer of the
   target: `File` on the local target with `--data`, `Parameters` on AWS with
-  `CLANKER_PARAMETER_PATH`, and `Secrets` on Google Cloud. With no writer the status says
-  `writable: false` and each change is refused with the names of the three settings.
+  `CLANKER_PARAMETER_PATH`, and `Secrets` on Google Cloud. On the local target there is no
+  writer when the environment or `.env` of the checkout sets one of the three settings
+  with a value that is not the one in `secrets.env`: that value wins at each start, so
+  Disconnect would not hold. With no writer the status says `writable: false` and each
+  change is refused with the names of the three settings.
 - The home stack on AWS makes the three parameters with the placeholder
   `not set: the core writes this setting` and `ignore_changes = [value]`. The role of the
   core has `ssm:PutParameter` on the three ARNs (`WriteItsOwnSettings`) and `kms:Encrypt`
@@ -2846,8 +2849,11 @@ of the API" and "The settings that the core writes"). The dashboard screens are 
   (`CoreWritesItsOwnSettings`). `Clear` writes the placeholder back and deletes nothing:
   the parameter stays as the stack made it, and the role has no `ssm:DeleteParameter`. The
   history of a parameter keeps the values before, so the tokens must be revoked in Slack
-  when they are replaced or removed. Disconnect revokes the bot token; Replace tokens
-  (Save with a new check) does not revoke the bot token before.
+  when they are replaced or removed. Disconnect revokes the bot token. Replace tokens
+  (Save with a new check) revokes the bot token before after the new app runs, unless the
+  new app has the same bot token or one of the same bot user: a revocation deactivates the
+  bot user and removes it from its channels (the page of `auth.revoke`). The outcome is
+  `old_bot_token` of `chat.slack_configured`.
 - The home stack on Google Cloud makes the three secrets with no version, the accessor
   binding of the core on each, and the custom role `clanker_<env>_core_settings`
   (`secretmanager.versions.add`, `.list`, `.destroy`) on each of the three secrets only.
@@ -2915,9 +2921,9 @@ of the API" and "The settings that the core writes"). The dashboard screens are 
   `app_uninstalled` come over Socket Mode with the `bot_events` of the manifest, that
   `auth.test` answers `app_id` and `is_enterprise_install` (the field names come from the
   types of the Node SDK of Slack), and the fields of a Slack Connect channel. The writers of
-  AWS and Google Cloud were not called by the API outside the unit tests. On the local
-  target a Slack variable of the environment still wins over `secrets.env` at the next
-  start.
+  AWS and Google Cloud were not called by the API outside the unit tests. A
+  replace with another bot token of the same bot user ran only in a unit test of `retire`:
+  the fake Slack has one bot token for each app.
 
 ## What is not built
 

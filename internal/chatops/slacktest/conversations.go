@@ -83,15 +83,16 @@ func (s *Server) Invite(id string) {
 func (s *Server) conversations(w http.ResponseWriter, call Call) {
 	switch call.Method {
 	case "auth.test":
+		a, _ := s.appOf(call.Token, false)
 		s.mu.Lock()
 		orgWide := s.orgWide
 		s.mu.Unlock()
 		answer(w, map[string]any{"ok": true, "url": "https://acme.slack.com/", "team": "Acme",
-			"user": "src", "team_id": Team, "user_id": BotUser, "bot_id": "B0BOT", "app_id": App,
-			"is_enterprise_install": orgWide})
+			"user": "src", "team_id": Team, "user_id": a.user, "bot_id": "B" + a.user,
+			"app_id": a.id, "is_enterprise_install": orgWide})
 	case "auth.revoke":
 		s.mu.Lock()
-		s.revoked = true
+		s.revoked[call.Token] = true
 		s.mu.Unlock()
 		answer(w, map[string]any{"ok": true, "revoked": true})
 	case "conversations.list":

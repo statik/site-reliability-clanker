@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -75,24 +77,59 @@ func TestEachTargetWritesTheSlackSettingsIntoItsOwnStore(t *testing.T) {
 	t.Setenv(regionEnv, "us-test-1")
 	written := ownsettings.Secrets{Project: "p", Env: "prod"}
 	aws := awsAPIs{writer: func(string) awsparams.Writer { return nil }}
-	local := ownSettingsWriter(options{cloud: "local", dataDir: t.TempDir()})
+	unsetOwnSettings(t)
+	local, _ := ownSettingsWriter(options{cloud: "local", dataDir: t.TempDir()})
 	if _, ok := local.(*ownsettings.File); !ok {
 		t.Errorf("local: %T, want secrets.env of the data directory", local)
 	}
-	onAWS := ownSettingsWriter(options{cloud: "aws", env: "prod", aws: aws})
+	onAWS, _ := ownSettingsWriter(options{cloud: "aws", env: "prod", aws: aws})
 	want := ownsettings.Parameters{Path: "/src/prod", KeyID: "alias/clanker-prod-settings"}
 	if got, ok := onAWS.(ownsettings.Parameters); !ok || got != want {
 		t.Errorf("aws: %+v, want the path and the key of the settings", onAWS)
 	}
-	onGoogle := ownSettingsWriter(options{cloud: "gcp", gcp: gcpAPIs{settings: written}})
+	onGoogle, _ := ownSettingsWriter(options{cloud: "gcp", gcp: gcpAPIs{settings: written}})
 	if onGoogle != written {
 		t.Errorf("gcp: %+v, want the writer of Secret Manager", onGoogle)
 	}
 	t.Setenv(parameterPathEnv, "")
 	for _, o := range []options{{cloud: "local"}, {cloud: "aws", aws: aws}, {cloud: "gcp"}} {
-		if got := ownSettingsWriter(o); got != nil {
-			t.Errorf("%s with no store: %T, want none", o.cloud, got)
+		if got, err := ownSettingsWriter(o); got != nil || err != nil {
+			t.Errorf("%s with no store: %T, %v, want none", o.cloud, got, err)
 		}
+	}
+}
+
+// wantLocalWriter checks whether the local core gets a writer of its Slack settings.
+func wantLocalWriter(t *testing.T, o options, want bool, what string) {
+	t.Helper()
+	got, err := ownSettingsWriter(o)
+	if err != nil || (got != nil) != want {
+		t.Errorf("%s: %T, %v; want a writer: %v", what, got, err, want)
+	}
+}
+
+// A Slack setting of the environment wins over secrets.env at each start, so the local core
+// does not write the settings then: Disconnect would not hold.
+func TestASlackSettingOfTheEnvironmentKeepsTheLocalCoreFromWritingIt(t *testing.T) {
+	dir := t.TempDir()
+	unsetOwnSettings(t)
+	writeSettings(t, ownsettings.NewFile(dir), map[string]string{slackChannelEnv: "C0FILE"})
+	if err := loadEnvFiles(options{dataDir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	o := options{cloud: "local", dataDir: dir}
+	wantLocalWriter(t, o, true, "with the channel of secrets.env")
+	t.Setenv(slackBotTokenEnv, "xoxb-from-the-environment")
+	wantLocalWriter(t, o, false, "with a bot token of the environment")
+	unsetOwnSettings(t)
+	t.Setenv(slackChannelEnv, "C0ENV")
+	wantLocalWriter(t, o, false, "with another channel in the environment")
+	broken := t.TempDir()
+	if err := os.Mkdir(filepath.Join(broken, ownsettings.FileName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ownSettingsWriter(options{cloud: "local", dataDir: broken}); err == nil {
+		t.Error("a secrets.env that cannot be read gave a writer")
 	}
 }
 

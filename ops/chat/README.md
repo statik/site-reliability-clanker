@@ -75,7 +75,7 @@ restart. Every signed-in person reads the status. The routes are below
 | `POST .../channels` | `{"draft"}`. The public channels and the private channels of the app (`conversations.list`), with the number of members, whether the app is a member, and whether the channel is shared with another organization (Slack Connect) |
 | `POST .../join` | `{"draft", "channel"}`. The app joins a public channel (`conversations.join`). A private channel needs `/invite @<app>` in Slack |
 | `POST .../test` | `{"draft", "channel"}`. Posts a test message with a Confirm button. The status shows "Click received from <account>" after the click. The app of a draft runs in the channel until the draft ends, so that the click comes |
-| `POST .../save` | `{"draft", "channel"}`. Writes the three settings and turns the app on. The connection of the test stays. With a new check and the same channel, it replaces the tokens |
+| `POST .../save` | `{"draft", "channel"}`. Writes the three settings and turns the app on. The connection of the test stays. With a new check, it replaces the tokens: after the new app runs, it revokes the bot token before, unless the new app has the same bot token or one of the same bot user, which a revocation would deactivate |
 | `POST .../channel` | `{"channel"}`. Moves the saved app to another channel |
 | `POST .../disconnect` | Stops the app, revokes the bot token with `auth.revoke`, and clears the three settings |
 
@@ -194,9 +194,13 @@ value.
 - Local: the control plane writes `secrets.env` and keeps its other lines. It writes a new
   file with mode 0600 in the same directory and renames it over the old one.
 
-The Slack settings of the API call these writers. On the local target a variable of the
-environment still wins at the next start, so do not set the three settings in the
-environment and in the API both. The dashboard flow comes in step 3 of #499. The tokens
+The Slack settings of the API call these writers. On the local target a Slack setting in
+the environment, or in `.env` of the source directory, wins over `secrets.env` at each start,
+so a change through the API would not last, and the app would come back after Disconnect.
+So the control plane then writes no Slack setting: the status says `writable: false`, each
+change is refused, and the log says which settings the environment sets. A value of the
+environment that is the value in `secrets.env` counts as read from `secrets.env`. The
+dashboard flow comes in step 3 of #499. The tokens
 must not be in `Env` of an image for a cloud account.
 
 The scrubber removes text with the shape of a Slack token (`xoxb-`, `xoxp-`, `xoxa-`,

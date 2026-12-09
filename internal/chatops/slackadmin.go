@@ -260,19 +260,22 @@ func (m *SlackControl) runTrial(draftID, channel string) error {
 	return nil
 }
 
-// writable refuses a change when this control plane cannot write its settings.
+// writable refuses a change when this control plane does not write its settings.
 func (m *SlackControl) writable() error {
 	if m.writer == nil {
-		return refusalOf(ErrSlackState, "this control plane cannot write its Slack "+
-			"settings: set %s, %s and %s yourself", ownsettings.SlackBotToken,
-			ownsettings.SlackAppToken, ownsettings.SlackChannel)
+		return refusalOf(ErrSlackState, "this control plane does not write its Slack "+
+			"settings: it has no store for them, or its environment sets one of them, which "+
+			"wins over the store at each start. Change %s, %s and %s where they are set, and "+
+			"restart", ownsettings.SlackBotToken, ownsettings.SlackAppToken,
+			ownsettings.SlackChannel)
 	}
 	return nil
 }
 
 // Save writes the tokens of a draft and the channel as the three settings, and turns the
 // app on with them, in the place of the app before. The trial of the draft in that channel
-// becomes the app, so its connection stays.
+// becomes the app, so its connection stays. Then it revokes the bot token of the app before
+// when it is of another bot user (see retire).
 func (m *SlackControl) Save(ctx context.Context, by orchestrator.User, draftID,
 	id string) (SlackStatus, error) {
 	m.changing.Lock()
@@ -304,13 +307,59 @@ func (m *SlackControl) Save(ctx context.Context, by orchestrator.User, draftID,
 	if err := m.write(ctx, config, previous); err != nil {
 		return SlackStatus{}, err
 	}
-	m.turnOn(draftID, &savedApp{config: config, identity: identity, channel: channel})
-	data := slackData(identity, channel)
-	data["replaced"] = previous != nil
-	m.record(audit.Event{Type: "chat.slack_configured", Actor: by.Name,
-		Summary: fmt.Sprintf("%s set up the Slack app of %s in #%s", by.Display, identity.Team,
-			channel.Name), Data: data})
+	saved := &savedApp{config: config, identity: identity, channel: channel}
+	m.turnOn(draftID, saved)
+	m.configured(by, saved, m.retire(ctx, by, previous, saved))
 	return m.Status(), nil
+}
+
+// configured records chat.slack_configured. old says what became of the bot token of the
+// app before, or is "" when there was none.
+func (m *SlackControl) configured(by orchestrator.User, saved *savedApp, old string) {
+	data := slackData(saved.identity, saved.channel)
+	data["replaced"] = old != ""
+	if old != "" {
+		data["old_bot_token"] = old
+	}
+	m.record(audit.Event{Type: "chat.slack_configured", Actor: by.Name,
+		Summary: fmt.Sprintf("%s set up the Slack app of %s in #%s", by.Display,
+			saved.identity.Team, saved.channel.Name), Data: data})
+}
+
+// retire revokes the bot token of the app before a replace, and says what became of it, or
+// "" when there was no app before. It keeps the token when the new app has the same one, or
+// one of the same bot user: a revocation deactivates the bot user and removes it from its
+// channels (the page of auth.revoke), so the new app would lose its bot user too.
+func (m *SlackControl) retire(ctx context.Context, by orchestrator.User, previous,
+	next *savedApp) string {
+	switch {
+	case previous == nil:
+		return ""
+	case previous.config.BotToken == next.config.BotToken:
+		return "kept: the new app has the same bot token"
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settingsWait)
+	defer cancel()
+	before, err := m.identityOf(ctx, previous)
+	switch {
+	case stops(err):
+		return "Slack had ended it already"
+	case err != nil:
+		return "not revoked: " + err.Error() + ". Remove the app before from the workspace " +
+			"in Slack"
+	case before.TeamID == next.identity.TeamID && before.BotUser == next.identity.BotUser:
+		return "kept: it is a token of the same bot user, which a revocation would deactivate"
+	}
+	return m.revoke(ctx, by, previous)
+}
+
+// identityOf returns who the bot token of a saved app is: from the status, or else from
+// Slack when the start could not read it.
+func (m *SlackControl) identityOf(ctx context.Context, saved *savedApp) (slackIdentity, error) {
+	if saved.identity.BotUser != "" {
+		return saved.identity, nil
+	}
+	return newSlack(m.service, saved.config, nil).identity(ctx)
 }
 
 // turnOn makes saved the app of the settings and runs it: with the trial of the draft when

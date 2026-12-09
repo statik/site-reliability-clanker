@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -95,10 +97,14 @@ func buildChat(c *components, o options) (*chatApps, error) {
 			", " + clientSecretEnv + ", " + publicURLEnv + " and " + adminEmailEnv +
 			", or remove the settings of the chat app")
 	}
+	writer, err := ownSettingsWriter(o)
+	if err != nil {
+		return nil, err
+	}
 	service := chatops.New(c.db, c.orch, c.log, signIn.provider.PublicURL)
 	apiURL := strings.TrimSuffix(strings.TrimSpace(os.Getenv(slackAPIURLEnv)), "/")
 	return newChatApps(service, chatops.SlackSettings{Saved: slackConfig(slack),
-		APIURL: apiURL, Writer: ownSettingsWriter(o)}, teams)
+		APIURL: apiURL, Writer: writer}, teams)
 }
 
 // slackConfig returns the Slack app of the settings, or nil.
@@ -113,22 +119,46 @@ func slackConfig(settings map[string]string) *chatops.SlackConfig {
 // ownSettingsWriter returns the writer of the Slack settings of the target: secrets.env of
 // the data directory, Parameter Store below the path of the settings on AWS, or Secret
 // Manager on Google Cloud. Nil when the control plane has no such store.
-func ownSettingsWriter(o options) ownsettings.Writer {
+func ownSettingsWriter(o options) (ownsettings.Writer, error) {
 	switch o.cloud {
 	case "local":
 		if o.dataDir != "" {
-			return ownsettings.NewFile(o.dataDir)
+			return localSettingsWriter(o.dataDir)
 		}
 	case "aws":
 		path, region := os.Getenv(parameterPathEnv), os.Getenv(regionEnv)
 		if path != "" && region != "" && o.aws.writer != nil {
 			return ownsettings.Parameters{API: o.aws.writer(region), Path: path,
-				KeyID: awsparams.SettingsKey(o.env)}
+				KeyID: awsparams.SettingsKey(o.env)}, nil
 		}
 	case "gcp":
-		return o.gcp.settings
+		return o.gcp.settings, nil
 	}
-	return nil
+	return nil, nil
+}
+
+// localSettingsWriter returns secrets.env of the data directory, or nil when the
+// environment of the process or the .env of the checkout sets a Slack setting: such a
+// setting wins over secrets.env at each start, so a change that the core wrote would not
+// last, and Disconnect would not hold. A value of the environment that is the value in
+// secrets.env counts as read from secrets.env.
+func localSettingsWriter(dataDir string) (ownsettings.Writer, error) {
+	stored, err := readEnvFile(filepath.Join(dataDir, ownsettings.FileName))
+	if err != nil {
+		return nil, err
+	}
+	pinned := []string{}
+	for _, name := range ownsettings.Names() {
+		if value := os.Getenv(name); value != "" && value != stored[name] {
+			pinned = append(pinned, name)
+		}
+	}
+	if len(pinned) > 0 {
+		slog.Warn("the Slack settings cannot change while the control plane runs: the "+
+			"environment sets them, and it wins over secrets.env", "settings", pinned)
+		return nil, nil
+	}
+	return ownsettings.NewFile(dataDir), nil
 }
 
 // newChatApps makes the control of the Slack app, and the adapter of Teams when it has

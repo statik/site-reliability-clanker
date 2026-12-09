@@ -177,7 +177,16 @@ func (r *controlRig) click(team map[string]any) string {
 // saved checks the tokens, tests the channel and saves it, as an admin does.
 func (r *controlRig) saved(channel string) SlackStatus {
 	r.t.Helper()
-	draft := r.check()
+	return r.savedWith(slackToken, slackAppToken, channel)
+}
+
+// savedWith is saved with two other tokens.
+func (r *controlRig) savedWith(botToken, appToken, channel string) SlackStatus {
+	r.t.Helper()
+	draft, err := r.control.Check(r.t.Context(), botToken, appToken)
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	if _, err := r.control.Test(r.t.Context(), carol, draft.ID, channel); err != nil {
 		r.t.Fatal(err)
 	}
@@ -348,6 +357,58 @@ func TestSaveWritesTheSettingsAndKeepsTheConnectionOfTheTest(t *testing.T) {
 	data := [...]any{events[0].Data["channel"], events[0].Data["replaced"]}
 	check(t, data == [...]any{slacktest.Channel, false}, "chat.slack_configured: %v", data)
 	noToken(t, "the events", events)
+}
+
+func TestReplaceTokensRevokesTheBotTokenOfTheAppBefore(t *testing.T) {
+	const nextToken, nextAppToken = "xoxb-next-token", "xapp-next-token"
+	r := newControlRig(t, nil)
+	r.saved(slacktest.Channel)
+	r.saved(slacktest.Channel)
+	check(t, len(r.server.Calls("auth.revoke")) == 0, "a save of the same tokens revoked one")
+	r.server.AddApp(nextToken, nextAppToken)
+	status := r.savedWith(nextToken, nextAppToken, slacktest.Channel)
+	check(t, status.App == slacktest.NextApp && r.state() == SlackConnected,
+		"after the replace: %+v", status)
+	revokes := r.server.Calls("auth.revoke")
+	check(t, len(revokes) == 1 && revokes[0].Token == slackToken, "auth.revoke: %+v", revokes)
+	check(t, r.store.settings()[ownsettings.SlackBotToken] == nextToken,
+		"the store does not hold the new bot token")
+	if err := r.control.Send(t.Context(), "approvers", failure); err != nil {
+		t.Fatal(err)
+	}
+	posts := r.server.Calls("chat.postMessage")
+	check(t, posts[len(posts)-1].Token == nextToken, "after the replace the app does not post "+
+		"with the new bot token")
+	old := []any{}
+	for _, e := range r.events("chat.slack_configured") {
+		old = append(old, e.Data["old_bot_token"])
+	}
+	want := []any{nil, "kept: the new app has the same bot token", "revoked"}
+	check(t, slices.Equal(old, want), "old_bot_token of chat.slack_configured: %v", old)
+	revoked := r.events("chat.slack_revoked")
+	check(t, len(revoked) == 1 && revoked[0].Data["app"] == slacktest.App,
+		"chat.slack_revoked: %+v", revoked)
+	noToken(t, "the events", r.events("chat.slack_configured"))
+}
+
+func TestAReplaceKeepsTheBotTokenOfTheSameBotUser(t *testing.T) {
+	r := newControlRig(t, nil)
+	identity := slackIdentity{Team: "Acme", TeamID: slacktest.Team, BotUser: slacktest.BotUser,
+		App: slacktest.App}
+	config := SlackConfig{BotToken: slackToken, AppToken: slackAppToken, APIURL: r.base + "/api"}
+	previous := &savedApp{config: config, identity: identity}
+	next := &savedApp{config: SlackConfig{BotToken: "xoxb-rotated"}, identity: identity}
+	got := r.control.retire(t.Context(), carol, previous, next)
+	check(t, strings.Contains(got, "same bot user"), "with a known bot user: %q", got)
+	previous.identity = slackIdentity{}
+	got = r.control.retire(t.Context(), carol, previous, next)
+	check(t, strings.Contains(got, "same bot user") && len(r.server.Calls("auth.test")) == 1,
+		"with the bot user from auth.test: %q", got)
+	r.server.RevokeBot()
+	got = r.control.retire(t.Context(), carol, previous, next)
+	check(t, got == "Slack had ended it already", "with a token that Slack ended: %q", got)
+	check(t, len(r.server.Calls("auth.revoke")) == 0 && len(r.events("chat.slack_revoked")) == 0,
+		"a token of the same bot user was revoked")
 }
 
 func TestAFailedWriteLeavesNoPartOfAnApp(t *testing.T) {
