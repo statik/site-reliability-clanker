@@ -44,7 +44,7 @@
   <key>SUFeedURL</key>
   <string>https://github.com/statik/site-reliability-clanker/releases/latest/download/appcast.xml</string>
   <key>SUPublicEDKey</key>
-  <string>REPLACE_WITH_SPARKLE_PUBLIC_ED_KEY</string>
+  <string>nX0kgs+vYasqQt4zuJG/d6lU/l2M9zH4jyhZ+yaFPBU=</string>
   <key>SUEnableAutomaticChecks</key>
   <true/>
   <key>SUAutomaticallyUpdate</key>

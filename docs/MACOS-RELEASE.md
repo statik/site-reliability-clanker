@@ -96,9 +96,8 @@ this repository, in an environment variable or in a log.
    build/macos/sparkle/bin/generate_keys --account site-reliability-clanker
    ```
 
-3. Put the public key into `macos/Info.plist` in place of
-   `REPLACE_WITH_SPARKLE_PUBLIC_ED_KEY`, and merge that change. The public key is not a
-   secret.
+3. Put the public key into `SUPublicEDKey` of `macos/Info.plist`, and merge that change.
+   The public key is not a secret. The key of the releases was made on 2026-12-09.
 4. Keep a copy of the private key in a safe place outside the repository, such as a
    password manager. With the key lost, no installed copy accepts a new update, and each
    person must download the app again:
