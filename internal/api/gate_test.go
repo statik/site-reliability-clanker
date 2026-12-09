@@ -33,24 +33,19 @@ func gated(t *testing.T, who func() (orchestrator.User, error)) http.Handler {
 	return handler
 }
 
-// withChat returns the handler of a server where people sign in and both chat apps are
-// configured, with the real handlers of the chat endpoints.
+// withChat returns the handler of a server where people sign in and the Teams bot is
+// configured, with the real handler of its endpoint.
 func withChat(t *testing.T) http.Handler {
 	t.Helper()
 	db := storetest.Open(t)
 	service := chatops.New(db, &orchestrator.Orchestrator{DB: db}, audit.New(db, nil),
 		"https://clanker.example")
-	slack, err := chatops.NewSlack(service, chatops.SlackConfig{SigningSecret: "test-secret",
-		BotToken: "xoxb-test", Channel: "#changes"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	teams, err := chatops.NewTeams(service, chatops.TeamsConfig{AppID: "app", AppSecret: "secret",
 		TenantID: "tenant"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &Server{Forge: forge.New(db), Slack: slack, Teams: teams,
+	server := &Server{Forge: forge.New(db), Teams: teams,
 		Identify: func(*http.Request) (orchestrator.User, error) {
 			return orchestrator.User{}, ErrNotSignedIn
 		},
@@ -62,21 +57,21 @@ func withChat(t *testing.T) http.Handler {
 	return handler
 }
 
-func TestTheChatEndpointsNeedNoSessionAndRefuseARequestThatIsNotSigned(t *testing.T) {
+func TestTheTeamsEndpointNeedsNoSessionAndRefusesARequestThatIsNotSigned(t *testing.T) {
 	handler := withChat(t)
-	for path, want := range map[string]string{
-		chatops.SlackPath: "no valid signature of Slack",
-		chatops.TeamsPath: "no valid token of the Bot Connector"} {
-		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"type":"invoke"}`))
-		answer := httptest.NewRecorder()
-		handler.ServeHTTP(answer, request)
-		// The handler of the platform answers, not the gate: the gate says "not signed in".
-		if answer.Code != http.StatusUnauthorized || !strings.Contains(answer.Body.String(), want) {
-			t.Errorf("POST %s with no signature: %d %s", path, answer.Code, answer.Body)
-		}
+	request := httptest.NewRequest(http.MethodPost, chatops.TeamsPath,
+		strings.NewReader(`{"type":"invoke"}`))
+	answer := httptest.NewRecorder()
+	handler.ServeHTTP(answer, request)
+	// The handler of the platform answers, not the gate: the gate says "not signed in".
+	if answer.Code != http.StatusUnauthorized ||
+		!strings.Contains(answer.Body.String(), "no valid token of the Bot Connector") {
+		t.Errorf("POST %s with no signature: %d %s", chatops.TeamsPath, answer.Code, answer.Body)
 	}
-	// The gate opens these two paths only.
-	for _, path := range []string{"/chat/slack/other", "/chat/teams/messages/more", "/chat/"} {
+	// The gate opens this path only. Slack sends its clicks over Socket Mode, so its old
+	// interactivity endpoint is closed like any other path.
+	for _, path := range []string{"/chat/slack/interactions", "/chat/slack/other",
+		"/chat/teams/messages/more", "/chat/"} {
 		if got := ask(handler, "POST", path).Code; got != http.StatusUnauthorized {
 			t.Errorf("POST %s answered %d, want 401", path, got)
 		}

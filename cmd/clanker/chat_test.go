@@ -6,10 +6,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/api"
 	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/chatops"
+	"github.com/statik/site-reliability-clanker/internal/chatops/slacktest"
 	"github.com/statik/site-reliability-clanker/internal/forge"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/signin"
@@ -21,7 +23,7 @@ import (
 // person who runs the tests changes nothing.
 func clearChat(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{slackSigningSecretEnv, slackBotTokenEnv, slackChannelEnv,
+	for _, name := range []string{slackBotTokenEnv, slackAppTokenEnv, slackChannelEnv,
 		slackAPIURLEnv, teamsAppIDEnv, teamsAppSecretEnv, teamsTenantIDEnv, issuerEnv, clientIDEnv,
 		clientSecretEnv, publicURLEnv, adminEmailEnv, approverEmailsEnv} {
 		t.Setenv(name, "")
@@ -40,7 +42,7 @@ func TestAChatAppWithSomeSettingsStopsTheStart(t *testing.T) {
 	clearChat(t)
 	t.Setenv(slackBotTokenEnv, "xoxb-test")
 	_, err := buildChat(&components{}, options{cloud: "local"})
-	if err == nil || !strings.Contains(err.Error(), slackSigningSecretEnv) ||
+	if err == nil || !strings.Contains(err.Error(), slackAppTokenEnv) ||
 		!strings.Contains(err.Error(), slackChannelEnv) || strings.Contains(err.Error(), "xoxb") {
 		t.Fatalf("error = %v, want the names of the missing settings and no secret", err)
 	}
@@ -55,8 +57,8 @@ func TestAChatAppWithSomeSettingsStopsTheStart(t *testing.T) {
 
 func TestAChatAppWithNoSignInStopsTheStart(t *testing.T) {
 	clearChat(t)
-	t.Setenv(slackSigningSecretEnv, "secret")
 	t.Setenv(slackBotTokenEnv, "xoxb-test")
+	t.Setenv(slackAppTokenEnv, "xapp-test")
 	t.Setenv(slackChannelEnv, "#changes")
 	_, err := buildChat(&components{}, options{cloud: "local"})
 	if err == nil || !strings.Contains(err.Error(), "the sign-in is not") ||
@@ -85,8 +87,8 @@ func served(t *testing.T) http.Handler {
 		t.Fatal(err)
 	}
 	service := chatops.New(db, orch, audit.New(db, nil), "https://clanker.example")
-	apps, err := newChatApps(service, map[string]string{slackSigningSecretEnv: "secret",
-		slackBotTokenEnv: "xoxb-test", slackChannelEnv: "#changes"}, nil)
+	apps, err := newChatApps(service, map[string]string{slackBotTokenEnv: "xoxb-test",
+		slackAppTokenEnv: "xapp-test", slackChannelEnv: "#changes"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +116,8 @@ func TestTheWiringServesTheLinkPageTheSignInAndTheConfiguredApp(t *testing.T) {
 		{"POST", "/auth/chat-link", http.StatusUnauthorized, "Sign in to the dashboard first"},
 		// The sign-in still answers below /auth/.
 		{"GET", "/auth/login", http.StatusFound, "/authorize"},
-		{"POST", chatops.SlackPath, http.StatusUnauthorized, "no valid signature of Slack"},
+		// Slack sends its clicks over Socket Mode. The old endpoint is closed.
+		{"POST", "/chat/slack/interactions", http.StatusUnauthorized, "not signed in"},
 		// The Teams bot is not configured, so nothing answers on its path.
 		{"POST", chatops.TeamsPath, http.StatusNotFound, "not found"},
 	}
@@ -126,5 +129,48 @@ func TestTheWiringServesTheLinkPageTheSignInAndTheConfiguredApp(t *testing.T) {
 			t.Errorf("%s %s: %d %s; want %d with %q", tc.method, tc.path, answer.Code, text,
 				tc.status, tc.want)
 		}
+	}
+}
+
+// opens reports whether the app opens a socket to the fake Slack within 10 seconds.
+func opens(fake *slacktest.Server) bool {
+	deadline := time.Now().Add(10 * time.Second)
+	for fake.Newest() == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	return fake.Newest() != nil
+}
+
+func TestTheChatAppsKeepTheSocketModeConnectionOfSlack(t *testing.T) {
+	fake, base := slacktest.Start(t, "xoxb-test", "xapp-test")
+	db := storetest.Open(t)
+	service := chatops.New(db, &orchestrator.Orchestrator{DB: db}, audit.New(db, nil),
+		"https://clanker.example")
+	apps, err := newChatApps(service, map[string]string{slackBotTokenEnv: "xoxb-test",
+		slackAppTokenEnv: "xapp-test", slackChannelEnv: "#changes",
+		slackAPIURLEnv: base + "/api"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		apps.run(ctx)
+	}()
+	if !opens(fake) {
+		t.Fatal("the Slack app opened no Socket Mode connection")
+	}
+	if open := fake.Calls("apps.connections.open"); open[0].Token != "xapp-test" {
+		t.Errorf("apps.connections.open got the token %q, want the app-level token", open[0].Token)
+	}
+	if status := apps.slack.Status(); status.State != chatops.SocketConnected {
+		t.Errorf("the status of the connection: %+v", status)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not end after its context")
 	}
 }

@@ -41,6 +41,58 @@
       "secret": "T000/B000"
     },
     {
+      "name": "Slack bot token",
+      "in": "post with xoxb-fake-bot-value-for-a-test now",
+      "want": "post with [REDACTED-SLACK-TOKEN] now",
+      "secret": "fake-bot-value-for-a-test"
+    },
+    {
+      "name": "Slack user token",
+      "in": "xoxp-fake-user-value-for-a-test",
+      "want": "[REDACTED-SLACK-TOKEN]",
+      "secret": "fake-user-value-for-a-test"
+    },
+    {
+      "name": "Slack refresh token",
+      "in": "refresh xoxe-fake-refresh-value.",
+      "want": "refresh [REDACTED-SLACK-TOKEN].",
+      "secret": "fake-refresh-value"
+    },
+    {
+      "name": "Slack token that rotates",
+      "in": "xoxe.xoxb-fake-rotating-value",
+      "want": "xoxe.[REDACTED-SLACK-TOKEN]",
+      "secret": "fake-rotating-value"
+    },
+    {
+      "name": "Slack app-level token",
+      "in": "socket xapp-fake-app-level-value-for-a-test open",
+      "want": "socket [REDACTED-SLACK-TOKEN] open",
+      "secret": "fake-app-level-value-for-a-test"
+    },
+    {
+      "name": "Slack token after Bearer",
+      "in": "Authorization: Bearer xapp-fake-bearer-value",
+      "want": "Authorization: Bearer [REDACTED-SLACK-TOKEN]",
+      "secret": "fake-bearer-value"
+    },
+    {
+      "name": "Slack token in JSON",
+      "in": "{\"bot\":\"xoxb-fake-json-value\",\"channel\":\"C0CHANGES\"}",
+      "want": "{\"bot\":\"[REDACTED-SLACK-TOKEN]\",\"channel\":\"C0CHANGES\"}",
+      "secret": "fake-json-value"
+    },
+    {
+      "name": "not a Slack token: too short, another prefix, inside a word",
+      "in": "xoxb-short xoxz-1234567890abcdef myxapp-1234567890abcdef xapp- xoxb",
+      "want": "xoxb-short xoxz-1234567890abcdef myxapp-1234567890abcdef xapp- xoxb"
+    },
+    {
+      "name": "not a Slack token: a word with the prefix",
+      "in": "the xapp-store and xoxa-team pages",
+      "want": "the xapp-store and xoxa-team pages"
+    },
+    {
       "name": "Discord webhook",
       "in": "https://discord.com/api/webhooks/1234/abcd-EFGH_ijkl",
       "want": "[REDACTED-WEBHOOK]",

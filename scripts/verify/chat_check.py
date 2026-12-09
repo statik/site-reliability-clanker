@@ -5,22 +5,20 @@ Run it from the root of the checkout after scripts/verify/fresh-run.sh:
     python3 scripts/verify/chat_check.py <empty work directory>
 
 It restarts the control plane with the sign-in (the fake identity provider) and the Slack
-app, whose Web API address is a listener in this process. It pushes a hand-written tier T2
-change, reads the request for approval that the app posts, and clicks as a person:
-with no signature, with no linked account, and after the link through the link page. At
-the end it restarts the control plane as the demo. No request goes to the real Slack.
+app. The stand-in for Slack is scripts/verify/fakeslack: the Web API, the response_url and
+the Socket Mode WebSocket, which the app opens with its app-level token. The check pushes a
+hand-written tier T2 change, reads the request for approval that the app posts, and sends
+clicks as envelopes on that WebSocket: with no linked account, with another binding, after
+the link through the link page, and a click that Slack sends again. At the end it restarts
+the control plane as the demo. No request goes to the real Slack.
 """
-import hashlib
-import hmac
 import http.cookiejar
-import http.server
 import json
 import os
 import pathlib
 import re
 import subprocess
 import sys
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -28,41 +26,34 @@ import urllib.request
 
 BASE = "http://127.0.0.1:7070"
 IDP = "http://127.0.0.1:7190"
-SLACK_PORT = 7191
-SLACK = f"http://127.0.0.1:{SLACK_PORT}"
-SECRET = "chat-check-signing-secret"
+SLACK = "http://127.0.0.1:7191"
+BOT_TOKEN = "xoxb-chat-check"
+APP_TOKEN = "xapp-chat-check"
 VARS = "platform/stacks/local/50-app/terraform.tfvars"
 SIGN_IN = {
     "CLANKER_OIDC_ISSUER": IDP, "CLANKER_OIDC_CLIENT_ID": "clanker",
     "CLANKER_OIDC_CLIENT_SECRET": "check", "CLANKER_PUBLIC_URL": BASE,
     "CLANKER_ADMIN_EMAIL": "carol@example.com"}
 CHAT = {
-    "CLANKER_SLACK_SIGNING_SECRET": SECRET, "CLANKER_SLACK_BOT_TOKEN": "xoxb-chat-check",
+    "CLANKER_SLACK_BOT_TOKEN": BOT_TOKEN, "CLANKER_SLACK_APP_TOKEN": APP_TOKEN,
     "CLANKER_SLACK_CHANNEL": "C0CHECK", "CLANKER_SLACK_API_URL": SLACK + "/api"}
 
-received = []
 failures = []
 
 
-class StandIn(http.server.BaseHTTPRequestHandler):
-    """Answers the two Web API methods of the app and takes the private answers."""
-
-    def do_POST(self):
-        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        received.append({"path": self.path, "body": json.loads(raw),
-                         "token": self.headers.get("Authorization", "")})
-        answer = json.dumps({"ok": True, "channel": "C0CHECK", "ts": f"{len(received)}.0001"})
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(answer.encode())
-
-    def log_message(self, *_):
-        return
+def control(method, path, body=None):
+    """Call the control API of the stand-in for Slack."""
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(SLACK + "/control/" + path, method=method, data=data,
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read())
 
 
-def to(path):
-    return [call for call in list(received) if call["path"] == path]
+def to(method):
+    """Return the calls of the app to a method of the Web API, or "response" for the
+    response_url, in their order."""
+    return [call for call in control("GET", "calls") if call["method"] == method]
 
 
 def check(ok, text):
@@ -122,8 +113,19 @@ class Client:
         return self
 
 
+def stop_control_plane():
+    """Stop only the control plane that runs in this checkout. The core of another checkout
+    or of aws-emulator-check.sh has another working directory."""
+    found = subprocess.run(["pgrep", "-f", "clanker up"], capture_output=True, text=True)
+    for pid in found.stdout.split():
+        cwd = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fn", "-p", pid],
+                             capture_output=True, text=True).stdout
+        if "n" + os.getcwd() in cwd.splitlines():
+            subprocess.run(["kill", pid], check=False)
+
+
 def start_control_plane(extra):
-    subprocess.run(["pkill", "-f", "clanker up"], check=False)
+    stop_control_plane()
     time.sleep(2)
     log = open(".clanker/up.log", "a")
     subprocess.Popen(["./bin/clanker", "up"], stdout=log, stderr=log, start_new_session=True,
@@ -175,32 +177,31 @@ def buttons(message):
     return values
 
 
-def click(person, value, signed=True):
-    """Send a click on Approve as Slack sends it, and return the HTTP status."""
+def acks(envelope_id):
+    return sum(1 for ack in control("GET", "acks") if ack["envelope_id"] == envelope_id)
+
+
+def click(person, value, envelope_id=""):
+    """Send a click on Approve as Slack sends it, in an interactive envelope on the Socket
+    Mode connection of the app. An envelope_id that was sent before sends a copy. Wait for
+    the ack and return the envelope_id."""
+    before = acks(envelope_id) if envelope_id else 0
     payload = {"type": "block_actions", "user": {"id": "U0" + person.upper(), "username": person},
                "team": {"id": "T0CHECK", "domain": "chat-check"},
                "response_url": SLACK + "/response",
                "actions": [{"type": "button", "action_id": "clanker_approve", "value": value}]}
-    body = "payload=" + urllib.parse.quote(json.dumps(payload))
-    stamp = str(int(time.time()))
-    mac = hmac.new(SECRET.encode(), f"v0:{stamp}:{body}".encode(), hashlib.sha256).hexdigest()
-    headers = {"X-Slack-Request-Timestamp": stamp, "Content-Type": "application/x-www-form-urlencoded"}
-    if signed:
-        headers["X-Slack-Signature"] = "v0=" + mac
-    request = urllib.request.Request(BASE + "/chat/slack/interactions", method="POST",
-                                     data=body.encode(), headers=headers)
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.status
-    except urllib.error.HTTPError as error:
-        return error.code
+    sent = control("POST", "envelope", {"type": "interactive", "payload": payload,
+                                        "envelope_id": envelope_id})["envelope_id"]
+    eventually("the ack of the envelope", lambda: acks(sent) > before, limit=30)
+    return sent
 
 
 def answer_to_click(person, value):
-    before = len(to("/response"))
-    check(click(person, value) == 200, f"a signed click of {person} answers 200")
-    eventually("the private answer", lambda: len(to("/response")) > before, limit=60)
-    return to("/response")[before]["body"]["text"]
+    """Click and return the private answer and the envelope_id of the click."""
+    before = len(to("response"))
+    envelope_id = click(person, value)
+    eventually("the private answer", lambda: len(to("response")) > before, limit=60)
+    return to("response")[before]["body"]["text"], envelope_id
 
 
 def run(work):
@@ -217,20 +218,26 @@ def run(work):
     eventually(f"{item} waits for approval", lambda: state()["state"] == "AwaitingApproval")
     check(state()["tier"] == "T2", f"{item} has tier T2 (it has {state()['tier']})")
 
+    opened = to("apps.connections.open")
+    check(len(opened) > 0 and all(call["token"] == APP_TOKEN for call in opened)
+          and control("GET", "sockets")["open"] == 1,
+          "the app opened one Socket Mode connection with the app-level token")
+    status, _ = Client().send("POST", BASE + "/chat/slack/interactions", form={"payload": "{}"})
+    check(status == 401, f"the old interactivity endpoint is closed: it answers {status}")
+
     def request():
-        return [c for c in to("/api/chat.postMessage")
+        return [c for c in to("chat.postMessage")
                 if buttons(c["body"]).get("clanker_open") == item]
 
     eventually("the app posts the request for approval", lambda: len(request()) > 0, limit=60)
     posted = request()[-1]
     value = buttons(posted["body"]).get("clanker_approve", "")
-    check(posted["token"] == "Bearer xoxb-chat-check" and posted["body"]["channel"] == "C0CHECK",
+    check(posted["token"] == BOT_TOKEN and posted["body"]["channel"] == "C0CHECK",
           "the request went to the channel with the bot token")
     check(value.startswith(item + " ") and "clanker_reject" in buttons(posted["body"]),
           "the request has Approve and Reject with the work item and a binding")
 
-    check(click("alice", value, signed=False) == 401, "a click with no signature answers 401")
-    text = answer_to_click("alice", value)
+    text, _ = answer_to_click("alice", value)
     link = re.search(re.escape(BASE) + r"/auth/chat-link\?code=[A-Za-z0-9_-]+", text)
     check("Nothing was decided" in text and link is not None,
           "a click of an account with no link decides nothing and gets a link")
@@ -248,16 +255,16 @@ def run(work):
                            headers={"Origin": BASE})
     check(status == 404, "the link code works once")
 
-    text = answer_to_click("alice", item + " " + "0" * 64)
+    text, _ = answer_to_click("alice", item + " " + "0" * 64)
     check("changed after this request" in text, "a click with another binding is refused")
-    text = answer_to_click("alice", value)
+    text, approval = answer_to_click("alice", value)
     check("is recorded: approve" in text, "the linked click is recorded: " + text)
     eventually(f"{item} ends", lambda: state()["state"] in {"Done", "Failed", "RolledBack"})
     check(state()["state"] == "Done", f"{item} ended in {state()['state']}")
-    ts = f"{received.index(posted) + 1}.0001"
+    ts = posted["ts"]
 
     def closed():
-        return [c for c in to("/api/chat.update")
+        return [c for c in to("chat.update")
                 if c["body"].get("ts") == ts and "clanker_approve" not in buttons(c["body"])]
 
     eventually("the app closes the request", lambda: len(closed()) > 0, limit=60)
@@ -270,21 +277,31 @@ def run(work):
     origin = (recorded[0].get("data") or {}).get("origin", {}) if recorded else {}
     check(len(recorded) == 1 and recorded[0]["actor"] == "alice" and origin.get("platform") == "slack"
           and origin.get("account") == "U0ALICE", f"one approval by alice with the Slack account: {origin}")
+
+    # Slack sends an envelope again when it misses the ack. The copy gets its ack and is
+    # dropped. A copy that ran would get the answer that the change does not wait.
+    answers = len(to("response"))
+    click("alice", value, envelope_id=approval)
+    time.sleep(5)
+    check(len(to("response")) == answers, "a click that Slack sends again gets its ack and no answer")
     check(program.api("GET", "/audit/verify").get("ok") is True, "the audit chain verifies")
 
 
 def main():
     work = pathlib.Path(sys.argv[1]).resolve()
     work.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["go", "build", "-o", str(work / "fakeidp"), "./scripts/verify/fakeidp"], check=True)
+    for name in ["fakeidp", "fakeslack"]:
+        subprocess.run(["go", "build", "-o", str(work / name), "./scripts/verify/" + name],
+                       check=True)
     provider = subprocess.Popen([str(work / "fakeidp"), "--addr", "127.0.0.1:7190"])
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", SLACK_PORT), StandIn)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    slack = subprocess.Popen([str(work / "fakeslack"), "--addr", "127.0.0.1:7191",
+                              "--bot-token", BOT_TOKEN, "--app-token", APP_TOKEN])
     try:
         start_control_plane({**SIGN_IN, **CHAT})
         run(work / "clone")
     finally:
         provider.kill()
+        slack.kill()
         start_control_plane({})
     print("RESULT:", "FAILED: " + "; ".join(failures) if failures else
           "a linked person approved a tier T2 change in the stand-in for Slack")

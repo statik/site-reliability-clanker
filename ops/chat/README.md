@@ -11,8 +11,15 @@ Chat approval needs the sign-in of the control plane (`CLANKER_OIDC_ISSUER` and 
 sign-in settings), because a person links a chat account through it. The control plane
 does not start when a chat app is configured and the sign-in is not.
 
-The address of the control plane (`CLANKER_PUBLIC_URL`) must be reachable from the
-internet over HTTPS: Slack and Microsoft send each click to it.
+The Slack app needs no address that Slack can reach. The control plane opens a Socket Mode
+connection to Slack (a WebSocket) with the app-level token, and each click comes over that
+connection. The control plane needs only outbound HTTPS to `slack.com`.
+
+The Teams bot is different: Microsoft sends each click to the address of the control plane
+(`CLANKER_PUBLIC_URL`), so that address must be reachable from the internet over HTTPS.
+
+People open the link page in a browser, so `CLANKER_PUBLIC_URL` must be the address of the
+dashboard as a browser opens it, for both platforms.
 
 ## How a person uses it
 
@@ -33,20 +40,35 @@ a reason, reject on the dashboard.
 ## Slack
 
 1. Open https://api.slack.com/apps and select **Create New App**, then **From a manifest**.
-2. Paste `slack/manifest.yaml`. Replace `clanker.example` with the host of
-   `CLANKER_PUBLIC_URL`.
+2. Paste `slack/manifest.yaml`. It turns Socket Mode on and has no request URL.
 3. Install the app to the workspace.
-4. Invite the app to the channel for the requests.
-5. Give the control plane these settings:
+4. In **Basic Information**, **App-Level Tokens**, generate a token with the scope
+   `connections:write`.
+5. Invite the app to the channel for the requests.
+6. Give the control plane these settings:
 
 | Setting | Value |
 |---|---|
-| `CLANKER_SLACK_SIGNING_SECRET` | **Basic Information**, **Signing Secret**. A secret |
-| `CLANKER_SLACK_BOT_TOKEN` | **OAuth & Permissions**, **Bot User OAuth Token**. A secret |
+| `CLANKER_SLACK_BOT_TOKEN` | **OAuth & Permissions**, **Bot User OAuth Token** (`xoxb-`). A secret |
+| `CLANKER_SLACK_APP_TOKEN` | The app-level token of step 4 (`xapp-`). A secret |
 | `CLANKER_SLACK_CHANNEL` | The ID of the channel, for example `C0123456789` |
 
 With these three settings the app takes the place of `CLANKER_SLACK_WEBHOOK`: every Slack
-notification goes through the app.
+notification goes through the app. The control plane does not start when a token has the
+wrong prefix, for example when the two tokens are swapped.
+
+The connection:
+
+- The control plane acknowledges each envelope of Slack at once, and decides the click
+  after that. It drops an envelope that it got before.
+- It pings Slack every 30 seconds. When Slack asks for a new connection, it opens the new
+  one before the old one closes. After a lost connection it tries again, with a random
+  wait that grows up to 60 seconds.
+- It stops and does not try again when Slack refuses the app-level token (`invalid_auth`,
+  `token_revoked`, `account_inactive`) or turns Socket Mode off (`link_disabled`). The log
+  of the control plane has the error. Fix the app and restart the control plane.
+- When Slack answers a call of the Web API with 429, the control plane waits as
+  `Retry-After` asks, for 30 seconds at most, and tries 3 times at most.
 
 `CLANKER_SLACK_API_URL` is the address of the Slack Web API. Set it only for a check with a
 stand-in for Slack (`scripts/verify/chat_check.py`). Without it the app calls the real
@@ -97,6 +119,8 @@ Limits:
 
 ## Secrets
 
-The signing secret, the bot token and the app secret are read from the environment. This is
-for a laptop. An image for a cloud account must not carry them in `Env`: there they must
-come from a secret store (issue #40).
+The two Slack tokens and the app secret of Teams are read from the environment. This is for
+a laptop. An image for a cloud account must not carry them in `Env`: there they must come
+from a secret store (issue #40). The scrubber removes text with the shape of a Slack token
+(`xoxb-`, `xoxp-`, `xoxa-`, `xoxr-`, `xoxe-` and `xapp-`) before text goes to a model or to
+a notification.

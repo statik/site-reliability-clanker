@@ -1,0 +1,98 @@
+// Command fakeslack runs the fake Slack of internal/chatops/slacktest for the checks in
+// scripts/verify: the Web API, the response_url and the Socket Mode WebSocket, with a
+// control API for the check. Never use it for a real control plane.
+//
+// Usage: fakeslack --addr 127.0.0.1:7191 --bot-token xoxb-... --app-token xapp-...
+//
+// The control API:
+//
+//	GET  /control/calls     each call to the Web API and to the response_url, in order
+//	GET  /control/acks      each ack of an envelope, in order
+//	GET  /control/sockets   the number of open sockets
+//	POST /control/envelope  sends {"type": ..., "payload": ..., "envelope_id": ...} on the
+//	                        newest socket. An empty envelope_id gets a new one. It answers
+//	                        {"envelope_id": ...}
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/statik/site-reliability-clanker/internal/chatops/slacktest"
+)
+
+func writeJSON(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		fmt.Fprintln(os.Stderr, "fakeslack: write an answer:", err)
+	}
+}
+
+// envelope sends an envelope on the newest socket.
+func envelope(fake *slacktest.Server) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Type       string          `json:"type"`
+			Payload    json.RawMessage `json:"payload"`
+			EnvelopeID string          `json:"envelope_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Type == "" {
+			http.Error(w, "the body must be JSON with a type and a payload", http.StatusBadRequest)
+			return
+		}
+		socket := fake.Newest()
+		if socket == nil {
+			http.Error(w, "the app has no open socket", http.StatusConflict)
+			return
+		}
+		id := body.EnvelopeID
+		var err error
+		if id == "" {
+			id, err = socket.Send(body.Type, body.Payload)
+		} else {
+			err = socket.SendID(id, body.Type, body.Payload)
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, map[string]string{"envelope_id": id})
+	}
+}
+
+func run() error {
+	addr := flag.String("addr", "127.0.0.1:7191", "listen address")
+	bot := flag.String("bot-token", "", "the bot token (xoxb-) that the fake accepts")
+	app := flag.String("app-token", "", "the app-level token (xapp-) that the fake accepts")
+	flag.Parse()
+	if *bot == "" || *app == "" {
+		return errors.New("set --bot-token and --app-token")
+	}
+	fake := slacktest.New(*bot, *app)
+	mux := http.NewServeMux()
+	mux.Handle("/", fake.Handler())
+	mux.HandleFunc("GET /control/calls", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, fake.Calls(""))
+	})
+	mux.HandleFunc("GET /control/acks", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, fake.Acks())
+	})
+	mux.HandleFunc("GET /control/sockets", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]int{"open": len(fake.Sockets()), "opened": fake.Opened()})
+	})
+	mux.HandleFunc("POST /control/envelope", envelope(fake))
+	server := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	return server.ListenAndServe()
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "fakeslack:", err)
+		os.Exit(1)
+	}
+}

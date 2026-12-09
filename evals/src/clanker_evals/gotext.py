@@ -13,6 +13,7 @@ GO_SCRUB_RULES: list[tuple[str, str]] = [
     (r"\b(AKIA|ASIA)[A-Z0-9]{16}\b", "[REDACTED-AWS-KEY]"),
     (r"\bsk-[A-Za-z0-9_-]{16,}\b", "[REDACTED-API-KEY]"),
     (r"\b(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}", "[REDACTED-TOKEN]"),
+    (r"\b(?:xox[abpre]|xapp)-[A-Za-z0-9-]{10,}", "[REDACTED-SLACK-TOKEN]"),
     (r"(?i)((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}", "$1[REDACTED]"),
     (r"""(?i)https?://[^\s"']*(webhook|hooks)[^\s"']*""", "[REDACTED-WEBHOOK]"),
     (

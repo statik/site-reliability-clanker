@@ -57,6 +57,9 @@ var rules = []rule{
 	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`), "[REDACTED-API-KEY]"},
 	{regexp.MustCompile(`\b(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}`),
 		"[REDACTED-TOKEN]"},
+	// A Slack token: xoxb- of a bot, xoxp- of a user, xoxa-, xoxr- and xoxe- of the tokens
+	// that rotate, and xapp- of an app-level token.
+	{regexp.MustCompile(`\b(?:xox[abpre]|xapp)-[A-Za-z0-9-]{10,}`), "[REDACTED-SLACK-TOKEN]"},
 	{regexp.MustCompile(`(?i)((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}`), "$1[REDACTED]"},
 	// Any URL with "webhook" or "hooks" in it. The path of a webhook URL is the secret.
 	{regexp.MustCompile(`(?i)https?://[^\s"']*(webhook|hooks)[^\s"']*`), "[REDACTED-WEBHOOK]"},

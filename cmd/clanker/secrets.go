@@ -29,8 +29,8 @@ type secrets struct {
 // secretSettings are the settings of the environment that hold a secret. The file
 // secrets.env and Parameter Store put their settings into the environment before the core
 // reads it, so this list covers them too.
-var secretSettings = []string{signingKeyEnv, clientSecretEnv, slackSigningSecretEnv,
-	slackBotTokenEnv, teamsAppSecretEnv, dispatch.TokenEnv, "OPENROUTER_API_KEY",
+var secretSettings = []string{signingKeyEnv, clientSecretEnv, slackBotTokenEnv,
+	slackAppTokenEnv, teamsAppSecretEnv, dispatch.TokenEnv, "OPENROUTER_API_KEY",
 	"CLANKER_LLM_API_KEY"}
 
 // registerSecrets gives the scrubber the values of the secrets that the core holds, so

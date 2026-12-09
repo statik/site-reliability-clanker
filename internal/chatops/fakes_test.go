@@ -3,10 +3,7 @@ package chatops
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/rsa"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -20,60 +17,57 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
+	"github.com/statik/site-reliability-clanker/internal/chatops/slacktest"
 	"github.com/statik/site-reliability-clanker/internal/notify"
 )
 
 const (
-	slackSecret = "test-signing-secret"
-	slackToken  = "xoxb-test-token"
-	teamsApp    = "11111111-2222-3333-4444-555555555555"
-	teamsTenant = "99999999-8888-7777-6666-555555555555"
-	teamsSecret = "test-app-secret"
-	botToken    = "test-bot-token"
+	slackToken    = "xoxb-test-token"
+	slackAppToken = "xapp-test-token"
+	teamsApp      = "11111111-2222-3333-4444-555555555555"
+	teamsTenant   = "99999999-8888-7777-6666-555555555555"
+	teamsSecret   = "test-app-secret"
+	botToken      = "test-bot-token"
 )
 
-// fakeSlack is the Slack Web API and the response_url of Slack, and it sends clicks that
-// are signed with the test signing secret.
+// fakeSlack is the fake Slack of package slacktest, with the Slack app connected to it
+// over Socket Mode. A click goes to the app as an envelope on that connection.
 type fakeSlack struct {
 	t       *testing.T
-	w       *world
 	adapter *Slack
-	calls   calls
-	url     string
-	posts   atomic.Int64
+	server  *slacktest.Server
+	// url is the base address of the fake.
+	url string
+	// halt stops the Socket Mode connection and waits for the work of each envelope.
+	halt func()
 }
 
-func newFakeSlack(t *testing.T, w *world, site *http.ServeMux) *fakeSlack {
+// quick makes the times of the Socket Mode connection short, for a test.
+func quick(k *socket) {
+	k.retryBase = 10 * time.Millisecond
+	k.helloWait = 2 * time.Second
+	k.grace = 5 * time.Second
+}
+
+// newSlackApp returns a Slack app on its own fake Slack. Its Socket Mode connection does
+// not run yet.
+func newSlackApp(t *testing.T, service *Service) (*Slack, *slacktest.Server, string) {
 	t.Helper()
-	f := &fakeSlack{t: t, w: w}
-	mux := http.NewServeMux()
-	api := func(rw http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+slackToken {
-			fmt.Fprint(rw, `{"ok":false,"error":"invalid_auth"}`)
-			return
-		}
-		f.calls.add(r)
-		fmt.Fprintf(rw, `{"ok":true,"channel":"C0CHANGES","ts":"1700000000.%06d"}`, f.posts.Add(1))
-	}
-	mux.HandleFunc("POST /api/chat.postMessage", api)
-	mux.HandleFunc("POST /api/chat.update", api)
-	mux.HandleFunc("POST /response", func(_ http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "" {
-			t.Error("the response_url got a token")
-		}
-		f.calls.add(r)
-	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	f.url = server.URL
-	adapter, err := NewSlack(w.service, SlackConfig{SigningSecret: slackSecret,
-		BotToken: slackToken, Channel: "#changes", APIURL: server.URL + "/api"})
+	server, base := slacktest.Start(t, slackToken, slackAppToken)
+	adapter, err := NewSlack(service, SlackConfig{BotToken: slackToken, AppToken: slackAppToken,
+		Channel: "#changes", APIURL: base + "/api"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.adapter = adapter
-	site.Handle(SlackPath, adapter)
-	return f
+	quick(adapter.socket)
+	return adapter, server, base
+}
+
+func newFakeSlack(t *testing.T, w *world) *fakeSlack {
+	t.Helper()
+	adapter, server, base := newSlackApp(t, w.service)
+	return &fakeSlack{t: t, adapter: adapter, server: server, url: base,
+		halt: runLoop(t, adapter.Run)}
 }
 
 func (f *fakeSlack) name() string { return "slack" }
@@ -101,8 +95,8 @@ func slackButtons(message map[string]any) map[string]string {
 // newest returns the buttons of the newest request for a work item.
 func (f *fakeSlack) newest(id string) map[string]string {
 	buttons := map[string]string{}
-	for _, post := range f.calls.to("chat.postMessage") {
-		if found := slackButtons(post.body); found["clanker_open"] == id {
+	for _, post := range f.server.Calls("chat.postMessage") {
+		if found := slackButtons(post.Body); found["clanker_open"] == id {
 			buttons = found
 		}
 	}
@@ -111,52 +105,23 @@ func (f *fakeSlack) newest(id string) map[string]string {
 
 func (f *fakeSlack) offers(id string) bool { return f.newest(id)[slackApprove] != "" }
 
-// payload is the body of a click on a button, as Slack sends it.
-func (f *fakeSlack) payload(person, actionID, value string) string {
-	raw, _ := json.Marshal(map[string]any{"type": "block_actions",
+// slackPayload is the payload of a click on a button, as Slack sends it in an interactive
+// envelope. base is the address of the fake, where the response_url is.
+func slackPayload(base, person, actionID, value string) map[string]any {
+	return map[string]any{"type": "block_actions",
 		"user":         map[string]any{"id": "U" + strings.ToUpper(person), "username": person},
 		"team":         map[string]any{"id": "T0ACME", "domain": "acme"},
-		"response_url": f.url + "/response",
-		"actions":      []map[string]any{{"type": "button", "action_id": actionID, "value": value}}})
-	return "payload=" + url.QueryEscape(string(raw))
+		"response_url": base + slacktest.ResponsePath,
+		"actions":      []map[string]any{{"type": "button", "action_id": actionID, "value": value}}}
 }
 
-func slackSignature(secret, stamp, body string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte("v0:" + stamp + ":" + body))
-	return "v0=" + hex.EncodeToString(mac.Sum(nil))
+func (f *fakeSlack) payload(person, actionID, value string) map[string]any {
+	return slackPayload(f.url, person, actionID, value)
 }
 
-// deliver posts a body to the interactivity endpoint with these headers.
-func (f *fakeSlack) deliver(body string, headers map[string]string) int {
-	request, err := http.NewRequest(http.MethodPost, f.w.url+SlackPath, strings.NewReader(body))
-	if err != nil {
-		f.t.Error(err)
-		return 0
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	for name, value := range headers {
-		request.Header.Set(name, value)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		f.t.Error(err)
-		return 0
-	}
-	response.Body.Close()
-	return response.StatusCode
-}
-
-// signedHeaders returns the headers of a request that Slack signed now.
-func signedHeaders(body string) map[string]string {
-	stamp := strconv.FormatInt(time.Now().Unix(), 10)
-	return map[string]string{"X-Slack-Request-Timestamp": stamp,
-		"X-Slack-Signature": slackSignature(slackSecret, stamp, body)}
-}
-
-// clickBody is the body of a click on a decision of the newest request of a work item. A
-// request with no such button gets a made-up value, as a forged click has.
-func (f *fakeSlack) clickBody(person, id, decision string) string {
+// clickPayload is the payload of a click on a decision of the newest request of a work
+// item. A request with no such button gets a made-up value, as a forged click has.
+func (f *fakeSlack) clickPayload(person, id, decision string) map[string]any {
 	actionID := map[string]string{"approve": slackApprove, "reject": slackReject}[decision]
 	value := f.newest(id)[actionID]
 	if value == "" {
@@ -165,17 +130,39 @@ func (f *fakeSlack) clickBody(person, id, decision string) string {
 	return f.payload(person, actionID, value)
 }
 
-func (f *fakeSlack) fire(person, id, decision string) {
-	body := f.clickBody(person, id, decision)
-	if status := f.deliver(body, signedHeaders(body)); status != http.StatusOK {
-		f.t.Errorf("slack: a signed click answered %d", status)
+// socket waits for the Socket Mode connection of the app and returns it.
+func (f *fakeSlack) socket() *slacktest.Socket {
+	var socket *slacktest.Socket
+	waitFor(f.t, "the Socket Mode connection of the app", func() bool {
+		socket = f.server.Newest()
+		return socket != nil
+	})
+	return socket
+}
+
+// deliver sends an envelope to the app and waits for its ack. It returns the envelope_id.
+// It reports a failure with Error, because a test can call it from another goroutine.
+func (f *fakeSlack) deliver(kind string, payload any) string {
+	id, err := f.socket().Send(kind, payload)
+	if err != nil {
+		f.t.Errorf("slack: send an envelope: %v", err)
+		return ""
 	}
+	waitFor(f.t, "the ack of the envelope", func() bool {
+		_, acked := f.server.Acked(id)
+		return acked
+	})
+	return id
+}
+
+func (f *fakeSlack) fire(person, id, decision string) {
+	f.deliver("interactive", f.clickPayload(person, id, decision))
 }
 
 func (f *fakeSlack) answers() []string {
 	texts := []string{}
-	for _, call := range f.calls.to("/response") {
-		text, _ := call.body["text"].(string)
+	for _, call := range f.server.Calls("response") {
+		text, _ := call.Body["text"].(string)
 		texts = append(texts, text)
 	}
 	return texts
@@ -183,8 +170,8 @@ func (f *fakeSlack) answers() []string {
 
 func (f *fakeSlack) closed() []string {
 	texts := []string{}
-	for _, call := range f.calls.to("chat.update") {
-		texts = append(texts, call.text)
+	for _, call := range f.server.Calls("chat.update") {
+		texts = append(texts, call.Raw)
 	}
 	return texts
 }

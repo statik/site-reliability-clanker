@@ -61,7 +61,7 @@ var scopePaths = []string{
 	"GET /git/" + orchestrator.PlatformRepo + ".git/info/refs?service=git-receive-pack",
 	"POST /git/" + orchestrator.PlatformRepo + ".git/git-receive-pack",
 	"GET /healthz", "GET /auth/login", "POST /runner/v1/job", "POST " + CollectorPath,
-	"POST " + chatops.SlackPath, "GET /", "GET /work/WI-0001", "POST /mcp/",
+	"POST " + chatops.TeamsPath, "GET /", "GET /work/WI-0001", "POST /mcp/",
 	"POST /mcp/tools", "POST /MCP", "POST /mcp/../api/v1/me", "POST /api/v1/mcp",
 }
 
