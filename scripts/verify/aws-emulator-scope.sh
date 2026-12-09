@@ -363,6 +363,10 @@ aws iam get-role --role-name "${other_env_role}" >/dev/null ||
 echo "== IAM: the service-linked roles that the layers may make"
 # Before EKS makes a node group, it checks with the rights of the caller that the
 # service-linked role of node groups exists. The administrator makes each role that is absent.
+# AWS puts a service-linked role below /aws-service-role/<service>/, and the policies of the
+# appliers name that path. The names of the roles whose ARN has that path go into
+# slr_with_path; the check of GetRole on another role tests the emulator, not the policies.
+slr_with_path=""
 for pair in eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup \
   rds.amazonaws.com/AWSServiceRoleForRDS; do
   if aws iam get-role --role-name "${pair#*/}" >/dev/null 2>&1; then
@@ -371,13 +375,27 @@ for pair in eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup \
     aws iam create-service-linked-role --aws-service-name "${pair%/*}" >/dev/null
     made_service_linked_roles="${made_service_linked_roles} ${pair#*/}"
   fi
+  arn="$(aws iam get-role --role-name "${pair#*/}" --query Role.Arn --output text)"
+  case "${arn}" in
+  *":role/aws-service-role/${pair%/*}/${pair#*/}") slr_with_path="${slr_with_path} ${pair#*/}" ;;
+  *) echo "WORKAROUND for the emulator: the role ${pair#*/} has the ARN ${arn}, not below" \
+    "/aws-service-role/${pair%/*}/, so the check of the right to read it is skipped" ;;
+  esac
 done
-allowed cluster "${cluster}" "read the service-linked role of EKS node groups" \
-  aws iam get-role --role-name AWSServiceRoleForAmazonEKSNodegroup
+case " ${slr_with_path} " in
+*" AWSServiceRoleForAmazonEKSNodegroup "*)
+  allowed cluster "${cluster}" "read the service-linked role of EKS node groups" \
+    aws iam get-role --role-name AWSServiceRoleForAmazonEKSNodegroup
+  ;;
+esac
 refused cluster "${cluster}" "read the service-linked role of RDS" \
   aws iam get-role --role-name AWSServiceRoleForRDS
-allowed data "${data}" "read the service-linked role of RDS" \
-  aws iam get-role --role-name AWSServiceRoleForRDS
+case " ${slr_with_path} " in
+*" AWSServiceRoleForRDS "*)
+  allowed data "${data}" "read the service-linked role of RDS" \
+    aws iam get-role --role-name AWSServiceRoleForRDS
+  ;;
+esac
 
 echo "== the data of other services: a secret, log events, a parameter"
 for who in data cluster runbook planner; do
