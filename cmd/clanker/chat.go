@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/statik/site-reliability-clanker/internal/api"
 	"github.com/statik/site-reliability-clanker/internal/chatops"
@@ -19,12 +20,14 @@ import (
 // tier T2 change inside that platform, and the app takes the place of the webhook. Without
 // them the platform gets the webhook message with a link, as before.
 //
-// The signing secret, the bot token and the app secret are secrets: on a cloud account they
+// The two Slack tokens and the app secret of Teams are secrets: on a cloud account they
 // must come from a secret store and not from the environment of the image.
 const (
-	slackSigningSecretEnv = "CLANKER_SLACK_SIGNING_SECRET"
-	slackBotTokenEnv      = "CLANKER_SLACK_BOT_TOKEN"
-	slackChannelEnv       = "CLANKER_SLACK_CHANNEL"
+	// slackBotTokenEnv (xoxb-) posts the messages. slackAppTokenEnv (xapp-) is the app-level
+	// token that opens the Socket Mode connection, where the clicks come.
+	slackBotTokenEnv = "CLANKER_SLACK_BOT_TOKEN"
+	slackAppTokenEnv = "CLANKER_SLACK_APP_TOKEN"
+	slackChannelEnv  = "CLANKER_SLACK_CHANNEL"
 	// slackAPIURLEnv is the address of the Slack Web API. It is for a check with a stand-in
 	// for Slack. Empty selects the real Slack.
 	slackAPIURLEnv    = "CLANKER_SLACK_API_URL"
@@ -67,8 +70,7 @@ func platformSettings(platform string, names ...string) (map[string]string, erro
 // buildChat makes the chat apps that the settings ask for. Chat approval needs the sign-in,
 // because a person links a chat account through it.
 func buildChat(c *components, o options) (*chatApps, error) {
-	slack, err := platformSettings("Slack", slackSigningSecretEnv, slackBotTokenEnv,
-		slackChannelEnv)
+	slack, err := platformSettings("Slack", slackBotTokenEnv, slackAppTokenEnv, slackChannelEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +103,7 @@ func newChatApps(service *chatops.Service, slack, teams map[string]string) (*cha
 	var err error
 	if slack != nil {
 		apps.slack, err = chatops.NewSlack(service, chatops.SlackConfig{
-			SigningSecret: slack[slackSigningSecretEnv], BotToken: slack[slackBotTokenEnv],
+			BotToken: slack[slackBotTokenEnv], AppToken: slack[slackAppTokenEnv],
 			Channel: slack[slackChannelEnv], APIURL: slack[slackAPIURLEnv]})
 		if err != nil {
 			return nil, err
@@ -130,25 +132,29 @@ func (a *chatApps) adapters(slack, teams notify.Adapter) (notify.Adapter, notify
 	return slack, teams
 }
 
-// run keeps the posted requests up to date until ctx ends. It does nothing when no chat
-// app is configured.
+// run keeps the Socket Mode connection of the Slack app and the posted requests up to date
+// until ctx ends. It does nothing when no chat app is configured.
 func (a *chatApps) run(ctx context.Context) {
-	if a != nil {
-		a.service.Run(ctx)
+	if a == nil {
+		return
 	}
+	var slack sync.WaitGroup
+	if a.slack != nil {
+		slack.Go(func() { a.slack.Run(ctx) })
+	}
+	a.service.Run(ctx)
+	slack.Wait()
 }
 
-// serve adds the endpoints of the chat platforms and the link page to the API. The link
-// page is below /auth/ and asks for a browser session itself.
+// serve adds the endpoint of Teams and the link page to the API. The link page is below
+// /auth/ and asks for a browser session itself. Slack has no endpoint: its clicks come over
+// the Socket Mode connection that the core opens.
 func (a *chatApps) serve(server *api.Server, sessions *signin.Service) {
 	a.service.Sessions = sessions
 	auth := http.NewServeMux()
 	auth.Handle("/auth/chat-link", a.service.LinkHandler())
 	auth.Handle("/auth/", server.SignIn)
 	server.SignIn = auth
-	if a.slack != nil {
-		server.Slack = a.slack
-	}
 	if a.teams != nil {
 		server.Teams = a.teams
 	}

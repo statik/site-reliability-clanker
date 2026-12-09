@@ -1,8 +1,10 @@
 // Package chatops lets a person approve or reject a change inside Slack or Microsoft Teams.
 //
 // A chat account is linked once to a person through the sign-in of the control plane. After
-// that, each click is verified with the signature of the chat platform and mapped to the
-// user with the email address of that person. The decision goes through
+// that, each click is mapped to the user with the email address of that person. A click of
+// Teams is verified with the signature of the platform. A click of Slack comes over the
+// Socket Mode connection that the core opened to Slack with the app-level token, so the
+// core needs no address that Slack can reach. The decision goes through
 // orchestrator.Decide, the same code as the dashboard, and the audit event of the decision
 // records the chat account next to the user.
 //
@@ -37,7 +39,7 @@ var chatTiers = []string{"T0", "T1", "T2"}
 // labels are the names of the platforms as a person reads them.
 var labels = map[string]string{"slack": "Slack", "teams": "Microsoft Teams"}
 
-// Account is an account on a chat platform, as the platform names it in a signed request.
+// Account is an account on a chat platform, as the platform names it in a click.
 type Account struct {
 	// Platform is "slack" or "teams".
 	Platform string
@@ -122,8 +124,8 @@ func New(db *sql.DB, orch *orchestrator.Orchestrator, log *audit.Log, publicURL 
 
 func (s *Service) workLink(workItem string) string { return s.public + "/work/" + workItem }
 
-// Click is one click on Approve or Reject in a chat, after the adapter verified the
-// signature of the platform.
+// Click is one click on Approve or Reject in a chat, after the adapter verified that it
+// comes from the platform.
 type Click struct {
 	Account  Account
 	WorkItem string

@@ -62,10 +62,10 @@ type Server struct {
 	// Tokens makes, lists and revokes the tokens of programs. It is set together with
 	// Identify; nil answers that there are no tokens.
 	Tokens TokenStore
-	// Slack and Teams are the endpoints where a chat platform sends the clicks of people.
-	// No user is signed in there: each handler accepts only a request that its platform
-	// signed. Nil leaves the endpoint out.
-	Slack http.Handler
+	// Teams is the endpoint where Microsoft Teams sends the clicks of people. No user is
+	// signed in there: the handler accepts only a request that the platform signed. Nil
+	// leaves the endpoint out. Slack has no endpoint: its clicks come over the Socket Mode
+	// connection that the core opens.
 	Teams http.Handler
 	// LocalModel starts and stops the model server on the machine of the control plane.
 	// Nil on a target that cannot start a program: the settings then say that the local
@@ -309,11 +309,8 @@ func (s *Server) Handler() (http.Handler, error) {
 	return s.gate(mux), nil
 }
 
-// chatRoutes adds the endpoints of the chat platforms that are configured.
+// chatRoutes adds the endpoint of Teams when it is configured.
 func (s *Server) chatRoutes(mux *http.ServeMux) {
-	if s.Slack != nil {
-		mux.Handle(chatops.SlackPath, s.Slack)
-	}
 	if s.Teams != nil {
 		mux.Handle(chatops.TeamsPath, s.Teams)
 	}
@@ -325,14 +322,14 @@ func (s *Server) getAuth(*http.Request) (any, error) {
 }
 
 // open reports whether a path needs no signed-in user: the health path, the sign-in, the
-// runner path, where each request carries the token of one job, the two endpoints of the
-// chat platforms, where each request carries the signature of the platform, the path of
-// the collectors, where each request carries the token of one environment, and the MCP
-// path, whose handler checks the bearer token of each request itself.
+// runner path, where each request carries the token of one job, the endpoint of Teams,
+// where each request carries the signature of the platform, the path of the collectors,
+// where each request carries the token of one environment, and the MCP path, whose handler
+// checks the bearer token of each request itself.
 func open(path string) bool {
 	return path == "/healthz" || strings.HasPrefix(path, "/auth/") ||
-		strings.HasPrefix(path, "/runner/v1/") || path == chatops.SlackPath ||
-		path == chatops.TeamsPath || path == CollectorPath || path == MCPPath
+		strings.HasPrefix(path, "/runner/v1/") || path == chatops.TeamsPath ||
+		path == CollectorPath || path == MCPPath
 }
 
 // gitPush reports whether a request is a part of a push with the git client: the list of

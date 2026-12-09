@@ -125,7 +125,7 @@ func newWorld(t *testing.T) *world {
 	w.service.Sessions = sessions
 	mux.Handle("/auth/chat-link", w.service.LinkHandler())
 	mux.Handle("/auth/", sessions.Handler())
-	w.slack = newFakeSlack(t, w, mux)
+	w.slack = newFakeSlack(t, w)
 	w.teams = newFakeTeams(t, w, mux)
 
 	for _, u := range [][4]string{{"alice", "Alice Ng", "approver", "alice@example.com"},
@@ -163,14 +163,24 @@ func runLoop(t *testing.T, loop func(context.Context)) (halt func()) {
 
 func (w *world) eventually(what string, condition func() bool) {
 	w.t.Helper()
+	if !waitFor(w.t, what, condition) {
+		w.t.FailNow()
+	}
+}
+
+// waitFor waits up to 10 seconds for a condition. It reports a failure with Error and
+// returns false, because a test can call it from another goroutine.
+func waitFor(t *testing.T, what string, condition func() bool) bool {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if condition() {
-			return
+			return true
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
-	w.t.Fatalf("did not happen in 10 seconds: %s", what)
+	t.Errorf("did not happen in 10 seconds: %s", what)
+	return false
 }
 
 // workItem makes a work item that waits for approval, with one saved plan that changes
