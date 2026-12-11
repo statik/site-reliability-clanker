@@ -338,8 +338,9 @@ func TestSaveWritesTheSettingsAndKeepsTheConnectionOfTheTest(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := r.saved(slacktest.Channel)
-	got := [...]string{status.Channel, status.ChannelName, status.Workspace}
-	check(t, got == [...]string{slacktest.Channel, "changes", "Acme"}, "after Save: %v", got)
+	got := [...]string{status.Channel, status.ChannelName, status.Workspace, status.BotName}
+	check(t, got == [...]string{slacktest.Channel, "changes", "Acme", "src"}, "after Save: %v",
+		got)
 	want := map[string]string{ownsettings.SlackBotToken: slackToken,
 		ownsettings.SlackAppToken: slackAppToken, ownsettings.SlackChannel: slacktest.Channel}
 	check(t, maps.Equal(r.store.settings(), want), "the settings: %v", r.store.settings())
