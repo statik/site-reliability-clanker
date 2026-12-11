@@ -173,7 +173,7 @@ func (m *SlackControl) clicked(n slackNotice) string {
 }
 
 // stoppedBySlack stops the app that Slack refused for good. The saved app moves to
-// Disconnected, and the notifications go to the webhook again. The event is recorded under
+// Disconnected, and nothing goes to Slack after it. The event is recorded under
 // the lock, so that a status of Disconnected always has its event.
 func (m *SlackControl) stoppedBySlack(from *Slack, reason error) {
 	m.mu.Lock()

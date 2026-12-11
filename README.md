@@ -132,7 +132,7 @@ takes about ten minutes, because it downloads the cluster image.
 | http://127.0.0.1:7070 | S.R.C. dashboard |
 | http://localhost:8088 | Paperboat, after the first deployment is approved and applied |
 | http://127.0.0.1:8025 | Mailpit: the local inbox for notification email |
-| http://127.0.0.1:7071 | Webhook sink: the local stand-in for Slack, Teams and Discord |
+| http://127.0.0.1:7071 | Webhook sink: the local stand-in for the webhooks of Teams and Discord |
 
 1. Open the dashboard. One work item waits: the blank-slate deployment.
 2. Select the user `alice` in the header and approve it. Then select `bob` and approve it.
@@ -162,6 +162,16 @@ To remove the environment, its history and its saved setup:
 ```
 ./bin/clanker reset
 ```
+
+## Approval and questions in Slack
+
+With the Slack app, a person approves or rejects a change of tier T2 or lower in Slack, and
+asks S.R.C. about a change in the thread of its request. An admin sets up the app in
+**Settings**, **Slack** of the dashboard while the control plane runs. Slack needs no
+address of the control plane: the control plane connects to Slack over Socket Mode. The
+Slack app is the only way that S.R.C. posts in Slack, and it needs the sign-in of the
+control plane. A Teams bot takes approvals in Microsoft Teams. Nothing has run against the
+real Slack or a real Teams tenant yet. `ops/chat/README.md` has the setup.
 
 ## The agent and the model
 

@@ -210,19 +210,17 @@ func newChatApps(service *chatops.Service, slack chatops.SlackSettings,
 	return apps, nil
 }
 
-// adapters returns the adapter of Slack and of Teams for the notifier. A chat app takes
-// the place of the webhook of its platform, so that one event gives one message there. The
-// control of the Slack app sends with the webhook while no app runs.
-func (a *chatApps) adapters(slack, teams notify.Adapter) (notify.Adapter, notify.Adapter) {
+// adapters returns the adapter of Slack and of Teams for the notifier. Slack is the
+// control of the Slack app, or nil with no chat apps. The Teams app takes the place of the
+// webhook of Teams, so that one event gives one message there.
+func (a *chatApps) adapters(teams notify.Adapter) (notify.Adapter, notify.Adapter) {
 	if a == nil {
-		return slack, teams
+		return nil, teams
 	}
-	a.slack.Webhook = slack
-	slack = a.slack
 	if a.teams != nil {
 		teams = a.teams
 	}
-	return slack, teams
+	return a.slack, teams
 }
 
 // run keeps the Socket Mode connection of the Slack app and the posted requests up to date

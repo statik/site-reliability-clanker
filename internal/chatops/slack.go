@@ -172,12 +172,12 @@ func (s *Slack) Targets(string) []string {
 }
 
 // Send implements notify.Adapter. A request for approval gets the actions. Every other
-// notification is the message that the webhook sends, posted by the app.
+// notification gets the title, the body, the facts and the link (slackNotification).
 func (s *Slack) Send(ctx context.Context, _ string, m notify.Message) error {
 	if m.Event == "approval.requested" && m.WorkItem != "" {
 		return s.service.announce(ctx, s, m)
 	}
-	payload := notify.Slack{}.Payload(m)
+	payload := slackNotification(m)
 	payload["channel"] = s.config.Channel
 	_, err := s.call(ctx, s.config.BotToken, "chat.postMessage", payload)
 	return err

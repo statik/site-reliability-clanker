@@ -57,44 +57,6 @@ func severityColor(severity string) (hex string, decimal int) {
 	}
 }
 
-// Slack sends Block Kit messages to an incoming webhook.
-type Slack struct{ WebhookURL string }
-
-// Channel implements Adapter.
-func (Slack) Channel() string { return "slack" }
-
-// Targets implements Adapter.
-func (s Slack) Targets(string) []string { return []string{"webhook at " + hostOf(s.WebhookURL)} }
-
-// Payload builds the Block Kit body.
-func (Slack) Payload(m Message) map[string]any {
-	fields := []map[string]any{}
-	for _, f := range m.Facts {
-		fields = append(fields, map[string]any{"type": "mrkdwn",
-			"text": fmt.Sprintf("*%s*\n%s", f[0], f[1])})
-	}
-	blocks := []map[string]any{
-		{"type": "header", "text": map[string]any{"type": "plain_text", "text": truncate(m.Title, 150)}},
-	}
-	if m.Body != "" {
-		blocks = append(blocks, map[string]any{"type": "section",
-			"text": map[string]any{"type": "mrkdwn", "text": m.Body}})
-	}
-	for start := 0; start < len(fields); start += 10 {
-		end := min(start+10, len(fields))
-		blocks = append(blocks, map[string]any{"type": "section", "fields": fields[start:end]})
-	}
-	blocks = append(blocks, map[string]any{"type": "actions", "elements": []map[string]any{{
-		"type": "button", "text": map[string]any{"type": "plain_text", "text": "Open in S.R.C."},
-		"url": m.Link}}})
-	return map[string]any{"text": m.Title, "blocks": blocks}
-}
-
-// Send implements Adapter.
-func (s Slack) Send(ctx context.Context, _ string, m Message) error {
-	return postJSON(ctx, s.WebhookURL, s.Payload(m))
-}
-
 // Teams sends Adaptive Cards to a Workflows webhook.
 type Teams struct{ WebhookURL string }
 

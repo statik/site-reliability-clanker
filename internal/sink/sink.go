@@ -1,6 +1,6 @@
-// Package sink is a local stand-in for Slack, Microsoft Teams and Discord. It accepts the
-// same webhook payloads and shows what arrived, so the notifier adapters run end to end
-// without real channels.
+// Package sink is a local stand-in for the webhooks of Microsoft Teams and Discord. It
+// accepts the same webhook payloads and shows what arrived, so the notifier adapters run end
+// to end without real channels. Slack has no webhook: the Slack app posts there.
 package sink
 
 import (
@@ -33,12 +33,12 @@ var page = template.Must(template.New("sink").Parse(`<!doctype html>
 body{font-family:'IBM Plex Sans',Helvetica,Arial,sans-serif;background:#f4f4f4;color:#161616;margin:0;padding:32px}
 h1{font-weight:300;margin:0 0 4px} p{color:#525252;margin:0 0 24px}
 .msg{background:#fff;border-left:4px solid #0f62fe;padding:16px;margin-bottom:16px}
-.slack{border-color:#4a154b}.teams{border-color:#4b53bc}.discord{border-color:#5865f2}
+.teams{border-color:#4b53bc}.discord{border-color:#5865f2}
 .meta{font-size:12px;color:#525252;text-transform:uppercase;letter-spacing:.32px;margin-bottom:8px}
 pre{font-family:'IBM Plex Mono',monospace;font-size:12px;white-space:pre-wrap;word-break:break-word;margin:0;max-height:320px;overflow:auto}
 </style></head><body>
 <h1>Webhook sink</h1>
-<p>Local stand-in for Slack, Microsoft Teams and Discord. {{len .}} payloads received, newest first.</p>
+<p>Local stand-in for Microsoft Teams and Discord. {{len .}} payloads received, newest first.</p>
 {{range .}}<div class="msg {{.Channel}}"><div class="meta">{{.Channel}} · {{.At}}</div><pre>{{printf "%s" .Payload}}</pre></div>{{end}}
 </body></html>`))
 

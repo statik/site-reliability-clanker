@@ -250,12 +250,12 @@ jq -n --arg db "postgres://postgres:${db_password}@${db_address}/clanker?sslmode
   --arg key "$("${repo}/scripts/verify/signing-key.sh")" --arg idp "${idp}" \
   --arg base "${base}" --arg core "http://host.docker.internal:${port}" \
   --arg bootstrap "${bootstrap}" --arg runner "${runner}" --arg variables "${variables}" \
-  --arg slack "${aws}/hooks/slack" --arg client_secret "${client_secret}" '{
+  --arg discord "${aws}/hooks/discord" --arg client_secret "${client_secret}" '{
   CLANKER_DATABASE_URL: $db, CLANKER_SIGNING_KEY: $key, CLANKER_OIDC_ISSUER: $idp,
   CLANKER_OIDC_CLIENT_ID: "clanker", CLANKER_OIDC_CLIENT_SECRET: $client_secret,
   CLANKER_PUBLIC_URL: $base, CLANKER_ADMIN_EMAIL: "admin@example.com",
   CLANKER_T3_APPROVERS: "1", CLANKER_CORE_URL: $core, CLANKER_AWS_BOOTSTRAP: $bootstrap, CLANKER_AWS_RUNNER: $runner,
-  CLANKER_AWS_LAYER_VARIABLES: $variables, CLANKER_SLACK_WEBHOOK: $slack,
+  CLANKER_AWS_LAYER_VARIABLES: $variables, CLANKER_DISCORD_WEBHOOK: $discord,
   CLANKER_LLM_PROVIDER: "bedrock", CLANKER_LLM_MODEL: "global.anthropic.claude-sonnet-5-5",
   CLANKER_LLM_MODEL_EXPLAINER: "us.anthropic.claude-haiku-5-5"} |
   {"/src/check": ., "/src/standby": del(.CLANKER_AWS_RUNNER),
@@ -399,8 +399,8 @@ failed="$(sql "SELECT type || ': ' || summary FROM events WHERE type LIKE '%.fai
   fail "the core sent email with no CLANKER_SMTP_ADDR"
 links="$(jq -rs '[.[] | select(.service == "webhook") | .detail.body] | join("\n")' "${record}")"
 grep -q "${base}/work/${item}" <<<"${links}" ||
-  fail "no Slack message has a link to ${base}/work/${item}"
-if grep -q "127.0.0.1:${port}" <<<"${links}"; then fail "a Slack message links to the listen address"; fi
+  fail "no Discord message has a link to ${base}/work/${item}"
+if grep -q "127.0.0.1:${port}" <<<"${links}"; then fail "a Discord message links to the listen address"; fi
 
 echo "== the variables of the collector in 40-platform"
 platform="$(sql "SELECT outputs FROM layer_outputs WHERE env = '${env_name}' AND layer = '40-platform'")"

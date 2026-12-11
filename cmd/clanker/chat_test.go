@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/statik/site-reliability-clanker/internal/chatops"
 	"github.com/statik/site-reliability-clanker/internal/chatops/slacktest"
 	"github.com/statik/site-reliability-clanker/internal/forge"
+	"github.com/statik/site-reliability-clanker/internal/notify"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/ownsettings"
 	"github.com/statik/site-reliability-clanker/internal/signin"
@@ -291,5 +294,32 @@ func TestTheLowerLimitOfQuestionsIsForAStandInForSlackOnly(t *testing.T) {
 			t.Errorf("%v: %d, %v; want %d and an error with %q", tc.settings, got, err, tc.want,
 				tc.err)
 		}
+	}
+}
+
+func TestOnlyTheSlackAppSendsToSlack(t *testing.T) {
+	where := channelTargets("local", "127.0.0.1:7071", environment(nil))
+	names := func(channels []notify.Adapter) []string {
+		got := []string{}
+		for _, channel := range channels {
+			got = append(got, channel.Channel())
+		}
+		return got
+	}
+	if got := names(channelAdapters(&components{}, where)); !slices.Equal(got,
+		[]string{"email", "teams", "discord"}) {
+		t.Errorf("the channels with no chat app: %v, want no Slack", got)
+	}
+	apps, err := newChatApps(chatops.New(nil, nil, nil, ""), chatops.SlackSettings{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channels := channelAdapters(&components{chat: apps}, where)
+	if got := names(channels); !slices.Equal(got, []string{"email", "slack", "teams", "discord"}) {
+		t.Fatalf("the channels with the chat apps: %v", got)
+	}
+	err = channels[1].Send(t.Context(), "approvers", notify.Message{Title: "t"})
+	if !errors.Is(err, notify.ErrNotConfigured) {
+		t.Errorf("Slack with no app: %v, want notify.ErrNotConfigured", err)
 	}
 }

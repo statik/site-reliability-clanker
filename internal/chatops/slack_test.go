@@ -2,6 +2,8 @@ package chatops
 
 import (
 	"context"
+	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +152,30 @@ func TestASavedSlackAppWithAMissingOrWrongTokenIsRefused(t *testing.T) {
 // failure is a notification that asks for no decision. Its delivery needs only the Web API.
 var failure = notify.Message{Event: "apply.failed", WorkItem: "WI-0001",
 	Title: "Apply of 50-app failed", Facts: [][2]string{{"Work item", "WI-0001"}}}
+
+func TestANotificationInSlackHasTheFactsAndTheLinkAndNoDecision(t *testing.T) {
+	adapter, server, _ := newSlackApp(t, New(nil, nil, nil, "https://clanker.example"))
+	m := notify.Message{Event: "apply.failed", WorkItem: "WI-0001",
+		Title: "Apply of 50-app failed", Body: "The plan of 50-app & 40-platform <changed>.",
+		Link:  "https://clanker.example/work/WI-0001",
+		Facts: [][2]string{{"Work item", "WI-0001"}, {"Layer", "50-app"}}}
+	if err := adapter.Send(t.Context(), "approvers", m); err != nil {
+		t.Fatal(err)
+	}
+	calls := server.Calls("chat.postMessage")
+	if len(calls) != 1 {
+		t.Fatalf("%d calls of chat.postMessage, want 1", len(calls))
+	}
+	text := fmt.Sprint(calls[0].Body["blocks"])
+	for _, want := range []string{"Apply of 50-app failed", "*Layer*\n50-app",
+		"&amp; 40-platform &lt;changed&gt;", "url:" + m.Link} {
+		check(t, strings.Contains(text, want), "the message lacks %q: %s", want, text)
+	}
+	decision := regexp.MustCompile(slackApprove + "|" + slackReject + "|" + slackAsk)
+	check(t, !decision.MatchString(text), "a notification has a decision: %s", text)
+	check(t, fmt.Sprint(calls[0].Body["channel"], " ", calls[0].Body["text"]) ==
+		"#changes "+m.Title, "the message: %v", calls[0].Body)
+}
 
 func TestSlackWaitsAsRetryAfterAsksAndSendsAgain(t *testing.T) {
 	adapter, server, _ := newSlackApp(t, New(nil, nil, nil, "https://clanker.example"))

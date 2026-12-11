@@ -1,22 +1,16 @@
 # Chat apps for approval in Slack and Microsoft Teams
 
-With these apps a person approves or rejects a tier T2 change inside the chat. A tier T3
-change shows its summary and a link, and is decided on the dashboard.
+With these apps a person approves or rejects a change of tier T2 or lower inside the chat. A
+tier T3 change shows its summary and a link, and is decided on the dashboard. In Slack a
+person can also ask S.R.C. about the change in the thread of its request.
 
-**Not tested against the real platforms.** The code was tested only with a fake Slack, a fake
-Bot Connector and test keys. Nobody installed these manifests in a real workspace or tenant
-yet. Expect to correct details at the first real installation.
+**Nothing has run against the real Slack or a real Teams tenant yet.** The code ran only
+against a fake Slack (`internal/chatops/slacktest`), a fake Bot Connector and test keys.
+Expect to correct details at the first real installation.
 
 Chat approval needs the sign-in of the control plane (`CLANKER_OIDC_ISSUER` and the other
 sign-in settings), because a person links a chat account through it. The control plane
 does not start when a chat app is configured and the sign-in is not.
-
-The Slack app needs no address that Slack can reach. The control plane opens a Socket Mode
-connection to Slack (a WebSocket) with the app-level token, and each click comes over that
-connection. The control plane needs only outbound HTTPS to `slack.com`.
-
-The Teams bot is different: Microsoft sends each click to the address of the control plane
-(`CLANKER_PUBLIC_URL`), so that address must be reachable from the internet over HTTPS.
 
 People open the link page in a browser, so `CLANKER_PUBLIC_URL` must be the address of the
 dashboard as a browser opens it, for both platforms.
@@ -30,18 +24,30 @@ dashboard as a browser opens it, for both platforms.
    the email address on the page, and confirms.
 4. The person clicks again. The decision is recorded as the user with that email address.
    The role of that user decides whether the person can approve.
-5. The message changes for everybody: it shows who decided and when, and has no button.
+5. The message changes for everybody: it shows who decided and when, and has no decision
+   button.
 
 A person sees and removes the linked accounts at `CLANKER_PUBLIC_URL/auth/chat-link`.
 
-In Slack, Reject opens a form, and the person must give a reason (see "The request in
-Slack"). In Teams a rejection has a fixed comment, because a button of a card has no text
-field. To give a reason there, reject on the dashboard.
+In Slack, Reject opens a form, and the person must give a reason. In Teams a rejection has
+a fixed comment, because a button of a card has no text field. To give a reason there,
+reject on the dashboard.
 
 ## Slack
 
+The Slack app is the only way that S.R.C. posts in Slack. With no app, nothing goes to
+Slack: a notification for Slack is recorded as skipped. With the app, every Slack
+notification is a message of the app in its channel, and a request for approval has
+buttons.
+
+The app needs no address that Slack can reach. The control plane opens a Socket Mode
+connection to Slack (a WebSocket) with the app-level token, and each click and mention
+comes over that connection. The control plane needs only outbound HTTPS to `slack.com`.
+
+### Set up the app
+
 An admin sets up the app in the dashboard, in **Settings**, **Slack**, while the control
-plane runs:
+plane runs. No restart is needed.
 
 1. **Create.** The page shows the manifest of the app, with a copy button and a download,
    and the button **Create the Slack app**, which opens Slack with the manifest filled in.
@@ -61,13 +67,16 @@ plane runs:
    refused.
 4. **Test and save.** **Send a test message** posts a message with a Confirm button. Click
    Confirm in Slack: the page shows "Click received from <account>". Then select **Save**.
+   Save writes the three Slack settings into the store of the target (see "Secrets") and
+   turns the app on.
 
 After the setup the page shows the status: the workspace, the channel, the time since the
 connection opened, the reconnects in the last 24 hours, the last error and the warning.
 An admin has **Change channel** (steps 3 and 4), **Replace tokens** (steps 2 to 4) and
-**Disconnect**, which asks first. When the control plane does not write its Slack settings
-(`writable: false`), these buttons are off and the page says why. Other people see only the
-status.
+**Disconnect**, which asks first. Disconnect stops the app, revokes its bot token and clears
+the three settings; then nothing goes to Slack. When the control plane does not write its
+Slack settings (`writable: false`), these buttons are off and the page says why. Other
+people see only the status.
 
 Without the dashboard: open https://api.slack.com/apps, select **Create New App**, then
 **From a manifest**, and paste `slack/manifest.yaml`. Do step 2 in Slack, then give the two
@@ -80,7 +89,8 @@ these settings before it starts:
 | `CLANKER_SLACK_APP_TOKEN` | The app-level token of step 2 (`xapp-`). A secret |
 | `CLANKER_SLACK_CHANNEL` | The ID of the channel, for example `C0123456789` |
 
-On AWS and Google Cloud the settings go into the store of the home stack (see "Secrets").
+The control plane does not start when a saved token has the wrong prefix, for example when
+the two tokens are swapped.
 
 `slack/manifest.yaml` is the manifest of the environment `local`. The manifest of another
 environment differs only in the name. A test of `internal/chatops` fails when the file and
@@ -91,10 +101,69 @@ the app manifest reference (https://docs.slack.dev/reference/app-manifest). The 
 `https://api.slack.com/apps?new_app=1&manifest_json=<manifest>`, with the manifest
 URL-encoded. The control plane encodes a space as `%20`.
 
-While the app runs, it takes the place of `CLANKER_SLACK_WEBHOOK`: every Slack notification
-goes through the app. While no app runs, the notifications go to the webhook again, if it is
-set. The control plane does not start when a saved token has the wrong prefix, for example
-when the two tokens are swapped.
+### Requests and decisions in Slack
+
+The request for approval has the title, the sentence and these fields, with the values of
+the page of the work item: Environment, Layer, Tier, Destroys or replaces (the number and
+at most 10 names), Approvals (such as "0 of 1"), and Proposed by and Branch for a change
+that a person pushed. Below them are the first 10 characters of the commit, the first 12
+of the binding and the time of the request. The buttons are Approve, Reject, Ask and Open
+in S.R.C. A request of tier T3 has only Ask and Open in S.R.C. Ask stays on a request that
+is over.
+
+- **Approve** shows a dialog of Slack before it sends the click. The dialog repeats what
+  the plans destroy or replace, or says that they destroy nothing.
+- **Reject** opens a form. The person chooses Reject or Request changes, and must give a
+  reason. A run of a runbook offers Reject alone, as its page on the dashboard does. A
+  form with no reason stays open with an error, and decides nothing. The reason is the
+  comment of the decision. The control plane checks the click before it opens the form: a
+  request that is over, for example because the plan changed, gets an answer and no form.
+- After a decision in Slack, the app posts it in the thread of the request, such as
+  "Approved by Alice Ng." or "Rejected by Alice Ng: not in the freeze", and the request
+  shows the outcome, Ask and the link. The person who decided gets the result in a message
+  that only that person sees.
+- A decision on the dashboard, through MCP or in Microsoft Teams also goes into the thread
+  of the newest request of the work item in Slack, such as "Approved by Bob Okafor on the
+  dashboard.", "Changes requested by Alice Ng through MCP with claude-code: pin the
+  version" or "Approved by Alice Ng in Microsoft Teams.". A decision through the API from
+  the phone app or with an API token also reads "on the dashboard". The core posts the
+  reply when it sees the event `approval.recorded`; a reply can be missing when the core
+  loses the event, and the request still changes.
+- A click or a form from another workspace than the one of the app decides nothing and
+  records `chat.refused` by `chatops`. A click gets an answer. A form stays open with an
+  error.
+
+Every other notification for Slack is a message of the app with the title, the text, the
+facts and Open in S.R.C., and no button that decides.
+
+### Ask in Slack
+
+A person asks S.R.C. about the work item of a request in the thread of the request:
+
+- **Ask** on the request opens a form with one question, at most 2000 characters. The
+  core checks the workspace, the link and the role first, as for Reject. The answer goes
+  into the thread: the app posts "*Alice Ng asked:* the question" with "Working…" at once,
+  then puts the answer in its place.
+- **A mention of the app** in a reply in the thread of a request is a question too. The app
+  posts "Working…" in the thread, then puts the answer in its place. A mention outside the
+  thread of a request gets a hint, which only the person sees: ask in the thread of a
+  request.
+
+The answer comes from the Ask of the page of the work item, from the records of that work
+item only, because everybody in the channel reads it: a question about other work, such as
+what waits for approval, gets the records of the work item. The question and the answer
+are also in the Ask of the page of the work item. The answer is scrubbed as a notification
+is. An answer longer than a Slack message (4000 characters) is cut, with a link to the page
+of the work item. The model calls count against the same daily limits as the Ask of the
+dashboard, and a question after the limit gets an answer that says so. In replay mode the
+answer is the list of the records.
+
+Only a linked account can ask: an account with no link gets the link, which only the
+person sees, and any role can ask. A person can ask 10 questions an hour in chat. A question
+over the limit gets the time to wait, which only the person sees. Each question records
+`chat.asked` with the person, the work item, the way (`form` or `mention`) and the length of
+the question, never the question or the answer. The Ask path of the agent records
+`agent.answered` with the question, as on the dashboard.
 
 ### The Slack settings of the API
 
@@ -132,7 +201,7 @@ The audit events: `chat.slack_configured`, `chat.slack_channel_changed`,
 `chat.slack_connection_failed`. Each names the actor, the workspace, the app and the
 channel, and none holds a token.
 
-The connection:
+### The connection
 
 - The control plane acknowledges each envelope of Slack at once, and decides the click
   after that. It drops an envelope that it got before.
@@ -144,73 +213,16 @@ The connection:
   the bot token (the event `tokens_revoked`) or uninstalls the app (`app_uninstalled`).
   Slack then shows Disconnected in the status, with the reason, and the audit log has
   `chat.slack_disconnected` by `chatops`. Fix the app, check the tokens and save again.
+  Until then nothing goes to Slack.
 - After 5 minutes with no connection, the audit log gets `chat.slack_connection_failed`,
   once for each loss.
 - When Slack answers a call of the Web API with 429, the control plane waits as
   `Retry-After` asks, for 30 seconds at most, and tries 3 times at most.
-
 - The posts of the app wait for their turn in each channel: one message a second in a
   channel, as Slack allows (https://docs.slack.dev/apis/web-api/rate-limits, read on
   2026-12-10). The posts of two channels do not wait for each other.
 
-### The request in Slack
-
-The request for approval has the title, the sentence and these fields, with the values of
-the page of the work item: Environment, Layer, Tier, Destroys or replaces (the number and
-at most 10 names), Approvals (such as "0 of 1"), and Proposed by and Branch for a change
-that a person pushed. Below them are the first 10 characters of the commit, the first 12
-of the binding and the time of the request. The buttons are Approve, Reject, Ask and Open
-in S.R.C. A request of tier T3 has only Ask and Open in S.R.C. Ask stays on a request that
-is over.
-
-- **Approve** shows a dialog of Slack before it sends the click. The dialog repeats what
-  the plans destroy or replace, or says that they destroy nothing.
-- **Reject** opens a form. The person chooses Reject or Request changes, and must give a
-  reason. A run of a runbook offers Reject alone, as its page on the dashboard does. A
-  form with no reason stays open with an error, and decides nothing. The reason is the
-  comment of the decision. The control plane checks the click before it opens the form: a
-  request that is over, for example because the plan changed, gets an answer and no form.
-- After a decision in Slack, the app posts it in the thread of the request, such as
-  "Approved by Alice Ng." or "Rejected by Alice Ng: not in the freeze", and the request
-  shows the outcome, Ask and the link. The person who decided gets the result in a message
-  that only that person sees. A decision on the dashboard, through MCP or in Microsoft
-  Teams also goes into the thread of the newest request of the work item in Slack, such as
-  "Approved by Bob Okafor on the dashboard.", "Changes requested by Alice Ng through MCP
-  with claude-code: pin the version" or "Approved by Alice Ng in Microsoft Teams.". The
-  core posts it when it sees the event `approval.recorded`; a reply can be missing when the
-  core loses the event, and the request still changes.
-- A click or a form from another workspace than the one of the app decides nothing and
-  records `chat.refused` by `chatops`. A click gets an answer. A form stays open with an
-  error.
-
-### Ask in Slack
-
-A person asks S.R.C. about the work item of a request in the thread of the request:
-
-- **Ask** on the request opens a form with one question, at most 2000 characters. The
-  core checks the workspace, the link and the role first, as for Reject. The answer goes
-  into the thread: the app posts "*Alice Ng asked:* the question" with "Working…" at once,
-  then puts the answer in its place.
-- **A mention of the app** in a reply in the thread of a request is a question too. The app
-  posts "Working…" in the thread, then puts the answer in its place. A mention outside the
-  thread of a request gets a hint, which only the person sees: ask in the thread of a
-  request.
-
-The answer comes from the Ask of the page of the work item, from the records of that work
-item only, because everybody in the channel reads it: a question about other work, such as
-what waits for approval, gets the records of the work item. The question and the answer
-are also in the Ask of the page of the work item. The answer is scrubbed as a notification
-is. An answer longer than a Slack message (4000 characters) is cut, with a link to the page
-of the work item. The model calls count against the same daily limits as the Ask of the
-dashboard, and a question after the limit gets an answer that says so. In replay mode the
-answer is the list of the records.
-
-Only a linked account can ask: an account with no link gets the link, which only the
-person sees, and any role can ask. A person can ask 10 questions an hour in chat. A question
-over the limit gets the time to wait, which only the person sees. Each question records
-`chat.asked` with the person, the work item, the way (`form` or `mention`) and the length of
-the question, never the question or the answer. The Ask path of the agent records
-`agent.answered` with the question, as on the dashboard.
+### Sources, checks and limits
 
 The sources (docs.slack.dev, read on 2026-12-10): the confirmation dialog object, the
 pages of modals, `views.open`, the view_submission payload, `chat.postEphemeral`, the
@@ -229,7 +241,7 @@ number of questions of a person in an hour for `chat_check.py`. The core takes i
 cannot give it.
 
 Limits: the app must be installed in one workspace. An installation for a whole Enterprise
-Grid organization is refused.
+Grid organization is refused. The app posts in one channel.
 
 ## Microsoft Teams
 
