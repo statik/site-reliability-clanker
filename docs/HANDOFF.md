@@ -59,7 +59,7 @@ ran on the local target.
 | Packs | Paperboat, nginx, Keycloak, JupyterHub and Coder on kind with `scripts/verify/pack_check.py`. See "Application packs" |
 | Wizard, local target | `web/scripts/setup-wizard-check.mjs` passed on 2026-11-30 (#201): the first deployment waited as T3 with one approver |
 | Google Cloud sign-in and survey | `web/scripts/setup-gcp-signin-check.mjs` passed on 2026-12-03 against the stand-in `scripts/verify/fakegoogle`, never against Google (#388): the sign-in, the project and the read-only survey. See "Google Cloud sign-in" |
-| Notifications | Email to Mailpit and Slack, Teams and Discord payloads to the local webhook sink. Approval in chat ran against a stand-in for Slack only (`scripts/verify/chat_check.py`). See "Approval in Slack" |
+| Notifications | Email to Mailpit, and Teams and Discord payloads to the local webhook sink. Slack gets messages only through the Slack app, which ran against a stand-in for Slack only (`scripts/verify/chat_check.py`). See "Approval in Slack" |
 | Audit | A hash chain. `fresh-run.sh`, `pack_check.py` and the other checks of a run verify it |
 | Dashboard | Served by the control plane at http://127.0.0.1:7070. `pnpm lint`, `tsc --noEmit` and 249 tests pass (#201) |
 | Evals | Inspect AI suite in `evals/`. Results in `evals/RESULTS.md`. CI does not run them |
@@ -2795,18 +2795,34 @@ unikernel.
 
 ## Approval in Slack
 
-Issue #499 has the design. Steps 1 to 5 of its build order are built: the Slack app gets
-each click over Socket Mode, the core has no endpoint for Slack, an admin sets up, changes
-and removes the app while the core runs, through the API or in Settings, Slack of the
-dashboard, a person approves with a dialog and rejects with a reason in a form, and a
-person asks about the work item of a request in its thread (see "The Slack settings of the
-API", "The settings that the core writes", "The Slack page of the dashboard", "Decisions in
-Slack" and "Ask in Slack").
+Issue #499 has the design. Its build order is built: the Slack app gets each click over
+Socket Mode, the core has no endpoint for Slack, an admin sets up, changes and removes the
+app while the core runs, through the API or in Settings, Slack of the dashboard, a person
+approves with a dialog and rejects with a reason in a form, a person asks about the work
+item of a request in its thread, and the incoming webhook of Slack is gone (see "The Slack
+settings of the API", "The settings that the core writes", "The Slack page of the
+dashboard", "Decisions in Slack" and "Ask in Slack"). Nothing has run against the real
+Slack yet: the live test of #499 is next.
 
 - The settings are `CLANKER_SLACK_BOT_TOKEN` (`xoxb-`), `CLANKER_SLACK_APP_TOKEN` (`xapp-`,
   scope `connections:write`) and `CLANKER_SLACK_CHANNEL`. The signing secret, the endpoint
-  `/chat/slack/interactions` and its exemption in the gate are gone. `CLANKER_SLACK_WEBHOOK`
-  stays until the live test (#499, step 6).
+  `/chat/slack/interactions` and its exemption in the gate are gone. So is
+  `CLANKER_SLACK_WEBHOOK` with the webhook adapter of Slack in `internal/notify`: the app is
+  the only way to Slack, and the local webhook sink takes only Teams and Discord. Every
+  notification for Slack other than a request is `slackNotification` of
+  `internal/chatops/slackmessage.go`, posted by the app, with its text escaped as a request
+  is. `GET /notifications` shows Slack with `configured: false` while no app runs
+  (`notify.Readier`).
+- What ran on 2026-12-11 for the removal of the webhook: `go test ./...`, and the tests of
+  `internal/chatops`, `internal/notify` and `cmd/clanker` with the race detector; 6
+  mutations (the escape and the facts of a notification, the readiness of the control and
+  of the list of channels, a send with no app, and no Slack adapter with the chat apps),
+  each caught by a test; `ios/build.sh` on the simulator iPhone 18 Pro (124 tests); the
+  lint, the types and the tests of the dashboard; `fresh-run.sh`, where the demo with no
+  sign-in recorded its 16 Slack deliveries as skipped and showed Slack as not configured;
+  `scripts/verify/chat_check.py` (62 s), `slack_admin_check.py` (32 s) and
+  `aws-core-check.sh` (47 s), which now reads the link of the notification on the Discord
+  webhook of the stand-in.
 - The core calls `apps.connections.open` with the app-level token, dials the WebSocket and
   waits for `hello`. It sends the ack of each envelope before the work, and drops an
   `envelope_id` that it saw before (it remembers the last 1000). It pings every 30 s. On
@@ -2883,9 +2899,10 @@ Slack" and "Ask in Slack").
 
 - `chatops.SlackControl` holds the Slack app of the core. It starts, replaces and stops
   the app with no restart, and it is the notify adapter `slack`: the app while it runs,
-  else `CLANKER_SLACK_WEBHOOK`, else `notify.ErrNotConfigured`, which the notifier records
-  as `notify.skipped` after one try. With the sign-in the control always exists, so an
-  admin can set up Slack on a core that started with no Slack settings.
+  else `notify.ErrNotConfigured`, which the notifier records as `notify.skipped` after one
+  try. With the sign-in the control always exists, so an admin can set up Slack on a core
+  that started with no Slack settings. A core with no sign-in has no adapter `slack`, and
+  its Slack deliveries are skipped too.
 - The routes are below `/api/v1/settings/slack` (`internal/api/slack.go`). `GET` (the
   status) is for any signed-in person. `check`, `channels`, `join`, `test`, `save`,
   `channel` and `disconnect` are `POST` routes for the role admin. `ops/chat/README.md`

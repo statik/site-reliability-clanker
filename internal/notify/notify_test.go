@@ -26,21 +26,6 @@ func encode(t *testing.T, payload any) string {
 	return string(raw)
 }
 
-func TestSlackPayloadIsBlockKitWithALinkAndNoApproveAction(t *testing.T) {
-	payload := notify.Slack{}.Payload(sample)
-	text := encode(t, payload)
-	blocks, ok := payload["blocks"].([]map[string]any)
-	if !ok || len(blocks) < 3 || blocks[0]["type"] != "header" {
-		t.Fatalf("want Block Kit blocks that start with a header, got %s", text)
-	}
-	if !strings.Contains(text, sample.Link) || !strings.Contains(text, "WI-0002") {
-		t.Errorf("the payload must carry the link and the facts: %s", text)
-	}
-	if strings.Contains(strings.ToLower(text), `"text":"approve"`) {
-		t.Errorf("a chat message must not carry an approve action: %s", text)
-	}
-}
-
 func TestTeamsPayloadIsAnAdaptiveCard(t *testing.T) {
 	text := encode(t, notify.Teams{}.Payload(sample))
 	for _, want := range []string{"application/vnd.microsoft.card.adaptive", "AdaptiveCard",
@@ -84,9 +69,9 @@ func TestEmailEscapesHTML(t *testing.T) {
 }
 
 func TestWebhookTargetsHideThePath(t *testing.T) {
-	slack := notify.Slack{WebhookURL: "https://hooks.slack.com/services/T000/B000/SECRET"}
-	target := strings.Join(slack.Targets("approvers"), " ")
-	if strings.Contains(target, "SECRET") || !strings.Contains(target, "hooks.slack.com") {
+	discord := notify.Discord{WebhookURL: "https://discord.com/api/webhooks/1/SECRET"}
+	target := strings.Join(discord.Targets("approvers"), " ")
+	if strings.Contains(target, "SECRET") || !strings.Contains(target, "discord.com") {
 		t.Errorf("the target must show the host only, got %q", target)
 	}
 }

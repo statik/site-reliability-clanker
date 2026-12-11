@@ -305,16 +305,13 @@ func adapters(c *components, o options) ([]notify.Adapter, error) {
 }
 
 // channelAdapters builds the channels of the notifier for the targets: the email, the Slack
-// and Teams adapters of the chat apps, and Discord.
+// app and the Teams adapter of the chat apps, and Discord.
 func channelAdapters(c *components, where targets) []notify.Adapter {
-	var slack, teams notify.Adapter
-	if where.slack != "" {
-		slack = notify.Slack{WebhookURL: where.slack}
-	}
+	var teams notify.Adapter
 	if where.teams != "" {
 		teams = notify.Teams{WebhookURL: where.teams}
 	}
-	slack, teams = c.chat.adapters(slack, teams)
+	slack, teams := c.chat.adapters(teams)
 	channels := []notify.Adapter{}
 	if where.email != "" {
 		channels = append(channels, notify.Email{Addr: where.email, From: "clanker@example.com",
@@ -358,15 +355,16 @@ func emailRecipients(db *sql.DB) func(audience string) []string {
 }
 
 // targets are where the channels of the notifier send: the SMTP address of the email and
-// the webhook of each chat platform. An empty target means that the channel does not exist.
-type targets struct{ email, slack, teams, discord string }
+// the webhooks of Teams and Discord. An empty target means that the channel does not exist.
+// Slack has no target: only the Slack app sends there.
+type targets struct{ email, teams, discord string }
 
 // channelTargets reads the targets of the channels. On the local target a channel with no
 // setting sends to Mailpit or to the webhook sink on this machine. On a cloud nothing
 // listens there, so a channel with no setting does not exist.
 func channelTargets(cloud, sinkAddr string, getenv func(string) string) targets {
-	where := targets{email: getenv("CLANKER_SMTP_ADDR"), slack: getenv("CLANKER_SLACK_WEBHOOK"),
-		teams: getenv("CLANKER_TEAMS_WEBHOOK"), discord: getenv("CLANKER_DISCORD_WEBHOOK")}
+	where := targets{email: getenv("CLANKER_SMTP_ADDR"), teams: getenv("CLANKER_TEAMS_WEBHOOK"),
+		discord: getenv("CLANKER_DISCORD_WEBHOOK")}
 	if cloud != "local" {
 		return where
 	}
@@ -374,8 +372,8 @@ func channelTargets(cloud, sinkAddr string, getenv func(string) string) targets 
 	for _, fill := range []struct {
 		target   *string
 		fallback string
-	}{{&where.email, "127.0.0.1:1025"}, {&where.slack, sinkURL + "/slack"},
-		{&where.teams, sinkURL + "/teams"}, {&where.discord, sinkURL + "/discord"}} {
+	}{{&where.email, "127.0.0.1:1025"}, {&where.teams, sinkURL + "/teams"},
+		{&where.discord, sinkURL + "/discord"}} {
 		if *fill.target == "" {
 			*fill.target = fill.fallback
 		}

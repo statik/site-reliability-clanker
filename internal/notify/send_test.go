@@ -19,6 +19,24 @@ func (a *answering) Send(context.Context, string, Message) error {
 	return a.err
 }
 
+// idle is an adapter that has nowhere to send now.
+type idle struct{ answering }
+
+func (*idle) Ready() bool { return false }
+
+func TestAChannelWithNowhereToSendNowIsNotConfigured(t *testing.T) {
+	n := &Notifier{adapters: map[string]Adapter{"slack": &idle{}, "teams": &answering{}}}
+	got := map[string]bool{}
+	for _, channel := range n.Channels() {
+		name, _ := channel["channel"].(string)
+		got[name], _ = channel["configured"].(bool)
+	}
+	want := map[string]bool{"email": false, "slack": false, "teams": true, "discord": false}
+	if len(got) != len(want) || got["slack"] || !got["teams"] || got["email"] || got["discord"] {
+		t.Errorf("configured = %v, want %v", got, want)
+	}
+}
+
 func TestAnAdapterWithNowhereToSendGetsOneTryAndAFailingOneThree(t *testing.T) {
 	cases := []struct {
 		name  string

@@ -34,8 +34,7 @@ export function SlackStatusView({ status, now }: { status: SlackStatus; now: num
       </div>
       {!configured && (
         <p>
-          No Slack app is set up. Requests for approval go to the Slack webhook, if this
-          control plane has one.
+          No Slack app is set up. Nothing goes to Slack until an admin sets up the app.
         </p>
       )}
       {configured && (
@@ -82,8 +81,7 @@ function DisconnectModal({ onClose, onDone }: {
       <div className="app-stack-tight">
         <p>
           The control plane stops the Slack app, revokes its bot token in Slack and clears
-          its Slack settings. Requests for approval go to the Slack webhook again, if there
-          is one.
+          its Slack settings. Nothing goes to Slack until an admin sets up the app again.
         </p>
         {error !== null && <ErrorNote title="Slack is still connected." message={error} />}
       </div>

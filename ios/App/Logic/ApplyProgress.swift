@@ -332,6 +332,14 @@ struct EventLook: Equatable, Sendable {
     "notify.skipped": EventLook(symbol: "bell.slash", tone: .neutral),
     "chat.linked": EventLook(symbol: "link", tone: .neutral),
     "chat.unlinked": EventLook(symbol: "link", tone: .neutral), "chat.refused": refused,
+    "chat.asked": EventLook(symbol: "questionmark.bubble", tone: .neutral),
+    "chat.slack_configured": EventLook(symbol: "bubble.left.and.bubble.right", tone: .good),
+    "chat.slack_tested": EventLook(symbol: "checkmark.bubble", tone: .neutral),
+    "chat.slack_channel_changed": EventLook(symbol: "arrow.left.arrow.right", tone: .neutral),
+    "chat.slack_revoked": ended,
+    "chat.slack_disconnected": EventLook(
+      symbol: "bubble.left.and.exclamationmark.bubble.right", tone: .attention),
+    "chat.slack_connection_failed": EventLook(symbol: "wifi.exclamationmark", tone: .bad),
     "model.local_started": EventLook(symbol: "cpu", tone: .neutral),
     "model.local_stopped": EventLook(symbol: "cpu", tone: .neutral),
     "core.database_reconnected": EventLook(

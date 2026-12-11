@@ -471,7 +471,7 @@ const slackAppTokenAdvice = "Slack documents no method that revokes an app-level
 	"delete it in Basic Information of the app, or delete the app, at https://api.slack.com/apps"
 
 // Disconnect turns Slack off: it stops the app, revokes the bot token with auth.revoke and
-// clears the three settings. The notifications then go to the webhook, if there is one.
+// clears the three settings. Nothing goes to Slack after it.
 func (m *SlackControl) Disconnect(ctx context.Context, by orchestrator.User) (SlackDisconnect,
 	error) {
 	m.changing.Lock()

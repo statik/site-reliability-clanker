@@ -175,7 +175,7 @@ async function captureNotifications(browser) {
     await page.goto(SINK, { waitUntil: "load" });
     await page.waitForTimeout(800);
     const details = {
-      group, title: "Webhook sink", note: "A local stand-in for Slack, Microsoft Teams and Discord, with the real payloads.",
+      group, title: "Webhook sink", note: "A local stand-in for Microsoft Teams and Discord, with the real payloads.",
       alt: "The webhook sink page: a list of the chat notifications that S.R.C. sent.",
     };
     // The sink keeps its payloads in memory. After a restart it is empty, and an empty

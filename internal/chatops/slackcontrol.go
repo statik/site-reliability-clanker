@@ -21,7 +21,7 @@ import (
 // memory for draftLife under the ID of a draft, and writes nothing.
 //
 // SlackControl is the notify.Adapter of the channel "slack": it sends with the app while the
-// app runs, and else with the webhook of Slack, if there is one.
+// app runs, and has nowhere to send while no app runs.
 type SlackControl struct {
 	service *Service
 	apiURL  string
@@ -29,8 +29,6 @@ type SlackControl struct {
 	// env is the name of the environment, which the manifest of the app carries.
 	env   string
 	conns *connCount
-	// Webhook is the adapter of the Slack webhook, or nil. Set it before Run.
-	Webhook notify.Adapter
 	// tune changes the times of the connection of each app that runs, for a test.
 	tune func(*socket)
 
@@ -257,24 +255,22 @@ func (m *SlackControl) running() *Slack {
 // Channel implements notify.Adapter.
 func (*SlackControl) Channel() string { return "slack" }
 
+// Ready implements notify.Readier: the control sends only while an app runs.
+func (m *SlackControl) Ready() bool { return m.running() != nil }
+
 // Targets implements notify.Adapter.
 func (m *SlackControl) Targets(audience string) []string {
 	if app := m.running(); app != nil {
 		return app.Targets(audience)
 	}
-	if m.Webhook != nil {
-		return m.Webhook.Targets(audience)
-	}
 	return nil
 }
 
-// Send implements notify.Adapter: with the app while it runs, else with the webhook.
+// Send implements notify.Adapter: with the app while it runs. With no app the delivery is
+// skipped (notify.ErrNotConfigured).
 func (m *SlackControl) Send(ctx context.Context, audience string, msg notify.Message) error {
 	if app := m.running(); app != nil {
 		return app.Send(ctx, audience, msg)
-	}
-	if m.Webhook != nil {
-		return m.Webhook.Send(ctx, audience, msg)
 	}
 	return notify.ErrNotConfigured
 }

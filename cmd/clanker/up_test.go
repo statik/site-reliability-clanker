@@ -111,17 +111,17 @@ func TestACloudHasOnlyTheChannelsThatItsSettingsName(t *testing.T) {
 		t.Errorf("aws with no setting: %+v, want no channel", got)
 	}
 	got = channelTargets("aws", "127.0.0.1:7071", environment(map[string]string{
-		"CLANKER_SMTP_ADDR": "smtp.example.com:587", "CLANKER_SLACK_WEBHOOK": "https://slack"}))
-	if got != (targets{email: "smtp.example.com:587", slack: "https://slack"}) {
-		t.Errorf("aws with email and Slack: %+v", got)
+		"CLANKER_SMTP_ADDR": "smtp.example.com:587", "CLANKER_DISCORD_WEBHOOK": "https://discord"}))
+	if got != (targets{email: "smtp.example.com:587", discord: "https://discord"}) {
+		t.Errorf("aws with email and Discord: %+v", got)
 	}
 }
 
 func TestTheLocalTargetSendsToMailpitAndTheSinkWithoutASetting(t *testing.T) {
 	got := channelTargets("local", "127.0.0.1:7071", environment(map[string]string{
 		"CLANKER_TEAMS_WEBHOOK": "https://teams"}))
-	want := targets{email: "127.0.0.1:1025", slack: "http://127.0.0.1:7071/slack",
-		teams: "https://teams", discord: "http://127.0.0.1:7071/discord"}
+	want := targets{email: "127.0.0.1:1025", teams: "https://teams",
+		discord: "http://127.0.0.1:7071/discord"}
 	if got != want {
 		t.Errorf("local: %+v, want %+v", got, want)
 	}

@@ -20,7 +20,7 @@ import (
 )
 
 // These tests run the control of the Slack app against the fake Slack of slacktest, with a
-// store of the settings in memory and a webhook that records what it gets.
+// store of the settings in memory.
 
 var carol = orchestrator.User{Name: "carol", Display: "Carol Diaz", Role: "admin"}
 
@@ -61,27 +61,6 @@ func (s *memoryStore) settings() map[string]string {
 	return copied
 }
 
-// webhook records the messages that the webhook of Slack gets.
-type webhook struct {
-	mu   sync.Mutex
-	sent []string
-}
-
-func (*webhook) Channel() string         { return "slack" }
-func (*webhook) Targets(string) []string { return []string{"webhook"} }
-func (h *webhook) Send(_ context.Context, _ string, m notify.Message) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.sent = append(h.sent, m.Title)
-	return nil
-}
-
-func (h *webhook) count() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.sent)
-}
-
 // controlRig is a running control of the Slack app with its fake Slack.
 type controlRig struct {
 	t       *testing.T
@@ -90,7 +69,6 @@ type controlRig struct {
 	server  *slacktest.Server
 	base    string
 	store   *memoryStore
-	hook    *webhook
 }
 
 func newControlRig(t *testing.T, saved *SlackConfig) *controlRig {
@@ -115,8 +93,7 @@ func newControlRigWith(t *testing.T, saved *SlackConfig,
 	}
 	control.tune = quick
 	r := &controlRig{t: t, log: log, control: control, server: server, base: base,
-		store: store, hook: &webhook{}}
-	control.Webhook = r.hook
+		store: store}
 	runLoop(t, control.Run)
 	r.until("Run starts", func() bool {
 		control.mu.Lock()
@@ -134,6 +111,21 @@ func (r *controlRig) until(what string, condition func() bool) {
 }
 
 func (r *controlRig) state() string { return r.control.Status().State }
+
+// sendsNothing checks that the control has no app to send with: a notification is skipped
+// and posts nothing.
+func (r *controlRig) sendsNothing(when string) {
+	r.t.Helper()
+	posts := len(r.server.Calls("chat.postMessage"))
+	err := r.control.Send(r.t.Context(), "approvers", failure)
+	posted := len(r.server.Calls("chat.postMessage")) - posts
+	if !errors.Is(err, notify.ErrNotConfigured) || posted != 0 {
+		r.t.Errorf("%s: Send = %v, want notify.ErrNotConfigured and no post", when, err)
+	}
+	if r.control.Ready() {
+		r.t.Errorf("%s: the control says that it can send", when)
+	}
+}
 
 func (r *controlRig) events(eventType string) []audit.Event {
 	r.t.Helper()
@@ -342,10 +334,9 @@ func TestATestMessageShowsWhoClickedConfirm(t *testing.T) {
 
 func TestSaveWritesTheSettingsAndKeepsTheConnectionOfTheTest(t *testing.T) {
 	r := newControlRig(t, nil)
-	if err := r.control.Send(t.Context(), "approvers", failure); err != nil {
-		t.Fatal(err)
-	}
+	r.sendsNothing("before Save")
 	status := r.saved(slacktest.Channel)
+	check(t, r.control.Ready(), "after Save the control says that it cannot send")
 	got := [...]string{status.Channel, status.ChannelName, status.Workspace, status.BotName}
 	check(t, got == [...]string{slacktest.Channel, "changes", "Acme", "src"}, "after Save: %v",
 		got)
@@ -358,9 +349,8 @@ func TestSaveWritesTheSettingsAndKeepsTheConnectionOfTheTest(t *testing.T) {
 		t.Fatal(err)
 	}
 	posts := r.server.Calls("chat.postMessage")
-	check(t, posts[len(posts)-1].Body["channel"] == slacktest.Channel && r.hook.count() == 1,
-		"after Save the app posts (%v), and the webhook got %d", posts[len(posts)-1].Body,
-		r.hook.count())
+	check(t, posts[len(posts)-1].Body["channel"] == slacktest.Channel,
+		"after Save the app posts: %v", posts[len(posts)-1].Body)
 	events := r.events("chat.slack_configured")
 	check(t, len(events) == 1, "%d events chat.slack_configured", len(events))
 	data := [...]any{events[0].Data["channel"], events[0].Data["replaced"]}
@@ -473,9 +463,7 @@ func TestDisconnectRevokesTheBotTokenAndClearsTheSettings(t *testing.T) {
 	check(t, len(r.store.settings()) == 0 && r.store.clears == 3,
 		"the settings after Disconnect: %v, %d clears", r.store.settings(), r.store.clears)
 	r.until("the app closes its connection", func() bool { return len(r.server.Sockets()) == 0 })
-	err = r.control.Send(t.Context(), "approvers", failure)
-	check(t, err == nil && r.hook.count() == 1, "after Disconnect the webhook got %d, %v",
-		r.hook.count(), err)
+	r.sendsNothing("after Disconnect")
 	check(t, len(r.events("chat.slack_revoked")) == 1, "no chat.slack_revoked")
 	check(t, len(r.events("chat.slack_disconnected")) == 1, "no chat.slack_disconnected")
 	_, err = r.control.Disconnect(t.Context(), carol)
@@ -515,10 +503,7 @@ func TestSlackRevokingTheAppMovesItToDisconnected(t *testing.T) {
 			if len(events) != 1 || events[0].Actor != "chatops" {
 				t.Errorf("chat.slack_disconnected: %+v", events)
 			}
-			if err := r.control.Send(t.Context(), "approvers", failure); err != nil ||
-				r.hook.count() != 1 {
-				t.Errorf("the webhook got %d messages, %v", r.hook.count(), err)
-			}
+			r.sendsNothing("after " + tc.name)
 		})
 	}
 }
@@ -607,10 +592,7 @@ func TestASavedBotTokenThatSlackRefusesAtStartIsDisconnected(t *testing.T) {
 		t.Errorf("chat.slack_disconnected: %+v", events)
 	}
 	r.until("no connection", func() bool { return len(r.server.Sockets()) == 0 })
-	if err := r.control.Send(t.Context(), "approvers", failure); err != nil ||
-		r.hook.count() != 1 {
-		t.Errorf("the webhook got %d messages, %v", r.hook.count(), err)
-	}
+	r.sendsNothing("Disconnected at start")
 }
 
 func TestWithNoStoreTheSettingsCannotChange(t *testing.T) {
@@ -628,7 +610,7 @@ func TestWithNoStoreTheSettingsCannotChange(t *testing.T) {
 	}
 	if err := control.Send(t.Context(), "approvers", failure); !errors.Is(err,
 		notify.ErrNotConfigured) {
-		t.Errorf("Send with no app and no webhook: %v", err)
+		t.Errorf("Send with no app: %v", err)
 	}
 }
 

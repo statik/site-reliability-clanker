@@ -1,6 +1,7 @@
 // Package notify routes audit events to email, Slack, Microsoft Teams and Discord. It reads
 // the same event stream as the audit log. A message of this package links to the dashboard
-// and carries no approve action. Package chatops has the adapters with an approve action.
+// and carries no approve action. Package chatops has the adapters with an approve action,
+// and the only adapter of Slack, the Slack app.
 package notify
 
 import (
@@ -37,8 +38,15 @@ type Message struct {
 }
 
 // ErrNotConfigured is the answer of an adapter that has nowhere to send now, such as the
-// Slack channel with no app and no webhook. The delivery is skipped.
+// Slack channel with no app. The delivery is skipped.
 var ErrNotConfigured = errors.New("the channel is not configured")
+
+// Readier is an adapter that can have nowhere to send for a while, such as the Slack
+// channel with no app. Channels shows it as not configured then.
+type Readier interface {
+	// Ready reports whether the adapter has somewhere to send now.
+	Ready() bool
+}
 
 // Adapter sends a message on one channel.
 type Adapter interface {
@@ -428,7 +436,11 @@ func (n *Notifier) Channels() []map[string]any {
 	channels := []map[string]any{}
 	for _, name := range names {
 		adapter, ok := n.adapters[name]
-		entry := map[string]any{"channel": name, "configured": ok}
+		configured := ok
+		if readier, can := adapter.(Readier); ok && can {
+			configured = readier.Ready()
+		}
+		entry := map[string]any{"channel": name, "configured": configured}
 		if ok {
 			entry["targets"] = adapter.Targets("approvers")
 		}

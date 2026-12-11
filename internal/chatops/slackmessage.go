@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/statik/site-reliability-clanker/internal/notify"
 	"github.com/statik/site-reliability-clanker/internal/scrub"
 )
 
@@ -112,6 +113,21 @@ func approveConfirm(request Request) map[string]any {
 	return map[string]any{"title": plainText(cut("Approve "+request.WorkItem+"?", 100)),
 		"text": plainText(cut(text, slackConfirmLimit)), "confirm": plainText("Approve"),
 		"deny": plainText("Cancel"), "style": style}
+}
+
+// slackNotification draws a notification that is not a request for approval: the title, the
+// body, the facts and the link. It carries no decision.
+func slackNotification(m notify.Message) map[string]any {
+	blocks := []map[string]any{{"type": "header",
+		"text": plainText(cut(m.Title, slackHeaderLimit))}}
+	if m.Body != "" {
+		blocks = append(blocks, slackSection(slackEscape(m.Body)))
+	}
+	blocks = append(blocks, slackFields(m.Facts)...)
+	open := map[string]any{"type": "button", "text": plainText("Open in S.R.C."), "url": m.Link}
+	blocks = append(blocks, map[string]any{"type": "actions",
+		"elements": []map[string]any{open}})
+	return map[string]any{"text": m.Title, "blocks": blocks}
 }
 
 // slackBlocks draws a request. An open request of a tier that chat decides has Approve,

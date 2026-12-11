@@ -62,7 +62,7 @@ function Body({ data }: { data: Notifications }) {
             Local mail inbox ({MAIL_INBOX})
           </Link>
           <Link href={WEBHOOK_SINK} target="_blank" rel="noreferrer" renderIcon={Launch}>
-            Webhook sink for Slack, Teams and Discord ({WEBHOOK_SINK})
+            Webhook sink for Teams and Discord ({WEBHOOK_SINK})
           </Link>
         </div>
       </Section>
@@ -95,8 +95,9 @@ export function NotificationsPage() {
   return (
     <>
       <PageHeader title="Notifications">
-        Events are routed to email, Slack, Microsoft Teams and Discord. In this prototype the
-        channels deliver to a local mail inbox and a local webhook sink.
+        Events are routed to email, Slack, Microsoft Teams and Discord. In the local demo, email
+        goes to a local mail inbox, and Teams and Discord go to a local webhook sink. Slack gets
+        the messages once an admin sets up the Slack app in Settings.
       </PageHeader>
       <Loaded state={notifications} what="the notifications">
         {(data) => <Body data={data} />}
