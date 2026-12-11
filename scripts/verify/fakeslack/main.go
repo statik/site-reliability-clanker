@@ -1,6 +1,8 @@
 // Command fakeslack runs the fake Slack of internal/chatops/slacktest for the checks in
-// scripts/verify: the Web API, the response_url and the Socket Mode WebSocket, with a
-// control API for the check. Never use it for a real control plane.
+// scripts/verify: the Web API (chat.postMessage, chat.update, auth.test, auth.revoke and
+// conversations.list, .info and .join on a workspace of five channels), the response_url
+// and the Socket Mode WebSocket, with a control API for the check. Never use it for a real
+// control plane.
 //
 // Usage: fakeslack --addr 127.0.0.1:7191 --bot-token xoxb-... --app-token xapp-...
 //
@@ -12,6 +14,8 @@
 //	POST /control/envelope  sends {"type": ..., "payload": ..., "envelope_id": ...} on the
 //	                        newest socket. An empty envelope_id gets a new one. It answers
 //	                        {"envelope_id": ...}
+//	POST /control/event     sends an events_api envelope with {"type": ...}, such as
+//	                        tokens_revoked or app_uninstalled, on the newest socket
 package main
 
 import (
@@ -65,6 +69,25 @@ func envelope(fake *slacktest.Server) http.HandlerFunc {
 	}
 }
 
+// event sends an events_api envelope of the app on the newest socket.
+func event(fake *slacktest.Server) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Type string `json:"type"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Type == "" {
+			http.Error(w, "the body must be JSON with the type of the event", http.StatusBadRequest)
+			return
+		}
+		id, err := fake.Send("events_api", slacktest.Event(body.Type))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, map[string]string{"envelope_id": id})
+	}
+}
+
 func run() error {
 	addr := flag.String("addr", "127.0.0.1:7191", "listen address")
 	bot := flag.String("bot-token", "", "the bot token (xoxb-) that the fake accepts")
@@ -86,6 +109,7 @@ func run() error {
 		writeJSON(w, map[string]int{"open": len(fake.Sockets()), "opened": fake.Opened()})
 	})
 	mux.HandleFunc("POST /control/envelope", envelope(fake))
+	mux.HandleFunc("POST /control/event", event(fake))
 	server := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	return server.ListenAndServe()
 }

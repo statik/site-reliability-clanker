@@ -17,8 +17,30 @@ import (
 // that nobody clicks on a decided change. The state in the database decides this, not the
 // content of an event, because a subscriber of the audit log can miss an event.
 
-// register makes a platform known to the shared part.
-func (s *Service) register(p Platform) { s.platforms[p.Name()] = p }
+// register makes a platform known to the shared part, in the place of the one of the same
+// name.
+func (s *Service) register(p Platform) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.platforms[p.Name()] = p
+}
+
+// unregister forgets a platform, unless another one took its place.
+func (s *Service) unregister(p Platform) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.platforms[p.Name()] == p {
+		delete(s.platforms, p.Name())
+	}
+}
+
+// platform returns the platform of a name, if one is known.
+func (s *Service) platform(name string) (Platform, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.platforms[name]
+	return p, ok
+}
 
 // announce posts the request for approval of a work item on one platform and remembers
 // where it is. m is the notification of the event approval.requested.
@@ -151,7 +173,7 @@ func (s *Service) closeIfOver(ctx context.Context, o openRequest) error {
 	if err != nil || outcome == "" {
 		return err
 	}
-	platform, ok := s.platforms[o.platform]
+	platform, ok := s.platform(o.platform)
 	if !ok {
 		// The app of this platform is not configured any more. Nothing can change the message.
 		return nil

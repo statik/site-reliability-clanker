@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -34,6 +35,10 @@ type Message struct {
 	// dashboard that Body ends with.
 	Sentence string
 }
+
+// ErrNotConfigured is the answer of an adapter that has nowhere to send now, such as the
+// Slack channel with no app and no webhook. The delivery is skipped.
+var ErrNotConfigured = errors.New("the channel is not configured")
 
 // Adapter sends a message on one channel.
 type Adapter interface {
@@ -302,29 +307,38 @@ func (n *Notifier) deliver(ctx context.Context, route Route, seq int64, m Messag
 		}
 		adapter, ok := n.adapters[channel]
 		if !ok {
-			n.record(seq, channel, "", "notify.skipped", 0, "the channel is not configured",
-				m.Title)
+			n.record(seq, channel, "", "notify.skipped", 0, ErrNotConfigured.Error(), m.Title)
 			continue
 		}
 		target := strings.Join(adapter.Targets(route.Audience), ", ")
-		var err error
-		attempts := 0
-		for attempts < 3 {
-			attempts++
-			sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			err = adapter.Send(sendCtx, route.Audience, m)
-			cancel()
-			if err == nil {
-				break
-			}
-			time.Sleep(time.Duration(attempts) * 300 * time.Millisecond)
-		}
+		attempts, err := send(ctx, adapter, route.Audience, m)
 		eventType, errText := "notify.sent", ""
-		if err != nil {
+		switch {
+		case errors.Is(err, ErrNotConfigured):
+			eventType, errText = "notify.skipped", ErrNotConfigured.Error()
+		case err != nil:
 			eventType, errText = "notify.failed", scrub.Text(err.Error())
 		}
 		n.record(seq, channel, target, eventType, attempts, errText, m.Title)
 	}
+}
+
+// send sends a message with an adapter, three times at most, and returns the number of
+// tries and the last error. An adapter with nowhere to send gets one try.
+func send(ctx context.Context, adapter Adapter, audience string, m Message) (int, error) {
+	var err error
+	attempts := 0
+	for attempts < 3 {
+		attempts++
+		sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err = adapter.Send(sendCtx, audience, m)
+		cancel()
+		if err == nil || errors.Is(err, ErrNotConfigured) {
+			break
+		}
+		time.Sleep(time.Duration(attempts) * 300 * time.Millisecond)
+	}
+	return attempts, err
 }
 
 // record writes a delivery with the status of its event type (notify.sent, notify.failed or

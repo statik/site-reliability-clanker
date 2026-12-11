@@ -204,7 +204,8 @@ def answer_to_click(person, value):
     return to("response")[before]["body"]["text"], envelope_id
 
 
-def run(work):
+def run(work, channel="C0CHECK"):
+    """Approve a tier T2 change in Slack. channel is the channel of the app."""
     carol = Client().sign_in("carol@example.com")
     program = Client(program_token(carol))
     branch, title = push_change(work, program.token)
@@ -232,7 +233,7 @@ def run(work):
     eventually("the app posts the request for approval", lambda: len(request()) > 0, limit=60)
     posted = request()[-1]
     value = buttons(posted["body"]).get("clanker_approve", "")
-    check(posted["token"] == BOT_TOKEN and posted["body"]["channel"] == "C0CHECK",
+    check(posted["token"] == BOT_TOKEN and posted["body"]["channel"] == channel,
           "the request went to the channel with the bot token")
     check(value.startswith(item + " ") and "clanker_reject" in buttons(posted["body"]),
           "the request has Approve and Reject with the work item and a binding")
@@ -308,4 +309,5 @@ def main():
     sys.exit(1 if failures else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -9,6 +9,9 @@
 //   - https://docs.slack.dev/apis/events-api/using-socket-mode
 //   - https://docs.slack.dev/reference/methods/apps.connections.open
 //   - https://docs.slack.dev/apis/web-api/rate-limits
+//   - the reference pages of auth.test, auth.revoke, conversations.list,
+//     conversations.info and conversations.join, and of the events tokens_revoked and
+//     app_uninstalled
 package slacktest
 
 import (
@@ -19,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -27,10 +31,14 @@ import (
 )
 
 const (
-	// Team is the ID of the workspace, and BotUser the ID of the user of the app, as
-	// auth.test answers them.
+	// Team is the ID of the workspace, BotUser the ID of the user of the app and App the ID
+	// of the app, as auth.test and hello answer them.
 	Team    = "T0ACME"
 	BotUser = "U0BOT"
+	App     = "A0FAKE"
+	// NextApp and NextBotUser are the ID and the bot user of the app of AddApp.
+	NextApp     = "A0NEXT"
+	NextBotUser = "U0NEXT"
 	// Channel is the channel ID of every message that the fake posts.
 	Channel = "C0CHANGES"
 	// ResponsePath is the path of the response_url of a click.
@@ -66,15 +74,21 @@ type limit struct {
 	method, retryAfter string
 }
 
+// app is an app of the workspace of the fake: its bot token, its app-level token, its ID
+// and its bot user.
+type app struct{ bot, level, id, user string }
+
 // Server is the fake. Make it with New or Start.
 type Server struct {
-	botToken, appToken string
-
-	mu      sync.Mutex
-	seq     int
-	calls   []Call
-	acks    []Ack
-	tickets map[string]bool
+	mu   sync.Mutex
+	apps []app
+	seq  int
+	// calls are the calls so far, and acks the acks.
+	calls []Call
+	acks  []Ack
+	// tickets are the tickets of apps.connections.open that no socket used yet, with the ID
+	// of the app of each.
+	tickets map[string]string
 	sockets []*Socket
 	// refuse is the error that apps.connections.open answers, or "".
 	refuse string
@@ -87,11 +101,26 @@ type Server struct {
 	posts  int
 	// opened counts the sockets that the app opened.
 	opened int
+	// channels are the channels of the workspace, by ID.
+	channels map[string]*Conversation
+	// revoked are the bot tokens that auth.revoke revoked.
+	revoked map[string]bool
+	// orgWide makes auth.test answer an install across an organization.
+	orgWide bool
 }
 
-// New returns a fake that accepts these two tokens. Serve its Handler.
+// New returns a fake that accepts these two tokens of the app App. Serve its Handler.
 func New(botToken, appToken string) *Server {
-	return &Server{botToken: botToken, appToken: appToken, tickets: map[string]bool{}}
+	return &Server{apps: []app{{bot: botToken, level: appToken, id: App, user: BotUser}},
+		tickets: map[string]string{}, revoked: map[string]bool{}, channels: workspace()}
+}
+
+// AddApp makes the fake accept two more tokens, of a second app of the workspace: NextApp,
+// with the bot user NextBotUser. The two apps share the channels and their members.
+func (s *Server) AddApp(botToken, appToken string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apps = append(s.apps, app{bot: botToken, level: appToken, id: NextApp, user: NextBotUser})
 }
 
 // Start serves a fake on a loopback address for the time of the test, and returns it with
@@ -110,7 +139,8 @@ func Start(t testing.TB, botToken, appToken string) (*Server, string) {
 // Handler serves the Web API below /api/, the response_url and the WebSocket at /socket.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	for _, method := range []string{"chat.postMessage", "chat.update", "auth.test"} {
+	for _, method := range []string{"chat.postMessage", "chat.update", "auth.test",
+		"auth.revoke", "conversations.list", "conversations.info", "conversations.join"} {
 		mux.HandleFunc("POST /api/"+method, s.web)
 	}
 	mux.HandleFunc("POST /api/apps.connections.open", s.open)
@@ -131,11 +161,17 @@ func refusal(w http.ResponseWriter, code string) {
 	answer(w, map[string]any{"ok": false, "error": code})
 }
 
-// record keeps a call and returns it.
+// record keeps a call and returns it. A body of form arguments is in Body too.
 func (s *Server) record(r *http.Request, method, ts string) Call {
 	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	body := map[string]any{}
 	_ = json.Unmarshal(raw, &body) // a body that is not JSON stays in Raw
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+		form, _ := url.ParseQuery(string(raw)) // a broken form stays in Raw
+		for name := range form {
+			body[name] = form.Get(name)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seq++
@@ -165,18 +201,30 @@ func (s *Server) limited(method string) (string, bool) {
 
 // tokenError returns the error of Slack for a token, or "" when the token is the one
 // that the method needs.
-func (s *Server) tokenError(got, want, other string) string {
-	switch got {
-	case want:
-		return ""
-	case other:
-		return "not_allowed_token_type"
-	default:
-		return "invalid_auth"
+// appOf returns the app of a bot token, or of an app-level token when level is set, and the
+// error of Slack for a token of another kind, an unknown token or a revoked bot token.
+func (s *Server) appOf(token string, level bool) (app, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.apps {
+		mine, other := a.bot, a.level
+		if level {
+			mine, other = a.level, a.bot
+		}
+		switch token {
+		case mine:
+			if !level && s.revoked[token] {
+				return a, "token_revoked"
+			}
+			return a, ""
+		case other:
+			return app{}, "not_allowed_token_type"
+		}
 	}
+	return app{}, "invalid_auth"
 }
 
-// web serves chat.postMessage, chat.update and auth.test with the bot token.
+// web serves the methods of the bot token.
 func (s *Server) web(w http.ResponseWriter, r *http.Request) {
 	method := strings.TrimPrefix(r.URL.Path, "/api/")
 	if retryAfter, ok := s.limited(method); ok {
@@ -186,35 +234,42 @@ func (s *Server) web(w http.ResponseWriter, r *http.Request) {
 		refusal(w, "ratelimited")
 		return
 	}
-	if code := s.tokenError(bearer(r), s.botToken, s.appToken); code != "" {
+	if _, code := s.appOf(bearer(r), false); code != "" {
 		s.record(r, method, "")
 		refusal(w, code)
 		return
 	}
 	switch method {
-	case "auth.test":
-		s.record(r, method, "")
-		answer(w, map[string]any{"ok": true, "url": "https://acme.slack.com/", "team": "Acme",
-			"user": "src", "team_id": Team, "user_id": BotUser, "bot_id": "B0BOT"})
 	case "chat.postMessage":
-		s.mu.Lock()
-		s.posts++
-		ts := fmt.Sprintf("1700000000.%06d", s.posts)
-		s.mu.Unlock()
-		s.record(r, method, ts)
-		answer(w, map[string]any{"ok": true, "channel": Channel, "ts": ts})
-	default:
+		s.post(w, r)
+	case "chat.update":
 		call := s.record(r, method, "")
 		ts, _ := call.Body["ts"].(string)
 		answer(w, map[string]any{"ok": true, "channel": Channel, "ts": ts})
+	default:
+		s.conversations(w, s.record(r, method, ""))
 	}
+}
+
+// post serves chat.postMessage. The answer names the channel ID of the message.
+func (s *Server) post(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.posts++
+	ts := fmt.Sprintf("1700000000.%06d", s.posts)
+	s.mu.Unlock()
+	call := s.record(r, "chat.postMessage", ts)
+	channel, _ := call.Body["channel"].(string)
+	if _, known := s.channel(channel); !known {
+		channel = Channel
+	}
+	answer(w, map[string]any{"ok": true, "channel": channel, "ts": ts})
 }
 
 // open serves apps.connections.open: with the app-level token it answers the address of
 // the WebSocket with a ticket that works once.
 func (s *Server) open(w http.ResponseWriter, r *http.Request) {
 	s.record(r, "apps.connections.open", "")
-	code := s.tokenError(bearer(r), s.appToken, s.botToken)
+	a, code := s.appOf(bearer(r), true)
 	s.mu.Lock()
 	if code == "" {
 		code = s.refuse
@@ -226,7 +281,7 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) {
 	}
 	ticket := randomID()
 	s.mu.Lock()
-	s.tickets[ticket] = true
+	s.tickets[ticket] = a.id
 	address := s.address
 	s.mu.Unlock()
 	if address == "" {
@@ -294,6 +349,21 @@ func (s *Server) Answer(address string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.address = address
+}
+
+// RevokeBot revokes the bot token of the app App, as auth.revoke or an admin of the
+// workspace does: each call with it then answers token_revoked.
+func (s *Server) RevokeBot() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.revoked[s.apps[0].bot] = true
+}
+
+// OrgWide makes auth.test answer an install across an organization, or a workspace again.
+func (s *Server) OrgWide(orgWide bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.orgWide = orgWide
 }
 
 // Silent makes the sockets that open from now on send no hello, or send it again.

@@ -563,30 +563,59 @@ func loadEnvFiles(o options) error {
 	return loadEnvFile(filepath.Join(o.dataDir, ownsettings.FileName))
 }
 
+// loadEnvFile sets each setting of a file that the environment does not set.
 func loadEnvFile(path string) error {
+	values, err := readEnvFile(path)
+	if err != nil {
+		return err
+	}
+	for key, value := range values {
+		if os.Getenv(key) != "" {
+			continue
+		}
+		if err := os.Setenv(key, value); err != nil {
+			return fmt.Errorf("set %s from %s: %w", key, path, err)
+		}
+	}
+	return nil
+}
+
+// readEnvFile reads the lines KEY=VALUE of a file; the first line of a key counts. It
+// leaves out comments, empty values and the placeholder of a setting that the core writes.
+// A file that does not exist has no settings.
+func readEnvFile(path string) (map[string]string, error) {
+	values := map[string]string{}
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
-		return nil
+		return values, nil
 	}
 	if err != nil {
-		return fmt.Errorf("open %s: %w", path, err)
+		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer f.Close()
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		key, value, ok := strings.Cut(line, "=")
-		if !ok || strings.HasPrefix(line, "#") {
-			continue
-		}
-		key, value = strings.TrimSpace(key), strings.Trim(strings.TrimSpace(value), `"'`)
-		if os.Getenv(key) == "" && value != "" && !ownsettings.NotSet(key, value) {
-			if err := os.Setenv(key, value); err != nil {
-				return fmt.Errorf("set %s from %s: %w", key, path, err)
-			}
+		key, value, ok := envLine(scanner.Text())
+		if _, seen := values[key]; ok && !seen {
+			values[key] = value
 		}
 	}
-	return scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return values, nil
+}
+
+// envLine reads a line KEY=VALUE. ok is false for a comment, an empty value and the
+// placeholder of a setting that the core writes.
+func envLine(line string) (key, value string, ok bool) {
+	line = strings.TrimSpace(line)
+	key, value, found := strings.Cut(line, "=")
+	if !found || strings.HasPrefix(line, "#") {
+		return "", "", false
+	}
+	key, value = strings.TrimSpace(key), strings.Trim(strings.TrimSpace(value), `"'`)
+	return key, value, value != "" && !ownsettings.NotSet(key, value)
 }
 
 // preflight checks the tools of a target before anything starts, so that a first run

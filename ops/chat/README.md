@@ -40,12 +40,14 @@ a reason, reject on the dashboard.
 ## Slack
 
 1. Open https://api.slack.com/apps and select **Create New App**, then **From a manifest**.
-2. Paste `slack/manifest.yaml`. It turns Socket Mode on and has no request URL.
+2. Paste `slack/manifest.yaml`. It turns Socket Mode on and has no request URL. It asks for
+   the bot scopes `chat:write`, `channels:read`, `groups:read`, `channels:join` and
+   `app_mentions:read`, and for the events `app_uninstalled` and `tokens_revoked`.
 3. Install the app to the workspace.
 4. In **Basic Information**, **App-Level Tokens**, generate a token with the scope
    `connections:write`.
-5. Invite the app to the channel for the requests.
-6. Give the control plane these settings:
+5. Give the two tokens to the control plane: with the Slack settings of the API below,
+   while the control plane runs, or as these settings before it starts:
 
 | Setting | Value |
 |---|---|
@@ -55,9 +57,45 @@ a reason, reject on the dashboard.
 
 On AWS and Google Cloud the settings go into the store of the home stack (see "Secrets").
 
-With these three settings the app takes the place of `CLANKER_SLACK_WEBHOOK`: every Slack
-notification goes through the app. The control plane does not start when a token has the
-wrong prefix, for example when the two tokens are swapped.
+While the app runs, it takes the place of `CLANKER_SLACK_WEBHOOK`: every Slack notification
+goes through the app. While no app runs, the notifications go to the webhook again, if it is
+set. The control plane does not start when a saved token has the wrong prefix, for example
+when the two tokens are swapped.
+
+### The Slack settings of the API
+
+An admin sets up, changes and removes the Slack app while the control plane runs, with no
+restart. Every signed-in person reads the status. The routes are below
+`/api/v1/settings/slack`. A route that changes Slack needs the role admin:
+
+| Route | What it does |
+|---|---|
+| `GET /api/v1/settings/slack` | The status: not configured, connecting, connected or disconnected; the workspace, the app, the channel, the time since the connection opened, the reconnects in the last 24 hours, the last error, the newest test, and a warning when Slack counts more Socket Mode connections of the app than the control plane holds. Any signed-in person |
+| `POST .../check` | `{"bot_token", "app_token"}`. Checks the prefixes, then `auth.test` (the workspace and the bot user), then `apps.connections.open` and its hello. Refuses an install across an organization, and two tokens of two apps. Answers the ID of a draft: the tokens stay in memory for 15 minutes, and nothing is written |
+| `POST .../channels` | `{"draft"}`. The public channels and the private channels of the app (`conversations.list`), with the number of members, whether the app is a member, and whether the channel is shared with another organization (Slack Connect) |
+| `POST .../join` | `{"draft", "channel"}`. The app joins a public channel (`conversations.join`). A private channel needs `/invite @<app>` in Slack |
+| `POST .../test` | `{"draft", "channel"}`. Posts a test message with a Confirm button. The status shows "Click received from <account>" after the click. The app of a draft runs in the channel until the draft ends, so that the click comes |
+| `POST .../save` | `{"draft", "channel"}`. Writes the three settings and turns the app on. The connection of the test stays. With a new check, it replaces the tokens: after the new app runs, it revokes the bot token before, unless the new app has the same bot token or one of the same bot user, which a revocation would deactivate |
+| `POST .../channel` | `{"channel"}`. Moves the saved app to another channel |
+| `POST .../disconnect` | Stops the app, revokes the bot token with `auth.revoke`, and clears the three settings |
+
+The ID of a draft goes in the body, because it stands for two tokens for 15 minutes. One
+draft exists at a time: a new check ends the one before. A channel must be a member channel
+of the app for a test, a save and a change, and a shared channel (Slack Connect) is refused.
+When a write of the settings fails, the control plane writes the settings before back, so
+that the store never holds a part of an app.
+
+Disconnect revokes only the bot token. The page of `auth.revoke`
+(https://docs.slack.dev/reference/methods/auth.revoke) names bot and user tokens, and no
+app-level token, and no other page of the Slack documentation names a method that revokes
+one. So delete the app-level token in **Basic Information** of the app, or delete the app.
+The answer of Disconnect says so. Revoking a bot token deactivates the bot user and removes
+it from its channels, and does not uninstall the app.
+
+The audit events: `chat.slack_configured`, `chat.slack_channel_changed`,
+`chat.slack_tested`, `chat.slack_disconnected`, `chat.slack_revoked` and
+`chat.slack_connection_failed`. Each names the actor, the workspace, the app and the
+channel, and none holds a token.
 
 The connection:
 
@@ -66,15 +104,19 @@ The connection:
 - It pings Slack every 30 seconds. When Slack asks for a new connection, it opens the new
   one before the old one closes. After a lost connection it tries again, with a random
   wait that grows up to 60 seconds.
-- It stops and does not try again when Slack refuses the app-level token (`invalid_auth`,
-  `token_revoked`, `account_inactive`) or turns Socket Mode off (`link_disabled`). The log
-  of the control plane has the error. Fix the app and restart the control plane.
+- It stops and does not try again when Slack refuses a token (`invalid_auth`,
+  `token_revoked`, `account_inactive`), turns Socket Mode off (`link_disabled`), revokes
+  the bot token (the event `tokens_revoked`) or uninstalls the app (`app_uninstalled`).
+  Slack then shows Disconnected in the status, with the reason, and the audit log has
+  `chat.slack_disconnected` by `chatops`. Fix the app, check the tokens and save again.
+- After 5 minutes with no connection, the audit log gets `chat.slack_connection_failed`,
+  once for each loss.
 - When Slack answers a call of the Web API with 429, the control plane waits as
   `Retry-After` asks, for 30 seconds at most, and tries 3 times at most.
 
 `CLANKER_SLACK_API_URL` is the address of the Slack Web API. Set it only for a check with a
-stand-in for Slack (`scripts/verify/chat_check.py`). Without it the app calls the real
-Slack.
+stand-in for Slack (`scripts/verify/chat_check.py` and `slack_admin_check.py`). Without it
+the app calls the real Slack.
 
 Limits: the app must be installed in one workspace. An installation for a whole Enterprise
 Grid organization is refused.
@@ -152,9 +194,14 @@ value.
 - Local: the control plane writes `secrets.env` and keeps its other lines. It writes a new
   file with mode 0600 in the same directory and renames it over the old one.
 
-No route of the control plane calls these writers yet. The admin API comes later in step 2
-of #499, and the dashboard flow in step 3. The tokens must not be in `Env` of an image for a
-cloud account.
+The Slack settings of the API call these writers. On the local target a Slack setting in
+the environment, or in `.env` of the source directory, wins over `secrets.env` at each start,
+so a change through the API would not last, and the app would come back after Disconnect.
+So the control plane then writes no Slack setting: the status says `writable: false`, each
+change is refused, and the log says which settings the environment sets. A value of the
+environment that is the value in `secrets.env` counts as read from `secrets.env`. The
+dashboard flow comes in step 3 of #499. The tokens
+must not be in `Env` of an image for a cloud account.
 
 The scrubber removes text with the shape of a Slack token (`xoxb-`, `xoxp-`, `xoxa-`,
 `xoxr-`, `xoxe-` and `xapp-`) before text goes to a model or to a notification.
