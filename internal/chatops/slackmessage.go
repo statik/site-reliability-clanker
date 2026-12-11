@@ -116,7 +116,7 @@ func approveConfirm(request Request) map[string]any {
 
 // slackBlocks draws a request. An open request of a tier that chat decides has Approve,
 // with its dialog, and Reject. A closed one has the outcome in their place. A request of
-// another tier has only the link.
+// another tier has no decision. Each request has Ask and the link.
 func slackBlocks(request Request, outcome string) []map[string]any {
 	blocks := []map[string]any{{"type": "header",
 		"text": plainText(cut(request.Title, slackHeaderLimit))}}
@@ -140,9 +140,11 @@ func slackBlocks(request Request, outcome string) []map[string]any {
 		blocks = append(blocks, slackSection("Decide on the page that shows the whole plan. "+
 			"A change of this tier cannot be decided here."))
 	}
+	ask := slackButton("Ask", slackAsk, "", request.WorkItem)
 	open := slackButton("Open in S.R.C.", "clanker_open", "", request.WorkItem)
 	open["url"] = request.Link
-	return append(blocks, map[string]any{"type": "actions", "elements": append(elements, open)})
+	return append(blocks, map[string]any{"type": "actions",
+		"elements": append(elements, ask, open)})
 }
 
 // threadText is the reply in the thread of a request after a decision in Slack, such as

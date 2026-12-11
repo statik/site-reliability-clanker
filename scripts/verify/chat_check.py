@@ -12,10 +12,14 @@ and the dialog of Approve), and sends clicks as envelopes on that WebSocket: wit
 account, with another binding, from another workspace, after the link through the link
 page, and a click that Slack sends again. The approval goes into the thread of the request.
 A second T2 change is rejected through the form of Reject: a form with no reason is
-refused, then the reason goes into the decision and into the thread. A change of the
-approval settings of tier T3 gets a request with no decision button. The person removes the
-link at the end, and the control plane restarts as the demo. No request goes to the real
-Slack.
+refused, then the reason goes into the decision and into the thread. Then alice asks about
+that change in the thread of its request: through the form of Ask and through a mention of
+the app. A mention outside a thread gets a hint, bob with no linked account gets the link,
+and a question over the limit of the check (CLANKER_TEST_SLACK_ASKS_PER_HOUR, 3) gets the
+time to wait. A change of the approval settings of tier T3 gets a request with Ask and no
+decision button, and its rejection on the dashboard goes into its thread. The person
+removes the link at the end, and the control plane restarts as the demo. No request goes
+to the real Slack.
 """
 import http.cookiejar
 import json
@@ -36,6 +40,9 @@ SLACK = "http://127.0.0.1:7191"
 TEAM = "T0ACME"
 BOT_TOKEN = "xoxb-chat-check"
 APP_TOKEN = "xapp-chat-check"
+# ASK_LIMIT is the number of questions of a person in an hour in this check. The core takes
+# the setting only with a stand-in for Slack on this machine; the product limit is 10.
+ASK_LIMIT = 3
 VARS = "platform/stacks/local/50-app/terraform.tfvars"
 SIGN_IN = {
     "CLANKER_OIDC_ISSUER": IDP, "CLANKER_OIDC_CLIENT_ID": "clanker",
@@ -43,7 +50,8 @@ SIGN_IN = {
     "CLANKER_ADMIN_EMAIL": "carol@example.com"}
 CHAT = {
     "CLANKER_SLACK_BOT_TOKEN": BOT_TOKEN, "CLANKER_SLACK_APP_TOKEN": APP_TOKEN,
-    "CLANKER_SLACK_CHANNEL": "C0CHECK", "CLANKER_SLACK_API_URL": SLACK + "/api"}
+    "CLANKER_SLACK_CHANNEL": "C0CHECK", "CLANKER_SLACK_API_URL": SLACK + "/api",
+    "CLANKER_TEST_SLACK_ASKS_PER_HOUR": str(ASK_LIMIT)}
 
 failures = []
 
@@ -228,15 +236,20 @@ def send(payload, envelope_id=""):
     return sent
 
 
-def click(person, value, envelope_id="", action="clanker_approve", team=TEAM, trigger=""):
+def click(person, value, envelope_id="", action="clanker_approve", team=TEAM, trigger="",
+          message=None):
     """Send a click on a button, Approve by default, and return the envelope_id. A click on
-    Reject has a trigger_id, with which the app opens the form for the reason."""
+    Reject or Ask has a trigger_id, with which the app opens a form. message is the channel
+    and the ts of the message of the button, which a click on Ask needs."""
     payload = {"type": "block_actions", "user": {"id": "U0" + person.upper(), "username": person},
                "team": {"id": team, "domain": "chat-check"},
                "response_url": SLACK + "/response",
                "actions": [{"type": "button", "action_id": action, "value": value}]}
     if trigger:
         payload["trigger_id"] = trigger
+    if message:
+        payload["container"] = {"type": "message", "channel_id": message[0],
+                                "message_ts": message[1], "is_ephemeral": False}
     return send(payload, envelope_id)
 
 
@@ -374,8 +387,9 @@ def run(work, channel="C0CHECK"):
                 if c["body"].get("ts") == ts and "clanker_approve" not in buttons(c["body"])]
 
     eventually("the app closes the request", lambda: len(closed()) > 0, limit=60)
-    check("clanker_open" in buttons(closed()[-1]["body"]),
-          "the request in the channel was replaced: no decision button, the link stays")
+    check("clanker_open" in buttons(closed()[-1]["body"])
+          and buttons(closed()[-1]["body"]).get("clanker_ask") == item,
+          "the request in the channel was replaced: no decision button, Ask and the link stay")
 
     events = program.api("GET", f"/events?work_item={item}&order=asc&limit=200")
     events = events["events"] if isinstance(events, dict) else events
@@ -455,6 +469,147 @@ def reject_with_reason(work, program):
     check(len(private) == 1 and private[0].get("user") == "U0ALICE"
           and "is recorded: reject" in private[0].get("text", ""),
           f"the answer goes to alice alone, as an ephemeral message: {private}")
+    return item, posted["ts"]
+
+
+def event(body):
+    """Send an events_api envelope on the Socket Mode connection of the app and wait for
+    its ack."""
+    sent = control("POST", "event", body)
+    eventually("the ack of the event", lambda: acks(sent["envelope_id"]) > 0, limit=30)
+    return sent
+
+
+def mention(person, place, thread, text):
+    """Send a mention of the app by a person in the thread of a message, or in the channel
+    when thread is empty."""
+    return event({"type": "app_mention", "user": "U0" + person.upper(), "channel": place,
+                  "thread_ts": thread, "text": text})
+
+
+def ephemerals():
+    return [c["body"] for c in to("chat.postEphemeral")]
+
+
+def private_answer(action):
+    """Run an action and return the ephemeral message that the app sends after it."""
+    before = len(ephemerals())
+    action()
+    eventually("the private answer", lambda: len(ephemerals()) > before, limit=60)
+    return ephemerals()[before]
+
+
+def answer_in_thread(ts, n):
+    """Wait until the reply number n in the thread of ts has its answer. Return the reply as
+    the app posted it and the text that chat.update put in its place."""
+    def reply():
+        posts = [c for c in to("chat.postMessage") if c["body"].get("thread_ts") == ts]
+        if len(posts) <= n:
+            return None
+        updates = [c["body"].get("text", "") for c in to("chat.update")
+                   if c["body"].get("ts") == posts[n]["ts"]]
+        return (posts[n]["body"].get("text", ""), updates[-1]) if updates else None
+
+    eventually("the answer in the thread", lambda: reply() is not None, limit=120)
+    return reply()
+
+
+def submit_question(person, view, question):
+    """Send the form of Ask with a question, and return the payload of its ack, or None."""
+    values = {"question": {"question": {"type": "plain_text_input", "value": question}}}
+    payload = {"type": "view_submission",
+               "user": {"id": "U0" + person.upper(), "username": person},
+               "team": {"id": TEAM, "domain": "chat-check"},
+               "view": {"id": "V0ASK", "type": "modal", "callback_id": view["callback_id"],
+                        "private_metadata": view["private_metadata"],
+                        "state": {"values": values}}}
+    sent = send(payload)
+    return next(ack.get("payload") for ack in control("GET", "acks")
+                if ack["envelope_id"] == sent)
+
+
+def ask_form(item, place, ts):
+    """Ask about a work item through the form of Ask of its request, as alice. Return the
+    question."""
+    trigger = f"{int(time.time())}.2.chat-check"
+    click("alice", item, action="clanker_ask", trigger=trigger, message=(place, ts))
+
+    def opened():
+        return [c for c in to("views.open") if c["body"].get("trigger_id") == trigger]
+
+    eventually("the app opens the form of Ask", lambda: len(opened()) > 0, limit=30)
+    view = opened()[-1]["body"]["view"]
+    check(view["callback_id"] == "clanker_ask"
+          and view["private_metadata"] == f"{item} {place} {ts}",
+          f"Ask opens a form for a question about {item}: {view['private_metadata']}")
+    question = "Why was this change rejected?"
+    form = submit_question("alice", view, question)
+    check(form is None, f"a form with a question closes: {form}")
+    return question
+
+
+def check_asked(program, item, question):
+    """Check the audit events of the questions of alice: the length of each question and its
+    way, never the text of a question or of an answer."""
+    events = program.api("GET", f"/events?work_item={item}&type_prefix=chat.asked&order=asc")
+    events = events["events"] if isinstance(events, dict) else events
+    check(len(events) == ASK_LIMIT and all(e["actor"] == "alice" for e in events)
+          and [e["data"]["via"] for e in events] == ["form", "mention", "mention"]
+          and events[0]["data"]["question_length"] == len(question)
+          and not any("rejected?" in json.dumps(e) or "Rejected" in json.dumps(e)
+                      for e in events),
+          f"each question has a chat.asked event with no text: {[e['data'] for e in events]}")
+    history = program.api("GET", f"/chat?work_item={item}")
+    check(any(entry["body"] == question and entry["user"] == "alice" for entry in history),
+          "the question and its answer are in the Ask of the page of the work item")
+
+
+def ask_in_slack(program, item, ts):
+    """Ask about a work item in the thread of its request."""
+    posted = next(c for c in requests(item) if c["ts"] == ts)
+    check(buttons(posted["body"]).get("clanker_ask") == item, "the request has Ask")
+    place = next(c["body"]["channel"] for c in to("chat.postMessage")
+                 if c["body"].get("thread_ts") == ts)
+    first = len(replies(ts))
+
+    question = ask_form(item, place, ts)
+    lead = f"*Alice Ng asked:* {question}\n"
+    posted_text, answer = answer_in_thread(ts, first)
+    check(posted_text == lead + "_Working…_",
+          f"the form posts Working into the thread at once: {posted_text!r}")
+    check(answer.startswith(lead) and f"{item} " in answer and "Rejected" in answer,
+          f"chat.update puts the answer from the records of {item} in its place: {answer!r}")
+
+    mention("alice", place, ts, "What does this change do?")
+    posted_text, answer = answer_in_thread(ts, first + 1)
+    check(posted_text == "_Working…_" and f"{item} " in answer,
+          f"a mention in the thread gets the answer there: {answer!r}")
+
+    hint = private_answer(lambda: mention("alice", place, "", "What does this change do?"))
+    check(hint.get("user") == "U0ALICE" and "thread_ts" not in hint
+          and hint.get("text", "").startswith("Ask in the thread of a request of S.R.C."),
+          f"a mention outside a thread gets a hint that only alice sees: {hint}")
+
+    prompt = private_answer(lambda: mention("bob", place, ts, "Why?"))
+    check(prompt.get("user") == "U0BOB" and "linked account only" in prompt.get("text", "")
+          and "/auth/chat-link?code=" in prompt.get("text", ""),
+          f"bob with no linked account gets the link: {prompt.get('text')}")
+    before = len(to("response"))
+    click("bob", item, action="clanker_ask", trigger=f"{int(time.time())}.3.chat-check",
+          message=(place, ts))
+    eventually("the answer to the click of bob", lambda: len(to("response")) > before, limit=60)
+    text = to("response")[before]["body"]["text"]
+    check("linked account only" in text, f"a click on Ask with no link gets the link: {text}")
+
+    mention("alice", place, ts, "How long did it take?")
+    answer_in_thread(ts, first + 2)
+    over = private_answer(lambda: mention("alice", place, ts, "And one more?"))
+    check(re.fullmatch(r"You asked 3 questions in the last hour, the most that S\.R\.C\. "
+                       r"answers\. Ask again in \d+ minutes?\.", over.get("text", "")) is not None,
+          f"a question over the limit gets the time to wait: {over.get('text')}")
+    time.sleep(3)
+    check(len(replies(ts)) == first + 3, "the question over the limit has no reply in the thread")
+    check_asked(program, item, question)
 
 
 def t3_request(work, program):
@@ -470,10 +625,18 @@ def t3_request(work, program):
     eventually("the app posts the request for approval", lambda: len(requests(item)) > 0,
                limit=60)
     posted = requests(item)[-1]
-    check(list(buttons(posted["body"])) == ["clanker_open"],
-          f"the request of tier T3 has only Open in S.R.C.: {list(buttons(posted['body']))}")
-    program.api("POST", f"/work-items/{item}/decision",
-                {"decision": "reject", "comment": "The chat check rejects its own change."})
+    actions = list(buttons(posted["body"]))
+    check(actions == ["clanker_ask", "clanker_open"],
+          f"the request of tier T3 has only Ask and Open in S.R.C.: {actions}")
+    carol = Client().sign_in("carol@example.com")
+    # The comment avoids the word "check": it is the client secret of the sign-in here, and
+    # the thread shows it scrubbed.
+    reason = "This run rejects its own change."
+    carol.api("POST", f"/work-items/{item}/decision", {"decision": "reject", "comment": reason})
+    eventually("the decision of the dashboard in the thread",
+               lambda: len(replies(posted["ts"])) > 0, limit=60)
+    check(replies(posted["ts"]) == [f"Rejected by Carol Reyes on the dashboard: {reason}"],
+          f"the rejection on the dashboard goes into the thread: {replies(posted['ts'])}")
 
 
 def main():
@@ -488,7 +651,8 @@ def main():
     try:
         start_control_plane({**SIGN_IN, **CHAT})
         program, alice = run(work / "clone")
-        reject_with_reason(work / "clone-reject", program)
+        rejected, ts = reject_with_reason(work / "clone-reject", program)
+        ask_in_slack(program, rejected, ts)
         t3_request(work / "clone-runbooks", program)
         unlink(alice, "U0ALICE")
     finally:
@@ -496,8 +660,9 @@ def main():
         slack.kill()
         start_control_plane({})
     print("RESULT:", "FAILED: " + "; ".join(failures) if failures else
-          "a linked person approved one tier T2 change and rejected another with a reason in "
-          "the stand-in for Slack; a tier T3 request had no decision button")
+          "a linked person approved one tier T2 change, rejected another with a reason and "
+          "asked about it in its thread in the stand-in for Slack; a tier T3 request had no "
+          "decision button, and its rejection on the dashboard went into its thread")
     sys.exit(1 if failures else 0)
 
 

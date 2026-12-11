@@ -7,6 +7,9 @@
 //
 // views.open takes only the trigger_id of an envelope that the fake sent, once, and for 3
 // seconds after it sent the envelope, as Slack does. chat.postMessage takes a thread_ts.
+// chat.update changes only a message that chat.postMessage posted, also a reply in a thread,
+// and answers message_not_found for another. Mention makes the envelope of a mention of the
+// app.
 //
 // The shapes follow the Slack documentation:
 //   - https://docs.slack.dev/apis/events-api/using-socket-mode
@@ -16,6 +19,10 @@
 //     exchanged_trigger_id and expired_trigger_id (read on 2026-12-10)
 //   - https://docs.slack.dev/reference/methods/chat.postEphemeral: the answer message_ts
 //     (read on 2026-12-10)
+//   - https://docs.slack.dev/reference/methods/chat.update: channel and ts name the message,
+//     and the error message_not_found (read on 2026-12-10)
+//   - https://docs.slack.dev/reference/events/app_mention: the event and its wrapper (read
+//     on 2026-12-10)
 //   - the reference pages of auth.test, auth.revoke, conversations.list,
 //     conversations.info and conversations.join, and of the events tokens_revoked and
 //     app_uninstalled
@@ -126,13 +133,15 @@ type Server struct {
 	orgWide bool
 	// triggers are the trigger_ids of the envelopes that the fake sent.
 	triggers map[string]*trigger
+	// messages are the channels of the messages that chat.postMessage posted, by timestamp.
+	messages map[string]string
 }
 
 // New returns a fake that accepts these two tokens of the app App. Serve its Handler.
 func New(botToken, appToken string) *Server {
 	return &Server{apps: []app{{bot: botToken, level: appToken, id: App, user: BotUser}},
 		tickets: map[string]string{}, revoked: map[string]bool{}, channels: workspace(),
-		triggers: map[string]*trigger{}}
+		triggers: map[string]*trigger{}, messages: map[string]string{}}
 }
 
 // AddApp makes the fake accept two more tokens, of a second app of the workspace: NextApp,
@@ -262,9 +271,7 @@ func (s *Server) web(w http.ResponseWriter, r *http.Request) {
 	case "chat.postMessage":
 		s.post(w, r)
 	case "chat.update":
-		call := s.record(r, method, "")
-		ts, _ := call.Body["ts"].(string)
-		answer(w, map[string]any{"ok": true, "channel": Channel, "ts": ts})
+		s.update(w, s.record(r, method, ""))
 	case "chat.postEphemeral":
 		s.record(r, method, "")
 		answer(w, map[string]any{"ok": true, "message_ts": "1700000000.900000"})
@@ -287,11 +294,47 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	if _, known := s.channel(channel); !known {
 		channel = Channel
 	}
+	s.mu.Lock()
+	s.messages[ts] = channel
+	s.mu.Unlock()
 	message := map[string]any{"ts": ts}
 	if thread, _ := call.Body["thread_ts"].(string); thread != "" {
 		message["thread_ts"] = thread
 	}
 	answer(w, map[string]any{"ok": true, "channel": channel, "ts": ts, "message": message})
+}
+
+// update serves chat.update of a message that chat.postMessage posted in the channel of
+// the call.
+func (s *Server) update(w http.ResponseWriter, call Call) {
+	ts, _ := call.Body["ts"].(string)
+	channel, _ := call.Body["channel"].(string)
+	s.mu.Lock()
+	posted, known := s.messages[ts]
+	s.mu.Unlock()
+	if !known || posted != channel {
+		refusal(w, "message_not_found")
+		return
+	}
+	answer(w, map[string]any{"ok": true, "channel": channel, "ts": ts})
+}
+
+// Mention returns the payload of an events_api envelope of an app_mention: a message of a
+// user in a channel that starts with a mention of the bot user of the app, in the thread of
+// threadTS when it is set. It returns the timestamp of the message too.
+func (s *Server) Mention(user, channel, threadTS, text string) (map[string]any, string) {
+	s.mu.Lock()
+	s.posts++
+	ts := fmt.Sprintf("1700000000.%06d", s.posts)
+	s.mu.Unlock()
+	payload := Event("app_mention")
+	event := payload["event"].(map[string]any)
+	event["user"], event["channel"], event["ts"], event["event_ts"] = user, channel, ts, ts
+	event["text"] = "<@" + BotUser + "> " + text
+	if threadTS != "" {
+		event["thread_ts"] = threadTS
+	}
+	return payload, ts
 }
 
 // view serves views.open with a trigger_id that the fake sent in an envelope in the last

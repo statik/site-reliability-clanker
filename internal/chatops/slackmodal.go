@@ -155,52 +155,58 @@ func formErrors(block, text string) map[string]any {
 	return map[string]any{"response_action": "errors", "errors": map[string]string{block: text}}
 }
 
-// ackPayload returns what the ack of an envelope carries, and whether the work of the
-// envelope goes on after the ack. Only a submission of the modal of Reject can have a
-// payload: the errors of a form that decides nothing. It reads no network, so that the ack
-// is at once.
-func (s *Slack) ackPayload(kind string, payload json.RawMessage) (map[string]any, bool) {
+// ackPayload returns what the ack of an envelope carries, and the work that goes on after
+// the ack, or nil for none. Only the submission of a form can have a payload: the errors of
+// a form that the app refuses. It reads no network, so that the ack is at once.
+func (s *Slack) ackPayload(kind string, payload json.RawMessage) (map[string]any,
+	func(context.Context)) {
 	var p slackClick
 	if kind != "interactive" || json.Unmarshal(payload, &p) != nil ||
-		p.Type != "view_submission" || p.View.CallbackID != slackRejectView {
-		return nil, true
+		p.Type != "view_submission" {
+		return nil, func(ctx context.Context) { s.receive(ctx, kind, payload) }
 	}
-	if refused := s.formRefusal(p); refused != nil {
-		return refused, false
+	switch p.View.CallbackID {
+	case slackRejectView:
+		return s.reasonAck(p)
+	case slackAskView:
+		return s.questionAck(p)
 	}
-	return nil, true
+	return nil, nil
 }
 
-// formRefusal returns the errors of a submission of the modal of Reject that decides
-// nothing: one that names no request, one with no reason, and one from another workspace
-// than the one of the app. It returns nil for a submission that goes on.
-func (s *Slack) formRefusal(p slackClick) map[string]any {
-	click, ok := p.submission()
+// foreignForm reports whether a form comes from an install across an organization or from
+// another workspace than the one of the app, as far as the app knows it with no network.
+func (s *Slack) foreignForm(a Account) bool {
 	team := s.knownTeam()
+	return a.Workspace == "" || (team != "" && a.Workspace != team)
+}
+
+// reasonAck refuses in the form a submission of the modal of Reject that decides nothing:
+// one that names no request, one with no reason, and one from another workspace than the
+// one of the app, which the work after the ack records. Another submission goes on to its
+// decision after the ack.
+func (s *Slack) reasonAck(p slackClick) (map[string]any, func(context.Context)) {
+	click, ok := p.submission()
 	switch {
 	case !ok:
 		return formErrors(reasonBlock, "This form names no request. Click Reject on the "+
-			"request again.")
+			"request again."), nil
 	case click.Comment == "":
 		return formErrors(reasonBlock, "Give the reason. S.R.C. records it with the "+
-			"decision.")
-	case click.Account.Workspace == "" || (team != "" && click.Account.Workspace != team):
+			"decision."), nil
+	case s.foreignForm(click.Account):
 		slog.Warn("chat approval: a form of Reject from another workspace is refused",
 			"workspace", click.Account.Workspace)
-		return formErrors(choiceBlock, "This comes from another Slack workspace than the "+
-			"one of the app of S.R.C. Nothing was decided.")
+		return formErrors(choiceBlock, decisionOutside[otherWorkspace]),
+			func(ctx context.Context) { s.refusal(ctx, click) }
 	}
-	return nil
+	return nil, func(ctx context.Context) { s.submitted(ctx, click) }
 }
 
 // submitted decides a submission of the modal of Reject that the ack let through, and
 // tells the person the result in a message that only that person sees, in the channel of
 // the request.
-func (s *Slack) submitted(ctx context.Context, p slackClick) {
-	click, ok := p.submission()
-	if !ok || click.Comment == "" {
-		return
-	}
+func (s *Slack) submitted(ctx context.Context, click Click) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	answer, refused := s.refusal(ctx, click)
@@ -209,7 +215,7 @@ func (s *Slack) submitted(ctx context.Context, p slackClick) {
 	}
 	posted, err := s.service.posted(ctx, "slack", click.WorkItem, click.Binding)
 	if err == nil {
-		err = s.ephemeral(ctx, posted.Place, click.Account.ID, answer)
+		err = s.ephemeral(ctx, Posted{Place: posted.Place}, click.Account.ID, answer)
 	}
 	if err != nil {
 		slog.Warn("chat approval: the private answer in Slack was not sent", "error", err)
@@ -219,10 +225,14 @@ func (s *Slack) submitted(ctx context.Context, p slackClick) {
 	}
 }
 
-// ephemeral sends an answer that only one person sees, in a channel where that person is.
-func (s *Slack) ephemeral(ctx context.Context, channel, user string, answer Answer) error {
-	_, err := s.call(ctx, s.config.BotToken, "chat.postEphemeral", map[string]any{
-		"channel": channel, "user": user, "text": answerText(answer)})
+// ephemeral sends an answer that only one person sees, in a channel where that person is,
+// and in the thread of where.Message when it is set.
+func (s *Slack) ephemeral(ctx context.Context, where Posted, user string, answer Answer) error {
+	payload := map[string]any{"channel": where.Place, "user": user, "text": answerText(answer)}
+	if where.Message != "" {
+		payload["thread_ts"] = where.Message
+	}
+	_, err := s.call(ctx, s.config.BotToken, "chat.postEphemeral", payload)
 	return err
 }
 

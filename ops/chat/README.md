@@ -159,8 +159,9 @@ The request for approval has the title, the sentence and these fields, with the 
 the page of the work item: Environment, Layer, Tier, Destroys or replaces (the number and
 at most 10 names), Approvals (such as "0 of 1"), and Proposed by and Branch for a change
 that a person pushed. Below them are the first 10 characters of the commit, the first 12
-of the binding and the time of the request. The buttons are Approve, Reject and Open in
-S.R.C. A request of tier T3 has only Open in S.R.C.
+of the binding and the time of the request. The buttons are Approve, Reject, Ask and Open
+in S.R.C. A request of tier T3 has only Ask and Open in S.R.C. Ask stays on a request that
+is over.
 
 - **Approve** shows a dialog of Slack before it sends the click. The dialog repeats what
   the plans destroy or replace, or says that they destroy nothing.
@@ -171,22 +172,61 @@ S.R.C. A request of tier T3 has only Open in S.R.C.
   request that is over, for example because the plan changed, gets an answer and no form.
 - After a decision in Slack, the app posts it in the thread of the request, such as
   "Approved by Alice Ng." or "Rejected by Alice Ng: not in the freeze", and the request
-  shows the outcome and no button. The person who decided gets the result in a message that
-  only that person sees. A decision on the dashboard changes the request, and posts nothing in the
-  thread.
-- A click or a form from another workspace than the one of the app decides nothing. A
-  click gets an answer and records `chat.refused` by `chatops`. A form stays open with an
+  shows the outcome, Ask and the link. The person who decided gets the result in a message
+  that only that person sees. A decision on the dashboard, through MCP or in Microsoft
+  Teams also goes into the thread of the newest request of the work item in Slack, such as
+  "Approved by Bob Okafor on the dashboard.", "Changes requested by Alice Ng through MCP
+  with claude-code: pin the version" or "Approved by Alice Ng in Microsoft Teams.". The
+  core posts it when it sees the event `approval.recorded`; a reply can be missing when the
+  core loses the event, and the request still changes.
+- A click or a form from another workspace than the one of the app decides nothing and
+  records `chat.refused` by `chatops`. A click gets an answer. A form stays open with an
   error.
 
+### Ask in Slack
+
+A person asks S.R.C. about the work item of a request in the thread of the request:
+
+- **Ask** on the request opens a form with one question, at most 2000 characters. The
+  core checks the workspace, the link and the role first, as for Reject. The answer goes
+  into the thread: the app posts "*Alice Ng asked:* the question" with "Working…" at once,
+  then puts the answer in its place.
+- **A mention of the app** in a reply in the thread of a request is a question too. The app
+  posts "Working…" in the thread, then puts the answer in its place. A mention outside the
+  thread of a request gets a hint, which only the person sees: ask in the thread of a
+  request.
+
+The answer comes from the Ask of the page of the work item, from the records of that work
+item only, because everybody in the channel reads it: a question about other work, such as
+what waits for approval, gets the records of the work item. The question and the answer
+are also in the Ask of the page of the work item. The answer is scrubbed as a notification
+is. An answer longer than a Slack message (4000 characters) is cut, with a link to the page
+of the work item. The model calls count against the same daily limits as the Ask of the
+dashboard, and a question after the limit gets an answer that says so. In replay mode the
+answer is the list of the records.
+
+Only a linked account can ask: an account with no link gets the link, which only the
+person sees, and any role can ask. A person can ask 10 questions an hour in chat. A question
+over the limit gets the time to wait, which only the person sees. Each question records
+`chat.asked` with the person, the work item, the way (`form` or `mention`) and the length of
+the question, never the question or the answer. The Ask path of the agent records
+`agent.answered` with the question, as on the dashboard.
+
 The sources (docs.slack.dev, read on 2026-12-10): the confirmation dialog object, the
-pages of modals, `views.open`, the view_submission payload, `chat.postEphemeral` and the
-acknowledgement of an envelope with a payload in Socket Mode. Not confirmed by a real
-Slack: the shape of the chosen radio button in the state of a view_submission, which
-comes from the types of the Node SDK of Slack.
+pages of modals, `views.open`, the view_submission payload, `chat.postEphemeral`, the
+acknowledgement of an envelope with a payload in Socket Mode, the block_actions payload
+(the container of a click), the event `app_mention`, `chat.update` and "Retrieving
+messages" (`thread_ts` of a reply). Not confirmed by a real Slack: the shape of the chosen
+radio button in the state of a view_submission, which comes from the types of the Node SDK
+of Slack, and that the event `app_mention` of a reply in a thread has `thread_ts`, which
+its reference page does not show.
 
 `CLANKER_SLACK_API_URL` is the address of the Slack Web API. Set it only for a check with a
 stand-in for Slack (`scripts/verify/chat_check.py` and `slack_admin_check.py`). Without it
-the app calls the real Slack.
+the app calls the real Slack. `CLANKER_TEST_SLACK_ASKS_PER_HOUR` (1 to 10) lowers the
+number of questions of a person in an hour for `chat_check.py`. The core takes it only with
+`CLANKER_SLACK_API_URL` on the loopback interface, and Parameter Store and Secret Manager
+cannot give it.
 
 Limits: the app must be installed in one workspace. An installation for a whole Enterprise
 Grid organization is refused.

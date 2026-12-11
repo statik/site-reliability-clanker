@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -35,7 +36,12 @@ const (
 	slackChannelEnv  = ownsettings.SlackChannel
 	// slackAPIURLEnv is the address of the Slack Web API. It is for a check with a stand-in
 	// for Slack. Empty selects the real Slack.
-	slackAPIURLEnv    = "CLANKER_SLACK_API_URL"
+	slackAPIURLEnv = "CLANKER_SLACK_API_URL"
+	// slackTestAsksEnv lowers the number of questions that a person can ask in chat in an
+	// hour, for a check with a stand-in for Slack. The core takes it only with
+	// slackAPIURLEnv on the loopback interface, and Parameter Store and Secret Manager
+	// cannot give it.
+	slackTestAsksEnv  = "CLANKER_TEST_SLACK_ASKS_PER_HOUR"
 	teamsAppIDEnv     = "CLANKER_TEAMS_APP_ID"
 	teamsAppSecretEnv = "CLANKER_TEAMS_APP_SECRET"
 	teamsTenantIDEnv  = "CLANKER_TEAMS_TENANT_ID"
@@ -161,12 +167,35 @@ func localSettingsWriter(dataDir string) (ownsettings.Writer, error) {
 	return ownsettings.NewFile(dataDir), nil
 }
 
+// testAsksPerHour reads the setting of the checks that lowers the number of questions in
+// chat, or returns 0 when it is not set. It refuses a value that is not a number from 1 to
+// the limit, and a Slack that is not a stand-in on this machine.
+func testAsksPerHour(getenv func(string) string) (int, error) {
+	raw := strings.TrimSpace(getenv(slackTestAsksEnv))
+	if raw == "" {
+		return 0, nil
+	}
+	if err := checkLoopback(getenv(slackAPIURLEnv)); err != nil {
+		return 0, fmt.Errorf("%s is for a check with a stand-in for Slack only, and needs %s: "+
+			"%w", slackTestAsksEnv, slackAPIURLEnv, err)
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil || limit < 1 || limit > chatops.AskLimit {
+		return 0, fmt.Errorf("%s must be a number from 1 to %d, not %q", slackTestAsksEnv,
+			chatops.AskLimit, raw)
+	}
+	return limit, nil
+}
+
 // newChatApps makes the control of the Slack app, and the adapter of Teams when it has
 // settings.
 func newChatApps(service *chatops.Service, slack chatops.SlackSettings,
 	teams map[string]string) (*chatApps, error) {
 	apps := &chatApps{service: service}
 	var err error
+	if service.AsksPerHour, err = testAsksPerHour(os.Getenv); err != nil {
+		return nil, err
+	}
 	if apps.slack, err = chatops.NewSlackControl(service, slack); err != nil {
 		return nil, err
 	}
@@ -208,11 +237,15 @@ func (a *chatApps) run(ctx context.Context) {
 	slack.Wait()
 }
 
-// serve adds the endpoint of Teams, the link page and the Slack settings to the API. The
-// link page is below /auth/ and asks for a browser session itself. Slack has no endpoint:
-// its clicks come over the Socket Mode connection that the core opens.
+// serve adds the endpoint of Teams, the link page and the Slack settings to the API, and
+// gives the agent of the API to the questions in chat. The link page is below /auth/ and
+// asks for a browser session itself. Slack has no endpoint: its clicks come over the Socket
+// Mode connection that the core opens.
 func (a *chatApps) serve(server *api.Server, sessions *signin.Service) {
 	a.service.Sessions = sessions
+	if server.Agent != nil {
+		a.service.Asker = server.Agent
+	}
 	server.Slack = a.slack
 	auth := http.NewServeMux()
 	auth.Handle("/auth/chat-link", a.service.LinkHandler())

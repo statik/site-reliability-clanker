@@ -426,9 +426,10 @@ func (r *session) message(ctx context.Context, c *connection, raw []byte) (connE
 // envelope sends the ack of an envelope at once and then hands the payload to the adapter.
 // Slack sends an envelope again when its ack is late, so the work comes after the ack, and
 // an envelope_id that came before is dropped after its ack. The ack of a form that the app
-// refuses carries the errors of the form, and no work follows it.
+// refuses carries the errors of the form, and only the record of a form from another
+// workspace follows it.
 func (r *session) envelope(ctx context.Context, c *connection, m socketMessage) {
-	reply, goOn := r.slack.ackPayload(m.Type, m.Payload)
+	reply, next := r.slack.ackPayload(m.Type, m.Payload)
 	fields := map[string]any{"envelope_id": m.EnvelopeID}
 	if reply != nil {
 		fields["payload"] = reply
@@ -447,12 +448,12 @@ func (r *session) envelope(ctx context.Context, c *connection, m socketMessage) 
 		slog.Info("slack: an envelope came again and is dropped", "type", m.Type)
 		return
 	}
-	if !goOn {
+	if next == nil {
 		return
 	}
 	// A click that came is decided also when the control plane stops during the work.
 	work := context.WithoutCancel(ctx)
-	r.work.Go(func() { r.slack.receive(work, m.Type, m.Payload) })
+	r.work.Go(func() { next(work) })
 }
 
 // pings pings Slack every r.ping and ends the connection when no pong comes in time.

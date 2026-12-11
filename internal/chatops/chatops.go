@@ -114,7 +114,14 @@ type Service struct {
 	public string
 	// Sessions is set at start, before the first request.
 	Sessions Sessions
-	now      func() time.Time
+	// Asker answers the questions in chat. Without it a question gets no answer.
+	Asker Asker
+	// AsksPerHour is how many questions a person can ask in an hour. Zero means AskLimit. It
+	// is for the checks with a stand-in for Slack, through the setting
+	// CLANKER_TEST_SLACK_ASKS_PER_HOUR.
+	AsksPerHour int
+	now         func() time.Time
+	asks        asks
 
 	// mu guards platforms: the Slack app can change while the control plane runs.
 	mu        sync.Mutex
@@ -227,7 +234,8 @@ func (s *Service) Ready(ctx context.Context, c Click) (Answer, bool) {
 func (s *Service) precheck(ctx context.Context, c Click) (orchestrator.User, Answer, bool) {
 	email, err := s.linkedEmail(ctx, c.Account)
 	if errors.Is(err, sql.ErrNoRows) {
-		return orchestrator.User{}, s.askToLink(ctx, c.Account), false
+		return orchestrator.User{}, s.askToLink(ctx, c.Account, "Nothing was decided.",
+			"Then click again."), false
 	}
 	if err != nil {
 		slog.Error("chat approval: read the link", "error", err)
