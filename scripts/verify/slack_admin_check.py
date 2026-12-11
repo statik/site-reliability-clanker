@@ -163,7 +163,8 @@ def main():
         chat.start_control_plane({**chat.SIGN_IN, "CLANKER_SLACK_API_URL": SLACK + "/api"})
         carol = chat.Client().sign_in("carol@example.com")
         set_up(carol, chat.Client().sign_in("alice@example.com"))
-        chat.run(work / "clone", channel=CHANNEL)
+        _, alice = chat.run(work / "clone", channel=CHANNEL)
+        chat.unlink(alice, "U0ALICE")
         revoke_and_disconnect(carol)
         audit_trail(carol)
     finally:

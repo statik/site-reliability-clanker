@@ -110,20 +110,31 @@ func (o *Orchestrator) checkProposalHead(wi WorkItem, repo, branch string) error
 // approval, so that the chat and the email name them. A request whose pull request cannot be
 // read goes out without them; the page of the work item shows the pull request.
 func (o *Orchestrator) proposalFacts(wi WorkItem, data map[string]any) {
-	if wi.PRID == 0 {
+	author, branch := o.Proposer(wi)
+	if branch == "" {
 		return
+	}
+	data["author"], data["branch"], data["pr"] = author, branch, wi.PRID
+}
+
+// Proposer returns the author, by display name, and the branch of a change that a person
+// proposed with a push. Both are empty for another change, and when the pull request
+// cannot be read.
+func (o *Orchestrator) Proposer(wi WorkItem) (author, branch string) {
+	if wi.PRID == 0 || o.Forge == nil {
+		return "", ""
 	}
 	pr, err := o.Forge.Pull(wi.PRID)
 	if err != nil {
 		slog.Warn("the request for approval names no author", "work_item", wi.ID, "error", err)
-		return
+		return "", ""
 	}
 	if !IsProposal(pr.Branch) {
-		return
+		return "", ""
 	}
-	author := pr.Author
+	author = pr.Author
 	if user, err := o.GetUser(pr.Author); err == nil {
 		author = user.Display
 	}
-	data["author"], data["branch"], data["pr"] = author, pr.Branch, pr.ID
+	return author, pr.Branch
 }

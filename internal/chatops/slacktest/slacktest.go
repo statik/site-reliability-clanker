@@ -1,14 +1,21 @@
 // Package slacktest is a fake Slack for tests and for the checks in scripts/verify. It
 // serves the methods of the Web API that the Slack app of internal/chatops calls, the
 // response_url of a click and the Socket Mode WebSocket. It records each call and each ack,
-// and a test drives the socket: it sends envelopes, asks for a new connection, drops a
-// connection, stops answering pings and revokes the token. It never talks to the real
-// Slack.
+// with the payload of an ack, and a test drives the socket: it sends envelopes, asks for a
+// new connection, drops a connection, stops answering pings and revokes the token. It never
+// talks to the real Slack.
+//
+// views.open takes only the trigger_id of an envelope that the fake sent, once, and for 3
+// seconds after it sent the envelope, as Slack does. chat.postMessage takes a thread_ts.
 //
 // The shapes follow the Slack documentation:
 //   - https://docs.slack.dev/apis/events-api/using-socket-mode
 //   - https://docs.slack.dev/reference/methods/apps.connections.open
 //   - https://docs.slack.dev/apis/web-api/rate-limits
+//   - https://docs.slack.dev/reference/methods/views.open: the errors invalid_trigger_id,
+//     exchanged_trigger_id and expired_trigger_id (read on 2026-12-10)
+//   - https://docs.slack.dev/reference/methods/chat.postEphemeral: the answer message_ts
+//     (read on 2026-12-10)
 //   - the reference pages of auth.test, auth.revoke, conversations.list,
 //     conversations.info and conversations.join, and of the events tokens_revoked and
 //     app_uninstalled
@@ -43,6 +50,8 @@ const (
 	Channel = "C0CHANGES"
 	// ResponsePath is the path of the response_url of a click.
 	ResponsePath = "/response"
+	// TriggerLife is how long the trigger_id of an envelope opens a view.
+	TriggerLife = 3 * time.Second
 )
 
 // Call is one request to the Web API or to the response_url.
@@ -63,10 +72,18 @@ type Call struct {
 
 // Ack is one ack of an envelope that the app sent on a socket.
 type Ack struct {
-	Seq        int       `json:"seq"`
-	EnvelopeID string    `json:"envelope_id"`
-	Socket     int       `json:"socket"`
-	At         time.Time `json:"at"`
+	Seq        int    `json:"seq"`
+	EnvelopeID string `json:"envelope_id"`
+	// Payload is the payload of the ack, such as the errors of a form, or empty.
+	Payload json.RawMessage `json:"payload,omitempty"`
+	Socket  int             `json:"socket"`
+	At      time.Time       `json:"at"`
+}
+
+// trigger is a trigger_id of an envelope: when the fake sent it, and whether a view used it.
+type trigger struct {
+	sent time.Time
+	used bool
 }
 
 // limit is an answer 429 that a method still has to give.
@@ -107,12 +124,15 @@ type Server struct {
 	revoked map[string]bool
 	// orgWide makes auth.test answer an install across an organization.
 	orgWide bool
+	// triggers are the trigger_ids of the envelopes that the fake sent.
+	triggers map[string]*trigger
 }
 
 // New returns a fake that accepts these two tokens of the app App. Serve its Handler.
 func New(botToken, appToken string) *Server {
 	return &Server{apps: []app{{bot: botToken, level: appToken, id: App, user: BotUser}},
-		tickets: map[string]string{}, revoked: map[string]bool{}, channels: workspace()}
+		tickets: map[string]string{}, revoked: map[string]bool{}, channels: workspace(),
+		triggers: map[string]*trigger{}}
 }
 
 // AddApp makes the fake accept two more tokens, of a second app of the workspace: NextApp,
@@ -139,8 +159,9 @@ func Start(t testing.TB, botToken, appToken string) (*Server, string) {
 // Handler serves the Web API below /api/, the response_url and the WebSocket at /socket.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	for _, method := range []string{"chat.postMessage", "chat.update", "auth.test",
-		"auth.revoke", "conversations.list", "conversations.info", "conversations.join"} {
+	for _, method := range []string{"chat.postMessage", "chat.update", "chat.postEphemeral",
+		"views.open", "auth.test", "auth.revoke", "conversations.list", "conversations.info",
+		"conversations.join"} {
 		mux.HandleFunc("POST /api/"+method, s.web)
 	}
 	mux.HandleFunc("POST /api/apps.connections.open", s.open)
@@ -199,8 +220,6 @@ func (s *Server) limited(method string) (string, bool) {
 	return "", false
 }
 
-// tokenError returns the error of Slack for a token, or "" when the token is the one
-// that the method needs.
 // appOf returns the app of a bot token, or of an app-level token when level is set, and the
 // error of Slack for a token of another kind, an unknown token or a revoked bot token.
 func (s *Server) appOf(token string, level bool) (app, string) {
@@ -246,12 +265,18 @@ func (s *Server) web(w http.ResponseWriter, r *http.Request) {
 		call := s.record(r, method, "")
 		ts, _ := call.Body["ts"].(string)
 		answer(w, map[string]any{"ok": true, "channel": Channel, "ts": ts})
+	case "chat.postEphemeral":
+		s.record(r, method, "")
+		answer(w, map[string]any{"ok": true, "message_ts": "1700000000.900000"})
+	case "views.open":
+		s.view(w, s.record(r, method, ""))
 	default:
 		s.conversations(w, s.record(r, method, ""))
 	}
 }
 
-// post serves chat.postMessage. The answer names the channel ID of the message.
+// post serves chat.postMessage. The answer names the channel ID of the message, and the
+// thread_ts of a reply in a thread.
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.posts++
@@ -262,7 +287,44 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	if _, known := s.channel(channel); !known {
 		channel = Channel
 	}
-	answer(w, map[string]any{"ok": true, "channel": channel, "ts": ts})
+	message := map[string]any{"ts": ts}
+	if thread, _ := call.Body["thread_ts"].(string); thread != "" {
+		message["thread_ts"] = thread
+	}
+	answer(w, map[string]any{"ok": true, "channel": channel, "ts": ts, "message": message})
+}
+
+// view serves views.open with a trigger_id that the fake sent in an envelope in the last
+// TriggerLife, and that no view used yet.
+func (s *Server) view(w http.ResponseWriter, call Call) {
+	id, _ := call.Body["trigger_id"].(string)
+	view, _ := call.Body["view"].(map[string]any)
+	s.mu.Lock()
+	t, known := s.triggers[id]
+	code := ""
+	switch {
+	case !known:
+		code = "invalid_trigger_id"
+	case t.used:
+		code = "exchanged_trigger_id"
+	case time.Since(t.sent) > TriggerLife:
+		code = "expired_trigger_id"
+	default:
+		t.used = true
+	}
+	s.mu.Unlock()
+	if code != "" {
+		refusal(w, code)
+		return
+	}
+	// The answer has a copy of the view, so that the recorded call stays as the app sent it.
+	opened := map[string]any{"id": "V" + randomID()[:10], "team_id": Team, "app_id": App}
+	for key, value := range view {
+		if _, set := opened[key]; !set {
+			opened[key] = value
+		}
+	}
+	answer(w, map[string]any{"ok": true, "view": opened})
 }
 
 // open serves apps.connections.open: with the app-level token it answers the address of

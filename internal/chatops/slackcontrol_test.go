@@ -95,10 +95,18 @@ type controlRig struct {
 
 func newControlRig(t *testing.T, saved *SlackConfig) *controlRig {
 	t.Helper()
+	return newControlRigWith(t, saved, func(*slacktest.Server) {})
+}
+
+// newControlRigWith is newControlRig with a change of the fake Slack before the control runs.
+func newControlRigWith(t *testing.T, saved *SlackConfig,
+	prepare func(*slacktest.Server)) *controlRig {
+	t.Helper()
 	db := storetest.Open(t)
 	log := audit.New(db, fixedClock{})
 	service := New(db, nil, log, "https://clanker.example")
 	server, base := slacktest.Start(t, slackToken, slackAppToken)
+	prepare(server)
 	store := &memoryStore{values: map[string]string{}}
 	control, err := NewSlackControl(service, SlackSettings{Saved: saved, APIURL: base + "/api",
 		Writer: store})
@@ -581,6 +589,27 @@ func TestTheSavedAppOfTheSettingsStartsWithTheControlPlane(t *testing.T) {
 	r.until("the workspace", func() bool { return r.control.Status().ChannelName == "changes" })
 	if status := r.control.Status(); status.Workspace != "Acme" || status.App != slacktest.App {
 		t.Errorf("the status: %+v", status)
+	}
+}
+
+func TestASavedBotTokenThatSlackRefusesAtStartIsDisconnected(t *testing.T) {
+	// The app-level token still opens the connection: only auth.test sees the revocation.
+	r := newControlRigWith(t, &SlackConfig{BotToken: slackToken, AppToken: slackAppToken,
+		Channel: slacktest.Channel}, func(s *slacktest.Server) { s.RevokeBot() })
+	r.until("Disconnected", func() bool { return r.state() == SlackDisconnected })
+	status := r.control.Status()
+	if !strings.Contains(status.LastError, "auth.test: token_revoked") {
+		t.Errorf("the status: %+v", status)
+	}
+	events := r.events("chat.slack_disconnected")
+	if len(events) != 1 || events[0].Actor != "chatops" ||
+		!strings.Contains(events[0].Summary, "token_revoked") {
+		t.Errorf("chat.slack_disconnected: %+v", events)
+	}
+	r.until("no connection", func() bool { return len(r.server.Sockets()) == 0 })
+	if err := r.control.Send(t.Context(), "approvers", failure); err != nil ||
+		r.hook.count() != 1 {
+		t.Errorf("the webhook got %d messages, %v", r.hook.count(), err)
 	}
 }
 

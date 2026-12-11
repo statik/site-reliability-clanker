@@ -1,19 +1,20 @@
 // Command fakeslack runs the fake Slack of internal/chatops/slacktest for the checks in
-// scripts/verify: the Web API (chat.postMessage, chat.update, auth.test, auth.revoke and
-// conversations.list, .info and .join on a workspace of five channels), the response_url
-// and the Socket Mode WebSocket, with a control API for the check. Never use it for a real
-// control plane.
+// scripts/verify: the Web API (chat.postMessage, chat.update, chat.postEphemeral,
+// views.open, auth.test, auth.revoke and conversations.list, .info and .join on a workspace
+// of five channels), the response_url and the Socket Mode WebSocket, with a control API for
+// the check. Never use it for a real control plane.
 //
 // Usage: fakeslack --addr 127.0.0.1:7191 --bot-token xoxb-... --app-token xapp-...
 //
 // The control API:
 //
 //	GET  /control/calls     each call to the Web API and to the response_url, in order
-//	GET  /control/acks      each ack of an envelope, in order
+//	GET  /control/acks      each ack of an envelope with its payload, in order
 //	GET  /control/sockets   the number of open sockets
 //	POST /control/envelope  sends {"type": ..., "payload": ..., "envelope_id": ...} on the
 //	                        newest socket. An empty envelope_id gets a new one. It answers
-//	                        {"envelope_id": ...}
+//	                        {"envelope_id": ...}. The trigger_id of the payload can open
+//	                        one view with views.open in the next 3 seconds
 //	POST /control/event     sends an events_api envelope with {"type": ...}, such as
 //	                        tokens_revoked or app_uninstalled, on the newest socket
 package main

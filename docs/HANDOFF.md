@@ -2795,11 +2795,12 @@ unikernel.
 
 ## Approval in Slack
 
-Issue #499 has the design. Steps 1 to 3 of its build order are built: the Slack app gets
-each click over Socket Mode, the core has no endpoint for Slack, and an admin sets up,
-changes and removes the app while the core runs, through the API or in Settings, Slack of
-the dashboard (see "The Slack settings of the API", "The settings that the core writes" and
-"The Slack page of the dashboard").
+Issue #499 has the design. Steps 1 to 4 of its build order are built: the Slack app gets
+each click over Socket Mode, the core has no endpoint for Slack, an admin sets up, changes
+and removes the app while the core runs, through the API or in Settings, Slack of the
+dashboard, and a person approves with a dialog and rejects with a reason in a form (see
+"The Slack settings of the API", "The settings that the core writes", "The Slack page of
+the dashboard" and "Decisions in Slack").
 
 - The settings are `CLANKER_SLACK_BOT_TOKEN` (`xoxb-`), `CLANKER_SLACK_APP_TOKEN` (`xapp-`,
   scope `connections:write`) and `CLANKER_SLACK_CHANNEL`. The signing secret, the endpoint
@@ -2964,6 +2965,57 @@ the dashboard (see "The Slack settings of the API", "The settings that the core 
   needs a second connection of the app, so only the unit tests show it); a private channel
   that the app is not in (Slack lists only the private channels of the app, so the picker
   never shows one).
+
+### Decisions in Slack
+
+- The request has the facts of the page of the work item (`internal/chatops/request.go`):
+  Environment, Layer (of the current plans), Tier, Destroys or replaces (from the facts of
+  the current plans, the lines of `orchestrator.DestructiveLines`, at most 10 names),
+  Approvals (`ValidApprovers` of `ApproversNeeded`, such as "0 of 1"), and Proposed by and
+  Branch (`orchestrator.Proposer`). The warnings of the notification stay. Each value is
+  scrubbed. Below them a context block has the commit (10 characters), the binding (12)
+  and the time. Teams gets the same facts.
+- Approve has a confirmation dialog (`confirm` of the button) with what the plans destroy
+  or replace, in 300 characters with the count of the names that do not fit. A request of
+  tier T3 has only Open in S.R.C.
+- Reject runs the checks of `Service.Ready` (the link, the role, the work item, the tier,
+  the binding, and the outcome that the sweep reads) and opens a form with `views.open`
+  and the trigger_id of the click. The form offers Reject or Request changes, Reject alone
+  for a run of a runbook (`orchestrator.RunbookOf`), and a reason of 2000 characters at
+  most. Its `private_metadata` is the work item and the binding. The ack of a
+  `view_submission` with no reason, with no request or from another workspace carries
+  `response_action: errors`, and the work stops there. Otherwise the submission goes
+  through `Service.Decide`, with the reason as the comment.
+- A click or a form from another workspace than the one of `auth.test` decides nothing.
+  The core keeps the workspace from `auth.test` at start, from the check of a draft, or
+  from the first click.
+- After a decision in Slack the app posts in the thread of the request (`thread_ts`):
+  "Approved by <name>.", "Rejected by <name>: <reason>" or "Changes requested by <name>:
+  <reason>", with the reason scrubbed. Then the sweep closes the request. The answer to a
+  form is a `chat.postEphemeral` in the channel of the request. A decision on the dashboard
+  posts nothing in the thread.
+- A work item of a tier that chat decides (T0 to T2) waits for one approval at most
+  (`policy.Approvals.Required` and `RunApprovers`), so a decision in chat always ends the
+  request, and the Approvals of an open request do not change after a click.
+- `chat.postMessage` waits for its turn in its channel, one post a second
+  (`internal/chatops/slackpace.go`), and then the 429 handling as before.
+- At start, a saved bot token that `auth.test` refuses with a stop code moves the saved app
+  to Disconnected with `chat.slack_disconnected` by `chatops`, as a refusal at run time
+  does (`SlackControl.describe` uses the app that runs).
+- What ran on 2026-12-10: the tests of `internal/chatops` against the fake Slack (the facts
+  and the limits of the blocks, the dialog, T3, the form with and without a reason,
+  Request changes, a run with Reject alone, a request that is over, a form that Slack did
+  not open, another workspace for a click and for a form, the thread, the pace of a
+  channel, the bot token refused at start), with the race detector, and mutations of the
+  workspace check, the form checks, the thread, the ephemeral answer, the pace, the
+  checks before the form, the dialog and the limit of 10 names, each caught by a test; and
+  `fresh-run.sh`, then `scripts/verify/chat_check.py` (45 s), `slack_admin_check.py` (30 s)
+  and `chat_check.py` again, with `scripts/verify/fakeslack`.
+- Not confirmed against the real Slack: the shape of the chosen radio button in
+  `view.state.values` (from the types of the Node SDK of Slack), that an ack with
+  `response_action: errors` over Socket Mode keeps the form open, how a confirmation
+  dialog looks with a long text, and that `chat.postEphemeral` reaches a person in a
+  private channel.
 
 ## What is not built
 

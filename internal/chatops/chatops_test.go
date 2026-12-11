@@ -294,6 +294,7 @@ func TestTheNotifierGivesARequestForApprovalToTheApp(t *testing.T) {
 			func() (notify.Rules, error) { return rules, nil })
 		halt := runLoop(t, notifier.Run)
 		w.workItem("WI-0001", "T2")
+		w.destroys("WI-0001", "terraform_data.old")
 		// The notifier subscribes in its own goroutine. An event before that is lost, so the
 		// event is sent until the notifier recorded a delivery. The app remembers the request
 		// after the chat has it, so the test stops the notifier only after the whole delivery.

@@ -73,6 +73,12 @@ type Request struct {
 	Link string `json:"link"`
 	// Decide is set when the tier allows a decision in chat.
 	Decide bool `json:"decide"`
+	// Destroys are the first resources that the plans destroy or replace, of DestroyCount.
+	Destroys     []string `json:"destroys,omitempty"`
+	DestroyCount int      `json:"destroy_count,omitempty"`
+	// Commit is the commit of the plans, and At the time of the request.
+	Commit string `json:"commit,omitempty"`
+	At     string `json:"at,omitempty"`
 }
 
 // Posted says where a request is on a platform, so that it can be changed later.
@@ -133,8 +139,10 @@ type Click struct {
 	WorkItem string
 	// Binding is the binding that the clicked message carries.
 	Binding string
-	// Decision is "approve" or "reject".
+	// Decision is "approve", "reject" or "request_changes".
 	Decision string
+	// Comment is the reason that the person gave, or "" when the platform asked for none.
+	Comment string
 }
 
 // Answer is what the person who clicked reads. Nobody else sees it.
@@ -143,8 +151,10 @@ type Answer struct {
 	// URL and URLTitle are a link below the text, or empty.
 	URL      string
 	URLTitle string
-	// Decided is set when the decision was recorded.
+	// Decided is set when the decision was recorded, and By is then the display name of the
+	// person as whom it was recorded.
 	Decided bool
+	By      string
 }
 
 // emit appends an audit event. A decision is never recorded here, so a failure does not
@@ -179,34 +189,71 @@ func plain(err error) string {
 
 // Decide handles one verified click. It returns what the person who clicked must read.
 func (s *Service) Decide(ctx context.Context, c Click) Answer {
+	user, answer, ok := s.precheck(ctx, c)
+	if !ok {
+		return answer
+	}
+	return s.record(ctx, c, user)
+}
+
+// Ready runs the checks of Decide that come before the orchestrator: the link, the email
+// address, the work item, its tier and the binding. It also refuses a request that is over,
+// as the sweep sees it: the plan changed, or the work item does not wait for approval any
+// more. A platform that asks for a reason before the decision asks only when the checks
+// pass. Otherwise it returns the answer for the person.
+func (s *Service) Ready(ctx context.Context, c Click) (Answer, bool) {
+	user, answer, ok := s.precheck(ctx, c)
+	if !ok {
+		return answer, false
+	}
+	wi, err := s.orch.Get(c.WorkItem)
+	if err != nil {
+		return Answer{Text: "Work item " + c.WorkItem + " does not exist."}, false
+	}
+	outcome, err := s.outcome(wi, c.Binding)
+	if err != nil {
+		slog.Error("chat approval: read the state of the request", "work_item", c.WorkItem,
+			"error", err)
+		return Answer{Text: "The control plane could not read the state of " + c.WorkItem +
+			". Try again."}, false
+	}
+	if outcome != "" {
+		return s.refuse(c, user.Name, outcome+" Nothing was decided."), false
+	}
+	return Answer{}, true
+}
+
+// precheck returns the user of a click, or the answer that refuses the click.
+func (s *Service) precheck(ctx context.Context, c Click) (orchestrator.User, Answer, bool) {
 	email, err := s.linkedEmail(ctx, c.Account)
 	if errors.Is(err, sql.ErrNoRows) {
-		return s.askToLink(ctx, c.Account)
+		return orchestrator.User{}, s.askToLink(ctx, c.Account), false
 	}
 	if err != nil {
 		slog.Error("chat approval: read the link", "error", err)
-		return Answer{Text: "The control plane could not read the link of this account. Try again."}
+		return orchestrator.User{}, Answer{Text: "The control plane could not read the link " +
+			"of this account. Try again."}, false
 	}
 	// The role is read at each click, not at the time of the link.
 	user, err := s.orch.GetUserByEmail(email)
 	if err != nil {
-		return s.refuse(c, email, email+" has no role in this control plane: an admin must "+
-			"add this email address.")
+		return user, s.refuse(c, email, email+" has no role in this control plane: an "+
+			"admin must add this email address."), false
 	}
 	wi, err := s.orch.Get(c.WorkItem)
 	if err != nil {
-		return Answer{Text: "Work item " + c.WorkItem + " does not exist."}
+		return user, Answer{Text: "Work item " + c.WorkItem + " does not exist."}, false
 	}
 	if !slices.Contains(chatTiers, wi.Tier) {
-		return s.refuse(c, user.Name, fmt.Sprintf("%s has tier %s. A change of this tier is "+
-			"decided on the page that shows the whole plan.", wi.ID, wi.Tier))
+		return user, s.refuse(c, user.Name, fmt.Sprintf("%s has tier %s. A change of this "+
+			"tier is decided on the page that shows the whole plan.", wi.ID, wi.Tier)), false
 	}
 	// The orchestrator does not compare an empty binding, which is how the dashboard decides.
 	if c.Binding == "" {
-		return s.refuse(c, user.Name, "This message does not say which plan it shows. Decide "+
-			"on the page that shows the whole plan.")
+		return user, s.refuse(c, user.Name, "This message does not say which plan it shows. "+
+			"Decide on the page that shows the whole plan."), false
 	}
-	return s.record(ctx, c, user)
+	return user, Answer{}, true
 }
 
 // record gives the decision to the orchestrator. The orchestrator checks the role, the
@@ -214,8 +261,9 @@ func (s *Service) Decide(ctx context.Context, c Click) Answer {
 func (s *Service) record(ctx context.Context, c Click, user orchestrator.User) Answer {
 	d := orchestrator.Decision{User: user.Name, Decision: c.Decision, Binding: c.Binding,
 		Origin: c.Account.origin()}
-	if c.Decision == "reject" {
-		// The orchestrator needs a comment for a rejection. A chat button has no text field.
+	d.Comment = c.Comment
+	if d.Comment == "" && c.Decision == "reject" {
+		// The orchestrator needs a comment for a rejection. A button of Teams has no text field.
 		d.Comment = "Rejected in " + labels[c.Account.Platform] + ". The person gave no comment."
 	}
 	_, err := s.orch.Decide(context.WithoutCancel(ctx), c.WorkItem, d)
@@ -229,8 +277,8 @@ func (s *Service) record(ctx context.Context, c Click, user orchestrator.User) A
 			"of the change to see its state.", URL: s.workLink(c.WorkItem),
 			URLTitle: "Open in S.R.C."}
 	}
-	return Answer{Decided: true, Text: fmt.Sprintf("Your decision on %s is recorded: %s, as %s.",
-		c.WorkItem, c.Decision, user.Display)}
+	return Answer{Decided: true, By: user.Display, Text: fmt.Sprintf("Your decision on %s is "+
+		"recorded: %s, as %s.", c.WorkItem, c.Decision, user.Display)}
 }
 
 func (s *Service) linkedEmail(ctx context.Context, a Account) (string, error) {

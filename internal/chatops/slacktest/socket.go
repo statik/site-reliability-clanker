@@ -87,7 +87,8 @@ func (k *Socket) readAcks(ctx context.Context) {
 			return
 		}
 		var ack struct {
-			EnvelopeID string `json:"envelope_id"`
+			EnvelopeID string          `json:"envelope_id"`
+			Payload    json.RawMessage `json:"payload"`
 		}
 		if json.Unmarshal(raw, &ack) != nil || ack.EnvelopeID == "" {
 			continue
@@ -95,8 +96,8 @@ func (k *Socket) readAcks(ctx context.Context) {
 		s := k.server
 		s.mu.Lock()
 		s.seq++
-		s.acks = append(s.acks, Ack{Seq: s.seq, EnvelopeID: ack.EnvelopeID, Socket: k.ID,
-			At: time.Now()})
+		s.acks = append(s.acks, Ack{Seq: s.seq, EnvelopeID: ack.EnvelopeID,
+			Payload: ack.Payload, Socket: k.ID, At: time.Now()})
 		s.mu.Unlock()
 	}
 }
@@ -208,9 +209,30 @@ func (k *Socket) Send(kind string, payload any) (string, error) {
 }
 
 // SendID sends an envelope with this envelope_id, as Slack does when it sends one again.
+// The trigger_id of its payload can open one view from now on, for TriggerLife.
 func (k *Socket) SendID(id, kind string, payload any) error {
+	k.server.keepTrigger(payload)
 	return k.write(map[string]any{"envelope_id": id, "type": kind, "payload": payload,
 		"accepts_response_payload": kind != "events_api"})
+}
+
+// keepTrigger notes the trigger_id of a payload and the moment the fake sends it.
+func (s *Server) keepTrigger(payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	var p struct {
+		TriggerID string `json:"trigger_id"`
+	}
+	if json.Unmarshal(raw, &p) != nil || p.TriggerID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, sent := s.triggers[p.TriggerID]; !sent {
+		s.triggers[p.TriggerID] = &trigger{sent: time.Now()}
+	}
 }
 
 // Disconnect sends a disconnect message with a reason: warning, refresh_requested or

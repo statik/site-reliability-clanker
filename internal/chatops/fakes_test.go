@@ -58,6 +58,9 @@ func newSlackApp(t *testing.T, service *Service) (*Slack, *slacktest.Server, str
 		Channel: "#changes", APIURL: base + "/api"}, nil)
 	service.register(adapter)
 	quick(adapter.socket)
+	// The tests post many messages in one channel. TestSlackPostsOneMessageASecondInAChannel
+	// checks the pace of the app.
+	adapter.pace = newPacer(time.Millisecond)
 	return adapter, server, base
 }
 
@@ -153,15 +156,76 @@ func (f *fakeSlack) deliver(kind string, payload any) string {
 	return id
 }
 
+// fire clicks a decision. A click on Reject opens the modal for the reason, and fire sends
+// the form with a reason, as the person does.
 func (f *fakeSlack) fire(person, id, decision string) {
-	f.deliver("interactive", f.clickPayload(person, id, decision))
+	payload := f.clickPayload(person, id, decision)
+	if decision != "reject" {
+		f.deliver("interactive", payload)
+		return
+	}
+	if view, opened := f.openReason(payload); opened {
+		f.submit(person, view, "reject", "Not this week.")
+	}
 }
 
+// triggers counts the trigger_ids of the clicks on Reject.
+var triggers atomic.Int64
+
+// openReason sends a click on Reject with a new trigger_id, and returns the view that the app
+// opened with that trigger_id. It returns false when the app answered the click in place of
+// a view.
+func (f *fakeSlack) openReason(payload map[string]any) (map[string]any, bool) {
+	trigger := fmt.Sprintf("%d.%d.fake", time.Now().Unix(), triggers.Add(1))
+	payload["trigger_id"] = trigger
+	before := len(f.answers())
+	f.deliver("interactive", payload)
+	var view map[string]any
+	waitFor(f.t, "the modal of Reject or an answer", func() bool {
+		for _, call := range f.server.Calls("views.open") {
+			if call.Body["trigger_id"] == trigger {
+				view, _ = call.Body["view"].(map[string]any)
+			}
+		}
+		return view != nil || len(f.answers()) > before
+	})
+	return view, view != nil
+}
+
+// submission is the payload of a submission of the modal of Reject: the person chose a
+// decision and wrote a reason in the view that the app opened.
+func (f *fakeSlack) submission(person string, view map[string]any, decision,
+	reason string) map[string]any {
+	return map[string]any{"type": "view_submission",
+		"user": map[string]any{"id": "U" + strings.ToUpper(person), "username": person},
+		"team": map[string]any{"id": slacktest.Team, "domain": "acme"},
+		"view": map[string]any{"id": "V0FAKE", "type": "modal",
+			"callback_id": view["callback_id"], "private_metadata": view["private_metadata"],
+			"state": map[string]any{"values": map[string]any{
+				choiceBlock: map[string]any{choiceBlock: map[string]any{"type": "radio_buttons",
+					"selected_option": map[string]any{"value": decision}}},
+				reasonBlock: map[string]any{reasonBlock: map[string]any{
+					"type": "plain_text_input", "value": reason}},
+			}}}}
+}
+
+// submit sends a submission of the modal and returns the ack of its envelope.
+func (f *fakeSlack) submit(person string, view map[string]any, decision,
+	reason string) slacktest.Ack {
+	id := f.deliver("interactive", f.submission(person, view, decision, reason))
+	ack, _ := f.server.Acked(id)
+	return ack
+}
+
+// answers returns the texts that only the person sees: the answers on the response_url of
+// a click and the ephemeral messages after a submission of a modal, in their order.
 func (f *fakeSlack) answers() []string {
 	texts := []string{}
-	for _, call := range f.server.Calls("response") {
-		text, _ := call.Body["text"].(string)
-		texts = append(texts, text)
+	for _, call := range f.server.Calls("") {
+		if call.Method == "response" || call.Method == "chat.postEphemeral" {
+			text, _ := call.Body["text"].(string)
+			texts = append(texts, text)
+		}
 	}
 	return texts
 }

@@ -49,12 +49,10 @@ func (s *Service) announce(ctx context.Context, p Platform, m notify.Message) er
 	if err != nil {
 		return err
 	}
-	binding, err := s.orch.Binding(wi)
+	request, err := s.newRequest(wi, m)
 	if err != nil {
 		return err
 	}
-	request := Request{WorkItem: wi.ID, Binding: binding, Title: m.Title, Sentence: m.Sentence,
-		Facts: m.Facts, Link: s.workLink(wi.ID), Decide: slices.Contains(chatTiers, wi.Tier)}
 	content, err := json.Marshal(request)
 	if err != nil {
 		return fmt.Errorf("encode the request for approval of %s: %w", wi.ID, err)
@@ -65,7 +63,7 @@ func (s *Service) announce(ctx context.Context, p Platform, m notify.Message) er
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO chat_messages (platform, work_item, binding,
 		place, message, content, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`, p.Name(), wi.ID,
-		binding, posted.Place, posted.Message, string(content),
+		request.Binding, posted.Place, posted.Message, string(content),
 		store.FormatTime(s.now())); err != nil {
 		return fmt.Errorf("remember the request for approval of %s in %s: %w", wi.ID,
 			labels[p.Name()], err)

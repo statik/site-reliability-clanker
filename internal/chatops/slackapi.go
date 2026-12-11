@@ -41,10 +41,13 @@ type slackIdentity struct {
 	OrgWide bool   `json:"is_enterprise_install"`
 }
 
-// identity asks Slack who the bot token is.
+// identity asks Slack who the bot token is, and keeps the workspace of the answer.
 func (s *Slack) identity(ctx context.Context) (slackIdentity, error) {
 	var answer slackIdentity
 	err := s.read(ctx, s.config.BotToken, "auth.test", url.Values{}, &answer)
+	if err == nil && answer.TeamID != "" {
+		s.setTeam(answer.TeamID)
+	}
 	return answer, err
 }
 

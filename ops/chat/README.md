@@ -34,8 +34,9 @@ dashboard as a browser opens it, for both platforms.
 
 A person sees and removes the linked accounts at `CLANKER_PUBLIC_URL/auth/chat-link`.
 
-A rejection in chat has a fixed comment, because a chat button has no text field. To give
-a reason, reject on the dashboard.
+In Slack, Reject opens a form, and the person must give a reason (see "The request in
+Slack"). In Teams a rejection has a fixed comment, because a button of a card has no text
+field. To give a reason there, reject on the dashboard.
 
 ## Slack
 
@@ -147,6 +148,41 @@ The connection:
   once for each loss.
 - When Slack answers a call of the Web API with 429, the control plane waits as
   `Retry-After` asks, for 30 seconds at most, and tries 3 times at most.
+
+- The posts of the app wait for their turn in each channel: one message a second in a
+  channel, as Slack allows (https://docs.slack.dev/apis/web-api/rate-limits, read on
+  2026-12-10). The posts of two channels do not wait for each other.
+
+### The request in Slack
+
+The request for approval has the title, the sentence and these fields, with the values of
+the page of the work item: Environment, Layer, Tier, Destroys or replaces (the number and
+at most 10 names), Approvals (such as "0 of 1"), and Proposed by and Branch for a change
+that a person pushed. Below them are the first 10 characters of the commit, the first 12
+of the binding and the time of the request. The buttons are Approve, Reject and Open in
+S.R.C. A request of tier T3 has only Open in S.R.C.
+
+- **Approve** shows a dialog of Slack before it sends the click. The dialog repeats what
+  the plans destroy or replace, or says that they destroy nothing.
+- **Reject** opens a form. The person chooses Reject or Request changes, and must give a
+  reason. A run of a runbook offers Reject alone, as its page on the dashboard does. A
+  form with no reason stays open with an error, and decides nothing. The reason is the
+  comment of the decision. The control plane checks the click before it opens the form: a
+  request that is over, for example because the plan changed, gets an answer and no form.
+- After a decision in Slack, the app posts it in the thread of the request, such as
+  "Approved by Alice Ng." or "Rejected by Alice Ng: not in the freeze", and the request
+  shows the outcome and no button. The person who decided gets the result in a message that
+  only that person sees. A decision on the dashboard changes the request, and posts nothing in the
+  thread.
+- A click or a form from another workspace than the one of the app decides nothing. A
+  click gets an answer and records `chat.refused` by `chatops`. A form stays open with an
+  error.
+
+The sources (docs.slack.dev, read on 2026-12-10): the confirmation dialog object, the
+pages of modals, `views.open`, the view_submission payload, `chat.postEphemeral` and the
+acknowledgement of an envelope with a payload in Socket Mode. Not confirmed by a real
+Slack: the shape of the chosen radio button in the state of a view_submission, which
+comes from the types of the Node SDK of Slack.
 
 `CLANKER_SLACK_API_URL` is the address of the Slack Web API. Set it only for a check with a
 stand-in for Slack (`scripts/verify/chat_check.py` and `slack_admin_check.py`). Without it
