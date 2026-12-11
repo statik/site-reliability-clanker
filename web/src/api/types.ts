@@ -890,3 +890,82 @@ export interface StandingApproval {
   signer: string;
   signed_at: string;
 }
+
+/** The state of the Slack app of the control plane (`GET /settings/slack`). No token. */
+export type SlackState = "not_configured" | "connecting" | "connected" | "disconnected";
+
+/** The newest test message with Confirm, and its click. */
+export interface SlackTest {
+  channel: string;
+  sent_by: string;
+  sent_at: string;
+  clicked_by?: string;
+  clicked_at?: string;
+  /** What came, as a person reads it, such as "Click received from alice in acme". */
+  text: string;
+}
+
+export interface SlackStatus {
+  state: SlackState;
+  workspace?: string;
+  workspace_id?: string;
+  app?: string;
+  bot_user?: string;
+  /** The handle of the bot user, as `/invite @<handle>` names it. */
+  bot_name?: string;
+  channel?: string;
+  channel_name?: string;
+  /** When the connection opened with no break since. */
+  connected_since?: string;
+  reconnects_24h: number;
+  last_error?: string;
+  /** Slack counts more connections of the app than this control plane holds. */
+  warning?: string;
+  test?: SlackTest;
+  /** False when this control plane does not write its Slack settings. */
+  writable: boolean;
+}
+
+/** The answer of a check of two tokens: what Slack says of them. The tokens stay on the server. */
+export interface SlackDraft {
+  draft: string;
+  workspace: string;
+  workspace_id: string;
+  app: string;
+  bot_user: string;
+  bot_name: string;
+  connections: number;
+  expires: string;
+  warning?: string;
+}
+
+/** A channel of the picker. `shared` is a channel of Slack Connect, which is refused. */
+export interface SlackChannel {
+  id: string;
+  name: string;
+  private: boolean;
+  member: boolean;
+  members: number;
+  shared: boolean;
+  archived: boolean;
+}
+
+export interface SlackChannels {
+  channels: SlackChannel[];
+  /** The workspace has more channels than the list. */
+  more: boolean;
+}
+
+export interface SlackDisconnect {
+  status: SlackStatus;
+  /** What became of the bot token. */
+  revoked: string;
+  /** What to do with the app-level token, which no method revokes. */
+  app_token: string;
+}
+
+/** The manifest of the Slack app and the link that creates the app with it in Slack. */
+export interface SlackManifest {
+  manifest: Record<string, unknown>;
+  create_url: string;
+}

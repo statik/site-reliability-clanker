@@ -39,23 +39,56 @@ a reason, reject on the dashboard.
 
 ## Slack
 
-1. Open https://api.slack.com/apps and select **Create New App**, then **From a manifest**.
-2. Paste `slack/manifest.yaml`. It turns Socket Mode on and has no request URL. It asks for
-   the bot scopes `chat:write`, `channels:read`, `groups:read`, `channels:join` and
-   `app_mentions:read`, and for the events `app_uninstalled` and `tokens_revoked`.
-3. Install the app to the workspace.
-4. In **Basic Information**, **App-Level Tokens**, generate a token with the scope
-   `connections:write`.
-5. Give the two tokens to the control plane: with the Slack settings of the API below,
-   while the control plane runs, or as these settings before it starts:
+An admin sets up the app in the dashboard, in **Settings**, **Slack**, while the control
+plane runs:
+
+1. **Create.** The page shows the manifest of the app, with a copy button and a download,
+   and the button **Create the Slack app**, which opens Slack with the manifest filled in.
+   The manifest turns Socket Mode on and has no request URL. It asks for the bot scopes
+   `chat:write`, `channels:read`, `groups:read`, `channels:join` and `app_mentions:read`,
+   and for the events `app_mention`, `app_uninstalled` and `tokens_revoked`. The app and
+   its bot user have the name `S.R.C. <env>`, cut to 35 characters, the limit of Slack.
+2. **Install and paste.** Install the app to the workspace, and copy the **Bot User OAuth
+   Token** (`xoxb-`) in **OAuth & Permissions**. In **Basic Information**, **App-Level
+   Tokens**, generate a token with the scope `connections:write` (`xapp-`). Paste the two
+   tokens and select **Check**. The page shows the workspace, the app, the bot user, and a
+   warning when Slack counts another connection of the app. The check lasts 15 minutes: the
+   page counts down, and at the end it goes back to this step.
+3. **Channel.** Choose a channel where the app is a member. **Join** adds the app to a
+   public channel. For a private channel, type `/invite @<bot>` in the channel in Slack,
+   then select **Refresh**. A channel shared with another organization (Slack Connect) is
+   refused.
+4. **Test and save.** **Send a test message** posts a message with a Confirm button. Click
+   Confirm in Slack: the page shows "Click received from <account>". Then select **Save**.
+
+After the setup the page shows the status: the workspace, the channel, the time since the
+connection opened, the reconnects in the last 24 hours, the last error and the warning.
+An admin has **Change channel** (steps 3 and 4), **Replace tokens** (steps 2 to 4) and
+**Disconnect**, which asks first. When the control plane does not write its Slack settings
+(`writable: false`), these buttons are off and the page says why. Other people see only the
+status.
+
+Without the dashboard: open https://api.slack.com/apps, select **Create New App**, then
+**From a manifest**, and paste `slack/manifest.yaml`. Do step 2 in Slack, then give the two
+tokens and the channel to the control plane with the Slack settings of the API below, or as
+these settings before it starts:
 
 | Setting | Value |
 |---|---|
 | `CLANKER_SLACK_BOT_TOKEN` | **OAuth & Permissions**, **Bot User OAuth Token** (`xoxb-`). A secret |
-| `CLANKER_SLACK_APP_TOKEN` | The app-level token of step 4 (`xapp-`). A secret |
+| `CLANKER_SLACK_APP_TOKEN` | The app-level token of step 2 (`xapp-`). A secret |
 | `CLANKER_SLACK_CHANNEL` | The ID of the channel, for example `C0123456789` |
 
 On AWS and Google Cloud the settings go into the store of the home stack (see "Secrets").
+
+`slack/manifest.yaml` is the manifest of the environment `local`. The manifest of another
+environment differs only in the name. A test of `internal/chatops` fails when the file and
+the manifest of the control plane differ. The keys and the limits of the manifest are from
+the app manifest reference (https://docs.slack.dev/reference/app-manifest). The link of
+**Create the Slack app** is from "Configuring apps with app manifests"
+(https://docs.slack.dev/app-manifests/configuring-apps-with-app-manifests):
+`https://api.slack.com/apps?new_app=1&manifest_json=<manifest>`, with the manifest
+URL-encoded. The control plane encodes a space as `%20`.
 
 While the app runs, it takes the place of `CLANKER_SLACK_WEBHOOK`: every Slack notification
 goes through the app. While no app runs, the notifications go to the webhook again, if it is
@@ -70,7 +103,8 @@ restart. Every signed-in person reads the status. The routes are below
 
 | Route | What it does |
 |---|---|
-| `GET /api/v1/settings/slack` | The status: not configured, connecting, connected or disconnected; the workspace, the app, the channel, the time since the connection opened, the reconnects in the last 24 hours, the last error, the newest test, and a warning when Slack counts more Socket Mode connections of the app than the control plane holds. Any signed-in person |
+| `GET /api/v1/settings/slack` | The status: not configured, connecting, connected or disconnected; the workspace, the app, the bot user and its handle, the channel, the time since the connection opened, the reconnects in the last 24 hours, the last error, the newest test, and a warning when Slack counts more Socket Mode connections of the app than the control plane holds. Any signed-in person |
+| `GET .../manifest` | The app manifest for the environment of the control plane, and `create_url`, the link that creates the app in Slack from it. Admin |
 | `POST .../check` | `{"bot_token", "app_token"}`. Checks the prefixes, then `auth.test` (the workspace and the bot user), then `apps.connections.open` and its hello. Refuses an install across an organization, and two tokens of two apps. Answers the ID of a draft: the tokens stay in memory for 15 minutes, and nothing is written |
 | `POST .../channels` | `{"draft"}`. The public channels and the private channels of the app (`conversations.list`), with the number of members, whether the app is a member, and whether the channel is shared with another organization (Slack Connect) |
 | `POST .../join` | `{"draft", "channel"}`. The app joins a public channel (`conversations.join`). A private channel needs `/invite @<app>` in Slack |
@@ -199,8 +233,7 @@ the environment, or in `.env` of the source directory, wins over `secrets.env` a
 so a change through the API would not last, and the app would come back after Disconnect.
 So the control plane then writes no Slack setting: the status says `writable: false`, each
 change is refused, and the log says which settings the environment sets. A value of the
-environment that is the value in `secrets.env` counts as read from `secrets.env`. The
-dashboard flow comes in step 3 of #499. The tokens
+environment that is the value in `secrets.env` counts as read from `secrets.env`. The tokens
 must not be in `Env` of an image for a cloud account.
 
 The scrubber removes text with the shape of a Slack token (`xoxb-`, `xoxp-`, `xoxa-`,
