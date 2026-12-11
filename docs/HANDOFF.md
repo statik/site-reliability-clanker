@@ -2795,10 +2795,11 @@ unikernel.
 
 ## Approval in Slack
 
-Issue #499 has the design. Steps 1 and 2 of its build order are built: the Slack app gets
+Issue #499 has the design. Steps 1 to 3 of its build order are built: the Slack app gets
 each click over Socket Mode, the core has no endpoint for Slack, and an admin sets up,
-changes and removes the app through the API while the core runs (see "The Slack settings
-of the API" and "The settings that the core writes"). The dashboard screens are step 3.
+changes and removes the app while the core runs, through the API or in Settings, Slack of
+the dashboard (see "The Slack settings of the API", "The settings that the core writes" and
+"The Slack page of the dashboard").
 
 - The settings are `CLANKER_SLACK_BOT_TOKEN` (`xoxb-`), `CLANKER_SLACK_APP_TOKEN` (`xapp-`,
   scope `connections:write`) and `CLANKER_SLACK_CHANNEL`. The signing secret, the endpoint
@@ -2910,9 +2911,6 @@ of the API" and "The settings that the core writes"). The dashboard screens are 
   user tokens and no app-level token, and the pages of the tokens and of
   `apps.connections.open` name no method that revokes one, so the answer tells the admin
   to delete the app-level token in Basic Information of the app.
-- The manifest asks for the bot scopes `channels:read`, `groups:read`, `channels:join` and
-  `app_mentions:read` besides `chat:write`, and for the events `app_uninstalled` and
-  `tokens_revoked`.
 - What ran on 2026-12-09: the tests of `internal/chatops` (`slackcontrol_test.go`), of
   `internal/api` (`slack_test.go`) and of `cmd/clanker` against the fake Slack, with
   `secrets.env` in a temporary directory; and `scripts/verify/slack_admin_check.py` after
@@ -2924,6 +2922,48 @@ of the API" and "The settings that the core writes"). The dashboard screens are 
   AWS and Google Cloud were not called by the API outside the unit tests. A
   replace with another bot token of the same bot user ran only in a unit test of `retire`:
   the fake Slack has one bot token for each app.
+
+### The Slack page of the dashboard
+
+- `GET /api/v1/settings/slack/manifest` (admin) answers the app manifest that
+  `chatops.NewSlackManifest` makes for the environment of the core, and `create_url`,
+  `https://api.slack.com/apps?new_app=1&manifest_json=<manifest>` with the JSON of the
+  manifest URL-encoded (a space as `%20`). The manifest has a bot user, the bot scopes
+  `chat:write`, `channels:read`, `groups:read`, `channels:join` and `app_mentions:read`, the
+  bot events `app_mention`, `app_uninstalled` and `tokens_revoked`, interactivity and Socket
+  Mode with no request URL, `org_deploy_enabled: false` and no token rotation. The app and
+  its bot user are named `S.R.C. <env>`, cut to 35 characters (`display_information.name`).
+  Sources, read on 2026-12-10: the app manifest reference
+  (https://docs.slack.dev/reference/app-manifest) and "Configuring apps with app manifests"
+  (https://docs.slack.dev/app-manifests/configuring-apps-with-app-manifests).
+  `ops/chat/slack/manifest.yaml` is the manifest of the environment `local`, and
+  `slackmanifest_test.go` fails when they differ. The status has `bot_name`, the handle of
+  the bot user, for `/invite @<handle>`.
+- `web/src/pages/slack/` has the page, in Settings. An admin sees four steps: Create (the
+  manifest with copy and download, and the link), Install and paste (two password fields
+  and Check, then the workspace, the app, the bot user, the warning and the time left of
+  the 15-minute draft), Channel (the picker with the members; Join for a public channel,
+  `/invite @<bot>` for a private one, Slack Connect refused) and Test and save (the test
+  message, the wait for "Click received from <account>", then Save). After the setup the
+  page shows the status, with Change channel (steps 3 and 4), Replace tokens (steps 2 to 4)
+  and Disconnect (a dialog, then what became of the bot token and the advice for the
+  app-level token). The page counts the draft down with the clock of the browser and goes
+  back to the paste step at its end, or when the core answers 404 for the draft. When
+  `writable` is false the buttons are off and the page says why. Other people see the
+  status only.
+- What ran on 2026-12-10: the tests of `web/src/pages/slack/` (each step, an expired draft,
+  400, 403, 409), of `internal/chatops` (the manifest, the file, the name, the link) and of
+  `internal/api` (the manifest route for each role); and the whole flow in a browser with
+  `agent-browser`, against a local core with `scripts/verify/fakeidp` and
+  `scripts/verify/fakeslack`: Create, a refused paste, Check, Join, Test with a click sent
+  through the fake, Save, Change channel, Replace tokens with the same tokens (no
+  revocation), the status of an approver, Disconnect (`auth.revoke`), and a core with the
+  Slack settings in the environment (`writable: false`).
+- Not verified: the link and the manifest in the real Slack; a draft that runs out in the
+  browser (only the unit test with a fake clock); the connection warning on the page (it
+  needs a second connection of the app, so only the unit tests show it); a private channel
+  that the app is not in (Slack lists only the private channels of the app, so the picker
+  never shows one).
 
 ## What is not built
 

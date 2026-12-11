@@ -284,6 +284,19 @@ body {
   max-inline-size: 75ch;
 }
 
+/* Numbered steps that a person follows in another tool, such as Slack. */
+.app-steps {
+  @include type.type-style("body-01");
+
+  max-inline-size: 75ch;
+  padding-inline-start: var(--cds-spacing-06);
+  list-style: decimal;
+
+  li + li {
+    margin-block-start: var(--cds-spacing-03);
+  }
+}
+
 .app-secondary {
   color: theme.$text-secondary;
 }

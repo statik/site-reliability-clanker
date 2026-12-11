@@ -23,6 +23,8 @@ type SlackStatus struct {
 	WorkspaceID string `json:"workspace_id,omitempty"`
 	App         string `json:"app,omitempty"`
 	BotUser     string `json:"bot_user,omitempty"`
+	// BotName is the handle of the bot user, as /invite @<handle> names it.
+	BotName     string `json:"bot_name,omitempty"`
 	Channel     string `json:"channel,omitempty"`
 	ChannelName string `json:"channel_name,omitempty"`
 	// Since is when the connection opened with no break since.
@@ -60,6 +62,7 @@ func (m *SlackControl) Status() SlackStatus {
 	saved := m.saved
 	status.Workspace, status.WorkspaceID = saved.identity.Team, saved.identity.TeamID
 	status.App, status.BotUser = saved.identity.App, saved.identity.BotUser
+	status.BotName = saved.identity.BotName
 	status.Channel, status.ChannelName = saved.config.Channel, saved.channel.Name
 	switch {
 	case m.live != nil:

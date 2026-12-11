@@ -58,7 +58,7 @@ func newSlackSite(t *testing.T, withSlack bool) *slackSite {
 		service := chatops.New(db, &orchestrator.Orchestrator{DB: db}, site.log,
 			"https://clanker.example")
 		control, err := chatops.NewSlackControl(service, chatops.SlackSettings{
-			APIURL: base + "/api", Writer: ownsettings.NewFile(site.dir)})
+			APIURL: base + "/api", Writer: ownsettings.NewFile(site.dir), Env: "prod"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,6 +140,26 @@ func TestEverySignedInPersonReadsTheSlackStatusAndOnlyAnAdminChangesIt(t *testin
 	}
 	expect(t, len(site.fake.Calls("")) == 0, "a refused request called Slack: %+v",
 		site.fake.Calls(""))
+}
+
+func TestOnlyAnAdminGetsTheManifestOfTheSlackApp(t *testing.T) {
+	site := newSlackSite(t, true)
+	status, answer := site.call(t, "carol", http.MethodGet, "/manifest", nil)
+	manifest, _ := answer["manifest"].(map[string]any)
+	display, _ := manifest["display_information"].(map[string]any)
+	link, _ := answer["create_url"].(string)
+	expect(t, status == http.StatusOK && display["name"] == "S.R.C. prod" &&
+		strings.HasPrefix(link, "https://api.slack.com/apps?new_app=1&manifest_json="),
+		"GET /manifest as the admin: %d %v", status, answer)
+	for _, person := range []string{"alice", "dave"} {
+		status, _ := site.call(t, person, http.MethodGet, "/manifest", nil)
+		expect(t, status == http.StatusForbidden, "GET /manifest as %s: %d, want 403", person,
+			status)
+	}
+	status, _ = site.call(t, "", http.MethodGet, "/manifest", nil)
+	expect(t, status == http.StatusUnauthorized, "GET /manifest signed out: %d, want 401", status)
+	status, _ = newSlackSite(t, false).call(t, "carol", http.MethodGet, "/manifest", nil)
+	expect(t, status == http.StatusNotFound, "GET /manifest with no sign-in: %d, want 404", status)
 }
 
 func TestAnAdminSetsUpSlackAndDisconnectsItThroughTheAPI(t *testing.T) {

@@ -1,7 +1,11 @@
-# Slack app for approval in chat. Paste this file into "Create an app from a manifest" at
-# https://api.slack.com/apps. The app uses Socket Mode: the control plane opens the
-# connection, so the manifest has no request URL.
-# The keys follow https://docs.slack.dev/reference/app-manifest.
+# Slack app for approval in chat, for the environment local. The dashboard makes this
+# manifest for its own environment in Settings, Slack, with a link that creates the app in
+# Slack (GET /api/v1/settings/slack/manifest). The app and its bot user carry the name of
+# the environment. To create the app by hand, paste this file into "Create an app from a
+# manifest" at https://api.slack.com/apps. The app uses Socket Mode: the control plane opens
+# the connection, so the manifest has no request URL.
+# The keys follow https://docs.slack.dev/reference/app-manifest. A test of internal/chatops
+# fails when this file and the manifest of the core differ.
 # This manifest was not installed in a real workspace yet. Not confirmed: that Slack takes
 # interactivity with no request_url when Socket Mode is on, and that the events
 # tokens_revoked and app_uninstalled come over the Socket Mode connection.
@@ -9,11 +13,11 @@ _metadata:
   major_version: 2
   minor_version: 1
 display_information:
-  name: S.R.C. approvals
+  name: S.R.C. local
   description: Requests for approval of infrastructure changes
 features:
   bot_user:
-    display_name: S.R.C.
+    display_name: S.R.C. local
     always_online: false
 oauth_config:
   scopes:
@@ -28,10 +32,11 @@ oauth_config:
       # Read a mention of the app, for the questions in a thread.
       - app_mentions:read
 settings:
-  # Slack tells the app when its tokens are revoked or it is uninstalled. These events
-  # need no scope.
+  # A mention of the app, and the end of its tokens or of its install, which stop the app.
+  # app_mention needs the scope app_mentions:read; the other two need no scope.
   event_subscriptions:
     bot_events:
+      - app_mention
       - app_uninstalled
       - tokens_revoked
   interactivity:

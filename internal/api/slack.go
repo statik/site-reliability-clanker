@@ -54,6 +54,15 @@ func (s *Server) getSlack(r *http.Request) (any, error) {
 	return s.Slack.Status(), nil
 }
 
+// getSlackManifest returns the manifest of the Slack app and the link that creates the app
+// in Slack. It holds no secret, but only the admin sets up Slack.
+func (s *Server) getSlackManifest(r *http.Request) (any, error) {
+	if _, err := s.slackAdmin(r); err != nil {
+		return nil, err
+	}
+	return s.Slack.Manifest()
+}
+
 // postSlackCheck checks two tokens and keeps them in memory under the ID of a draft.
 func (s *Server) postSlackCheck(r *http.Request) (any, error) {
 	if _, err := s.slackAdmin(r); err != nil {

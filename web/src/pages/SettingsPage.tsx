@@ -10,6 +10,7 @@ import { SimpleTable } from "@/components/SimpleTable";
 import type { Column } from "@/components/SimpleTable";
 import { StatusTag } from "@/components/status";
 import { useApi } from "@/hooks/useApi";
+import { SlackSection } from "@/pages/slack/SlackSection";
 import { TokensSection } from "@/pages/TokensSection";
 import { useSession } from "@/state/session";
 
@@ -255,8 +256,8 @@ export function SettingsPage() {
     <>
       <PageHeader title="Settings">
         What this control plane uses to write and to explain, the model server on this
-        machine, who approves a change, your tokens for git, scripts and AI clients, and the
-        version of S.R.C.
+        machine, who approves a change, the Slack app, your tokens for git, scripts and AI
+        clients, and the version of S.R.C.
       </PageHeader>
       <Loaded state={settings} what="the settings">
         {(data) => <ModelSection data={data} user={user} reload={settings.reload} />}
@@ -264,6 +265,7 @@ export function SettingsPage() {
       <Loaded state={approvals} what="the approval settings">
         {(data) => <ApprovalSection data={data} />}
       </Loaded>
+      {signIn && <SlackSection user={user} />}
       {signIn && <TokensSection user={user} />}
       <Loaded state={version} what="the version">
         {(data) => <VersionSection info={data} user={user} />}

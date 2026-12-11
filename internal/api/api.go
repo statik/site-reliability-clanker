@@ -272,6 +272,7 @@ func (s *Server) routeTable() map[string]handler {
 		"DELETE /api/v1/tokens/{id}": s.deleteToken,
 
 		"GET /api/v1/settings/slack":             s.getSlack,
+		"GET /api/v1/settings/slack/manifest":    s.getSlackManifest,
 		"POST /api/v1/settings/slack/check":      s.postSlackCheck,
 		"POST /api/v1/settings/slack/channels":   s.postSlackChannels,
 		"POST /api/v1/settings/slack/join":       s.postSlackJoin,

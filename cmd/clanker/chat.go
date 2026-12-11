@@ -104,7 +104,7 @@ func buildChat(c *components, o options) (*chatApps, error) {
 	service := chatops.New(c.db, c.orch, c.log, signIn.provider.PublicURL)
 	apiURL := strings.TrimSuffix(strings.TrimSpace(os.Getenv(slackAPIURLEnv)), "/")
 	return newChatApps(service, chatops.SlackSettings{Saved: slackConfig(slack),
-		APIURL: apiURL, Writer: writer}, teams)
+		APIURL: apiURL, Writer: writer, Env: o.env}, teams)
 }
 
 // slackConfig returns the Slack app of the settings, or nil.

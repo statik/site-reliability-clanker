@@ -62,13 +62,19 @@ func TestAChatAppWithSomeSettingsStopsTheStart(t *testing.T) {
 func TestWithTheSignInAnAdminCanSetUpSlackWithNoSlackSettings(t *testing.T) {
 	clearChat(t)
 	setSignIn(t, "")
-	apps, err := buildChat(&components{}, options{cloud: "local", dataDir: t.TempDir()})
+	apps, err := buildChat(&components{}, options{cloud: "local", dataDir: t.TempDir(),
+		env: "staging"})
 	if err != nil || apps == nil || apps.slack == nil {
 		t.Fatalf("buildChat = %v, %v; want the control of the Slack app", apps, err)
 	}
 	status := apps.slack.Status()
 	if status.State != chatops.SlackNotConfigured || !status.Writable {
 		t.Errorf("the status = %+v, want not configured and writable", status)
+	}
+	manifest, err := apps.slack.Manifest()
+	if err != nil || manifest.Manifest.Display.Name != "S.R.C. staging" {
+		t.Errorf("the manifest is for %q (%v), want the environment staging",
+			manifest.Manifest.Display.Name, err)
 	}
 }
 

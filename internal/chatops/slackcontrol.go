@@ -26,7 +26,9 @@ type SlackControl struct {
 	service *Service
 	apiURL  string
 	writer  ownsettings.Writer
-	conns   *connCount
+	// env is the name of the environment, which the manifest of the app carries.
+	env   string
+	conns *connCount
 	// Webhook is the adapter of the Slack webhook, or nil. Set it before Run.
 	Webhook notify.Adapter
 	// tune changes the times of the connection of each app that runs, for a test.
@@ -88,6 +90,8 @@ type SlackSettings struct {
 	// Writer writes the three settings of Slack. Nil means that this control plane cannot
 	// write them: Save, Change channel and Disconnect refuse.
 	Writer ownsettings.Writer
+	// Env is the name of the environment, which the manifest of the app carries.
+	Env string
 }
 
 // savedApp is the app of the settings.
@@ -144,7 +148,7 @@ type slackTest struct {
 // wrong kind, so that the control plane does not start with them.
 func NewSlackControl(service *Service, settings SlackSettings) (*SlackControl, error) {
 	m := &SlackControl{service: service, apiURL: settings.APIURL, writer: settings.Writer,
-		conns: &connCount{}}
+		env: settings.Env, conns: &connCount{}}
 	if saved := settings.Saved; saved != nil {
 		if err := checkSlackTokens(saved.BotToken, saved.AppToken); err != nil {
 			return nil, err
