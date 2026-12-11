@@ -31,6 +31,8 @@ import (
 const (
 	slackApprove = "clanker_approve"
 	slackReject  = "clanker_reject"
+	// slackAsk is the button Ask of a request. Its value is the ID of the work item.
+	slackAsk = "clanker_ask"
 	// slackConfirm is the button of a test message. Its value is the ID of the test.
 	slackConfirm = "clanker_confirm"
 
@@ -68,9 +70,11 @@ type Slack struct {
 	// pace gives the posts of each channel their turn.
 	pace *pacer
 
-	// mu guards team, the ID of the workspace of the app once it is known.
+	// mu guards team and bot, the IDs of the workspace and of the bot user of the app once
+	// they are known.
 	mu   sync.Mutex
 	team string
+	bot  string
 }
 
 // checkSlackTokens refuses a token that is missing or of the wrong kind. The error never
@@ -114,6 +118,19 @@ func (s *Slack) setTeam(team string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.team = team
+}
+
+// botUser returns the ID of the bot user of the app, and asks Slack (auth.test) when it is
+// not known yet.
+func (s *Slack) botUser(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	bot := s.bot
+	s.mu.Unlock()
+	if bot != "" {
+		return bot, nil
+	}
+	identity, err := s.identity(ctx)
+	return identity.BotUser, err
 }
 
 // workspace returns the ID of the workspace of the app, and asks Slack (auth.test) when it
@@ -365,6 +382,11 @@ type slackClick struct {
 		Domain string `json:"domain"`
 	} `json:"team"`
 	ResponseURL string `json:"response_url"`
+	// Container is the message of the button that was clicked.
+	Container struct {
+		MessageTS string `json:"message_ts"`
+		ChannelID string `json:"channel_id"`
+	} `json:"container"`
 	// TriggerID opens a modal for 3 seconds after the click.
 	TriggerID string `json:"trigger_id"`
 	Actions   []struct {
@@ -408,27 +430,39 @@ func (p slackClick) test() (string, bool) {
 	return p.Actions[0].Value, p.Actions[0].Value != ""
 }
 
+// asking returns the question that a click on Ask starts, with no text yet, and the message
+// of the button, or false when the payload is not a click on Ask.
+func (p slackClick) asking() (Question, Posted, bool) {
+	if p.Type != "block_actions" || len(p.Actions) != 1 || p.Actions[0].ActionID != slackAsk ||
+		p.Actions[0].Value == "" {
+		return Question{}, Posted{}, false
+	}
+	return Question{Account: p.account(), WorkItem: p.Actions[0].Value, Via: viaForm},
+		Posted{Place: p.Container.ChannelID, Message: p.Container.MessageTS}, true
+}
+
 // receive handles the payload of an envelope after its ack. A click on a button comes as an
-// interactive payload of the type block_actions, and an event of the app as events_api.
+// interactive payload of the type block_actions, and an event of the app as events_api. The
+// ack starts the work of a submission of a form itself (ackPayload).
 func (s *Slack) receive(ctx context.Context, kind string, payload json.RawMessage) {
 	switch kind {
 	case "interactive":
 		s.interactive(ctx, payload)
 	case "events_api":
-		s.event(payload)
+		s.event(ctx, payload)
 	}
 }
 
-// interactive handles a click, on Confirm of a test message, on Approve or on Reject, and
-// the submission of the form of Reject.
+// interactive handles a click, on Confirm of a test message, on Approve, on Reject or on
+// Ask.
 func (s *Slack) interactive(ctx context.Context, payload json.RawMessage) {
 	var p slackClick
 	if err := json.Unmarshal(payload, &p); err != nil {
 		slog.Warn("slack: an interactive payload is not JSON; the app ignores it")
 		return
 	}
-	if p.Type == "view_submission" {
-		s.submitted(ctx, p)
+	if q, thread, ok := p.asking(); ok {
+		s.askClicked(ctx, q, thread, p)
 		return
 	}
 	if test, ok := p.test(); ok {
@@ -459,28 +493,38 @@ func (s *Slack) confirmed(ctx context.Context, p slackClick, test string) {
 	}
 }
 
-// slackEvent is the part of an events_api payload that the app reads: the type of the event
-// and, for tokens_revoked, the users whose bot tokens Slack revoked. The shapes:
-// https://docs.slack.dev/reference/events/tokens_revoked and
-// https://docs.slack.dev/reference/events/app_uninstalled
+// slackEvent is the part of an events_api payload that the app reads: the workspace, the
+// type of the event, for tokens_revoked the users whose bot tokens Slack revoked, and for
+// app_mention the message that mentions the app. The shapes:
+// https://docs.slack.dev/reference/events/tokens_revoked,
+// https://docs.slack.dev/reference/events/app_uninstalled and
+// https://docs.slack.dev/reference/events/app_mention
 type slackEvent struct {
-	Event struct {
+	TeamID string `json:"team_id"`
+	Event  struct {
 		Type   string `json:"type"`
 		Tokens struct {
 			Bot []string `json:"bot"`
 		} `json:"tokens"`
+		User    string `json:"user"`
+		Text    string `json:"text"`
+		Channel string `json:"channel"`
+		// ThreadTS is the timestamp of the first message of the thread of a reply.
+		ThreadTS string `json:"thread_ts"`
 	} `json:"event"`
 }
 
-// event handles an event of the app. When Slack revoked the bot token or uninstalled the
-// app, the app stops.
-func (s *Slack) event(payload json.RawMessage) {
+// event handles an event of the app. A mention of the app is a question. When Slack
+// revoked the bot token or uninstalled the app, the app stops.
+func (s *Slack) event(ctx context.Context, payload json.RawMessage) {
 	var p slackEvent
 	if err := json.Unmarshal(payload, &p); err != nil {
 		slog.Warn("slack: an events_api payload is not JSON; the app ignores it")
 		return
 	}
 	switch {
+	case p.Event.Type == "app_mention":
+		s.mentioned(ctx, p)
 	case p.Event.Type == "app_uninstalled":
 		s.tell(slackNotice{kind: noticeStopped, err: errors.New("Slack says that the app " +
 			"was uninstalled from the workspace (app_uninstalled)")})
@@ -507,28 +551,59 @@ func (s *Slack) decide(ctx context.Context, click Click, responseURL string) {
 	}
 }
 
-// refusal refuses an action that does not come from the workspace of the app: from an
-// install across an organization, whose payload names no workspace, or from another
-// workspace. Nothing is decided.
-func (s *Slack) refusal(ctx context.Context, click Click) (Answer, bool) {
-	page := s.service.workLink(click.WorkItem)
-	if click.Account.Workspace == "" || click.Account.ID == "" {
-		return Answer{Text: "This app is installed for a whole organization, which the " +
-			"control plane does not support: the request names no workspace. Decide on the " +
-			"dashboard.", URL: page, URLTitle: "Open in S.R.C."}, true
+// The places of an account, as the app sees them.
+const (
+	// inWorkspace is an account of the workspace of the app.
+	inWorkspace = iota
+	// orgWide is an account of an install across an organization: the payload names no
+	// workspace.
+	orgWide
+	// unchecked is an account whose workspace the app could not compare: Slack did not say
+	// which workspace the app is in.
+	unchecked
+	// otherWorkspace is an account of another workspace.
+	otherWorkspace
+)
+
+// placeOf compares the workspace of an account with the one of the app.
+func (s *Slack) placeOf(ctx context.Context, a Account) int {
+	if a.Workspace == "" || a.ID == "" {
+		return orgWide
 	}
 	team, err := s.workspace(ctx)
 	if err != nil {
-		slog.Warn("chat approval: the workspace of the Slack app is not known", "error", err)
-		return Answer{Text: "The control plane could not check with Slack which workspace " +
-			"the app is in. Nothing was decided. Try again, or decide on the dashboard.",
-			URL: page, URLTitle: "Open in S.R.C."}, true
+		slog.Warn("slack: the workspace of the app is not known", "error", err)
+		return unchecked
 	}
-	if click.Account.Workspace != team {
-		return s.service.refuse(click, "chatops", "This comes from another Slack workspace "+
-			"than the one of the app of S.R.C. Nothing was decided."), true
+	if a.Workspace != team {
+		return otherWorkspace
 	}
-	return Answer{}, false
+	return inWorkspace
+}
+
+// decisionOutside is the answer to a click of an account outside the workspace of the app.
+var decisionOutside = map[int]string{
+	orgWide: "This app is installed for a whole organization, which the control plane does " +
+		"not support: the request names no workspace. Decide on the dashboard.",
+	unchecked: "The control plane could not check with Slack which workspace the app is in. " +
+		"Nothing was decided. Try again, or decide on the dashboard.",
+	otherWorkspace: "This comes from another Slack workspace than the one of the app of " +
+		"S.R.C. Nothing was decided.",
+}
+
+// refusal refuses an action that does not come from the workspace of the app: from an
+// install across an organization, whose payload names no workspace, or from another
+// workspace, which it records. Nothing is decided.
+func (s *Slack) refusal(ctx context.Context, click Click) (Answer, bool) {
+	switch place := s.placeOf(ctx, click.Account); place {
+	case inWorkspace:
+		return Answer{}, false
+	case otherWorkspace:
+		return s.service.refuse(click, "chatops", decisionOutside[place]), true
+	default:
+		return Answer{Text: decisionOutside[place], URL: s.service.workLink(click.WorkItem),
+			URLTitle: "Open in S.R.C."}, true
+	}
 }
 
 // after puts a decision that Slack recorded into the thread of the request, then closes the

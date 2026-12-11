@@ -38,9 +38,10 @@ func hash(code string) string {
 }
 
 // askToLink makes a link code for a chat account that has no link, and returns the private
-// answer with the address of the link page. An account has one code at a time. This leaves
-// no audit event: anybody in the channel can click.
-func (s *Service) askToLink(ctx context.Context, a Account) Answer {
+// answer with the address of the link page. lead starts the text and says what did not
+// happen, and then ends it. An account has one code at a time. This leaves no audit event:
+// anybody in the channel can click.
+func (s *Service) askToLink(ctx context.Context, a Account, lead, then string) Answer {
 	failed := Answer{Text: "The control plane could not make a link code. Try again."}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -62,8 +63,8 @@ func (s *Service) askToLink(ctx context.Context, a Account) Answer {
 		slog.Error("chat approval: record a link code", "error", err)
 		return failed
 	}
-	return Answer{Text: "Nothing was decided. Link this " + labels[a.Platform] + " account to " +
-		"your sign-in first. The link works once and for ten minutes. Then click again.",
+	return Answer{Text: lead + " Link this " + labels[a.Platform] + " account to your " +
+		"sign-in first. The link works once and for ten minutes. " + then,
 		URL: s.public + linkPath + "?code=" + url.QueryEscape(code), URLTitle: "Link the account"}
 }
 

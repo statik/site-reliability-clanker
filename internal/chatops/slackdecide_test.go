@@ -146,10 +146,12 @@ func TestASlackRequestShowsTheFactsOfThePageOfTheWorkItem(t *testing.T) {
 }
 
 // checkActions checks the buttons of a request of WI-0001 whose plans destroy 12
-// resources: Approve has a dialog that names 10 of them at most, Reject has none.
+// resources: Approve has a dialog that names 10 of them at most, Reject has none, Ask names
+// the work item.
 func checkActions(t *testing.T, w *world, actions map[string]map[string]any) {
 	t.Helper()
-	check(t, len(actions) == 3 && actions[slackApprove] != nil && actions[slackReject] != nil &&
+	check(t, len(actions) == 4 && actions[slackApprove] != nil && actions[slackReject] != nil &&
+		actions[slackAsk]["value"] == "WI-0001" &&
 		actions["clanker_open"]["url"] == w.url+"/work/WI-0001", "the actions: %v", actions)
 	confirm, _ := actions[slackApprove]["confirm"].(map[string]any)
 	text := textOf(confirm["text"])
@@ -226,13 +228,14 @@ func TestASlackRequestKeepsTheLimitsOfBlockKit(t *testing.T) {
 	check(t, len(footer) == 3 && footer[0] == "Commit `cccccccccc`", "the context: %q", footer)
 }
 
-func TestATierT3RequestInSlackHasOnlyTheLink(t *testing.T) {
+func TestATierT3RequestInSlackHasOnlyAskAndTheLink(t *testing.T) {
 	w := newWorld(t)
 	w.workItem("WI-0001", "T3")
 	w.announce(w.slack, "WI-0001")
 	message, _ := w.slack.request("WI-0001")
 	actions := elements(message)
-	check(t, len(actions) == 1 && actions["clanker_open"] != nil, "the actions: %v", actions)
+	check(t, len(actions) == 2 && actions[slackAsk] != nil && actions["clanker_open"] != nil,
+		"the actions: %v", actions)
 	fields := strings.Join(texts(message, "section", "fields"), "\n")
 	check(t, strings.Contains(fields, "*Approvals*\n0 of 2"), "the fields: %s", fields)
 	raw, _ := json.Marshal(message)
@@ -278,7 +281,7 @@ func TestRejectInSlackAsksForAReasonAndPostsItInTheThread(t *testing.T) {
 // the app opened.
 func rejectForm(t *testing.T, w *world) map[string]any {
 	t.Helper()
-	view, opened := w.slack.openReason(w.slack.clickPayload("alice", "WI-0001", "reject"))
+	view, opened := w.slack.openForm(w.slack.clickPayload("alice", "WI-0001", "reject"))
 	if !opened {
 		t.Fatalf("Reject opened no modal: %q", w.slack.answers())
 	}
@@ -335,7 +338,7 @@ func TestRejectOpensNoFormForARequestThatIsOver(t *testing.T) {
 	w := linkedSlack(t)
 	payload := w.slack.clickPayload("alice", "WI-0001", "reject")
 	w.plan("WI-0001", "second-plan")
-	if _, opened := w.slack.openReason(payload); opened {
+	if _, opened := w.slack.openForm(payload); opened {
 		t.Fatal("a click on Reject of an old plan opened the modal")
 	}
 	answer := w.slack.answers()[len(w.slack.answers())-1]
@@ -389,7 +392,7 @@ func TestSlackRefusesAClickFromAnotherWorkspace(t *testing.T) {
 	for _, decision := range []string{"approve", "reject"} {
 		before := len(w.slack.answers())
 		payload := foreign(w.slack.clickPayload("alice", "WI-0001", decision))
-		if _, opened := w.slack.openReason(payload); opened {
+		if _, opened := w.slack.openForm(payload); opened {
 			t.Fatalf("%s from another workspace opened the modal", decision)
 		}
 		w.eventually("the answer", func() bool { return len(w.slack.answers()) > before })
@@ -417,6 +420,10 @@ func TestSlackRefusesAFormFromAnotherWorkspace(t *testing.T) {
 	w.slack.halt()
 	check(t, len(w.decisions("WI-0001")) == 0, "a form from another workspace decided")
 	check(t, len(w.slack.server.Calls("chat.postEphemeral")) == 0, "it got an answer")
+	refused := w.events("chat.refused")
+	check(t, len(refused) == 1 && refused[0].Actor == "chatops" &&
+		strings.Contains(refused[0].Summary, "another Slack workspace"),
+		"the refusals of the form: %+v", refused)
 }
 
 func TestSlackPostsOneMessageASecondInAChannel(t *testing.T) {

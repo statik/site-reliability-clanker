@@ -267,3 +267,29 @@ func TestTheChatAppsKeepTheSocketModeConnectionOfSlack(t *testing.T) {
 		t.Fatal("run did not end after its context")
 	}
 }
+
+func TestTheLowerLimitOfQuestionsIsForAStandInForSlackOnly(t *testing.T) {
+	stand := "http://127.0.0.1:7191/api"
+	cases := []struct {
+		settings map[string]string
+		want     int
+		err      string
+	}{
+		{map[string]string{}, 0, ""},
+		{map[string]string{slackTestAsksEnv: "2", slackAPIURLEnv: stand}, 2, ""},
+		{map[string]string{slackTestAsksEnv: "2"}, 0, "needs CLANKER_SLACK_API_URL"},
+		{map[string]string{slackTestAsksEnv: "2", slackAPIURLEnv: "https://slack.com/api"}, 0,
+			"is not on the loopback interface"},
+		{map[string]string{slackTestAsksEnv: "0", slackAPIURLEnv: stand}, 0, "from 1 to 10"},
+		{map[string]string{slackTestAsksEnv: "11", slackAPIURLEnv: stand}, 0, "from 1 to 10"},
+		{map[string]string{slackTestAsksEnv: "two", slackAPIURLEnv: stand}, 0, "from 1 to 10"},
+	}
+	for _, tc := range cases {
+		got, err := testAsksPerHour(environment(tc.settings))
+		if got != tc.want || (err == nil) != (tc.err == "") ||
+			(err != nil && !strings.Contains(err.Error(), tc.err)) {
+			t.Errorf("%v: %d, %v; want %d and an error with %q", tc.settings, got, err, tc.want,
+				tc.err)
+		}
+	}
+}

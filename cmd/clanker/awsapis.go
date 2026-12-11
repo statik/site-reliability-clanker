@@ -137,8 +137,8 @@ func checkLoopback(endpoint string) error {
 	}
 	host := address.Hostname()
 	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return fmt.Errorf("%q is not on the loopback interface: the stand-in for AWS runs "+
-			"on this machine", endpoint)
+		return fmt.Errorf("%q is not on the loopback interface: the stand-in runs on this "+
+			"machine", endpoint)
 	}
 	return nil
 }

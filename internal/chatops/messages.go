@@ -1,12 +1,16 @@
 package chatops
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 
+	"github.com/statik/site-reliability-clanker/internal/audit"
 	"github.com/statik/site-reliability-clanker/internal/notify"
 	"github.com/statik/site-reliability-clanker/internal/orchestrator"
 	"github.com/statik/site-reliability-clanker/internal/store"
@@ -204,7 +208,8 @@ func (s *Service) Sweep(ctx context.Context) {
 	}
 }
 
-// Run sweeps at start and after each event that can end a request, until ctx ends.
+// Run sweeps at start and after each event that can end a request, and puts each decision
+// that was not made in Slack into the thread of the request in Slack, until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	events, stop := s.audit.Subscribe()
 	defer stop()
@@ -214,10 +219,65 @@ func (s *Service) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case e := <-events:
-			if e.Type == "workitem.state_changed" || e.Type == "approval.requested" {
+			switch e.Type {
+			case "workitem.state_changed", "approval.requested":
 				s.Sweep(ctx)
+			case "approval.recorded":
+				s.decidedElsewhere(ctx, e)
 			}
 		}
+	}
+}
+
+// replier is a platform that can reply in the thread of a request.
+type replier interface {
+	reply(ctx context.Context, posted Posted, text string) error
+}
+
+// elsewhere names where a decision was made, from the origin of its event, for the thread
+// of its request in Slack: on the dashboard, through MCP or in Teams. It is false for a
+// decision in Slack, whose reply the Slack app posts itself.
+func elsewhere(data map[string]any) (string, bool) {
+	origin, _ := data["origin"].(map[string]string)
+	switch platform := origin["platform"]; platform {
+	case "":
+		return " on the dashboard", true
+	case "slack":
+		return "", false
+	case orchestrator.MCPPlatform:
+		return " through MCP with " + origin["client"], true
+	default:
+		return " in " + cmp.Or(labels[platform], platform), true
+	}
+}
+
+// decidedElsewhere puts a decision that was not made in Slack into the thread of the newest
+// request of its work item in Slack, such as "Approved by Bob Okafor on the dashboard." A
+// subscriber of the audit log can miss an event, so such a reply can be missing; the
+// request itself still closes with the sweep.
+func (s *Service) decidedElsewhere(ctx context.Context, e audit.Event) {
+	where, ok := elsewhere(e.Data)
+	platform, found := s.platform("slack")
+	thread, can := platform.(replier)
+	if !ok || !found || !can {
+		return
+	}
+	posted, err := s.newest(ctx, "slack", e.WorkItem)
+	if errors.Is(err, sql.ErrNoRows) {
+		return
+	}
+	by := e.Actor
+	if user, err := s.orch.GetUser(e.Actor); err == nil {
+		by = user.Display
+	}
+	decision, _ := e.Data["decision"].(string)
+	comment, _ := e.Data["comment"].(string)
+	if err == nil {
+		err = thread.reply(ctx, posted, threadText(decision, by+where, comment))
+	}
+	if err != nil {
+		slog.Warn("chat approval: a decision is not in the thread of the request in Slack",
+			"work_item", e.WorkItem, "error", err)
 	}
 }
 

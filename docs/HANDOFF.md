@@ -2795,12 +2795,13 @@ unikernel.
 
 ## Approval in Slack
 
-Issue #499 has the design. Steps 1 to 4 of its build order are built: the Slack app gets
+Issue #499 has the design. Steps 1 to 5 of its build order are built: the Slack app gets
 each click over Socket Mode, the core has no endpoint for Slack, an admin sets up, changes
 and removes the app while the core runs, through the API or in Settings, Slack of the
-dashboard, and a person approves with a dialog and rejects with a reason in a form (see
-"The Slack settings of the API", "The settings that the core writes", "The Slack page of
-the dashboard" and "Decisions in Slack").
+dashboard, a person approves with a dialog and rejects with a reason in a form, and a
+person asks about the work item of a request in its thread (see "The Slack settings of the
+API", "The settings that the core writes", "The Slack page of the dashboard", "Decisions in
+Slack" and "Ask in Slack").
 
 - The settings are `CLANKER_SLACK_BOT_TOKEN` (`xoxb-`), `CLANKER_SLACK_APP_TOKEN` (`xapp-`,
   scope `connections:write`) and `CLANKER_SLACK_CHANNEL`. The signing secret, the endpoint
@@ -2977,7 +2978,7 @@ the dashboard" and "Decisions in Slack").
   and the time. Teams gets the same facts.
 - Approve has a confirmation dialog (`confirm` of the button) with what the plans destroy
   or replace, in 300 characters with the count of the names that do not fit. A request of
-  tier T3 has only Open in S.R.C.
+  tier T3 has only Ask and Open in S.R.C.
 - Reject runs the checks of `Service.Ready` (the link, the role, the work item, the tier,
   the binding, and the outcome that the sweep reads) and opens a form with `views.open`
   and the trigger_id of the click. The form offers Reject or Request changes, Reject alone
@@ -2986,14 +2987,22 @@ the dashboard" and "Decisions in Slack").
   `view_submission` with no reason, with no request or from another workspace carries
   `response_action: errors`, and the work stops there. Otherwise the submission goes
   through `Service.Decide`, with the reason as the comment.
-- A click or a form from another workspace than the one of `auth.test` decides nothing.
-  The core keeps the workspace from `auth.test` at start, from the check of a draft, or
-  from the first click.
+- A click or a form from another workspace than the one of `auth.test` decides nothing and
+  records `chat.refused` by `chatops` (the work after the ack of a form records it). The
+  core keeps the workspace from `auth.test` at start, from the check of a draft, or from
+  the first click.
 - After a decision in Slack the app posts in the thread of the request (`thread_ts`):
   "Approved by <name>.", "Rejected by <name>: <reason>" or "Changes requested by <name>:
   <reason>", with the reason scrubbed. Then the sweep closes the request. The answer to a
-  form is a `chat.postEphemeral` in the channel of the request. A decision on the dashboard
-  posts nothing in the thread.
+  form is a `chat.postEphemeral` in the channel of the request.
+- A decision on the dashboard, through MCP or in Teams goes into the thread of the newest
+  request of the work item in Slack (`Service.decidedElsewhere`, from the event
+  `approval.recorded` of the audit log): "Approved by <name> on the dashboard.", "Rejected
+  by <name> through MCP with <client>: <reason>" or "... in Microsoft Teams". The platform of
+  the `origin` of the event tells where; a decision in Slack has its reply from the click
+  already. A decision of the API has no origin, so one from the phone app or with an API
+  token also reads "on the dashboard". The reply comes from the subscription to the audit log, which drops events for a
+  slow reader, so a reply can be missing; the request still closes with the sweep.
 - A work item of a tier that chat decides (T0 to T2) waits for one approval at most
   (`policy.Approvals.Required` and `RunApprovers`), so a decision in chat always ends the
   request, and the Approvals of an open request do not change after a click.
@@ -3016,6 +3025,52 @@ the dashboard" and "Decisions in Slack").
   `response_action: errors` over Socket Mode keeps the form open, how a confirmation
   dialog looks with a long text, and that `chat.postEphemeral` reaches a person in a
   private channel.
+
+### Ask in Slack
+
+- Each request has Ask (`clanker_ask`, the value is the work item), also a request that is
+  over and a request of tier T3. A click runs the checks of a question
+  (`Slack.questionChecks`): the workspace, the message of the click (its `container`) must
+  be a request of the same work item, the link, the role (`GetUserByEmail`, any role), the
+  work item, and the limit. Then `views.open` opens a form with one question of 2000
+  characters at most; its `private_metadata` is the work item, the channel and the ts of
+  the request. The ack of a submission with no question, a question that is too long, no
+  request or another workspace carries `response_action: errors`; another workspace also
+  records `chat.refused` after the ack.
+- An event `app_mention` with `thread_ts` of the message of a request (`chat_messages`) is
+  a question about its work item, with the mentions of the bot user (from `auth.test`)
+  taken out. A mention elsewhere gets a `chat.postEphemeral` in its thread that says to ask
+  in the thread of a request.
+- The app posts "Working…" in the thread (for the form, below "*<name> asked:* <question>",
+  scrubbed and cut at 500 characters), asks `agent.AskAbout`, and puts the answer in its
+  place with `chat.update`. `AskAbout` is the Ask of the page of the work item with the
+  intents that read other work items (waiting, patches, changes, restore, upcoming, access)
+  turned off, so they fall back to the records of the work item; failure, approval and
+  duration stay. The answer is scrubbed, and an answer over 4000 characters is cut with a
+  link to the page of the work item. The question and the answer go into the conversation of
+  the work item, as on the page. The daily limits of the agent apply
+  (`agent.BudgetError`), and replay mode answers with the records.
+- Only a linked account can ask (an account with no link gets the link prompt). A person
+  can ask `chatops.AskLimit` (10) questions in an hour, counted in the memory of the core;
+  a question over the limit gets the time to wait in an ephemeral answer and no audit
+  event. `CLANKER_TEST_SLACK_ASKS_PER_HOUR` (1 to 10) lowers the limit for
+  `chat_check.py`; the core takes it only with `CLANKER_SLACK_API_URL` on the loopback
+  interface. Each question records `chat.asked` (`question_length`, `via`, `origin`), never
+  the text. A question of a person with no role, or from another workspace, records
+  `chat.refused` with `via`. `agent.AskAbout` records `agent.answered`, with the question in
+  its data, as the Ask of the page does.
+- What ran on 2026-12-11 (UTC): the tests of `internal/agent` (a question about one work item
+  shows no other work, keeps its own intents, stops at the daily cap, and gives the records
+  in replay mode) and of `internal/chatops` against the fake Slack (Ask through the form and
+  through a mention, a mention outside a thread, an unlinked asker, a person with no role,
+  another workspace, the limit with a fixed clock, a long answer, the daily cap, scrubbing, a
+  decision on the dashboard, through MCP and in Teams in the thread), with the race
+  detector, and 25 mutations, each caught by a test; and `fresh-run.sh`, then
+  `scripts/verify/chat_check.py` (60 s) and `slack_admin_check.py` (32 s), with
+  `scripts/verify/fakeslack` and the agent in replay mode.
+- Not confirmed against the real Slack: that the event `app_mention` of a reply in a thread
+  has `thread_ts` (its reference page shows no reply), and that `chat.update` of a reply in a
+  thread keeps it in the thread. No live model answered a question in Slack.
 
 ## What is not built
 

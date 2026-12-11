@@ -164,24 +164,24 @@ func (f *fakeSlack) fire(person, id, decision string) {
 		f.deliver("interactive", payload)
 		return
 	}
-	if view, opened := f.openReason(payload); opened {
+	if view, opened := f.openForm(payload); opened {
 		f.submit(person, view, "reject", "Not this week.")
 	}
 }
 
-// triggers counts the trigger_ids of the clicks on Reject.
+// triggers counts the trigger_ids of the clicks on Reject and on Ask.
 var triggers atomic.Int64
 
-// openReason sends a click on Reject with a new trigger_id, and returns the view that the app
-// opened with that trigger_id. It returns false when the app answered the click in place of
-// a view.
-func (f *fakeSlack) openReason(payload map[string]any) (map[string]any, bool) {
+// openForm sends a click on Reject or on Ask with a new trigger_id, and returns the view
+// that the app opened with that trigger_id. It returns false when the app answered the
+// click in place of a view.
+func (f *fakeSlack) openForm(payload map[string]any) (map[string]any, bool) {
 	trigger := fmt.Sprintf("%d.%d.fake", time.Now().Unix(), triggers.Add(1))
 	payload["trigger_id"] = trigger
 	before := len(f.answers())
 	f.deliver("interactive", payload)
 	var view map[string]any
-	waitFor(f.t, "the modal of Reject or an answer", func() bool {
+	waitFor(f.t, "a modal or an answer", func() bool {
 		for _, call := range f.server.Calls("views.open") {
 			if call.Body["trigger_id"] == trigger {
 				view, _ = call.Body["view"].(map[string]any)

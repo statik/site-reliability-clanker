@@ -134,19 +134,26 @@ type usage struct {
 	unpricedTokens int64
 }
 
+// BudgetError is the error of a model call that a daily limit stops. Its text says which
+// limit, and a person may read it.
+type BudgetError struct{ text string }
+
+func (e *BudgetError) Error() string { return e.text }
+
 // budgetReached says which daily limit stops the next call. The summary is for the audit
 // log and the error is for the caller. Both are empty when no limit is reached.
 func (a *Agent) budgetReached(used usage) (summary string, err error) {
 	if a.DailyBudgetUSD > 0 && used.spentUSD >= a.DailyBudgetUSD {
 		return fmt.Sprintf("Inference spend cap reached: %.2f of %.2f USD today", used.spentUSD,
 				a.DailyBudgetUSD),
-			fmt.Errorf("the inference budget of %.2f USD for today is spent", a.DailyBudgetUSD)
+			&BudgetError{fmt.Sprintf("the inference budget of %.2f USD for today is spent",
+				a.DailyBudgetUSD)}
 	}
 	if a.DailyBudgetTokens > 0 && used.unpricedTokens >= a.DailyBudgetTokens {
 		return fmt.Sprintf("Inference token cap reached: %d of %d tokens with no cost today",
 				used.unpricedTokens, a.DailyBudgetTokens),
-			fmt.Errorf("the inference budget of %d tokens for today is spent on calls with "+
-				"no cost", a.DailyBudgetTokens)
+			&BudgetError{fmt.Sprintf("the inference budget of %d tokens for today is spent on "+
+				"calls with no cost", a.DailyBudgetTokens)}
 	}
 	return "", nil
 }

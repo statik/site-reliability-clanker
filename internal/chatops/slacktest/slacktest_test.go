@@ -97,3 +97,47 @@ func TestTheFakeOpensAViewOnceWithTheTriggerOfAnEnvelope(t *testing.T) {
 		t.Errorf("%d calls of views.open recorded, want 3", len(opened))
 	}
 }
+
+// chat.update changes only a message that the app posted, also a reply in a thread.
+func TestTheFakeUpdatesOnlyAPostedMessage(t *testing.T) {
+	_, base := slacktest.Start(t, "xoxb-bot", "xapp-app")
+	posted := callWith(t, base, "chat.postMessage", "xoxb-bot",
+		`{"channel":"`+slacktest.Channel+`","text":"request"}`)
+	request, _ := posted["ts"].(string)
+	reply := callWith(t, base, "chat.postMessage", "xoxb-bot",
+		`{"channel":"`+slacktest.Channel+`","thread_ts":"`+request+`","text":"Working"}`)
+	ts, _ := reply["ts"].(string)
+	cases := []struct{ channel, ts, want string }{
+		{slacktest.Channel, ts, ""},
+		{slacktest.Channel, request, ""},
+		{slacktest.Channel, "1700000000.999999", "message_not_found"},
+		{slacktest.General, ts, "message_not_found"},
+	}
+	for _, tc := range cases {
+		answer := callWith(t, base, "chat.update", "xoxb-bot",
+			`{"channel":"`+tc.channel+`","ts":"`+tc.ts+`","text":"answer"}`)
+		got, _ := answer["error"].(string)
+		if got != tc.want || (tc.want == "") != (answer["ok"] == true) {
+			t.Errorf("chat.update of %s in %s: %v, want the error %q", tc.ts, tc.channel,
+				answer, tc.want)
+		}
+	}
+}
+
+// A mention is an app_mention of the workspace that starts with the bot user of the app.
+func TestTheFakeMakesTheEnvelopeOfAMention(t *testing.T) {
+	server, _ := slacktest.Start(t, "xoxb-bot", "xapp-app")
+	payload, ts := server.Mention("U0ALICE", slacktest.Channel, "1700000000.000001", "Why?")
+	event, _ := payload["event"].(map[string]any)
+	if payload["team_id"] != slacktest.Team || event["type"] != "app_mention" ||
+		event["text"] != "<@"+slacktest.BotUser+"> Why?" || event["ts"] != ts {
+		t.Errorf("the mention: %v", payload)
+	}
+	if event["thread_ts"] != "1700000000.000001" || event["user"] != "U0ALICE" {
+		t.Errorf("the place of the mention: %v", event)
+	}
+	outside, _ := server.Mention("U0ALICE", slacktest.Channel, "", "Why?")
+	if _, set := outside["event"].(map[string]any)["thread_ts"]; set {
+		t.Errorf("a mention in the channel has a thread: %v", outside)
+	}
+}

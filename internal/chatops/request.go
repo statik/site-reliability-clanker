@@ -149,6 +149,15 @@ func layersOf(wi orchestrator.WorkItem, plans []orchestrator.Plan) string {
 	return strings.Join(layers, ", ")
 }
 
+// newest returns where the newest request of a work item is on a platform, for any plan.
+func (s *Service) newest(ctx context.Context, platform, workItem string) (Posted, error) {
+	var p Posted
+	err := s.db.QueryRowContext(ctx, `SELECT place, message FROM chat_messages
+		WHERE platform = $1 AND work_item = $2 ORDER BY id DESC LIMIT 1`, platform,
+		workItem).Scan(&p.Place, &p.Message)
+	return p, err
+}
+
 // posted returns where the newest request of a work item for a plan is on a platform.
 func (s *Service) posted(ctx context.Context, platform, workItem, binding string) (Posted,
 	error) {

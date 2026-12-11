@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,6 +66,11 @@ var intents = []intent{
 	{"upcoming", []string{"next month", "upcoming", "maintenance look", "scheduled"}, (*Agent).gatherUpcoming},
 	{"access", []string{"access", "permission", "credential"}, (*Agent).gatherAccess},
 }
+
+// scopedIntents are the intents that read only the records of the work item of the question.
+// A question asked through AskAbout that matches another intent gets the records of the work
+// item instead.
+var scopedIntents = []string{"failure", "approval", "duration"}
 
 func (a *Agent) gatherWaiting(string) (grounding, error) {
 	var g grounding
@@ -301,6 +307,23 @@ func (a *Agent) saveChat(e ChatEntry) (ChatEntry, error) {
 // Ask answers a question from the records of the control plane. The records are gathered by
 // plain code. A live model writes the prose; replay mode returns the records as a list.
 func (a *Agent) Ask(ctx context.Context, user, workItem, question string) (ChatEntry, error) {
+	return a.ask(ctx, user, workItem, question, false)
+}
+
+// AskAbout answers a question about one work item from its records only, as the page of the
+// work item does for a question about it. It is for a place where people other than the
+// person who asks read the answer, such as the thread of a request in chat: a question about
+// other work, such as what waits for approval, gets the records of the work item.
+func (a *Agent) AskAbout(ctx context.Context, user, workItem, question string) (ChatEntry,
+	error) {
+	if workItem == "" {
+		return ChatEntry{}, fmt.Errorf("a question about a work item needs the work item")
+	}
+	return a.ask(ctx, user, workItem, question, true)
+}
+
+func (a *Agent) ask(ctx context.Context, user, workItem, question string,
+	scoped bool) (ChatEntry, error) {
 	if strings.TrimSpace(question) == "" {
 		return ChatEntry{}, fmt.Errorf("the question is empty")
 	}
@@ -308,36 +331,56 @@ func (a *Agent) Ask(ctx context.Context, user, workItem, question string) (ChatE
 		Body: question, Citations: []Citation{}}); err != nil {
 		return ChatEntry{}, err
 	}
-	gather := (*Agent).gatherWorkItem
-	if in, ok := matchIntent(question); ok {
-		gather = in.gather
-	}
-	g, err := gather(a, workItem)
+	g, err := a.ground(workItem, question, scoped)
 	if err != nil {
 		return ChatEntry{}, err
 	}
-	body := strings.Join(g.lines, "\n")
-	if a.LLM.Mode() != "replay" {
-		resp, err := a.complete(ctx, RoleExplainer, workItem, Request{
-			Messages: []ChatMessage{
-				{Role: "system", Content: askSystem},
-				dataMessage("Question: "+question+"\n", g.lines),
-			}})
-		if err != nil && !errors.Is(err, ErrNoRecording) {
-			return ChatEntry{}, err
-		}
-		if err == nil {
-			body = resp.Message.Content
-		}
-	}
-	if g.citations == nil {
-		g.citations = []Citation{}
+	body, err := a.prose(ctx, workItem, question, g)
+	if err != nil {
+		return ChatEntry{}, err
 	}
 	a.emit(audit.Event{Type: "agent.answered", Actor: RoleExplainer, WorkItem: workItem,
 		Summary: "Answered a question from " + user,
 		Data:    map[string]any{"question": question, "mode": a.LLM.Mode()}})
 	return a.saveChat(ChatEntry{WorkItem: workItem, User: user, Role: "assistant", Body: body,
 		Citations: g.citations})
+}
+
+// ground gathers the records that answer a question. A scoped question reads only the
+// records of its work item.
+func (a *Agent) ground(workItem, question string, scoped bool) (grounding, error) {
+	gather := (*Agent).gatherWorkItem
+	if in, ok := matchIntent(question); ok && (!scoped || slices.Contains(scopedIntents,
+		in.name)) {
+		gather = in.gather
+	}
+	g, err := gather(a, workItem)
+	if g.citations == nil {
+		g.citations = []Citation{}
+	}
+	return g, err
+}
+
+// prose returns the answer from the records: the prose of a live model, or the records as a
+// list in replay mode and when no recording answers the question.
+func (a *Agent) prose(ctx context.Context, workItem, question string, g grounding) (string,
+	error) {
+	body := strings.Join(g.lines, "\n")
+	if a.LLM.Mode() == "replay" {
+		return body, nil
+	}
+	resp, err := a.complete(ctx, RoleExplainer, workItem, Request{
+		Messages: []ChatMessage{
+			{Role: "system", Content: askSystem},
+			dataMessage("Question: "+question+"\n", g.lines),
+		}})
+	if errors.Is(err, ErrNoRecording) {
+		return body, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return resp.Message.Content, nil
 }
 
 // matchIntent returns the first intent in the order of intents that has a keyword in the
