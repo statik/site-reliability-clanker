@@ -254,7 +254,7 @@ func (m *SlackControl) runTrial(draftID, channel string) error {
 	config := draft.config
 	config.Channel = channel
 	old := draft.trial
-	draft.trial = m.start(config)
+	draft.trial = m.start(config, draft.identity.TeamID)
 	m.mu.Unlock()
 	old.stop()
 	return nil
@@ -377,7 +377,7 @@ func (m *SlackControl) turnOn(draftID string, saved *savedApp) {
 		draft.trial.slack.config.Channel == saved.config.Channel {
 		next, draft.trial = draft.trial, nil
 	} else {
-		next = m.start(saved.config)
+		next = m.start(saved.config, saved.identity.TeamID)
 	}
 	m.saved = saved
 	old := m.setLive(next)

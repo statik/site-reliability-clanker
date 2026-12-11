@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/statik/site-reliability-clanker/internal/notify"
@@ -28,10 +29,6 @@ import (
 //   - The answer 429 and Retry-After: https://docs.slack.dev/apis/web-api/rate-limits
 
 const (
-	// Slack limits the text of a header block to 150 characters and of a section to 3000.
-	slackHeaderLimit  = 150
-	slackSectionLimit = 3000
-
 	slackApprove = "clanker_approve"
 	slackReject  = "clanker_reject"
 	// slackConfirm is the button of a test message. Its value is the ID of the test.
@@ -68,6 +65,12 @@ type Slack struct {
 	// stop or a long loss of the connection. For a click it returns the private answer to
 	// the person. Nil drops each notice.
 	notice func(*Slack, slackNotice) string
+	// pace gives the posts of each channel their turn.
+	pace *pacer
+
+	// mu guards team, the ID of the workspace of the app once it is known.
+	mu   sync.Mutex
+	team string
 }
 
 // checkSlackTokens refuses a token that is missing or of the wrong kind. The error never
@@ -93,9 +96,37 @@ func newSlack(service *Service, config SlackConfig, conns *connCount) *Slack {
 	if config.APIURL == "" {
 		config.APIURL = "https://slack.com/api"
 	}
-	s := &Slack{service: service, config: config, client: &http.Client{Timeout: 10 * time.Second}}
+	s := &Slack{service: service, config: config, client: &http.Client{Timeout: 10 * time.Second},
+		pace: newPacer(slackPostEvery)}
 	s.socket = newSocket(s, conns)
 	return s
+}
+
+// knownTeam returns the ID of the workspace of the app, or "" while it is not known.
+func (s *Slack) knownTeam() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.team
+}
+
+// setTeam keeps the ID of the workspace of the app.
+func (s *Slack) setTeam(team string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.team = team
+}
+
+// workspace returns the ID of the workspace of the app, and asks Slack (auth.test) when it
+// is not known yet.
+func (s *Slack) workspace(ctx context.Context) (string, error) {
+	if team := s.knownTeam(); team != "" {
+		return team, nil
+	}
+	identity, err := s.identity(ctx)
+	if err != nil {
+		return "", err
+	}
+	return identity.TeamID, nil
 }
 
 // tell gives a notice to the owner of the app.
@@ -133,66 +164,6 @@ func (s *Slack) Send(ctx context.Context, _ string, m notify.Message) error {
 	payload["channel"] = s.config.Channel
 	_, err := s.call(ctx, s.config.BotToken, "chat.postMessage", payload)
 	return err
-}
-
-// slackEscape makes text safe for a mrkdwn field, where & < > have a meaning.
-func slackEscape(text string) string {
-	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(text)
-}
-
-func slackButton(text, actionID, style, value string) map[string]any {
-	button := map[string]any{"type": "button", "action_id": actionID, "value": value,
-		"text": map[string]any{"type": "plain_text", "text": text}}
-	if style != "" {
-		button["style"] = style
-	}
-	return button
-}
-
-func slackSection(text string) map[string]any {
-	if len(text) > slackSectionLimit {
-		text = text[:slackSectionLimit-3] + "..."
-	}
-	return map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": text}}
-}
-
-// slackBlocks draws a request. An open request has its actions. A closed one has the
-// outcome in their place.
-func slackBlocks(request Request, outcome string) []map[string]any {
-	title := request.Title
-	if len(title) > slackHeaderLimit {
-		title = title[:slackHeaderLimit-3] + "..."
-	}
-	blocks := []map[string]any{{"type": "header",
-		"text": map[string]any{"type": "plain_text", "text": title}}}
-	if request.Sentence != "" {
-		blocks = append(blocks, slackSection(slackEscape(request.Sentence)))
-	}
-	fields := []map[string]any{}
-	for _, f := range request.Facts {
-		fields = append(fields, map[string]any{"type": "mrkdwn",
-			"text": fmt.Sprintf("*%s*\n%s", slackEscape(f[0]), slackEscape(f[1]))})
-	}
-	// A section holds at most ten fields.
-	for start := 0; start < len(fields); start += 10 {
-		blocks = append(blocks, map[string]any{"type": "section",
-			"fields": fields[start:min(start+10, len(fields))]})
-	}
-	elements := []map[string]any{}
-	switch {
-	case outcome != "":
-		blocks = append(blocks, slackSection("*"+slackEscape(outcome)+"*"))
-	case request.Decide:
-		value := request.WorkItem + " " + request.Binding
-		elements = append(elements, slackButton("Approve", slackApprove, "primary", value),
-			slackButton("Reject", slackReject, "danger", value))
-	default:
-		blocks = append(blocks, slackSection("Decide on the page that shows the whole plan. "+
-			"A change of this tier cannot be decided here."))
-	}
-	open := slackButton("Open in S.R.C.", "clanker_open", "", request.WorkItem)
-	open["url"] = request.Link
-	return append(blocks, map[string]any{"type": "actions", "elements": append(elements, open)})
 }
 
 // slackAnswer is the part of an answer of chat.postMessage, chat.update and
@@ -252,8 +223,14 @@ type slackRequest struct {
 }
 
 // call runs one method of the Web API with a JSON body, as the methods that write take it.
+// A post waits for its turn in its channel.
 func (s *Slack) call(ctx context.Context, token, method string,
 	payload map[string]any) (slackAnswer, error) {
+	if channel, ok := payload["channel"].(string); ok && method == "chat.postMessage" {
+		if err := s.pace.wait(ctx, channel); err != nil {
+			return slackAnswer{}, fmt.Errorf("wait for the turn of a post in Slack: %w", err)
+		}
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return slackAnswer{}, fmt.Errorf("encode the Slack request %s: %w", method, err)
@@ -388,10 +365,14 @@ type slackClick struct {
 		Domain string `json:"domain"`
 	} `json:"team"`
 	ResponseURL string `json:"response_url"`
-	Actions     []struct {
+	// TriggerID opens a modal for 3 seconds after the click.
+	TriggerID string `json:"trigger_id"`
+	Actions   []struct {
 		ActionID string `json:"action_id"`
 		Value    string `json:"value"`
 	} `json:"actions"`
+	// View is the modal of a view_submission.
+	View slackView `json:"view"`
 }
 
 // account returns the account that clicked.
@@ -438,18 +419,28 @@ func (s *Slack) receive(ctx context.Context, kind string, payload json.RawMessag
 	}
 }
 
-// interactive handles a click: on Confirm of a test message, or on Approve or Reject.
+// interactive handles a click, on Confirm of a test message, on Approve or on Reject, and
+// the submission of the form of Reject.
 func (s *Slack) interactive(ctx context.Context, payload json.RawMessage) {
 	var p slackClick
 	if err := json.Unmarshal(payload, &p); err != nil {
 		slog.Warn("slack: an interactive payload is not JSON; the app ignores it")
 		return
 	}
+	if p.Type == "view_submission" {
+		s.submitted(ctx, p)
+		return
+	}
 	if test, ok := p.test(); ok {
 		s.confirmed(ctx, p, test)
 		return
 	}
-	if click, ok := p.click(); ok {
+	click, ok := p.click()
+	switch {
+	case !ok:
+	case click.Decision == "reject":
+		s.askReason(ctx, click, p)
+	default:
 		s.decide(ctx, click, p.ResponseURL)
 	}
 }
@@ -499,35 +490,77 @@ func (s *Slack) event(payload json.RawMessage) {
 	}
 }
 
-// decide runs a click and tells the person the result in a message that only that person
-// sees.
+// decide runs a click on Approve and tells the person the result in a message that only
+// that person sees.
 func (s *Slack) decide(ctx context.Context, click Click, responseURL string) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	answer := Answer{Text: "This app is installed for a whole organization, which the control " +
-		"plane does not support: the request names no workspace. Decide on the dashboard.",
-		URL: s.service.workLink(click.WorkItem), URLTitle: "Open in S.R.C."}
-	if click.Account.Workspace != "" && click.Account.ID != "" {
+	answer, refused := s.refusal(ctx, click)
+	if !refused {
 		answer = s.service.Decide(ctx, click)
 	}
 	if err := s.whisper(ctx, responseURL, answer); err != nil {
 		slog.Warn("chat approval: the private answer in Slack was not sent", "error", err)
 	}
 	if answer.Decided {
-		s.service.Sweep(ctx)
+		s.after(ctx, click, answer)
 	}
+}
+
+// refusal refuses an action that does not come from the workspace of the app: from an
+// install across an organization, whose payload names no workspace, or from another
+// workspace. Nothing is decided.
+func (s *Slack) refusal(ctx context.Context, click Click) (Answer, bool) {
+	page := s.service.workLink(click.WorkItem)
+	if click.Account.Workspace == "" || click.Account.ID == "" {
+		return Answer{Text: "This app is installed for a whole organization, which the " +
+			"control plane does not support: the request names no workspace. Decide on the " +
+			"dashboard.", URL: page, URLTitle: "Open in S.R.C."}, true
+	}
+	team, err := s.workspace(ctx)
+	if err != nil {
+		slog.Warn("chat approval: the workspace of the Slack app is not known", "error", err)
+		return Answer{Text: "The control plane could not check with Slack which workspace " +
+			"the app is in. Nothing was decided. Try again, or decide on the dashboard.",
+			URL: page, URLTitle: "Open in S.R.C."}, true
+	}
+	if click.Account.Workspace != team {
+		return s.service.refuse(click, "chatops", "This comes from another Slack workspace "+
+			"than the one of the app of S.R.C. Nothing was decided."), true
+	}
+	return Answer{}, false
+}
+
+// after puts a decision that Slack recorded into the thread of the request, then closes the
+// request. A change of a tier that chat decides needs one approval, so each decision in
+// chat ends the request.
+func (s *Slack) after(ctx context.Context, click Click, answer Answer) {
+	posted, err := s.service.posted(ctx, "slack", click.WorkItem, click.Binding)
+	if err == nil {
+		err = s.reply(ctx, posted, threadText(click.Decision, answer.By, click.Comment))
+	}
+	if err != nil {
+		slog.Warn("chat approval: the decision is not in the thread of the request in Slack",
+			"work_item", click.WorkItem, "error", err)
+	}
+	s.service.Sweep(ctx)
+}
+
+// answerText is the text of an answer in mrkdwn, with its link.
+func answerText(answer Answer) string {
+	text := slackEscape(answer.Text)
+	if answer.URL != "" {
+		text += " <" + answer.URL + "|" + slackEscape(answer.URLTitle) + ">"
+	}
+	return text
 }
 
 // whisper sends the answer to the response_url of the click, as a message that only the
 // person who clicked sees and that leaves the request in place. The address comes from the
 // payload that Slack sent on the Socket Mode connection. It gets no token.
 func (s *Slack) whisper(ctx context.Context, responseURL string, answer Answer) error {
-	text := slackEscape(answer.Text)
-	if answer.URL != "" {
-		text += " <" + answer.URL + "|" + slackEscape(answer.URLTitle) + ">"
-	}
 	body, err := json.Marshal(map[string]any{"response_type": "ephemeral",
-		"replace_original": false, "text": text})
+		"replace_original": false, "text": answerText(answer)})
 	if err != nil {
 		return fmt.Errorf("encode the answer: %w", err)
 	}

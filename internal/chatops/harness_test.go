@@ -209,6 +209,25 @@ func (w *world) plan(id, sha string) {
 	}
 }
 
+// destroys makes the current plan of a work item name these resources of 50-app as
+// destroyed. The binding stays: it covers the hash of the plan and not its facts. The counts
+// of the facts stay 0, so that an apply after an approval still ends at once.
+func (w *world) destroys(id string, addresses ...string) {
+	w.t.Helper()
+	resources := []map[string]string{}
+	for _, address := range addresses {
+		resources = append(resources, map[string]string{"address": address, "action": "destroy"})
+	}
+	facts, err := json.Marshal(map[string]any{"resources": resources})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := w.db.Exec(`UPDATE plans SET facts = $1 WHERE work_item = $2
+		AND superseded = 0`, string(facts), id); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
 func (w *world) state(id string) string {
 	w.t.Helper()
 	wi, err := w.orch.Get(id)

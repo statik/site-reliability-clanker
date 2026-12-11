@@ -168,12 +168,14 @@ func (m *SlackControl) Run(ctx context.Context) {
 	m.mu.Lock()
 	m.ctx = ctx
 	saved := m.saved
+	var live *runningApp
 	if saved != nil {
-		m.setLive(m.start(saved.config))
+		live = m.start(saved.config, "")
+		m.setLive(live)
 	}
 	m.mu.Unlock()
 	if saved != nil {
-		m.describe(ctx, saved)
+		m.describe(ctx, saved, live.slack)
 	}
 	<-ctx.Done()
 	m.mu.Lock()
@@ -187,10 +189,12 @@ func (m *SlackControl) Run(ctx context.Context) {
 	}
 }
 
-// start runs an app. The caller holds m.mu, and Run has started.
-func (m *SlackControl) start(config SlackConfig) *runningApp {
+// start runs an app. team is the ID of its workspace, or "" when the app asks Slack. The
+// caller holds m.mu, and Run has started.
+func (m *SlackControl) start(config SlackConfig, team string) *runningApp {
 	slack := newSlack(m.service, config, m.conns)
 	slack.notice = m.noticed
+	slack.setTeam(team)
 	if m.tune != nil {
 		m.tune(slack.socket)
 	}
@@ -218,10 +222,10 @@ func (m *SlackControl) setLive(app *runningApp) *runningApp {
 	return old
 }
 
-// describe reads the workspace and the name of the channel of the saved app for the status.
-// A failure only leaves them out: the connection shows its own errors.
-func (m *SlackControl) describe(ctx context.Context, saved *savedApp) {
-	client := newSlack(m.service, saved.config, nil)
+// describe reads the workspace and the name of the channel of the saved app for the status,
+// with the app that runs. When Slack refuses the bot token for good, the app tells its owner,
+// as at run time: the saved app moves to Disconnected. Another failure only leaves them out.
+func (m *SlackControl) describe(ctx context.Context, saved *savedApp, client *Slack) {
 	identity, err := client.identity(ctx)
 	if err != nil {
 		slog.Warn("slack: the workspace of the app is not known", "error", err)

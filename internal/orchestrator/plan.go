@@ -870,7 +870,7 @@ func (o *Orchestrator) askApproval(wi WorkItem, plans []Plan, need int, again bo
 	}
 	data := map[string]any{"tier": wi.Tier, "rule": wi.TierRule,
 		"sentence": wi.Explanation.Sentence, "approvers_required": need, "title": wi.Title}
-	if lines := destructiveLines(plans); len(lines) > 0 {
+	if lines := DestructiveLines(plans); len(lines) > 0 {
 		data["destroys"] = lines
 	}
 	if warnings := o.permissionWarnings(wi.ID); len(warnings) > 0 {
@@ -882,10 +882,10 @@ func (o *Orchestrator) askApproval(wi WorkItem, plans []Plan, need int, again bo
 	return wi, nil
 }
 
-// destructiveLines returns one line for each resource that the plans destroy or replace, for
+// DestructiveLines returns one line for each resource that the plans destroy or replace, for
 // example "destroy aws_db_instance.main in 30-data". The request for approval carries them,
 // because the sentence of the request can come from a model.
-func destructiveLines(plans []Plan) []string {
+func DestructiveLines(plans []Plan) []string {
 	lines := []string{}
 	for _, plan := range plans {
 		for _, change := range plan.Facts.Destructive() {
