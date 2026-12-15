@@ -4,8 +4,8 @@ go 1.27.3
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.49.0
-	github.com/aws/aws-sdk-go-v2/config v1.33.24
-	github.com/aws/aws-sdk-go-v2/credentials v1.21.6
+	github.com/aws/aws-sdk-go-v2/config v1.33.27
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.8
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.12
 	github.com/aws/aws-sdk-go-v2/service/autoscaling v1.82.3
 	github.com/aws/aws-sdk-go-v2/service/bedrock v1.75.3
@@ -19,11 +19,11 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ecs v1.106.3
 	github.com/aws/aws-sdk-go-v2/service/eks v1.106.0
 	github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2 v1.65.3
-	github.com/aws/aws-sdk-go-v2/service/iam v1.69.0
+	github.com/aws/aws-sdk-go-v2/service/iam v1.70.0
 	github.com/aws/aws-sdk-go-v2/service/iamtoolbox v1.5.3
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.3
-	github.com/aws/aws-sdk-go-v2/service/organizations v1.63.3
-	github.com/aws/aws-sdk-go-v2/service/rds v1.135.1
+	github.com/aws/aws-sdk-go-v2/service/organizations v1.64.0
+	github.com/aws/aws-sdk-go-v2/service/rds v1.136.0
 	github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.42.3
 	github.com/aws/aws-sdk-go-v2/service/route53 v1.73.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
@@ -31,22 +31,22 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ssm v1.84.3
 	github.com/aws/aws-sdk-go-v2/service/sso v1.39.8
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8
-	github.com/aws/aws-sdk-go-v2/service/sts v1.53.3
-	github.com/aws/smithy-go v1.28.12
-	github.com/coder/websocket v1.8.15
-	github.com/coreos/go-oidc/v3 v3.21.0
-	github.com/go-git/go-git/v5 v5.19.3
+	github.com/aws/aws-sdk-go-v2/service/sts v1.55.0
+	github.com/aws/smithy-go v1.28.13
+	github.com/coder/websocket v1.8.16
+	github.com/coreos/go-oidc/v3 v3.22.0
+	github.com/go-git/go-git/v5 v5.19.4
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/google/go-containerregistry v0.22.1
 	github.com/hashicorp/hcl/v2 v2.25.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/open-policy-agent/opa v1.23.0
 	github.com/zclconf/go-cty v1.20.0
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	google.golang.org/api v0.317.0
 )
 
@@ -107,7 +107,7 @@ require (
 	github.com/mitchellh/go-wordwrap v1.0.1 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
-	github.com/pjbgf/sha1cd v0.7.0 // indirect
+	github.com/pjbgf/sha1cd v0.8.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/sergi/go-diff v1.4.5 // indirect
