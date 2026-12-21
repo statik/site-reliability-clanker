@@ -1,0 +1,5 @@
+apiVersion: v2
+name: keycloak-extras
+description: The password that the core makes for the temporary administrator of Keycloak, which the chart of the pack makes with a random password. The layer installs it after the main chart.
+type: application
+version: 0.1.0

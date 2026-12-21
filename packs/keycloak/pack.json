@@ -16,11 +16,19 @@
     "kind": "helm",
     "chart": "chart",
     "values": "values",
+    "extras": "extras",
     "settings": [
       {"variable": "keycloak_replicas", "type": "number", "min": 1, "max": 3, "default": 1,
        "value": "replicaCount"}
     ],
     "secrets": ["admin-password"],
+    "inputs": [
+      {"key": "admin-password", "title": "Admin password", "kind": "generated",
+       "sign_in": {"user": "admin", "path": "/realms/master/protocol/openid-connect/token",
+                   "body": "form", "user_field": "username", "password_field": "password",
+                   "fields": {"grant_type": "password", "client_id": "admin-cli"},
+                   "status": 200}}
+    ],
     "route": {
       "service": "keycloak",
       "port": 8080,

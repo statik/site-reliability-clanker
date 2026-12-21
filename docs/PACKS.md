@@ -1373,14 +1373,36 @@ home stack on this machine), or as an admin in the Applications panel of the Ove
 `pack.credentials_read` without the value.
 
 The shared password of JupyterHub is a generated input too (`shared-password`, #382): every
-user signs in with it, and the hub reads it from `jupyterhub-inputs` at each start. Two
-packs keep a random value of `deploy.secrets`, which the dashboard does not show: Coder
-(the password of its first user) and Keycloak (the password of its temporary
-administrator). Each application stores that password in its own database at its first
-start and does not read the Secret again. A derived value in the Secret of a running
-install would not change the password that signs in, and the dashboard would show a value
-that does not work. They need a step that sets the stored password first. nginx reads its
-secret only to show the wiring, and Paperboat has none.
+user signs in with it, and the hub reads it from `jupyterhub-inputs` at each start. nginx
+reads its secret only to show the wiring, and Paperboat has none.
+
+Coder (its first user) and Keycloak (its temporary administrator) have the generated input
+`admin-password` too (#387). Each application stores a password in its own database at its
+first start and does not read a Secret again, and a person can change it there. So:
+
+- The application starts with a random first password of `deploy.secrets`, as before.
+- A Job of the extras chart of the pack runs after each install and upgrade. When the first
+  password still signs in, it sets the password of the core through the API of the
+  application. When the password of the core signs in, or neither does, it changes
+  nothing. A new install and an install from before #387 take the same steps.
+- The input has a `sign_in` in the manifest: the request that signs in with the value. At
+  each read of `POST .../packs/{name}/credentials` the core sends it to the address of the
+  pack. The answer holds the value only when the application lets the user in, and then
+  names the user. A refusal (400, 401 or 403) answers 409 and a status that the core cannot
+  read (no answer, a redirect, another status) answers 502, both without the value.
+
+**A password that a person changed** stays. The dashboard does not show the value of the
+core for it, and no apply sets it back. A person who changes the password of an
+administrator means it; an apply that set it back would undo that without a word and would
+give the account to every admin of the core again, and Keycloak tells a person to remove
+its temporary administrator, which a Job must not make again. The Job can prove that a
+password is one that the platform gave only by a sign-in with it, and only the check at the
+read sees a change after the last apply. To give the account back, a person sets the
+password to the value of `clanker password --pack <name>`, which prints it without a check.
+`packs/coder/PACK.md` and `packs/keycloak/PACK.md` have the steps, the move of an install
+from before #387, and why the Jobs do not use `coder reset-password` or
+`kc.sh bootstrap-admin`. Posit Connect has no `sign_in`: the dashboard shows its value
+without a check.
 
 `clanker pack validate` prints each need and its settings. CI validates every pack with no
 secret, so the loader checks only the form of the field, not the values.

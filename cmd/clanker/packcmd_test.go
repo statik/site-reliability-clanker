@@ -51,6 +51,22 @@ func TestPackValidatePrintsOneLineForEachCheck(t *testing.T) {
 	}
 }
 
+// validate says for each generated input whether the dashboard checks it with a sign-in.
+func TestPackValidateSaysHowTheDashboardChecksAGeneratedInput(t *testing.T) {
+	for dir, want := range map[string]string{
+		"coder": "admin-password (Admin password, made by the core, clanker password --pack " +
+			"coder, shown after POST /api/v2/users/login signs in as admin@example.com " +
+			"(status 201))",
+		"connect": "admin-password (Admin password, made by the core, clanker password " +
+			"--pack connect, shown without a check)",
+	} {
+		out, err := packCommand(t, "validate", filepath.Join(packtest.Root(t), "packs", dir))
+		if err != nil || !strings.Contains(out, want) {
+			t.Errorf("%s: %v, the output has no %q:\n%s", dir, err, want, out)
+		}
+	}
+}
+
 func TestPackValidatePrintsTheVersionSource(t *testing.T) {
 	out, err := packCommand(t, "validate", filepath.Join(packtest.Root(t), "apps", "paperboat"))
 	if err != nil || !strings.Contains(out, "ok    version: http-json /api/version\n") {

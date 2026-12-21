@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -245,17 +246,21 @@ func (s *Server) environmentPacks(env string) ([]installedEntry, error) {
 }
 
 // credential is a generated input of a pack with its value, such as the password of the
-// first administrator of Posit Connect.
+// first administrator of Posit Connect. User is the user that the value signs in as, when
+// the manifest says how the core checks it.
 type credential struct {
 	Key   string `json:"key"`
 	Title string `json:"title"`
 	Value string `json:"value"`
+	User  string `json:"user,omitempty"`
 }
 
 // postPackCredentials answers the generated inputs of an installed pack with their values,
 // for an admin. The core makes each value again from the signing key of its broker; the
-// answer is the only place that holds it. The audit log records who read which input,
-// without the value.
+// answer is the only place that holds it. An input with a sign-in in the manifest is in the
+// answer only after the value signs in to the application: a person can change such a
+// password there (docs/PACKS.md D.1). The audit log records who read which input, without
+// the value.
 func (s *Server) postPackCredentials(r *http.Request) (any, error) {
 	user, err := s.requireRole(r, "admin")
 	if err != nil {
@@ -278,7 +283,7 @@ func (s *Server) postPackCredentials(r *http.Request) (any, error) {
 			"%s-inputs of %s by the rules of drift; read the value where %s keeps it", owner,
 			p.Name, p.Title, owner)}
 	}
-	credentials, err := s.credentials(p)
+	credentials, err := s.credentials(r.Context(), env, p)
 	if err != nil {
 		return nil, err
 	}
@@ -332,8 +337,11 @@ func credentialNames(p pack.Pack) []credentialName {
 	return names
 }
 
-// credentials returns the generated inputs of a pack with their values.
-func (s *Server) credentials(p pack.Pack) ([]credential, error) {
+// credentials returns the generated inputs of a pack in env with their values. It checks the
+// value of each input with a sign-in against the application first, and fails when one does
+// not sign in.
+func (s *Server) credentials(ctx context.Context, env string, p pack.Pack) ([]credential,
+	error) {
 	credentials := []credential{}
 	for _, input := range p.Deploy.Inputs {
 		if input.Kind != pack.InputGenerated {
@@ -346,10 +354,26 @@ func (s *Server) credentials(p pack.Pack) ([]credential, error) {
 		if err != nil {
 			return nil, err
 		}
-		credentials = append(credentials, credential{Key: input.Key, Title: input.Title,
-			Value: value})
+		entry := credential{Key: input.Key, Title: input.Title, Value: value}
+		if input.SignIn != nil {
+			if err := s.checkCredential(ctx, env, p, input, value); err != nil {
+				return nil, err
+			}
+			entry.User = input.SignIn.User
+		}
+		credentials = append(credentials, entry)
 	}
 	return credentials, nil
+}
+
+// checkCredential checks that the value of a generated input signs in to the pack in env.
+func (s *Server) checkCredential(ctx context.Context, env string, p pack.Pack,
+	input pack.Input, value string) error {
+	base, err := s.packURL(env, p)
+	if err != nil {
+		return err
+	}
+	return checkSignIn(ctx, base, p, input, value)
 }
 
 // postEnvironmentPack opens the work item that adds a pack of the catalog. The inputs of a

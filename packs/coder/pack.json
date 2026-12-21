@@ -17,6 +17,11 @@
     "values": "values",
     "extras": "extras",
     "secrets": ["first-user-password"],
+    "inputs": [
+      {"key": "admin-password", "title": "Admin password", "kind": "generated",
+       "sign_in": {"user": "admin@example.com", "path": "/api/v2/users/login", "body": "json",
+                   "user_field": "email", "password_field": "password", "status": 201}}
+    ],
     "route": {
       "service": "coder",
       "port": 80,

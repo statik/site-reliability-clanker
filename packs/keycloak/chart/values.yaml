@@ -10,7 +10,10 @@ replicaCount: 1
 
 # The temporary administrator of the master realm. Keycloak makes it only at the first start
 # of an empty database. The password is the key admin-password of the Secret
-# platform.generatedSecret.
+# platform.generatedSecret, a random first password: the Job of the extras chart then sets
+# the password that the core makes, which an admin reads in the dashboard
+# (packs/keycloak/PACK.md). The Job, the sign-in of pack.json and this value have the same
+# user name.
 admin:
   username: admin
   passwordKey: admin-password

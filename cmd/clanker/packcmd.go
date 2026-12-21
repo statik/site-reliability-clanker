@@ -242,8 +242,7 @@ func inputsFact(app pack.Pack) string {
 	}
 	for _, input := range app.Deploy.Inputs {
 		if input.Kind == pack.InputGenerated {
-			needs = append(needs, fmt.Sprintf("%s (%s, made by the core, clanker password "+
-				"--pack %s)", input.Key, input.Title, app.Name))
+			needs = append(needs, generatedFact(app.Name, input))
 		}
 	}
 	if len(needs) == 0 {
@@ -254,6 +253,18 @@ func inputsFact(app pack.Pack) string {
 			"/clanker-host/<env>/" + app.Name + "/inputs/, which the step licence reads"
 	}
 	return strings.Join(needs, "; ") + "; into the Secret " + app.Name + "-inputs"
+}
+
+// generatedFact describes a generated input of the pack name: who makes it, how a person
+// reads it, and the sign-in that checks it before the dashboard shows it.
+func generatedFact(name string, input pack.Input) string {
+	check := "shown without a check"
+	if s := input.SignIn; s != nil {
+		check = fmt.Sprintf("shown after POST %s signs in as %s (status %d)", s.Path, s.User,
+			s.Status)
+	}
+	return fmt.Sprintf("%s (%s, made by the core, clanker password --pack %s, %s)", input.Key,
+		input.Title, name, check)
 }
 
 // recordsFact returns each release record with the chart that it pins, so a person sees

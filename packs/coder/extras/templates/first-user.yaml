@@ -1,7 +1,11 @@
-# Make the first user of Coder, the owner, with the password in the Secret of the platform.
-# Until a first user exists, /api/v2/users/first answers 404 and the primary check fails.
+# The first user of Coder, the owner admin, with the password that the core makes: the
+# generated input admin-password of the Secret <name>-inputs, which an admin reads in the
+# dashboard. The script scripts/first-user.sh makes the user with the random first password
+# of the Secret of the platform and changes it to the password of the core. It never changes
+# a password that a person set (packs/coder/PACK.md). Until a first user exists,
+# /api/v2/users/first answers 404 and the primary check fails.
 # The Job is a hook, so Helm makes it again on each install and upgrade and deletes it when
-# it succeeds; it changes nothing when the first user exists.
+# it succeeds.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -16,6 +20,7 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 100
@@ -44,45 +49,16 @@ spec:
               value: admin@example.com
             - name: FIRST_USER_NAME
               value: admin
-            - name: FIRST_USER_PASSWORD
+            - name: FIRST_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.platform.generatedSecret }}
                   key: first-user-password
-          command:
-            - /bin/sh
-            - -c
-            - |
-              set -eu
-              first="${CODER_URL}/api/v2/users/first"
-              tries=0
-              while :; do
-                status="$(curl -s -o /dev/null -w '%{http_code}' "${first}" || true)"
-                case "${status}" in
-                200)
-                  echo "the first user exists"
-                  exit 0
-                  ;;
-                404) break ;;
-                esac
-                tries=$((tries + 1))
-                if [ "${tries}" -ge 60 ]; then
-                  echo "coderd did not answer ${first}: status ${status}" >&2
-                  exit 1
-                fi
-                sleep 5
-              done
-              # The password goes to curl on its standard input, not on its command line.
-              answer="$(printf '{"email":"%s","username":"%s","name":"Coder admin","password":"%s","trial":false}' \
-                "${FIRST_USER_EMAIL}" "${FIRST_USER_NAME}" "${FIRST_USER_PASSWORD}" |
-                curl -s -w ' %{http_code}' -X POST -H 'Content-Type: application/json' \
-                  --data-binary @- "${first}")"
-              status="${answer##* }"
-              case "${status}" in
-              201) echo "made the first user ${FIRST_USER_NAME}" ;;
-              409) echo "the first user exists" ;;
-              *)
-                echo "POST ${first} answered ${status}: ${answer% *}" >&2
-                exit 1
-                ;;
-              esac
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.platform.name }}-inputs
+                  key: admin-password
+          command: ["/bin/sh", "-c"]
+          args:
+            - {{ .Files.Get "scripts/first-user.sh" | toJson }}
