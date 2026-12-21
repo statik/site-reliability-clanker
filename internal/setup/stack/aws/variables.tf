@@ -282,6 +282,17 @@ variable "model_api_key" {
   sensitive   = true
 }
 
+variable "connect_license_key" {
+  description = <<-EOT
+    Licence key of Posit Connect, for the packs connect and connect-vm: the parameters
+    CLANKER_PACK_CONNECT_LICENSE_KEY and CLANKER_PACK_CONNECT_VM_LICENSE_KEY. The state of
+    this stack holds it. null: no parameter, and a person gives the licence.
+  EOT
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
 variable "bedrock_models" {
   description = <<-EOT
     The inference profile of Amazon Bedrock for each role of the agent: triage, explainer,

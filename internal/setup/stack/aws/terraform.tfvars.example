@@ -55,6 +55,10 @@ t3_approvers = 1
 # core uses recorded answers.
 # model_api_key = "sk-or-..."
 
+# Optional: the licence key of Posit Connect for the packs connect and connect-vm. Not for a
+# trial licence, whose terms allow one copy on one computer.
+# connect_license_key = "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+
 # Optional, instead of model_api_key: Amazon Bedrock in this account, an inference profile
 # for each role. The role of the core may invoke these profiles and their models.
 # bedrock_models = {

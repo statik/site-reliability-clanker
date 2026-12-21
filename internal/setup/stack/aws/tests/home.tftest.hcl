@@ -536,6 +536,13 @@ run "the_layers_get_the_inputs_of_the_account" {
     condition     = !contains(keys(aws_ssm_parameter.core), "OPENROUTER_API_KEY")
     error_message = "Without a model key there must be no parameter OPENROUTER_API_KEY."
   }
+
+  assert {
+    condition = !anytrue([
+      for name in keys(aws_ssm_parameter.core) : startswith(name, "CLANKER_PACK_")
+    ])
+    error_message = "Without a licence key there must be no parameter of a pack."
+  }
 }
 
 run "a_model_key_becomes_a_setting_of_the_core" {
@@ -552,6 +559,24 @@ run "a_model_key_becomes_a_setting_of_the_core" {
       aws_ssm_parameter.core["OPENROUTER_API_KEY"].name == "/src/test/OPENROUTER_API_KEY"
     )
     error_message = "The model key must be the parameter OPENROUTER_API_KEY below /src/test."
+  }
+}
+
+run "the_connect_licence_key_becomes_a_setting_of_both_packs" {
+  command = apply
+
+  variables {
+    connect_license_key = "TEST-KEY-0042-ABCD"
+  }
+
+  assert {
+    condition = alltrue([
+      for name in ["CLANKER_PACK_CONNECT_LICENSE_KEY", "CLANKER_PACK_CONNECT_VM_LICENSE_KEY"] :
+      nonsensitive(aws_ssm_parameter.core[name].value) == "TEST-KEY-0042-ABCD" &&
+      aws_ssm_parameter.core[name].name == "/src/test/${name}" &&
+      aws_ssm_parameter.core[name].type == "SecureString"
+    ])
+    error_message = "The licence key must be a SecureString for connect and for connect-vm."
   }
 }
 

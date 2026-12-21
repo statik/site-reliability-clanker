@@ -1,10 +1,12 @@
 package setup
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/quick"
@@ -260,5 +262,47 @@ func TestLineWriterKeepsTheWordsThatHoldAShortPrivateValue(t *testing.T) {
 		`{"team" = "(hidden)", "owner" = "(hidden)"} (TestEntityTags in xyz/ent.go)`}
 	if !reflect.DeepEqual(lines, want) {
 		t.Errorf("lines = %q, want %q", lines, want)
+	}
+}
+
+const testLicenceKey = "TEST-KEY-0042-ABCD"
+
+func TestTheLicenceKeyOfConnectSurvivesARunOfTheInstaller(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "home.tfvars")
+	text := "env_name = \"e\"\nconnect_license_key = \"" + testLicenceKey + "\"\n"
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := ReadHomeVars(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteHomeVars(path, merge(InstallInput{Env: "e"}, saved)); err != nil {
+		t.Fatal(err)
+	}
+	read, _, err := ReadHomeVars(path)
+	if err != nil || read.ConnectLicenseKey != testLicenceKey {
+		t.Errorf("the key is %q, %v", read.ConnectLicenseKey, err)
+	}
+}
+
+func TestTheLicenceKeyOfConnectIsNotShown(t *testing.T) {
+	vars := HomeVars{Env: "e", ConnectLicenseKey: testLicenceKey}
+	shown := secretsOf(vars).err(errors.New("apply: " + testLicenceKey))
+	if strings.Contains(shown.Error(), testLicenceKey) {
+		t.Errorf("an error shows the key: %v", shown)
+	}
+	if lines := reviewLines(inputChanges(HomeVars{Env: "e"}, vars)); !slices.Equal(lines,
+		[]string{"Change: The licence key of Connect (not shown)"}) {
+		t.Errorf("a new licence key gives %v", lines)
+	}
+}
+
+func TestTheLicenceKeyOfConnectIsASettingOfBothPacks(t *testing.T) {
+	settings, err := installerSettings(HomeVars{ConnectLicenseKey: testLicenceKey},
+		HomeOutputs{})
+	if err != nil || settings["CLANKER_PACK_CONNECT_LICENSE_KEY"] != testLicenceKey ||
+		settings["CLANKER_PACK_CONNECT_VM_LICENSE_KEY"] != testLicenceKey {
+		t.Errorf("the settings do not have the key for both packs: %v", err)
 	}
 }

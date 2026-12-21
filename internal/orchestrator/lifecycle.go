@@ -62,7 +62,8 @@ func (o *Orchestrator) AddPack(ctx context.Context, env, name, actor string) (Wo
 
 // AddPackWith is AddPack with inputs that a person gives to a host pack with its addition,
 // such as a licence (docs/PACKS.md E.12): the core writes them into the parameters of the
-// host first, so that the apply runs the step licence after the step install.
+// host first, so that the apply runs the step licence after the step install. Without inputs
+// of a person it gives those of the settings of the core.
 func (o *Orchestrator) AddPackWith(ctx context.Context, env, name, actor string,
 	inputs map[string]string) (WorkItem, error) {
 	user, err := o.packChanger(actor)
@@ -78,9 +79,12 @@ func (o *Orchestrator) AddPackWith(ctx context.Context, env, name, actor string,
 		return WorkItem{}, err
 	}
 	if len(inputs) > 0 {
-		if _, err := o.saveHostInputs(ctx, env, candidate.Pack, inputs, user.Name); err != nil {
-			return WorkItem{}, err
-		}
+		_, err = o.saveHostInputs(ctx, env, candidate.Pack, inputs, user.Name)
+	} else {
+		err = o.giveHostSettings(ctx, env, candidate.Pack)
+	}
+	if err != nil {
+		return WorkItem{}, err
 	}
 	after := append(slices.Clone(installed), candidate)
 	files, err := o.layerFiles(env, after)

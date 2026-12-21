@@ -373,6 +373,10 @@ type Orchestrator struct {
 	// pack an input, as on the local target.
 	HostInputs   HostInputStore
 	InputSecrets InputSecrets
+	// HostSettings returns the inputs of a host pack that the settings of the core have, as
+	// GiveInputs takes them: the text of each setting by the key of its input. The core
+	// gives them to a pack that has no input from a person. Nil: no setting has one.
+	HostSettings func(p pack.Pack) map[string]string
 	// DataDir is the data directory of the control plane. The API hides it in job logs.
 	DataDir string
 	Envs    map[string]EnvConfig

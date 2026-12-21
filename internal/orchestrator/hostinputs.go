@@ -103,14 +103,70 @@ func (o *Orchestrator) GiveInputs(ctx context.Context, env, name string,
 	return o.applyGiven(ctx, env, entry.Pack, record)
 }
 
-// saveHostInputs checks the inputs that a person gives to a host pack, writes each value
-// and each generated input into the parameters of its host, removes the parameter of each
-// other input of the same groups, and records the new revision.
-func (o *Orchestrator) saveHostInputs(ctx context.Context, env string, p pack.Pack,
-	values map[string]string, actor string) (hostInputs, error) {
-	if err := o.checkGiven(p, values); err != nil {
-		return hostInputs{}, err
+// settingsActor is the actor of the inputs that the core gives from its settings. No person
+// has this name.
+const settingsActor = "orchestrator"
+
+// GiveHostSettings gives each installed host pack of env the inputs that the settings of the
+// core have for it, such as the licence key of the home stack. The core calls it at its
+// start, before ApplyNewInputs. A pack that fails does not stop the others.
+func (o *Orchestrator) GiveHostSettings(ctx context.Context, env string) error {
+	installed, err := o.InstalledPacks(env)
+	if err != nil {
+		return err
 	}
+	var failures []error
+	for _, row := range installed {
+		if entry, ok := o.Catalog[row.Name]; ok {
+			failures = append(failures, o.giveHostSettings(ctx, env, entry.Pack))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// giveHostSettings saves the inputs that the settings of the core have for a host pack. What
+// a person gave stays: the settings replace only what came from the settings before, when
+// it has another value.
+func (o *Orchestrator) giveHostSettings(ctx context.Context, env string, p pack.Pack) error {
+	if !p.IsHost() || o.HostSettings == nil || o.HostInputs == nil || o.InputSecrets == nil {
+		return nil
+	}
+	values := o.HostSettings(p)
+	if len(values) == 0 {
+		return nil
+	}
+	if keep, err := o.keepsHostInputs(env, p, values); err != nil || keep {
+		return err
+	}
+	_, err := o.saveHostInputs(ctx, env, p, values, settingsActor)
+	return err
+}
+
+// keepsHostInputs reports whether the pack keeps the inputs that it has: those of a person,
+// or those of the settings when values has the same revision.
+func (o *Orchestrator) keepsHostInputs(env string, p pack.Pack, values map[string]string) (bool,
+	error) {
+	record, err := o.hostRecord(env, p.Name)
+	if err != nil || record.Revision == 0 || record.Actor != settingsActor {
+		return record.Revision != 0, err
+	}
+	given, err := givenHostValues(p, values)
+	if err != nil {
+		return false, err
+	}
+	for _, input := range p.Deploy.Inputs {
+		if input.Kind != pack.InputGenerated {
+			continue
+		}
+		if given[input.Key], err = o.InputSecrets.Generated(p.Name, input.Key); err != nil {
+			return false, err
+		}
+	}
+	return o.InputSecrets.Revision(given) == record.Revision, nil
+}
+
+// givenHostValues returns the value of each input from its text, as packinputs.Given does.
+func givenHostValues(p pack.Pack, values map[string]string) (map[string]string, error) {
 	given, err := packinputs.Given(p, func(setting string) string {
 		for _, input := range p.Deploy.Inputs {
 			if input.Setting(p.Name) == setting {
@@ -120,7 +176,22 @@ func (o *Orchestrator) saveHostInputs(ctx context.Context, env string, p pack.Pa
 		return ""
 	})
 	if err != nil {
-		return hostInputs{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	return given, nil
+}
+
+// saveHostInputs checks the inputs that a person gives to a host pack, writes each value
+// and each generated input into the parameters of its host, removes the parameter of each
+// other input of the same groups, and records the new revision.
+func (o *Orchestrator) saveHostInputs(ctx context.Context, env string, p pack.Pack,
+	values map[string]string, actor string) (hostInputs, error) {
+	if err := o.checkGiven(p, values); err != nil {
+		return hostInputs{}, err
+	}
+	given, err := givenHostValues(p, values)
+	if err != nil {
+		return hostInputs{}, err
 	}
 	if err := checkHostValues(p, given); err != nil {
 		return hostInputs{}, err

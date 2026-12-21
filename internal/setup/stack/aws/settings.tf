@@ -80,9 +80,16 @@ locals {
     { for role, model in var.bedrock_models : "CLANKER_LLM_MODEL_${upper(role)}" => model },
   )
 
+  # The packs that take the licence key of Connect, each in its own setting.
+  connect_license_settings = [
+    "CLANKER_PACK_CONNECT_LICENSE_KEY", "CLANKER_PACK_CONNECT_VM_LICENSE_KEY",
+  ]
+
   # CLANKER_APPROVER_EMAILS makes the second user of Keycloak an approver. A T3 change
   # needs that person when t3_approvers is 2; with 1 the person can approve but need not.
   core_settings = merge(local.model_settings, {
+    for name in local.connect_license_settings : name => var.connect_license_key
+    }, {
     CLANKER_DATABASE_URL        = local.database_url
     CLANKER_SIGNING_KEY         = local.signing_key
     CLANKER_PUBLIC_URL          = local.core_url
@@ -106,6 +113,7 @@ locals {
     ],
     var.runner_image_digest == null ? [] : ["CLANKER_AWS_RUNNER"],
     nonsensitive(var.model_api_key == null) ? [] : ["OPENROUTER_API_KEY"],
+    nonsensitive(var.connect_license_key == null) ? [] : local.connect_license_settings,
     var.t3_approvers == null ? [] : ["CLANKER_T3_APPROVERS"],
   ))
 

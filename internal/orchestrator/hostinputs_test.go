@@ -12,7 +12,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/statik/site-reliability-clanker/internal/applayer"
 	"github.com/statik/site-reliability-clanker/internal/jobspec"
+	"github.com/statik/site-reliability-clanker/internal/pack"
 	"github.com/statik/site-reliability-clanker/internal/pack/packtest"
 	"github.com/statik/site-reliability-clanker/internal/packinputs"
 	"github.com/statik/site-reliability-clanker/internal/planfacts"
@@ -524,5 +526,100 @@ func TestTheStatusOfTheLicenceComesFromTheApplyOf50App(t *testing.T) {
 	if err != nil || !slices.Equal(licence.Status, []string{"License-Key: (not shown)",
 		"Status: Activated"}) || licence.StatusWorkItem != wi.ID {
 		t.Errorf("licence = %+v, %v", licence, err)
+	}
+}
+
+// keySettings gives the host packs the licence key as a setting of the core has it.
+func keySettings(key string) func(pack.Pack) map[string]string {
+	return func(pack.Pack) map[string]string { return map[string]string{"license-key": key} }
+}
+
+// giveSettings gives the host packs the licence key of the settings, and returns the revision
+// of the inputs of ledger.
+func giveSettings(t *testing.T, o *Orchestrator, key string) uint32 {
+	t.Helper()
+	o.HostSettings = keySettings(key)
+	if err := o.GiveHostSettings(context.Background(), sandbox.Name); err != nil {
+		t.Fatal(err)
+	}
+	record, err := o.hostRecord(sandbox.Name, "ledger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record.Revision
+}
+
+// The licence key of the settings reaches an installed host pack through the work item of new
+// inputs, and a new key replaces it.
+func TestTheSettingsGiveAHostPackItsLicence(t *testing.T) {
+	o, _, hosts := hostOrchestrator(t)
+	first := giveSettings(t, o, testLicenceKey)
+	if hosts.values[ledgerKey] != testLicenceKey || first == 0 {
+		t.Errorf("parameters = %v, revision %d", hosts.values, first)
+	}
+	wi, found, err := o.ApplyNewInputs(sandbox.Name)
+	if err != nil || !found || !slices.Equal(wi.Packs, []string{"ledger"}) {
+		t.Errorf("ApplyNewInputs() = %+v, %t, %v", wi, found, err)
+	}
+	second := giveSettings(t, o, "TEST-KEY-0043-EFGH")
+	if hosts.values[ledgerKey] != "TEST-KEY-0043-EFGH" || second == first {
+		t.Errorf("parameters = %v, revisions %d and %d", hosts.values, first, second)
+	}
+}
+
+func TestTheSameSettingIsNotWrittenAgain(t *testing.T) {
+	o, _, hosts := hostOrchestrator(t)
+	first := giveSettings(t, o, testLicenceKey)
+	hosts.err = errors.New("a second write")
+	if again := giveSettings(t, o, testLicenceKey); again != first {
+		t.Errorf("revisions %d and %d", first, again)
+	}
+}
+
+// A host pack that is added with no licence gets the one of the settings before its work
+// item, so that its first apply runs the step licence.
+func TestAHostPackIsAddedWithTheLicenceOfTheSettings(t *testing.T) {
+	o := packsOrchestrator(t, "apps.example.test")
+	t.Cleanup(o.WaitForApplies)
+	env := o.Envs["local"]
+	env.Cloud = applayer.HostCloud
+	o.Envs["local"] = env
+	hosts := &fakeHostStore{values: map[string]string{}}
+	o.HostInputs, o.InputSecrets = hosts, testSecrets{}
+	o.HostSettings = keySettings(testLicenceKey)
+	wi, err := o.AddPack(context.Background(), "local", "connect-vm", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := HostInputParameter("local", "connect-vm", "license-key")
+	if wi.Kind != KindPackAdd || hosts.values[key] != testLicenceKey {
+		t.Errorf("work item %+v, parameters %v", wi, hosts.values)
+	}
+}
+
+func TestTheSettingsDoNotReplaceTheLicenceOfAPerson(t *testing.T) {
+	o, _, hosts := hostOrchestrator(t)
+	if _, err := o.GiveInputs(context.Background(), sandbox.Name, "ledger",
+		map[string]string{"license-file": encoded(testLicenceFile)}, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	o.HostSettings = keySettings(testLicenceKey)
+	if err := o.GiveHostSettings(context.Background(), sandbox.Name); err != nil {
+		t.Fatal(err)
+	}
+	if hosts.values[ledgerFile] != testLicenceFile || hosts.values[ledgerKey] != "" {
+		t.Errorf("parameters = %v", hosts.values)
+	}
+}
+
+func TestASettingThatIsNotValidIsAnErrorWithoutItsValue(t *testing.T) {
+	o, _, hosts := hostOrchestrator(t)
+	o.HostSettings = keySettings("TEST-KEY\nsecond-line")
+	err := o.GiveHostSettings(context.Background(), sandbox.Name)
+	if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "second-line") {
+		t.Errorf("GiveHostSettings() = %v", err)
+	}
+	if len(hosts.values) != 0 {
+		t.Errorf("parameters = %v", hosts.values)
 	}
 }
