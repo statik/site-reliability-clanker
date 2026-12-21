@@ -129,3 +129,15 @@ func TestTheInputsOfAHostPackGoToNoJob(t *testing.T) {
 			orch.InputRevisions)
 	}
 }
+
+// The core reads the licence of a host pack from the setting of its name, and never a
+// setting for a value that it makes itself.
+func TestAHostPackReadsItsOwnSettings(t *testing.T) {
+	got := hostSettings(settings(map[string]string{
+		"CLANKER_PACK_LEDGER_LICENSE_KEY":    "key-of-ledger",
+		"CLANKER_PACK_LEDGER_ADMIN_PASSWORD": "not-read",
+		keySetting:                           "key-of-harbor"}))(packtest.Host(t))
+	if len(got) != 1 || got["license-key"] != "key-of-ledger" {
+		t.Errorf("settings = %v", got)
+	}
+}

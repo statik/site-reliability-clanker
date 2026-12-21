@@ -42,6 +42,24 @@ func giveHostInputs(orch *orchestrator.Orchestrator, o options, key []byte) {
 	orch.InputSecrets = inputSecrets{key: key}
 	orch.HostInputs = awsparams.HostInputs{API: o.aws.writer(orch.Envs[o.env].Region),
 		KeyID: awsparams.SettingsKey(o.env)}
+	orch.HostSettings = hostSettings(os.Getenv)
+}
+
+// hostSettings returns the reader of the inputs of a host pack in the settings of the core,
+// such as CLANKER_PACK_CONNECT_VM_LICENSE_KEY, which the home stack on AWS writes.
+func hostSettings(getenv func(string) string) func(pack.Pack) map[string]string {
+	return func(p pack.Pack) map[string]string {
+		values := map[string]string{}
+		for _, input := range p.Deploy.Inputs {
+			if input.Kind == pack.InputGenerated {
+				continue
+			}
+			if value := getenv(input.Setting(p.Name)); value != "" {
+				values[input.Key] = value
+			}
+		}
+		return values
+	}
 }
 
 // givePackInputs gives the jobs the inputs of the packs of the catalog, except the packs

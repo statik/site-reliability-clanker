@@ -1467,8 +1467,8 @@ in `new_inputs`.
 
 - A form in the wizard or the dashboard that writes the setting of a pack on Kubernetes.
   "Add an application" (#315) shows the needs of a pack and refuses a pack whose settings
-  are missing. A host pack has no setting: its inputs come with "Add" or later with "Give a
-  licence" (E.12).
+  are missing. The inputs of a host pack come with "Add", later with "Give a licence", or
+  from its setting (E.12).
 - Encryption on the local target: `secrets.env` is a plain file of the data directory
   with mode 0600, as the other secrets of the core there (`broker.key`,
   `database.password`). The core has no better store on the local target. The message of
@@ -1923,6 +1923,15 @@ the install or later. The pack can be added before the licence arrives.
   <title>" plans `50-app` only, limited to `module.app_<name>.terraform_data.licence`: the
   new revision runs the step `licence` on the machine that runs now, without a new install
   and without a new machine. A new machine would be a second computer under the trial terms.
+
+- **A licence of the settings.** The input `connect_license_key` of the home stack on AWS
+  (`home.tfvars`) becomes the settings `CLANKER_PACK_CONNECT_LICENSE_KEY` and
+  `CLANKER_PACK_CONNECT_VM_LICENSE_KEY`. The core gives a host pack the value of its setting
+  when the pack is added with no licence, also with "Give it later", and at each start of
+  the core when the installed pack has none. A new value of the setting replaces the old
+  one at the next start. A licence that a person gave stays. The state of the home stack
+  holds the key. A trial licence does not belong there: the core would give it to each host
+  of the pack, against rule 2 below.
 
 The step `licence` (`platform/modules/aws/host-app/deploy.sh`):
 

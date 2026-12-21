@@ -146,14 +146,19 @@ func codeSum(files fs.FS, dirs []string) (string, error) {
 const operatorVariable = "operator_principal_arn"
 
 // installerSettings are the settings of the core that phase 2 writes from the inputs of
-// the installer, as settings.tf of the home stack makes them: the model, the number of
-// approvers of a T3 change and the inputs of the layers. The other settings come from the
-// resources of the stack or are random, and no input changes them. The inputs of the
-// layers leave out the role of the person, which the review cannot know without AWS.
+// the installer, as settings.tf of the home stack makes them: the model, the licence key of
+// Connect, the number of approvers of a T3 change and the inputs of the layers. The other
+// settings come from the resources of the stack or are random, and no input changes them.
+// The inputs of the layers leave out the role of the person, which the review cannot know
+// without AWS.
 func installerSettings(vars HomeVars, outputs HomeOutputs) (map[string]string, error) {
 	settings := modelSettings(vars)
 	if vars.ModelKey != "" {
 		settings["OPENROUTER_API_KEY"] = vars.ModelKey
+	}
+	if vars.ConnectLicenseKey != "" {
+		settings["CLANKER_PACK_CONNECT_LICENSE_KEY"] = vars.ConnectLicenseKey
+		settings["CLANKER_PACK_CONNECT_VM_LICENSE_KEY"] = vars.ConnectLicenseKey
 	}
 	if vars.T3Approvers != 0 {
 		settings["CLANKER_T3_APPROVERS"] = strconv.Itoa(vars.T3Approvers)

@@ -931,8 +931,12 @@ func startWork(ctx context.Context, c *components, o options) error {
 
 // applyNewInputs opens and plans the work item that applies the inputs of the packs, such as
 // a licence, when the settings of this start have other values than the last apply of
-// 40-platform wrote (docs/PACKS.md D.4).
+// 40-platform wrote (docs/PACKS.md D.4). It first gives the host packs the inputs that the
+// settings have for them (E.12).
 func applyNewInputs(ctx context.Context, c *components, o options) {
+	if err := c.orch.GiveHostSettings(ctx, o.env); err != nil {
+		slog.Error("give the host packs the inputs of the settings", "error", err)
+	}
 	wi, found, err := c.orch.ApplyNewInputs(o.env)
 	if err != nil {
 		slog.Error("compare the inputs of the packs with the last apply", "error", err)

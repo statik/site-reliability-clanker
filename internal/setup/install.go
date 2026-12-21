@@ -417,7 +417,7 @@ func mergeModel(in InstallInput, saved HomeVars, vars *HomeVars) {
 
 // secretsOf returns the values that no output may show.
 func secretsOf(vars HomeVars) redactor {
-	values := []string{vars.ModelKey}
+	values := []string{vars.ModelKey, vars.ConnectLicenseKey}
 	for _, value := range vars.Tags {
 		values = append(values, value)
 	}

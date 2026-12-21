@@ -451,8 +451,8 @@ func recordedImageWithID(images []recordedImage, id string) (recordedImage, bool
 }
 
 // inputChanges compares the inputs that the run writes to home.tfvars with those of the
-// last run. A line names a tag by its key and never shows a value of a tag or the model
-// key.
+// last run. A line names a tag by its key and never shows a value of a tag, the model
+// key or the licence key.
 func inputChanges(saved, chosen HomeVars) []Change {
 	changes := []Change{}
 	add := func(what, to, from string) {
@@ -479,6 +479,10 @@ func inputChanges(saved, chosen HomeVars) []Change {
 	if len(chosen.BedrockModels) == 0 && len(saved.BedrockModels) == 0 &&
 		chosen.ModelKey != saved.ModelKey {
 		changes = append(changes, Change{actionChange, "The model key (not shown)", TargetAWS})
+	}
+	if chosen.ConnectLicenseKey != saved.ConnectLicenseKey {
+		changes = append(changes, Change{actionChange, "The licence key of Connect (not shown)",
+			TargetAWS})
 	}
 	add("The application", chosen.Application, saved.Application)
 	add("The people who must approve a high-risk (T3) change", approversOf(chosen),

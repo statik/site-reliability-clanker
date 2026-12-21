@@ -13,7 +13,7 @@ import (
 )
 
 // HomeVars are the inputs of the home stack that home.tfvars holds. The file can hold the
-// required tags and the model key, so no error and no log line has a value of it.
+// required tags, the model key and a licence key, so no error and no log line has a value of it.
 type HomeVars struct {
 	Env     string
 	Region  string
@@ -29,7 +29,10 @@ type HomeVars struct {
 	// BedrockModels is the inference profile of Amazon Bedrock for each role. It takes the
 	// place of ModelKey.
 	BedrockModels map[string]string
-	InstanceType  string
+	// ConnectLicenseKey is the licence key of Posit Connect for the packs connect and
+	// connect-vm. A person writes it into the file; empty writes no input.
+	ConnectLicenseKey string
+	InstanceType      string
 	// Application is the name of the pack, whose images have a repository in the stack.
 	Application string
 	// T3Approvers is the number of people who must approve a change of tier T3: 1 or 2.
@@ -67,7 +70,7 @@ var homeVarNames = map[string]byte{
 	"model_api_key": 's', "core_instance_type": 's', "application_name": 's',
 	"bedrock_models": 'm', "t3_approvers": 's', "access_cidrs": 'l',
 	"database_instance_class": 's', "database_backup_days": 's', "database_multi_az": 's',
-	"runner_releases_kept": 's',
+	"runner_releases_kept": 's', "connect_license_key": 's',
 }
 
 // ReadHomeVars reads home.tfvars. A file that does not exist gives no values.
@@ -107,6 +110,7 @@ var plainSetters = map[string]func(v *HomeVars, text string){
 	"router_security_group_id": func(v *HomeVars, t string) { v.RouterGroup = t },
 	"zone_id":                  func(v *HomeVars, t string) { v.ZoneID = t },
 	"model_api_key":            func(v *HomeVars, t string) { v.ModelKey = t },
+	"connect_license_key":      func(v *HomeVars, t string) { v.ConnectLicenseKey = t },
 	"core_instance_type":       func(v *HomeVars, t string) { v.InstanceType = t },
 	"application_name":         func(v *HomeVars, t string) { v.Application = t },
 	"database_instance_class":  func(v *HomeVars, t string) { v.DatabaseClass = t },
@@ -204,7 +208,8 @@ func (v *HomeVars) setRunnerReleasesKept(text string) error {
 func WriteHomeVars(path string, v HomeVars) error {
 	var b strings.Builder
 	b.WriteString("# Written by `clanker install --cloud aws`. It holds the inputs of the home " +
-		"stack.\n# Keep it private: it can hold the required tags and the model key.\n\n")
+		"stack.\n# Keep it private: it can hold the required tags, the model key and " +
+		"a licence key.\n\n")
 	line := func(name, value string) { fmt.Fprintf(&b, "%s = %s\n", name, value) }
 	line("env_name", hclString(v.Env))
 	line("region", hclString(v.Region))
@@ -217,6 +222,8 @@ func WriteHomeVars(path string, v HomeVars) error {
 	writeIf(&b, v.InstanceType != "", "core_instance_type", hclString(v.InstanceType))
 	writeIf(&b, v.Application != "", "application_name", hclString(v.Application))
 	writeIf(&b, v.ModelKey != "", "model_api_key", hclString(v.ModelKey))
+	writeIf(&b, v.ConnectLicenseKey != "", "connect_license_key",
+		hclString(v.ConnectLicenseKey))
 	if len(v.BedrockModels) > 0 {
 		table(&b, "bedrock_models", v.BedrockModels)
 	}
