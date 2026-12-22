@@ -156,7 +156,8 @@ cleanup() {
   remove "image ${name}" compute images delete "${name}" --project "${project}"
   remove_object
   if [ "${left}" -ne 0 ]; then code=1; fi
-  if command -v trash >/dev/null; then trash "${work}"; else echo "the files are in ${work}"; fi
+  rm -f "${work}/auth"
+  if ! command -v trash >/dev/null || ! trash "${work}"; then echo "the files are in ${work}"; fi
   exit "${code}"
 }
 trap cleanup EXIT

@@ -33,9 +33,8 @@ now:
 - `scripts/verify/aws-emulator-check.sh` (#208) runs the AWS path against AWS Emulator, a
   local stand-in for the AWS APIs. It applies the home stack, `00-bootstrap`, `10-network`
   and `20-cluster`, and removes everything again.
-- The owner set a spend cap of 300 USD for the AWS test, and everything must be removed by
-  Friday 2026-12-04 (#133, 2026-11-25). The owner later moved the removal to
-  2026-12-25.
+- The spend cap of the AWS test is 450 USD, and everything must be removed by Friday
+  2027-01-08 (#133). The owner set both on 2026-12-21; they were 300 USD and 2026-12-25.
 - No pull request was open when this file was written.
 - The release v0.4.0 (2026-11-20) is older than the AWS installer, the home stack and the
   packs. Build from the main branch. The first release with images comes from the steps of
