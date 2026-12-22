@@ -57,23 +57,23 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	}
 	k.ws = ws
 	defer k.closed()
+	// The lock covers the hello and the registration: the app that read its hello has a socket
+	// that Send finds, and no envelope comes before the hello.
 	s.mu.Lock()
 	s.opened++
 	k.ID = s.opened
 	k.peers = len(s.openSockets()) + 1
 	k.greeted = !silent
-	s.mu.Unlock()
 	if !silent {
 		hello := map[string]any{"type": "hello", "num_connections": k.peers,
 			"connection_info": map[string]any{"app_id": appID},
 			"debug_info": map[string]any{"host": "fake-slack", "build_number": 1,
 				"approximate_connection_time": 3600}}
 		if err := k.write(hello); err != nil {
+			s.mu.Unlock()
 			return
 		}
 	}
-	// A test sees the socket only after its hello, so that its first envelope comes after.
-	s.mu.Lock()
 	s.sockets = append(s.sockets, k)
 	s.mu.Unlock()
 	k.readAcks(r.Context())
